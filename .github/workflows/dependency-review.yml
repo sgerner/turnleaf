@@ -2,16 +2,25 @@ name: Dependency Review
 
 on:
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - closed
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}
 
 permissions:
   contents: read
 
 jobs:
-  dependency-review:
+  scan-dependencies:
+    if: >-
+      github.event.action != 'closed' &&
+      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -29,3 +38,116 @@ jobs:
           fail-on-severity: high
           retry-on-snapshot-warnings: true
           retry-on-snapshot-warnings-timeout: 540
+
+  dependency-review:
+    needs: scan-dependencies
+    if: always() && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+
+    steps:
+      - name: Verify Dependency Review job results
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          BASE_REF_FROM: ${{ github.event.changes.base.ref.from }}
+          PULL_REQUEST_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SCAN_RESULT: ${{ needs.scan-dependencies.result }}
+        run: |
+          set -eu
+          echo "scan-dependencies: ${SCAN_RESULT}"
+
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] &&
+             [ "${GITHUB_EVENT_ACTION}" = "edited" ] &&
+             [ -z "${BASE_REF_FROM}" ]; then
+            node -e '
+              const token = (process.env.GITHUB_TOKEN || "").trim();
+              const repo = (process.env.GITHUB_REPOSITORY || "").trim();
+              const headSha = (process.env.PULL_REQUEST_HEAD_SHA || "").trim();
+              const runId = String(process.env.GITHUB_RUN_ID || "").trim();
+              const apiUrl = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
+              const rawPoll = Number(process.env.DEPENDENCY_REVIEW_GATE_POLL_MS || 10000);
+              const pollMs = Number.isFinite(rawPoll) ? Math.max(10, rawPoll) : 10000;
+              const rawMaxWait = process.env.DEPENDENCY_REVIEW_GATE_MAX_WAIT_MS ? Number(process.env.DEPENDENCY_REVIEW_GATE_MAX_WAIT_MS) : 12 * 60 * 1000;
+              const maxWaitMs = Number.isFinite(rawMaxWait) ? Math.max(0, rawMaxWait) : 12 * 60 * 1000;
+              if (!token || !repo || !/^[0-9a-f]{40}$/i.test(headSha)) {
+                console.error("Missing token, repository, or head SHA for non-base PR edit Dependency Review check.");
+                process.exit(1);
+              }
+              const headers = {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${token}`,
+                "X-GitHub-Api-Version": "2022-11-28",
+              };
+              const isDone = (item) => (item.status ? item.status === "completed" : Boolean(item.conclusion));
+              const isGateOnlyRun = async (candidateId) => {
+                const jobsRes = await fetch(`${apiUrl}/repos/${repo}/actions/runs/${candidateId}/jobs?per_page=20`, {
+                  headers,
+                  signal: AbortSignal.timeout(10000),
+                });
+                if (!jobsRes.ok) {
+                  console.error(`Dependency Review jobs lookup for run ${candidateId} returned HTTP ${jobsRes.status}.`);
+                  process.exit(1);
+                }
+                const jobsData = await jobsRes.json();
+                const jobs = Array.isArray(jobsData.jobs) ? jobsData.jobs : [];
+                const upstream = jobs.filter((j) => j && j.name !== "dependency-review");
+                return upstream.length > 0 && upstream.every((j) => isDone(j) && j.conclusion === "skipped");
+              };
+              const runsUrl = `${apiUrl}/repos/${repo}/actions/workflows/dependency-review.yml/runs?head_sha=${headSha}&per_page=20`;
+              const deadline = Date.now() + maxWaitMs;
+              (async () => {
+                for (;;) {
+                  const res = await fetch(runsUrl, {
+                    headers,
+                    signal: AbortSignal.timeout(10000),
+                  });
+                  if (!res.ok) {
+                    console.error(`Dependency Review history lookup returned HTTP ${res.status}.`);
+                    process.exit(1);
+                  }
+                  const data = await res.json();
+                  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+                  let latest = null;
+                  for (const r of runs) {
+                    if (!r || String(r.id) === runId) continue;
+                    if (isDone(r) && r.conclusion === "skipped") continue;
+                    if (await isGateOnlyRun(r.id)) continue;
+                    latest = r;
+                    break;
+                  }
+                  if (latest && !isDone(latest)) {
+                    const remaining = deadline - Date.now();
+                    if (remaining > 0) {
+                      console.log(`Waiting for active Dependency Review run ${latest.id} (status=${latest.status || "in_progress"}) on ${headSha}...`);
+                      await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, remaining)));
+                      continue;
+                    }
+                    console.error(`Timed out waiting for active Dependency Review run ${latest.id} on ${headSha} (status=${latest.status || "in_progress"}).`);
+                    process.exit(1);
+                  }
+                  if (!latest || latest.conclusion !== "success") {
+                    console.error(`No prior passing Dependency Review run found for ${headSha} (latest=${latest ? latest.conclusion : "none"}).`);
+                    process.exit(1);
+                  }
+                  console.log(`Preserved prior passing Dependency Review run ${latest.id} for non-base PR edit.`);
+                  break;
+                }
+              })().catch((err) => {
+                console.error("Failed to verify prior Dependency Review run:", err && err.message ? err.message : String(err));
+                process.exit(1);
+              });
+            '
+            exit 0
+          fi
+
+          if [ "${SCAN_RESULT}" != "success" ]; then
+            echo "Required job scan-dependencies did not pass (${SCAN_RESULT})." >&2
+            exit 1
+          fi

@@ -1,9 +1,11 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import { activeElement } from '../a11y/modal-focus';
+import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
+import { t } from '../i18n/index.svelte';
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
+  clampRgbContrast,
   clampRgbContrastAgainstSurfaces,
   contrastRatio,
   formatHexColor,
@@ -23,10 +25,11 @@ import {
 import {
   MAX_READER_SEARCH_RESULTS,
   compareSearchCfis,
+  createChapterSearchMatchIndex,
   normalizeReaderSearchQuery,
   searchSectionMatches,
-  selectChapterStepMatch,
-  sortChapterSearchMatches,
+  type ChapterSearchMatchIndex,
+  type ChapterSearchStepSelection,
   type ReaderSearchExcerptSegment,
   type ReaderSearchCursor,
   type ReaderSectionSearchCursor,
@@ -703,6 +706,32 @@ const AUTHOR_COLOR_PROPERTIES = new Set([
   'background',
   'background-color',
   'background-image',
+  'border',
+  'border-color',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'border-block',
+  'border-block-start',
+  'border-block-end',
+  'border-block-color',
+  'border-block-start-color',
+  'border-block-end-color',
+  'border-inline',
+  'border-inline-start',
+  'border-inline-end',
+  'border-inline-color',
+  'border-inline-start-color',
+  'border-inline-end-color',
+  'column-rule',
+  'column-rule-color',
+  '-webkit-column-rule',
+  '-webkit-column-rule-color',
 ]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas))';
@@ -753,6 +782,12 @@ const PASSAGE_BLOCK_TAGS = new Set([
   'figcaption',
 ]);
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
+const ILLUSTRATION_CONTROL_ATTR = 'data-turnleaf-illustration';
+const ILLUSTRATION_FALLBACK_LABEL_ATTR = 'data-turnleaf-illustration-label';
+const ILLUSTRATION_CONTROL_SELECTOR = `[${ILLUSTRATION_CONTROL_ATTR}]`;
+const FOCUSABLE_CONTENT_SELECTOR = `${FOCUSABLE_LINK_SELECTOR}, ${ILLUSTRATION_CONTROL_SELECTOR}`;
+const INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR =
+  'a[href], area[href], button, input, select, textarea, audio, video, summary, [contenteditable="true"], [role="button"], [role="link"]';
 const LATE_LAYOUT_RESOURCE_TAGS = new Set([
   'img',
   'image',
@@ -873,14 +908,16 @@ interface ViewportMetrics {
   scrollTop: number;
 }
 
+type FocusableContentElement = HTMLElement | SVGElement;
+
 interface IndexedLink {
-  link: HTMLElement;
+  link: FocusableContentElement;
   rects: DOMRect[];
 }
 
 interface ContentLinkState {
-  links: HTMLElement[];
-  visibleLinks: Set<HTMLElement>;
+  links: FocusableContentElement[];
+  visibleLinks: Set<FocusableContentElement>;
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
@@ -3469,26 +3506,106 @@ function isLocalContentUrl(
   }
 }
 
-function extractIllustrationText(element: Element): { alt: string; caption: string } {
-  const resolveAriaLabelledBy = (): string => {
-    const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
-    if (ids.length === 0) return '';
-    const ownerDoc = element.ownerDocument;
-    return ids
-      .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
-      .filter(Boolean)
-      .join(' ');
+const SVG_NON_RENDERED_SUBTREE_TAGS = new Set([
+  'defs',
+  'symbol',
+  'clippath',
+  'mask',
+  'pattern',
+  'marker',
+  'metadata',
+  'script',
+  'style',
+]);
+
+function resolveElementAriaLabelledBy(element: Element): string {
+  const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return '';
+  const ownerDoc = element.ownerDocument;
+  return ids
+    .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
+    .filter(Boolean)
+    .join(' ');
+}
+
+function isSkippedSvgSubtreeElement(element: Element): boolean {
+  const tag = (element.localName || element.tagName).toLowerCase();
+  if (SVG_NON_RENDERED_SUBTREE_TAGS.has(tag)) return true;
+  if (element.hasAttribute('hidden') || element.hasAttribute('inert')) return true;
+  if ((element as HTMLElement).inert) return true;
+  return (element.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true';
+}
+
+function findRenderedSvgDescriptionText(svg: Element, targetTag: 'title' | 'desc'): string {
+  const stack: Element[] = [];
+  for (let i = svg.children.length - 1; i >= 0; i -= 1) {
+    const child = svg.children[i];
+    if (child) stack.push(child);
+  }
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (isSkippedSvgSubtreeElement(node)) continue;
+    const tag = (node.localName || node.tagName).toLowerCase();
+    if (tag === targetTag) {
+      const text = normalizePassageText(node.textContent ?? '');
+      if (text) return text;
+      continue;
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      const child = node.children[i];
+      if (child) stack.push(child);
+    }
+  }
+  return '';
+}
+
+function collectRenderedSvgTextPieces(node: Node, pieces: string[]): void {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      const text = normalizePassageText(child.nodeValue ?? '');
+      if (text) pieces.push(text);
+      continue;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      const element = child as Element;
+      if (isSkippedSvgSubtreeElement(element)) continue;
+      collectRenderedSvgTextPieces(element, pieces);
+    }
+  }
+}
+
+function extractRenderedSvgText(svg: Element): string {
+  const pieces: string[] = [];
+  const walk = (parent: Element): void => {
+    for (let i = 0; i < parent.children.length; i += 1) {
+      const child = parent.children[i]!;
+      if (isSkippedSvgSubtreeElement(child)) continue;
+      const tag = (child.localName || child.tagName).toLowerCase();
+      if (tag === 'text') {
+        collectRenderedSvgTextPieces(child, pieces);
+        continue;
+      }
+      walk(child);
+    }
   };
+  walk(svg);
+  return pieces.join(' ');
+}
+
+export function extractIllustrationText(element: Element): { alt: string; caption: string } {
+  const authoredAriaLabel = element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+    ? ''
+    : (element.getAttribute('aria-label') ?? '').trim();
+  const labelledBy = resolveElementAriaLabelledBy(element).trim();
   let rawAlt = '';
   if (element.localName === 'img') {
-    rawAlt =
-      element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? resolveAriaLabelledBy();
+    const explicitAlt = (element.getAttribute('alt') ?? '').trim();
+    rawAlt = explicitAlt || authoredAriaLabel || labelledBy;
   } else if (element.localName === 'svg') {
-    const ariaLabel = element.getAttribute('aria-label') ?? '';
-    const labelledBy = resolveAriaLabelledBy();
-    const titleText = element.querySelector('title')?.textContent ?? '';
-    const descText = element.querySelector('desc')?.textContent ?? '';
-    rawAlt = ariaLabel || labelledBy || titleText || descText;
+    const titleText = findRenderedSvgDescriptionText(element, 'title');
+    const descText = findRenderedSvgDescriptionText(element, 'desc');
+    rawAlt =
+      authoredAriaLabel || labelledBy || titleText || descText || extractRenderedSvgText(element);
   }
   const figure = element.closest('figure');
   const rawCaption = figure?.querySelector('figcaption')?.textContent ?? '';
@@ -3496,6 +3613,76 @@ function extractIllustrationText(element: Element): { alt: string; caption: stri
     alt: normalizePassageText(rawAlt),
     caption: normalizePassageText(rawCaption),
   };
+}
+
+function resolveIllustrationMediaRoot(element: Element): FocusableContentElement | null {
+  if (element.localName === 'img') return element as HTMLImageElement;
+  if (element.localName === 'svg') {
+    let rootSvg = element;
+    while (rootSvg.parentElement?.closest?.('svg')) {
+      rootSvg = rootSvg.parentElement.closest('svg')!;
+    }
+    return rootSvg as SVGElement;
+  }
+  return null;
+}
+
+function isDecorativeOrHiddenIllustration(element: Element): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (current.hasAttribute('hidden') || current.hasAttribute('inert')) return true;
+    if ((current as HTMLElement).inert) return true;
+    if ((current.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true') {
+      return true;
+    }
+  }
+  const rawRole = (element.getAttribute('role') ?? '').trim().toLowerCase();
+  if (rawRole) {
+    const primaryRole = rawRole.split(/\s+/)[0];
+    if (primaryRole === 'presentation' || primaryRole === 'none') {
+      return true;
+    }
+  }
+  if (element.localName === 'img' && element.hasAttribute('alt')) {
+    const explicitAlt = (element.getAttribute('alt') ?? '').trim();
+    if (!explicitAlt) {
+      const ariaLabel = element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+        ? ''
+        : (element.getAttribute('aria-label') ?? '').trim();
+      const labelledBy = resolveElementAriaLabelledBy(element).trim();
+      if (!ariaLabel && !labelledBy) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasSafeIllustrationImageSource(
+  img: HTMLImageElement,
+  doc: Document,
+  win?: Window | null,
+): boolean {
+  const rawSrc = img.getAttribute('src')?.trim() ?? '';
+  const currentSrc = img.currentSrc?.trim() || '';
+  const chosen = currentSrc || rawSrc;
+  if (!chosen) return false;
+  if (SAFE_DATA_IMAGE.test(chosen)) return true;
+  return isSafeEpubReference(rawSrc || chosen, 'resource') && isLocalContentUrl(chosen, doc, win);
+}
+
+function isStandaloneIllustrationElement(
+  element: Element,
+  doc: Document,
+  win?: Window | null,
+): element is FocusableContentElement {
+  if (element.localName !== 'img' && element.localName !== 'svg') return false;
+  if (element.localName === 'svg' && element.parentElement?.closest?.('svg')) return false;
+  if (element.parentElement?.closest?.(INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR)) return false;
+  if (isDecorativeOrHiddenIllustration(element)) return false;
+  if (element.localName === 'img') {
+    return hasSafeIllustrationImageSource(element as HTMLImageElement, doc, win);
+  }
+  return true;
 }
 
 function parseSvgPixelAttribute(value: string | null): number {
@@ -5383,6 +5570,55 @@ async function awaitDocumentFonts(
   }
 }
 
+interface ActiveChapterSearchState {
+  query: string;
+  sectionIndex: number;
+  section: SpineSection;
+  document: Document;
+  index: ChapterSearchMatchIndex;
+  mutated: boolean;
+  drainMutations: (() => void) | null;
+  cleanup: (() => void) | null;
+}
+
+function shouldInvalidateChapterSearchFromMutations(
+  doc: Document,
+  records: readonly MutationRecord[],
+  syncingColumnLinksDepth: number,
+): boolean {
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      const attr = record.attributeName?.toLowerCase() ?? '';
+      if (attr === SAVED_TABINDEX_ATTR) continue;
+      if (
+        attr === 'tabindex' &&
+        syncingColumnLinksDepth > 0 &&
+        !documentStylesMentionTabIndex(doc)
+      ) {
+        continue;
+      }
+      if (attr === 'class' || attr === 'hidden') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'characterData') {
+      const parentTag = record.target.parentElement?.localName?.toLowerCase() ?? '';
+      if (parentTag !== 'style' && parentTag !== 'script' && parentTag !== 'title') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'childList') {
+      const targetTag = (record.target as Element | null)?.localName?.toLowerCase() ?? '';
+      if (targetTag !== 'head' && targetTag !== 'style' && targetTag !== 'script') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -5562,6 +5798,7 @@ export class ReaderSession {
   private highlightsBySection = new Map<number, string[]>();
   private unscopedHighlightCfis: string[] = [];
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
+  private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
   private searchTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
@@ -5577,8 +5814,9 @@ export class ReaderSession {
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
+  private readonly handledIllustrationEvents = new WeakSet<Event>();
   private onIllustration:
-    ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
+    ((illustration: ReaderIllustration, opener: FocusableTarget | null) => void) | null = null;
 
   private onLocation:
     | ((
@@ -5916,7 +6154,7 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
-    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
+    onIllustration?: (illustration: ReaderIllustration, opener: FocusableTarget | null) => void,
     onContentFocusChange?: () => void,
   ): Promise<boolean> {
     try {
@@ -6663,15 +6901,28 @@ export class ReaderSession {
         return;
       }
       const media = eventTarget?.closest?.('svg, img') ?? null;
-      if (media && this.onIllustration) {
-        const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
-        const active = activeElement();
-        const opener =
-          active && active !== document.body && active !== document.documentElement
-            ? active
-            : frameElement;
-        void this.handleIllustrationTap(media, contents, opener);
-        return;
+      const mediaRoot = media ? resolveIllustrationMediaRoot(media) : null;
+      if (mediaRoot && this.onIllustration) {
+        const alreadyHandledIllustration =
+          typeof event === 'object' && event !== null
+            ? this.handledIllustrationEvents.has(event as Event)
+            : false;
+        if (alreadyHandledIllustration) return;
+        const doc = contents.document ?? mediaRoot.ownerDocument;
+        const win = contents.window ?? doc?.defaultView ?? null;
+        if (doc && isStandaloneIllustrationElement(mediaRoot, doc, win)) {
+          const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
+          const docActive = doc.activeElement;
+          const active = activeElement();
+          const opener: FocusableTarget | null =
+            mediaRoot.hasAttribute(ILLUSTRATION_CONTROL_ATTR) || docActive === mediaRoot
+              ? mediaRoot
+              : active && active !== document.body && active !== document.documentElement
+                ? active
+                : frameElement;
+          void this.handleIllustrationTap(mediaRoot, contents, opener);
+          return;
+        }
       }
       const frame = contents.window.frameElement;
       if (!frame) return;
@@ -7184,7 +7435,115 @@ export class ReaderSession {
 
   private unloadTemporarySection(section: SpineSection, wasLoaded: boolean): void {
     if (wasLoaded || this.isSectionRendered(section.index)) return;
+    if (this.activeChapterSearch?.sectionIndex === section.index) {
+      this.clearActiveChapterSearch();
+    }
     section.unload();
+  }
+
+  private clearActiveChapterSearch(): void {
+    const existing = this.activeChapterSearch;
+    if (!existing) return;
+    this.activeChapterSearch = null;
+    existing.cleanup?.();
+  }
+
+  private canCacheChapterSearchSection(section: SpineSection, wasLoaded: boolean): boolean {
+    return Boolean(section.document) && (wasLoaded || this.isSectionRendered(section.index));
+  }
+
+  private getReusableChapterSearchIndex(
+    section: SpineSection,
+    normalizedQuery: string,
+  ): ChapterSearchMatchIndex | null {
+    const cached = this.activeChapterSearch;
+    if (!cached) return null;
+    cached.drainMutations?.();
+    if (this.activeChapterSearch !== cached || cached.mutated) {
+      this.clearActiveChapterSearch();
+      return null;
+    }
+    if (
+      cached.query !== normalizedQuery ||
+      cached.sectionIndex !== section.index ||
+      cached.section !== section ||
+      !section.document ||
+      cached.document !== section.document
+    ) {
+      return null;
+    }
+    return cached.index;
+  }
+
+  private cacheActiveChapterSearchIndex(
+    section: SpineSection,
+    document: Document,
+    normalizedQuery: string,
+    index: ChapterSearchMatchIndex,
+  ): void {
+    this.clearActiveChapterSearch();
+    const state: ActiveChapterSearchState = {
+      query: normalizedQuery,
+      sectionIndex: section.index,
+      section,
+      document,
+      index,
+      mutated: false,
+      drainMutations: null,
+      cleanup: null,
+    };
+    const observeTarget = document.documentElement ?? document.body;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        if (
+          shouldInvalidateChapterSearchFromMutations(
+            document,
+            records,
+            this.syncingColumnLinksDepth,
+          )
+        ) {
+          state.mutated = true;
+          if (this.activeChapterSearch === state) {
+            this.clearActiveChapterSearch();
+          }
+        }
+      };
+      const observer = new MutationObserver(handleRecords);
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class', 'hidden'],
+      });
+      state.drainMutations = () => {
+        const pending = observer.takeRecords();
+        if (pending.length > 0) {
+          handleRecords(pending);
+        }
+      };
+      state.cleanup = () => {
+        observer.disconnect();
+        state.drainMutations = null;
+      };
+    }
+    this.activeChapterSearch = state;
+  }
+
+  private toStepSearchResult(
+    section: SpineSection,
+    match: { cfi: string; excerpt: string; segments?: ReaderSearchExcerptSegment[] | undefined },
+  ): ReaderSearchResult {
+    const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
+      ? [{ text: match.excerpt, match: false }]
+      : [];
+    return {
+      cfi: match.cfi,
+      excerpt: match.excerpt,
+      segments: match.segments ?? fallbackSegments,
+      href: section.href,
+      spineIndex: section.index,
+    };
   }
 
   private runSpineSearchTask<T>(
@@ -7406,6 +7765,7 @@ export class ReaderSession {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const normalizedQuery = normalizeReaderSearchQuery(query);
     if (!normalizedQuery) {
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -7418,9 +7778,14 @@ export class ReaderSession {
     this.assertSpineSanitizerReady();
 
     return this.runSpineSearchTask(signal, async (taskSignal) => {
+      if (this.activeChapterSearch && this.activeChapterSearch.query !== normalizedQuery) {
+        this.clearActiveChapterSearch();
+      }
+
       const { sections } = this.getSpine();
       const totalChapters = sections.length;
       if (totalChapters === 0) {
+        this.clearActiveChapterSearch();
         return {
           match: null,
           wrapped: false,
@@ -7455,31 +7820,98 @@ export class ReaderSession {
       let scannedChapters = 0;
 
       const pivotSection = sections[startPos]!;
-      const rawPivotMatches = await this.scanSpineSectionMatches(
-        pivotSection,
-        normalizedQuery,
-        request,
-        taskSignal,
-        Number.POSITIVE_INFINITY,
-      );
-      scannedChapters += 1;
-      const orderedPivotMatches = sortChapterSearchMatches(rawPivotMatches);
+      if (
+        this.activeChapterSearch &&
+        this.activeChapterSearch.sectionIndex !== pivotSection.index
+      ) {
+        this.clearActiveChapterSearch();
+      }
 
-      const initialCandidate = selectChapterStepMatch(
-        orderedPivotMatches,
-        pivotBelongsToStart ? pivotCfi : null,
-        direction,
-        inclusive,
-      );
-      if (initialCandidate) {
-        return {
-          match: initialCandidate.match,
-          wrapped: false,
-          chapterMatchIndex: initialCandidate.index,
-          chapterMatchCount: orderedPivotMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+      let pivotWrapFallback: ChapterSearchStepSelection | null = null;
+      const reusedPivotIndex = this.getReusableChapterSearchIndex(pivotSection, normalizedQuery);
+      if (reusedPivotIndex) {
+        scannedChapters += 1;
+        const initialCandidate = reusedPivotIndex.selectStepMatch(
+          pivotBelongsToStart ? pivotCfi : null,
+          direction,
+          inclusive,
+          taskSignal,
+        );
+        if (initialCandidate) {
+          return {
+            match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+            wrapped: false,
+            chapterMatchIndex: initialCandidate.index,
+            chapterMatchCount: initialCandidate.total,
+            scannedChapters,
+            totalChapters,
+          };
+        }
+        const pivotCount = reusedPivotIndex.getMatchCount();
+        if (pivotCount > 0) {
+          const wrapIdx = direction === 'next' ? 0 : pivotCount - 1;
+          pivotWrapFallback = reusedPivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+        }
+      } else {
+        this.clearActiveChapterSearch();
+        const pivotWasLoaded = Boolean(pivotSection.contents);
+        try {
+          await pivotSection.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const pivotDoc = pivotSection.document;
+          const pivotIndex = pivotDoc
+            ? createChapterSearchMatchIndex(
+                pivotDoc,
+                normalizedQuery,
+                (range) => pivotSection.cfiFromRange(range),
+                taskSignal,
+              )
+            : null;
+          scannedChapters += 1;
+
+          const initialCandidate =
+            pivotIndex?.selectStepMatch(
+              pivotBelongsToStart ? pivotCfi : null,
+              direction,
+              inclusive,
+              taskSignal,
+            ) ?? null;
+          if (initialCandidate && pivotDoc && pivotIndex) {
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+            return {
+              match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+              wrapped: false,
+              chapterMatchIndex: initialCandidate.index,
+              chapterMatchCount: initialCandidate.total,
+              scannedChapters,
+              totalChapters,
+            };
+          }
+
+          if (pivotDoc && pivotIndex && pivotIndex.getMatchCount() > 0) {
+            const wrapIdx = direction === 'next' ? 0 : pivotIndex.getMatchCount() - 1;
+            pivotWrapFallback = pivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+          }
+        } finally {
+          this.unloadTemporarySection(pivotSection, pivotWasLoaded);
+        }
       }
 
       for (let offset = 1; offset < totalChapters; offset += 1) {
@@ -7491,39 +7923,57 @@ export class ReaderSession {
         const wrapped =
           direction === 'next' ? startPos + offset >= totalChapters : startPos - offset < 0;
         const section = sections[nextPos]!;
-        const rawMatches = await this.scanSpineSectionMatches(
-          section,
-          normalizedQuery,
-          request,
-          taskSignal,
-          Number.POSITIVE_INFINITY,
-        );
-        scannedChapters += 1;
-        if (rawMatches.length === 0) continue;
-        const orderedMatches = sortChapterSearchMatches(rawMatches);
-        const chosenIndex = direction === 'next' ? 0 : orderedMatches.length - 1;
-        return {
-          match: orderedMatches[chosenIndex]!,
-          wrapped,
-          chapterMatchIndex: chosenIndex,
-          chapterMatchCount: orderedMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          scannedChapters += 1;
+          const doc = section.document;
+          if (!doc) continue;
+          const chapterIndex = createChapterSearchMatchIndex(
+            doc,
+            normalizedQuery,
+            (range) => section.cfiFromRange(range),
+            taskSignal,
+          );
+          const count = chapterIndex.getMatchCount();
+          if (count === 0) continue;
+          const chosenIndex = direction === 'next' ? 0 : count - 1;
+          const chosen = chapterIndex.materializeMatchAt(chosenIndex, direction, taskSignal);
+          if (!chosen) continue;
+
+          if (this.canCacheChapterSearchSection(section, wasLoaded)) {
+            this.cacheActiveChapterSearchIndex(section, doc, normalizedQuery, chapterIndex);
+          } else {
+            this.clearActiveChapterSearch();
+          }
+          return {
+            match: this.toStepSearchResult(section, chosen.match),
+            wrapped,
+            chapterMatchIndex: chosen.index,
+            chapterMatchCount: chosen.total,
+            scannedChapters,
+            totalChapters,
+          };
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
       }
 
-      if (orderedPivotMatches.length > 0) {
-        const wrappedIndex = direction === 'next' ? 0 : orderedPivotMatches.length - 1;
+      if (pivotWrapFallback) {
         return {
-          match: orderedPivotMatches[wrappedIndex]!,
+          match: this.toStepSearchResult(pivotSection, pivotWrapFallback.match),
           wrapped: true,
-          chapterMatchIndex: wrappedIndex,
-          chapterMatchCount: orderedPivotMatches.length,
+          chapterMatchIndex: pivotWrapFallback.index,
+          chapterMatchCount: pivotWrapFallback.total,
           scannedChapters,
           totalChapters,
         };
       }
 
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -7919,6 +8369,7 @@ export class ReaderSession {
       background: palette.background,
       text: palette.text,
       link: palette.link,
+      border: palette.border,
       selection: palette.selection,
       focusOuter: palette.focusOuter,
       focusInner: palette.focusInner,
@@ -8143,6 +8594,7 @@ export class ReaderSession {
     this.detachBookOpenError();
     this.activeSearchAbort?.abort();
     this.activeSearchAbort = null;
+    this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
     (
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
@@ -8703,6 +9155,17 @@ export class ReaderSession {
       if (state.contents) this.cleanupContents(state.contents);
     }
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
+    if (
+      state?.sectionIndex !== null &&
+      state?.sectionIndex !== undefined &&
+      this.activeChapterSearch?.sectionIndex === state.sectionIndex &&
+      !this.canCacheChapterSearchSection(
+        this.activeChapterSearch.section,
+        Boolean(this.activeChapterSearch.section.contents),
+      )
+    ) {
+      this.clearActiveChapterSearch();
+    }
   }
 
   private frameTitle(): string {
@@ -8753,6 +9216,7 @@ export class ReaderSession {
       this.wrapContentsColumns(contents);
       this.syncRenderedViewWritingMode(contents);
       this.refreshViewForContents(contents);
+      this.prepareContentIllustrations(contents);
       this.registerContentFocusAndLinks(contents);
       this.clearDefaultLinkHandlers(contents);
       await this.applyFontsToDocumentBeforeDisplay(contents);
@@ -8766,12 +9230,46 @@ export class ReaderSession {
     }
   }
 
+  private prepareContentIllustrations(contents: Contents): void {
+    const doc = contents.document;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    const win = contents.window ?? doc.defaultView ?? null;
+    const candidates = doc.querySelectorAll('img, svg');
+    this.runInternalLightSurfaceWrite(doc, () => {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (!isStandaloneIllustrationElement(candidate, doc, win)) continue;
+        candidate.setAttribute(ILLUSTRATION_CONTROL_ATTR, '');
+        candidate.setAttribute('role', 'button');
+        candidate.setAttribute('aria-haspopup', 'dialog');
+        const existingTabIndex = Number.parseInt(candidate.getAttribute('tabindex') ?? '', 10);
+        if (!Number.isFinite(existingTabIndex) || existingTabIndex < 0) {
+          candidate.setAttribute('tabindex', '0');
+        }
+        const authoredAriaLabel = candidate.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+          ? ''
+          : (candidate.getAttribute('aria-label') ?? '').trim();
+        const labelledBy = resolveElementAriaLabelledBy(candidate).trim();
+        const explicitImgAlt =
+          candidate.localName === 'img' ? (candidate.getAttribute('alt') ?? '').trim() : '';
+        if (!authoredAriaLabel && !labelledBy && !explicitImgAlt) {
+          const { alt, caption } = extractIllustrationText(candidate);
+          candidate.setAttribute(
+            'aria-label',
+            alt || caption || t('reader.imageViewer.illustrationAlt'),
+          );
+          candidate.setAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR, 'fallback');
+        }
+      }
+    });
+  }
+
   private clearDefaultLinkHandlers(contents: Contents): void {
     const state = this.getOrCreateContentLinkState(contents);
     if (!state) return;
     for (let i = 0; i < state.links.length; i += 1) {
       const link = state.links[i]!;
-      if ('onclick' in link) {
+      if (link.matches?.(FOCUSABLE_LINK_SELECTOR) && 'onclick' in link) {
         link.onclick = null;
       }
     }
@@ -10619,7 +11117,7 @@ export class ReaderSession {
       const focusTarget =
         (rawTarget.closest?.(
           'a[href], area[href], button, input, select, textarea, audio, video, [tabindex]',
-        ) as HTMLElement | null) ?? (rawTarget as HTMLElement);
+        ) as FocusableContentElement | null) ?? (rawTarget as FocusableContentElement);
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
 
       const metrics = this.getViewportMetrics(contents);
@@ -10739,12 +11237,21 @@ export class ReaderSession {
     this.clearDefaultLinkHandlers(contents);
     let lastKeyboardActivation: { link: HTMLElement } | null = null;
     let keyboardActivationTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastIllustrationKeyboardActivation: { target: FocusableContentElement } | null = null;
+    let illustrationKeyboardTimer: ReturnType<typeof setTimeout> | null = null;
     const clearKeyboardActivation = () => {
       if (keyboardActivationTimer !== null) {
         clearTimeout(keyboardActivationTimer);
         keyboardActivationTimer = null;
       }
       lastKeyboardActivation = null;
+    };
+    const clearIllustrationKeyboardActivation = () => {
+      if (illustrationKeyboardTimer !== null) {
+        clearTimeout(illustrationKeyboardTimer);
+        illustrationKeyboardTimer = null;
+      }
+      lastIllustrationKeyboardActivation = null;
     };
 
     const handleLinkClick = (event: MouseEvent) => {
@@ -10771,6 +11278,25 @@ export class ReaderSession {
       event.preventDefault();
       this.handledLinkEvents.add(event);
       this.activateContentLink(link, contents, true);
+    };
+
+    const handleIllustrationClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const rawTarget = event.target as Element | null;
+      if (rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR)) return;
+      const illustrationTarget = rawTarget?.closest?.(
+        ILLUSTRATION_CONTROL_SELECTOR,
+      ) as FocusableContentElement | null;
+      if (!illustrationTarget) return;
+      if (lastIllustrationKeyboardActivation?.target === illustrationTarget && event.detail === 0) {
+        clearIllustrationKeyboardActivation();
+        event.preventDefault();
+        this.handledIllustrationEvents.add(event);
+        return;
+      }
+      clearIllustrationKeyboardActivation();
     };
 
     const handleLinkKeydown = (event: KeyboardEvent) => {
@@ -10800,12 +11326,47 @@ export class ReaderSession {
       this.activateContentLink(link, contents, true);
     };
 
+    const handleIllustrationKeydown = (event: KeyboardEvent) => {
+      if (
+        (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const rawTarget = event.target as Element | null;
+      if (rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR)) return;
+      const illustrationTarget = rawTarget?.closest?.(
+        ILLUSTRATION_CONTROL_SELECTOR,
+      ) as FocusableContentElement | null;
+      if (!illustrationTarget) return;
+      if (this.hasNonCollapsedSelection(contents)) return;
+      const win = contents.window ?? doc.defaultView ?? null;
+      if (!isStandaloneIllustrationElement(illustrationTarget, doc, win)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      clearIllustrationKeyboardActivation();
+      const token = { target: illustrationTarget };
+      lastIllustrationKeyboardActivation = token;
+      illustrationKeyboardTimer = setTimeout(() => {
+        if (lastIllustrationKeyboardActivation === token) {
+          lastIllustrationKeyboardActivation = null;
+          illustrationKeyboardTimer = null;
+        }
+      }, 0);
+      if (this.onIllustration) {
+        void this.handleIllustrationTap(illustrationTarget, contents, illustrationTarget);
+      }
+    };
+
     doc.addEventListener('click', handleCaptureClick, true);
     doc.addEventListener('click', handleLinkClick, true);
+    doc.addEventListener('click', handleIllustrationClick, true);
     doc.addEventListener('dragstart', handleDragStart);
     doc.addEventListener('dragend', handleDragEnd);
     doc.addEventListener('keydown', handleActivationKeyDown, true);
     doc.addEventListener('keydown', handleLinkKeydown, true);
+    doc.addEventListener('keydown', handleIllustrationKeydown, true);
     doc.addEventListener('focusin', handleFocusIn);
     doc.addEventListener('pointerdown', handlePointerDown, { passive: true });
     doc.addEventListener('pointermove', handlePointerMove, { passive: true });
@@ -10831,12 +11392,15 @@ export class ReaderSession {
     this.addContentCleanup(contents, () => {
       fontsActive = false;
       clearKeyboardActivation();
+      clearIllustrationKeyboardActivation();
       doc.removeEventListener('click', handleCaptureClick, true);
       doc.removeEventListener('click', handleLinkClick, true);
+      doc.removeEventListener('click', handleIllustrationClick, true);
       doc.removeEventListener('dragstart', handleDragStart);
       doc.removeEventListener('dragend', handleDragEnd);
       doc.removeEventListener('keydown', handleActivationKeyDown, true);
       doc.removeEventListener('keydown', handleLinkKeydown, true);
+      doc.removeEventListener('keydown', handleIllustrationKeydown, true);
       doc.removeEventListener('focusin', handleFocusIn);
       doc.removeEventListener('pointerdown', handlePointerDown);
       doc.removeEventListener('pointermove', handlePointerMove);
@@ -10949,7 +11513,7 @@ export class ReaderSession {
   private async handleIllustrationTap(
     element: Element,
     contents: Contents,
-    opener: HTMLElement | null,
+    opener: FocusableTarget | null,
   ): Promise<void> {
     const generation = ++this.illustrationGeneration;
     const wasConnected = element.isConnected;
@@ -10998,6 +11562,7 @@ export class ReaderSession {
 
     if (element.localName === 'img') {
       const img = element as HTMLImageElement;
+      if (isDecorativeOrHiddenIllustration(img)) return null;
       const rawSrc = img.getAttribute('src')?.trim() ?? '';
       const currentSrc = img.currentSrc?.trim() || '';
       const chosen = currentSrc || rawSrc;
@@ -11039,25 +11604,111 @@ export class ReaderSession {
       while (rootSvg.parentElement?.closest?.('svg')) {
         rootSvg = rootSvg.parentElement.closest('svg')!;
       }
+      if (isDecorativeOrHiddenIllustration(rootSvg)) return null;
       const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
       const { alt, caption } = extractIllustrationText(rootSvg);
+      const mode = this.appearance?.mode ?? 'light';
+      const publisherStyles = this.appearance?.publisherStyles !== false;
+      const palette = this.resolvePalette(mode);
+      let rootSvgColor = palette.text;
+      if (
+        mode === 'light' &&
+        publisherStyles &&
+        win &&
+        typeof win.getComputedStyle === 'function'
+      ) {
+        const computedColor = parseCssColor(win.getComputedStyle(rootSvg).color ?? '');
+        const bgRgb = parseCssColor(palette.background);
+        if (computedColor && bgRgb) {
+          rootSvgColor = formatHexColor(clampRgbContrast(computedColor, bgRgb, 3.1));
+        }
+      }
 
       const scratchDoc = new DOMParser().parseFromString(
         '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
         'application/xhtml+xml',
       );
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      if (rootSvg.hasAttribute(ILLUSTRATION_CONTROL_ATTR)) {
+        if (clonedSvg.getAttribute('role') === 'button') {
+          clonedSvg.removeAttribute('role');
+        }
+        clonedSvg.removeAttribute('aria-haspopup');
+        clonedSvg.removeAttribute('tabindex');
+        if (rootSvg.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)) {
+          clonedSvg.removeAttribute('aria-label');
+        }
+      }
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+
+      const embeddedCssBlocks: string[] = [];
+      if (mode === 'dark' && clonedSvg.querySelector('text')) {
+        embeddedCssBlocks.push(':where(text:not([fill])) { fill: currentColor; }');
+      }
+      if (publisherStyles) {
+        for (const styleNode of doc.querySelectorAll('style')) {
+          if (rootSvg.contains(styleNode)) continue;
+          if (
+            styleNode.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) ||
+            styleNode.hasAttribute(FONT_STYLE_ATTR)
+          ) {
+            continue;
+          }
+          if ((styleNode as HTMLStyleElement).disabled) continue;
+          const rawMedia = (styleNode.getAttribute('media') ?? '').trim();
+          if (rawMedia.toLowerCase() === 'not all') continue;
+          const cssText = styleNode.textContent?.trim() ?? '';
+          if (!cssText) continue;
+          embeddedCssBlocks.push(
+            rawMedia && rawMedia.toLowerCase() !== 'all'
+              ? `@media ${rawMedia} {\n${cssText}\n}`
+              : cssText,
+          );
+        }
+      }
+      if (embeddedCssBlocks.length > 0) {
+        let insertBeforeNode: Element | null = clonedSvg.firstElementChild;
+        while (
+          insertBeforeNode &&
+          (insertBeforeNode.localName === 'title' || insertBeforeNode.localName === 'desc')
+        ) {
+          insertBeforeNode = insertBeforeNode.nextElementSibling;
+        }
+        for (const cssBlock of embeddedCssBlocks) {
+          const svgStyle = scratchDoc.createElementNS(SVG_NAMESPACE, 'style');
+          svgStyle.textContent = cssBlock;
+          clonedSvg.insertBefore(svgStyle, insertBeforeNode);
+        }
+      }
+
+      const preStyledSvg = clonedSvg as Element & { style?: CSSStyleDeclaration };
+      preStyledSvg.style?.removeProperty('max-width');
+      preStyledSvg.style?.removeProperty('max-height');
+      preStyledSvg.style?.removeProperty('color');
+      if (preStyledSvg.style && typeof preStyledSvg.style.setProperty === 'function') {
+        preStyledSvg.style.setProperty('color', rootSvgColor);
+      } else {
+        const prevStyle = clonedSvg.getAttribute('style')?.trim() ?? '';
+        const sep = prevStyle && !prevStyle.endsWith(';') ? '; ' : prevStyle ? ' ' : '';
+        clonedSvg.setAttribute('style', `${prevStyle}${sep}color: ${rootSvgColor};`);
+      }
+
       scratchDoc.body.appendChild(clonedSvg);
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
       await inlineLocalSvgImages(clonedSvg, doc, win);
 
-      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      if (clonedSvg.namespaceURI !== SVG_NAMESPACE && !clonedSvg.hasAttribute('xmlns')) {
+        clonedSvg.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', SVG_NAMESPACE);
+      }
       const hasXlinkHref =
         clonedSvg.hasAttribute('xlink:href') ||
         [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
       if (!clonedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
-        clonedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+        clonedSvg.setAttributeNS(
+          'http://www.w3.org/2000/xmlns/',
+          'xmlns:xlink',
+          'http://www.w3.org/1999/xlink',
+        );
       }
       if (!clonedSvg.hasAttribute('viewBox')) {
         clonedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
@@ -11106,7 +11757,7 @@ export class ReaderSession {
     this.trackedContents.delete(contents);
   }
 
-  private disableOffscreenLink(element: HTMLElement): void {
+  private disableOffscreenLink(element: FocusableContentElement): void {
     this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
       if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
         element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
@@ -11117,7 +11768,7 @@ export class ReaderSession {
     });
   }
 
-  private restoreSavedTabIndex(element: HTMLElement): void {
+  private restoreSavedTabIndex(element: FocusableContentElement): void {
     if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) return;
     this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
       const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
@@ -11136,8 +11787,8 @@ export class ReaderSession {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     let state = this.contentLinkStates.get(contents);
     if (!state) {
-      const queried = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
-      const links: HTMLElement[] = [];
+      const queried = doc.querySelectorAll<FocusableContentElement>(FOCUSABLE_CONTENT_SELECTOR);
+      const links: FocusableContentElement[] = [];
       for (let i = 0; i < queried.length; i += 1) {
         const link = queried[i];
         if (link) links.push(link);
@@ -11304,8 +11955,8 @@ export class ReaderSession {
   private collectVisibleBucketLinks(
     state: ContentLinkState,
     metrics: ViewportMetrics,
-  ): Set<HTMLElement> {
-    const nextVisible = new Set<HTMLElement>();
+  ): Set<FocusableContentElement> {
+    const nextVisible = new Set<FocusableContentElement>();
     const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
     const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
     const minX = Math.min(edgeA, edgeB);
@@ -11368,7 +12019,7 @@ export class ReaderSession {
 
   private async alignOffscreenFocus(
     cfi: string,
-    element: HTMLElement,
+    element: FocusableContentElement,
     contents: Contents,
   ): Promise<void> {
     if (!this.rendition) return;
@@ -12258,17 +12909,27 @@ export class ReaderSession {
     restoreGeneration: number,
   ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
+      let validatedSection: SpineSection | null = null;
+      let wasLoaded = false;
+      let displayed = false;
       try {
-        if (
-          (await this.validateSavedCfi(cfi, restoreGeneration)) &&
-          (await this.displayAtGeneration(cfi, restoreGeneration))
-        ) {
-          return { displayed: true, restoredSaved: true };
+        const validation = await this.validateSavedCfi(cfi, restoreGeneration);
+        if (validation.valid) {
+          validatedSection = validation.section;
+          wasLoaded = validation.wasLoaded;
+          displayed = await this.displayAtGeneration(cfi, restoreGeneration);
+          if (displayed) {
+            return { displayed: true, restoredSaved: true };
+          }
         }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         void error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
+      } finally {
+        if (!displayed && validatedSection) {
+          this.unloadTemporarySection(validatedSection, wasLoaded);
+        }
       }
     }
     if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
@@ -12287,39 +12948,70 @@ export class ReaderSession {
     };
   }
 
-  private async validateSavedCfi(cfi: string, generation: number): Promise<boolean> {
+  private async validateSavedCfi(
+    cfi: string,
+    generation: number,
+  ): Promise<{ valid: boolean; section: SpineSection | null; wasLoaded: boolean }> {
     const cfiIndex = parseCfiSpineIndex(cfi);
-    if (cfiIndex === null) return false;
+    if (cfiIndex === null) return { valid: false, section: null, wasLoaded: false };
     const section = this.getSpine().sections[cfiIndex];
-    if (!section) return false;
+    if (!section) return { valid: false, section: null, wasLoaded: false };
 
     const CfiClass = (ePub as unknown as { CFI?: EpubCfiRuntimeConstructor }).CFI;
-    if (typeof CfiClass !== 'function') return true;
+    if (typeof CfiClass !== 'function') {
+      return { valid: true, section: null, wasLoaded: false };
+    }
+
+    if (!this.isCurrentLocationOperation(generation)) {
+      return { valid: false, section: null, wasLoaded: false };
+    }
+
+    let parsed: EpubCfiRuntime;
+    try {
+      parsed = new CfiClass(cfi);
+      const offset = parsed.path?.terminal?.offset ?? null;
+      if (
+        !parsed.isCfiString(cfi) ||
+        parsed.range ||
+        parsed.spinePos !== section.index ||
+        !Array.isArray(parsed.path?.steps) ||
+        parsed.path.steps.some(
+          (step, index) =>
+            !step ||
+            !Number.isInteger(step.index) ||
+            step.index < 0 ||
+            (step.type !== 'element' && index !== parsed.path.steps.length - 1),
+        ) ||
+        (offset !== null && (!Number.isInteger(offset) || offset < 0))
+      ) {
+        return { valid: false, section: null, wasLoaded: false };
+      }
+    } catch {
+      return { valid: false, section: null, wasLoaded: false };
+    }
 
     const wasLoaded = Boolean(section.contents && section.document);
+    let valid = false;
     try {
       if (!wasLoaded) {
         const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
         await section.load(request);
       }
-      if (!this.isCurrentLocationOperation(generation) || !section.document) return false;
-      const parsed = new CfiClass(cfi);
-      if (
-        !parsed.isCfiString(cfi) ||
-        parsed.range ||
-        parsed.spinePos !== section.index ||
-        !Array.isArray(parsed.path?.steps)
-      ) {
-        return false;
+      if (!this.isCurrentLocationOperation(generation) || !section.document) {
+        return { valid: false, section, wasLoaded };
       }
       const root = section.document.documentElement;
-      if (!root) return false;
+      if (!root) return { valid: false, section, wasLoaded };
       let current: Node | null = root;
       for (let index = 0; index < parsed.path.steps.length; index += 1) {
         const step = parsed.path.steps[index];
-        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) return false;
+        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) {
+          return { valid: false, section, wasLoaded };
+        }
         if (step.type === 'element') {
-          if (current.nodeType !== Node.ELEMENT_NODE) return false;
+          if (current.nodeType !== Node.ELEMENT_NODE) {
+            return { valid: false, section, wasLoaded };
+          }
           const parent = current as Element;
           if (step.id) {
             const indexed = parent.children[step.index];
@@ -12327,14 +13019,14 @@ export class ReaderSession {
               indexed?.getAttribute('id') === step.id
                 ? indexed
                 : root.ownerDocument.getElementById(step.id);
-            if (!byId || !root.contains(byId)) return false;
+            if (!byId || !root.contains(byId)) return { valid: false, section, wasLoaded };
             current = byId;
           } else {
             current = parent.children[step.index] ?? null;
           }
         } else {
           if (index !== parsed.path.steps.length - 1 || current.nodeType !== Node.ELEMENT_NODE) {
-            return false;
+            return { valid: false, section, wasLoaded };
           }
           const textNodes: Text[] = [];
           for (const child of current.childNodes) {
@@ -12343,17 +13035,25 @@ export class ReaderSession {
           current = textNodes[step.index] ?? null;
         }
       }
-      if (!current) return false;
+      if (!current) return { valid: false, section, wasLoaded };
       const offset = parsed.path.terminal?.offset ?? null;
-      if (offset === null) return true;
-      if (!Number.isInteger(offset) || offset < 0) return false;
-      return current.nodeType === Node.TEXT_NODE
-        ? offset <= (current as Text).data.length
-        : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
-    } catch {
-      return false;
+      if (offset === null) {
+        valid = true;
+      } else if (Number.isInteger(offset) && offset >= 0) {
+        valid =
+          current.nodeType === Node.TEXT_NODE
+            ? offset <= (current as Text).data.length
+            : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
+      }
+      return { valid, section, wasLoaded };
+    } catch (error) {
+      if (this.spineSanitizerError) throw this.spineSanitizerError;
+      void error;
+      return { valid: false, section, wasLoaded };
     } finally {
-      if (!wasLoaded) section.unload();
+      if (!valid) {
+        this.unloadTemporarySection(section, wasLoaded);
+      }
     }
   }
 
@@ -13507,7 +14207,9 @@ export class ReaderSession {
     if (target.linkHref) {
       const linkState = this.getOrCreateContentLinkState(contents);
       const sourceLinks = linkState
-        ? linkState.links
+        ? linkState.links.filter((candidate): candidate is HTMLElement =>
+            Boolean(candidate.matches?.(FOCUSABLE_LINK_SELECTOR)),
+          )
         : Array.from(doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR));
       const candidates = sourceLinks.filter(
         (candidate) => (candidate.getAttribute('href') ?? '').trim() === target.linkHref,
@@ -14876,6 +15578,7 @@ export class ReaderSession {
         }
         if (shouldRebuildNodes) {
           entry.nodesDirty = true;
+          this.clearActiveChapterSearch();
         }
         if (shouldInvalidateIndex) {
           entry.visualIndex = null;
@@ -15219,11 +15922,20 @@ export class ReaderSession {
     ];
     if (shouldResetDescendantColors) {
       rules.push(
-        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; }`,
+        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; background-image: none !important; }`,
       );
     }
     if (darkCalloutTint) {
-      rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
+      rules.push(
+        `blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; background-image: none !important; }`,
+      );
+    }
+    if (value.mode === 'dark') {
+      rules.push(
+        `table, thead, tbody, tfoot, tr, th, td, hr, blockquote, pre { border-color: ${palette.border} !important; column-rule-color: ${palette.border} !important; }`,
+        `svg:not(svg *):not(a[href] *) { color: ${palette.text} !important; }`,
+        ':where(svg text:not([fill])) { fill: currentColor; }',
+      );
     }
     rules.push(
       'img, svg, video, canvas, figure, table, pre, blockquote { max-width: 100% !important; box-sizing: border-box !important; }',
@@ -15231,8 +15943,8 @@ export class ReaderSession {
       'pre { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }',
       'pre code { white-space: inherit !important; }',
       'table { display: block !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }',
-      'img { width: auto; height: auto !important; cursor: zoom-in; }',
-      'svg { cursor: zoom-in; }',
+      'img { width: auto; height: auto !important; }',
+      '[data-turnleaf-illustration] { cursor: zoom-in; }',
       'svg[viewBox] { height: auto !important; }',
       'a[href] img, a[href] svg { cursor: pointer; }',
       `a[href] { ${linkStyles} text-underline-offset: 0.15em; }`,

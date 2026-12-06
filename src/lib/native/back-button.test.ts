@@ -115,24 +115,20 @@ describe('Android Back handler stack', () => {
     expect(actions.closeSettings).not.toHaveBeenCalled();
 
     expect(
-      handleLibraryBack({ ...baseState, hasOpenReader: true, filtersVisible: true }, actions),
-    ).toBe(true);
-    expect(actions.closeReader).toHaveBeenCalledOnce();
-    expect(actions.hideFilters).not.toHaveBeenCalled();
-
-    expect(
       handleLibraryBack(
-        { ...baseState, resolvingOpenProgress: true, filtersVisible: true },
+        { ...baseState, hasOpenReader: true, resolvingOpenProgress: true, filtersVisible: true },
         actions,
       ),
     ).toBe(true);
-    expect(actions.cancelOpenProgress).toHaveBeenCalledOnce();
+    expect(actions.closeReader).toHaveBeenCalledOnce();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
     expect(actions.hideFilters).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
         {
           ...baseState,
+          resolvingOpenProgress: true,
           settingsVisible: true,
           editingServerAddress: true,
           savingServerAddress: true,
@@ -142,11 +138,13 @@ describe('Android Back handler stack', () => {
     ).toBe(true);
     expect(actions.cancelServerAddressEdit).not.toHaveBeenCalled();
     expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
         {
           ...baseState,
+          resolvingOpenProgress: true,
           settingsVisible: true,
           editingServerAddress: true,
         },
@@ -155,11 +153,13 @@ describe('Android Back handler stack', () => {
     ).toBe(true);
     expect(actions.cancelServerAddressEdit).toHaveBeenCalledOnce();
     expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
         {
           ...baseState,
+          resolvingOpenProgress: true,
           settingsVisible: true,
           confirmDeleteServer: true,
           settingsBusy: true,
@@ -169,11 +169,13 @@ describe('Android Back handler stack', () => {
     ).toBe(true);
     expect(actions.cancelDeleteServer).not.toHaveBeenCalled();
     expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
         {
           ...baseState,
+          resolvingOpenProgress: true,
           settingsVisible: true,
           confirmDeleteServer: true,
         },
@@ -182,42 +184,86 @@ describe('Android Back handler stack', () => {
     ).toBe(true);
     expect(actions.cancelDeleteServer).toHaveBeenCalledOnce();
     expect(actions.closeSettings).not.toHaveBeenCalled();
-
-    expect(
-      handleLibraryBack({ ...baseState, settingsVisible: true, settingsBusy: true }, actions),
-    ).toBe(true);
-    expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
-        { ...baseState, settingsVisible: true, retryingCredentialCleanup: true },
+        { ...baseState, resolvingOpenProgress: true, settingsVisible: true, settingsBusy: true },
         actions,
       ),
     ).toBe(true);
     expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
-      handleLibraryBack({ ...baseState, settingsVisible: true, filtersVisible: true }, actions),
+      handleLibraryBack(
+        {
+          ...baseState,
+          resolvingOpenProgress: true,
+          settingsVisible: true,
+          retryingCredentialCleanup: true,
+        },
+        actions,
+      ),
+    ).toBe(true);
+    expect(actions.closeSettings).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
+
+    expect(
+      handleLibraryBack(
+        {
+          ...baseState,
+          resolvingOpenProgress: true,
+          settingsVisible: true,
+          filtersVisible: true,
+        },
+        actions,
+      ),
     ).toBe(true);
     expect(actions.closeSettings).toHaveBeenCalledOnce();
     expect(actions.hideFilters).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
-        { ...baseState, retryingCredentialCleanup: true, filtersVisible: true },
+        {
+          ...baseState,
+          resolvingOpenProgress: true,
+          retryingCredentialCleanup: true,
+          filtersVisible: true,
+        },
         actions,
       ),
     ).toBe(true);
     expect(actions.hideFilters).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
     expect(
-      handleLibraryBack({ ...baseState, hasOpenCombobox: true, filtersVisible: true }, actions),
+      handleLibraryBack(
+        {
+          ...baseState,
+          resolvingOpenProgress: true,
+          hasOpenCombobox: true,
+          filtersVisible: true,
+        },
+        actions,
+      ),
     ).toBe(true);
     expect(actions.closeCombobox).toHaveBeenCalledOnce();
     expect(actions.hideFilters).not.toHaveBeenCalled();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
 
-    expect(handleLibraryBack({ ...baseState, filtersVisible: true }, actions)).toBe(true);
+    expect(
+      handleLibraryBack(
+        { ...baseState, resolvingOpenProgress: true, filtersVisible: true },
+        actions,
+      ),
+    ).toBe(true);
     expect(actions.hideFilters).toHaveBeenCalledOnce();
+    expect(actions.cancelOpenProgress).not.toHaveBeenCalled();
+
+    expect(handleLibraryBack({ ...baseState, resolvingOpenProgress: true }, actions)).toBe(true);
+    expect(actions.cancelOpenProgress).toHaveBeenCalledOnce();
 
     const cancelLibraryConfirm = vi.fn();
     expect(

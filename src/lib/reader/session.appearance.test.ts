@@ -182,8 +182,12 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(21);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(24);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
+    expect(darkStyle?.textContent).toContain('svg:not(svg *):not(a[href] *)');
+    expect(darkStyle?.textContent).toContain(
+      ':where(svg text:not([fill])) { fill: currentColor; }',
+    );
 
     // Switching back to light mode reuses the cached light palette
     session.applyAppearance({ ...defaultAppearance, mode: 'light' });
@@ -815,6 +819,11 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
         <div id="callout-box" class="dark-callout" style="padding: 12px;">
           <p id="callout-copy">Styled callout body</p>
         </div>
+        <figure>
+          <svg id="chapter-diagram" viewBox="0 0 320 200" aria-label="Chapter diagram">
+            <rect width="320" height="200" fill="#cbd5e1" />
+          </svg>
+        </figure>
       </body></html>`);
       styledView.displayed = true;
       mockRendition.setContents([cleanView.contents, styledView.contents]);
@@ -823,6 +832,11 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       mockRendition.emit('rendered', styledSection, styledView);
       mockRendition.emit('displayed', styledSection, styledView);
 
+      expect(
+        styledView.contents.document
+          .getElementById('chapter-diagram')
+          ?.hasAttribute('data-turnleaf-illustration'),
+      ).toBe(true);
       expect(styledCounter.count()).toBe(1);
       const calloutBox = styledView.contents.document.getElementById('callout-box')!;
       expect(calloutBox.style.backgroundColor).toContain('rgba(');
