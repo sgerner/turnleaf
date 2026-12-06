@@ -1,19 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_ANNOTATIONS,
+  MAX_ANNOTATION_EXCERPT_CODE_POINTS,
   addAnnotation,
   annotationChapters,
   annotationsMarkdown,
+  bookmarksMarkdown,
+  clipAnnotationExcerpt,
+  countUnicodeCodePoints,
+  exceedsAnnotationExcerptLimit,
   filterAnnotations,
   formatAnnotationDate,
   formatAnnotationPercentage,
+  markdownExportFileStem,
   parseAnnotations,
   removeAnnotation,
   serializeAnnotations,
   sortAnnotations,
+  sortBookmarksForExport,
   updateAnnotation,
   type StoredAnnotation,
 } from './annotations';
+import type { StoredReaderLocation } from './bookmarks';
 
 describe('reader annotations', () => {
   it('ignores malformed stored values', () => {
@@ -401,5 +409,240 @@ describe('reader annotations', () => {
     expect(markdown).toContain('*82% · ');
     expect(markdown).toContain('> Closing line across two lines');
     expect(markdown).toContain('Final reflection');
+  });
+
+  it('stores 830-character and 4,000-code-point passages untruncated, clips >4,000 code points with …, and never splits surrogate pairs', () => {
+    const multiSentence830 = `${Array.from(
+      { length: 10 },
+      (_, idx) =>
+        `Sentence ${idx + 1} explores the astronomy of the three-body problem across quiet winter nights.`,
+    )
+      .join(' ')
+      .slice(0, 829)}.`;
+    expect(multiSentence830).toHaveLength(830);
+
+    const saved830 = addAnnotation(
+      [],
+      'epubcfi(/6/2!/4/2,/1:0,/1:830)',
+      multiSentence830,
+      'Complete multi-sentence highlight',
+      '2026-06-01T10:00:00.000Z',
+    );
+    expect(saved830[0]?.excerpt).toBe(multiSentence830);
+    expect(parseAnnotations(serializeAnnotations(saved830))[0]?.excerpt).toBe(multiSentence830);
+    expect(annotationsMarkdown('Three Body', saved830)).toContain(`> ${multiSentence830}`);
+
+    const exact4000 = '📚'.repeat(MAX_ANNOTATION_EXCERPT_CODE_POINTS);
+    expect(exact4000.length).toBe(MAX_ANNOTATION_EXCERPT_CODE_POINTS * 2);
+    expect(exceedsAnnotationExcerptLimit(exact4000)).toBe(false);
+    const saved4000 = addAnnotation(
+      [],
+      'epubcfi(/6/4!/4/2/1:0)',
+      exact4000,
+      '',
+      '2026-06-01T10:05:00.000Z',
+    );
+    expect(saved4000[0]?.excerpt).toBe(exact4000);
+    expect(countUnicodeCodePoints(saved4000[0]!.excerpt)).toBe(MAX_ANNOTATION_EXCERPT_CODE_POINTS);
+
+    const overLimitAstral = `${'𠀋'.repeat(3998)}🧪📖🌟`;
+    expect(countUnicodeCodePoints(overLimitAstral)).toBe(4001);
+    expect(exceedsAnnotationExcerptLimit(overLimitAstral)).toBe(true);
+
+    const savedTruncated = addAnnotation(
+      [],
+      'epubcfi(/6/6!/4/2/1:0)',
+      overLimitAstral,
+      'Long excerpt',
+      '2026-06-01T10:10:00.000Z',
+    );
+    const clipped = savedTruncated[0]!.excerpt;
+    expect(clipped.endsWith('…')).toBe(true);
+    expect(countUnicodeCodePoints(clipped)).toBe(MAX_ANNOTATION_EXCERPT_CODE_POINTS);
+    expect(clipped).toBe(`${'𠀋'.repeat(3998)}🧪…`);
+    // Ensure no lone UTF-16 high or low surrogates exist anywhere in the clipped string
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(clipped),
+    ).toBe(false);
+
+    // Isolated surrogates in corrupted input are replaced with U+FFFD
+    const malformedSurrogate = `Hello \uD83D world \uDE00`;
+    const sanitizedClipped = clipAnnotationExcerpt(malformedSurrogate);
+    expect(sanitizedClipped).toBe('Hello \ufffd world \ufffd');
+  });
+
+  it('builds NFC-normalized Unicode Markdown filename stems preserving letters, combining marks, and numbers', () => {
+    expect(markdownExportFileStem('三体')).toBe('三体');
+    expect(markdownExportFileStem('吾輩は猫である')).toBe('吾輩は猫である');
+    expect(markdownExportFileStem('गोदान')).toBe('गोदान');
+    // Decomposed NFD Devanagari and Latin titles normalize to NFC without losing vowel signs or accents
+    expect(markdownExportFileStem('गोदान'.normalize('NFD'))).toBe('गोदान');
+    expect(markdownExportFileStem('Война и мир')).toBe('Война-и-мир');
+    expect(markdownExportFileStem('Les Misérables')).toBe('Les-Misérables');
+    expect(markdownExportFileStem('Les Mise\u0301rables')).toBe('Les-Misérables');
+    expect(markdownExportFileStem('   !!!   ')).toBe('book');
+    expect(markdownExportFileStem('\u094B\u093E---')).toBe('book');
+
+    const longDevanagari = 'गोदान '.repeat(30);
+    const capped = markdownExportFileStem(longDevanagari);
+    expect(Array.from(capped).length).toBeLessThanOrEqual(80);
+    expect(capped.endsWith('-')).toBe(false);
+    expect(/^\p{M}/u.test(capped)).toBe(false);
+  });
+
+  it('emits localized author/writers and distinct series headers across all 8 UI locales and omits series matching title', () => {
+    const sample = addAnnotation([], 'epubcfi(/6/2!/4/2/1:0)', 'Opening sentence', '', {
+      chapter: 'Chapter 1',
+      percentage: 0.1,
+      createdAt: '2026-06-02T12:00:00.000Z',
+    });
+
+    const localeExpectations: Array<{
+      locale: string;
+      authorLine: string;
+      seriesLine: string;
+    }> = [
+      {
+        locale: 'en',
+        authorLine: 'Author: Liu Cixin',
+        seriesLine: 'Series: Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'zh-Hans',
+        authorLine: '作者：Liu Cixin',
+        seriesLine: '系列：Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'es',
+        authorLine: 'Autor: Liu Cixin',
+        seriesLine: 'Serie: Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'fr',
+        authorLine: 'Auteur : Liu Cixin',
+        seriesLine: 'Série : Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'hi',
+        authorLine: 'लेखक: Liu Cixin',
+        seriesLine: 'श्रृंखला: Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'pt',
+        authorLine: 'Autor: Liu Cixin',
+        seriesLine: 'Série: Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'de',
+        authorLine: 'Autor: Liu Cixin',
+        seriesLine: 'Reihe: Remembrance of Earth’s Past',
+      },
+      {
+        locale: 'ja',
+        authorLine: '著者: Liu Cixin',
+        seriesLine: 'シリーズ: Remembrance of Earth’s Past',
+      },
+    ];
+
+    for (const { locale, authorLine, seriesLine } of localeExpectations) {
+      const md = annotationsMarkdown('The Three-Body Problem', sample, {
+        locale,
+        writers: ['Liu Cixin'],
+        series: 'Remembrance of Earth’s Past',
+      });
+      expect(md).toContain(authorLine);
+      expect(md).toContain(seriesLine);
+    }
+
+    // Matching series (case-insensitive) is omitted
+    const sameSeriesMd = annotationsMarkdown('Godaan', sample, {
+      locale: 'en',
+      author: 'Premchand',
+      series: '  godaan  ',
+    });
+    expect(sameSeriesMd).toContain('Author: Premchand');
+    expect(sameSeriesMd).not.toContain('Series:');
+  });
+
+  it('preserves newest-first sort order with inline chapter context and formats bookmark Markdown exports', () => {
+    const items: StoredAnnotation[] = [
+      {
+        id: 'older-ch3',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        excerpt: 'Older chapter three quote',
+        note: 'Older note',
+        createdAt: '2026-05-01T10:00:00.000Z',
+        chapter: 'Chapter 3',
+        percentage: 0.75,
+      },
+      {
+        id: 'newer-ch1',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'Newer chapter one quote',
+        note: '',
+        createdAt: '2026-05-10T10:00:00.000Z',
+        chapter: 'Chapter 1',
+        percentage: 0.12,
+      },
+    ];
+
+    const newestMd = annotationsMarkdown('Chronicle', items, {
+      locale: 'en-US',
+      sortOrder: 'newest',
+    });
+    expect(newestMd).not.toContain('## Chapter 1');
+    expect(newestMd).not.toContain('## Chapter 3');
+    expect(newestMd).toContain('*Chapter 1 · 12% · ');
+    expect(newestMd).toContain('*Chapter 3 · 75% · ');
+    expect(newestMd.indexOf('> Newer chapter one quote')).toBeLessThan(
+      newestMd.indexOf('> Older chapter three quote'),
+    );
+
+    const bookmarks: StoredReaderLocation[] = [
+      {
+        id: 'bm-late',
+        cfi: 'epubcfi(/6/6!/4/4/1:0)',
+        href: 'ch3.xhtml',
+        percentage: 0.8,
+        label: 'Climax turning point',
+        savedAt: '2026-05-02T09:00:00.000Z',
+      },
+      {
+        id: 'bm-early',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'ch1.xhtml',
+        percentage: 0.1,
+        label: 'Chapter 1 · 10%',
+        savedAt: '2026-05-08T09:00:00.000Z',
+      },
+    ];
+
+    expect(sortBookmarksForExport(bookmarks, 'reading').map((b) => b.id)).toEqual([
+      'bm-early',
+      'bm-late',
+    ]);
+    expect(sortBookmarksForExport(bookmarks, 'newest').map((b) => b.id)).toEqual([
+      'bm-early',
+      'bm-late',
+    ]);
+
+    const combinedMd = annotationsMarkdown('Chronicle', items, {
+      locale: 'en-US',
+      author: 'Ada Lovelace',
+      bookmarks,
+      resolveBookmarkChapter: (bm) => (bm.href === 'ch3.xhtml' ? 'Chapter 3' : 'Chapter 1'),
+    });
+    expect(combinedMd).toContain('## Bookmarks');
+    expect(combinedMd).toContain('- Chapter 1 · 10% (*');
+    expect(combinedMd).toContain('- Climax turning point (*Chapter 3 · 80% · ');
+
+    const standaloneBookmarksMd = bookmarksMarkdown('गोदान', bookmarks, {
+      locale: 'hi',
+      author: 'प्रेमचंद',
+      resolveBookmarkChapter: (bm) => (bm.href === 'ch3.xhtml' ? 'अध्याय 3' : 'अध्याय 1'),
+    });
+    expect(standaloneBookmarksMd).toContain('# गोदान के बुकमार्क');
+    expect(standaloneBookmarksMd).toContain('लेखक: प्रेमचंद');
+    expect(standaloneBookmarksMd).toContain('## बुकमार्क');
   });
 });

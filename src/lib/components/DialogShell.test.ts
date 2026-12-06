@@ -289,4 +289,51 @@ describe('DialogShell', () => {
     const { backdrop } = mountShell({ inert: true });
     expect(backdrop.inert).toBe(true);
   });
+
+  it('scrolls overflowing .dialog-body with Arrow, Page, Home, and End keys without intercepting inputs or Space', () => {
+    const { bodyContainer, closeButton, firstBody } = mountShell();
+    const middleInput = host.querySelector<HTMLInputElement>('[data-testid="middle-body-input"]')!;
+
+    Object.defineProperty(bodyContainer, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(bodyContainer, 'scrollHeight', { value: 900, configurable: true });
+    bodyContainer.scrollTop = 0;
+
+    const sendKey = (target: HTMLElement, key: string): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    closeButton.focus();
+    expect(sendKey(closeButton, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(40);
+
+    expect(sendKey(firstBody, 'PageDown').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(215);
+
+    expect(sendKey(firstBody, 'End').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(700);
+
+    expect(sendKey(closeButton, 'ArrowUp').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(660);
+
+    expect(sendKey(closeButton, 'PageUp').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(485);
+
+    expect(sendKey(closeButton, 'Home').defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(0);
+
+    // Space on buttons must not be swallowed by dialog scroll forwarding
+    expect(sendKey(firstBody, ' ').defaultPrevented).toBe(false);
+
+    // Native text inputs keep Arrow/Home/End keys
+    middleInput.focus();
+    expect(sendKey(middleInput, 'ArrowDown').defaultPrevented).toBe(false);
+    expect(sendKey(middleInput, 'End').defaultPrevented).toBe(false);
+    expect(bodyContainer.scrollTop).toBe(0);
+  });
 });

@@ -4,6 +4,7 @@ import {
   type MessageDescriptor,
   type MessageKey,
 } from '../i18n/index.svelte';
+import { ServerUrlError } from './url';
 
 export const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -77,10 +78,10 @@ export function assertSafeTransferTarget(
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(invalidAddressMessage);
+    throw new ServerUrlError(invalidAddressMessage);
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(invalidAddressMessage);
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+    throw new ServerUrlError(invalidAddressMessage);
   }
 
   let expected: URL | null = null;
@@ -110,6 +111,8 @@ export function assertSafeTransferTarget(
           : 'kavita.error.redirectDifferentServer';
     throw new KavitaError(key, 'server');
   }
+
+  parsed.hash = '';
 
   return {
     url: rawUrl,
@@ -167,6 +170,7 @@ export function redirectTarget(
     throw new KavitaError('kavita.error.redirectPostMethodChanged', 'server', status);
   }
 
+  destination.hash = '';
   return destination.toString();
 }
 
