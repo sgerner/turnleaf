@@ -58,13 +58,21 @@ export function normalizeAnnotationLocationMetadata(
   return result;
 }
 
-export function parseStoredAnnotations(raw: string | null): StoredAnnotation[] {
-  return parseStoredArray(raw, isRawAnnotation).map((candidate) => ({
+function toStoredAnnotation(candidate: RawAnnotationRecord): StoredAnnotation {
+  return {
     id: candidate.id,
     cfi: candidate.cfi,
     excerpt: candidate.excerpt,
     note: candidate.note,
     createdAt: candidate.createdAt,
     ...normalizeAnnotationLocationMetadata(candidate as AnnotationLocationMetadata),
-  }));
+  };
+}
+
+export function parseStoredAnnotationItems(values: readonly unknown[]): StoredAnnotation[] {
+  return values.filter(isRawAnnotation).map(toStoredAnnotation);
+}
+
+export function parseStoredAnnotations(raw: string | null): StoredAnnotation[] {
+  return parseStoredArray(raw, isRawAnnotation).map(toStoredAnnotation);
 }

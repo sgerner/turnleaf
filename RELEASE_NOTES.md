@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: diff study preferences and guard SQLite study upserts
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
