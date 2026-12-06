@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: keep jump dialogs open during keyboard scrubbing
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
