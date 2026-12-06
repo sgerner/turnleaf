@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: enforce subprocess timeouts across CLI scripts
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
