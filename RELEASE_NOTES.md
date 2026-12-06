@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor: consolidate server rotation handlers in Library
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
