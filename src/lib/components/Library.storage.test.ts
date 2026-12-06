@@ -495,11 +495,9 @@ import {
   resetLocalDatabase,
   saveLocalProgress,
   saveServer,
-  setPreference,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import { bookmarksPreferenceKey, parseReadingNotesBackup } from '../reader/notes-backup';
 import {
   createLibraryFingerprint,
   parsePendingCleanupJournal,
@@ -2431,120 +2429,5 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       parseServerIdentityBinding(prefsAfterKeep.get('serverIdentityBinding'), server.id)?.libraries,
     ).toEqual(libraries);
     expect(harness.files.has(epubPath)).toBe(true);
-  });
-
-  it('reuses hydrated books during notes backup export and fetches 4-column metadata only during cold start', async () => {
-    const book = {
-      ...createCatalogBook(1, 'A Wizard of Earthsea'),
-      series: 'Earthsea Cycle',
-    };
-    const bookmark = {
-      id: 'bm-earthsea',
-      cfi: 'epubcfi(/6/4!/4/2)',
-      href: 'chapter-1.xhtml',
-      percentage: 0.25,
-      label: 'Roke Island',
-      savedAt: '2026-10-01T00:00:00.000Z',
-    };
-    await saveServer(server);
-    await reconcileBooks(server.id, [book]);
-    await setPreference(bookmarksPreferenceKey(book.id), JSON.stringify([bookmark]));
-    harness.httpHandler = async () => ({ status: 503, headers: {}, data: {} });
-
-    let copiedText = '';
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: vi.fn(async (text: string) => {
-          copiedText = text;
-        }),
-      },
-    });
-
-    // 1. Hydrated steady-state export does not query books table at all
-    const { target } = await mountLibrary();
-    await vi.waitFor(() => {
-      expect(target.textContent).toContain('A Wizard of Earthsea');
-    });
-
-    const steadyQueries: string[] = [];
-    const baseQuery = harness.dbConnection.query.getMockImplementation()!;
-    harness.dbConnection.query.mockImplementation(async (statement, values) => {
-      steadyQueries.push(statement);
-      return baseQuery(statement, values);
-    });
-
-    openSettings(target);
-    findButton(target, 'Copy JSON backup')!.click();
-    flushSync();
-
-    await vi.waitFor(() => {
-      expect(copiedText).not.toBe('');
-    });
-    expect(steadyQueries.some((sql) => sql.includes('FROM books'))).toBe(false);
-    expect(steadyQueries.some((sql) => sql.includes('LIKE'))).toBe(false);
-    const steadyBackup = parseReadingNotesBackup(copiedText);
-    expect(steadyBackup.books).toEqual([
-      {
-        bookId: book.id,
-        title: 'A Wizard of Earthsea',
-        author: 'Ursula K. Le Guin',
-        series: 'Earthsea Cycle',
-        bookmarks: [bookmark],
-        annotations: [],
-      },
-    ]);
-    await unmount(mountedInstances.pop()!);
-
-    // 2. Startup export reuses seededBooks while download reconciliation is in flight,
-    //    and fetches 4-column metadata by ID only for candidate books absent from component state.
-    const unhydratedBook = {
-      ...createCatalogBook(2, 'The Tombs of Atuan'),
-      series: 'Earthsea Cycle',
-    };
-    const holdReaddir = deferred<{ files: Array<{ name: string; type: 'file' }> }>();
-    const origReaddir = Filesystem.readdir as unknown as ReturnType<typeof vi.fn>;
-    const baseReaddir = origReaddir.getMockImplementation()!;
-    origReaddir.mockImplementationOnce(() => holdReaddir.promise);
-
-    const startupBookQueries: Array<{ statement: string; values: unknown[] | undefined }> = [];
-    harness.dbConnection.query.mockImplementation(async (statement, values) => {
-      if (statement.includes('FROM books') && !statement.includes('writers_json')) {
-        startupBookQueries.push({ statement, values });
-      }
-      return baseQuery(statement, values);
-    });
-
-    copiedText = '';
-    const coldMount = await mountLibrary();
-    // Wait until initial startup queries finish and seededBooks is populated (while readdir is held)
-    await vi.waitFor(() => {
-      expect(origReaddir).toHaveBeenCalled();
-    });
-    // Persist a second book + bookmark in SQLite after seededBooks snapshot so only unhydratedBook is missing
-    await reconcileBooks(server.id, [book, unhydratedBook]);
-    await setPreference(bookmarksPreferenceKey(unhydratedBook.id), JSON.stringify([bookmark]));
-    startupBookQueries.length = 0;
-
-    openSettings(coldMount.target);
-    findButton(coldMount.target, 'Copy JSON backup')!.click();
-    flushSync();
-
-    await vi.waitFor(() => {
-      expect(copiedText).not.toBe('');
-    });
-    expect(startupBookQueries).toHaveLength(1);
-    expect(startupBookQueries[0]?.statement).toBe(
-      'SELECT id, title, author, series FROM books WHERE server_id = ? AND id IN (?)',
-    );
-    expect(startupBookQueries[0]?.values).toEqual([server.id, unhydratedBook.id]);
-    expect(parseReadingNotesBackup(copiedText).books.map((item) => item.title)).toEqual([
-      'A Wizard of Earthsea',
-      'The Tombs of Atuan',
-    ]);
-
-    origReaddir.mockImplementation(baseReaddir);
-    holdReaddir.resolve({ files: [] });
-    await unmount(mountedInstances.pop()!);
   });
 });

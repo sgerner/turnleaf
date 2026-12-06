@@ -16,13 +16,12 @@ export const READING_NOTE_PREFERENCE_PREFIXES = [
   NOTE_META_PREFERENCE_PREFIX,
 ] as const;
 
-export function readingNotePreferencePrefixesForServer(serverId: string): [string, string, string] {
+export function readingNotePreferencePrefixesForServer(
+  serverId: string,
+  prefixes: readonly string[] = READING_NOTE_PREFERENCE_PREFIXES,
+): string[] {
   const scopedSuffix = `${serverId}:`;
-  return [
-    `${BOOKMARKS_PREFERENCE_PREFIX}${scopedSuffix}`,
-    `${ANNOTATIONS_PREFERENCE_PREFIX}${scopedSuffix}`,
-    `${NOTE_META_PREFERENCE_PREFIX}${scopedSuffix}`,
-  ];
+  return prefixes.map((prefix) => `${prefix}${scopedSuffix}`);
 }
 
 export interface BookNoteMetadata {

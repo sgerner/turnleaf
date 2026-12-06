@@ -78,14 +78,15 @@
   import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
     candidateReadingNoteBookIds,
+    readingNotePreferencePrefixesForServer,
+    type BookNoteMetadata,
     collectLibraryReadingNotes,
     createReadingNotesServerFingerprint,
     copyTextWithExecFallback,
     filterReadingNotesBackupForServer,
     parseReadingNotesBackup,
-    readingNotePreferencePrefixesForServer,
+    READING_NOTE_PREFERENCE_PREFIXES,
     serializeReadingNotesBackup,
-    type BookNoteMetadata,
     type ReadingNotesBookBackup,
   } from '../reader/notes-backup';
   import {
@@ -8803,7 +8804,7 @@
   ): Promise<ReadingNotesBookBackup[] | null> {
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const preferences = await getPreferencesByPrefix(
-      readingNotePreferencePrefixesForServer(session.serverId),
+      readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
     );
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const candidateIds = candidateReadingNoteBookIds(preferences, session.serverId);
