@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: filter reader focus resets and cache page-turn lookups
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
