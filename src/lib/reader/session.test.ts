@@ -1170,6 +1170,360 @@ describe('ReaderSession XPath restoration', () => {
       else delete epubRuntime.CFI;
     }
   });
+
+  it('rejects malformed and range saved CFIs before calling section.load', async () => {
+    const installUnloadedSpine = () => {
+      const spineRecords = testState.sections.map((entry) => {
+        const record = {
+          href: entry.href,
+          index: entry.index,
+          document: undefined as Document | undefined,
+          contents: undefined as Element | undefined,
+          load: vi.fn(async () => {
+            record.document = entry.contents.document;
+            record.contents = entry.contents.document.documentElement;
+            return record.contents;
+          }),
+          cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+          unload: vi.fn(() => {
+            record.document = undefined;
+            record.contents = undefined;
+          }),
+        };
+        return record;
+      });
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const record of spineRecords) {
+          visit(record as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      return spineRecords;
+    };
+
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    try {
+      for (const badCfi of [
+        'epubcfi(/6/2[section-1]!/2/2[main]/2[opening],/1:0,/1:4)',
+        'epubcfi(/6/2[section-1]!bad)',
+        '  epubcfi(/6/2[section-1]!/2/2[main]/4[plain-p])',
+      ]) {
+        testState.activeSectionIndex = -1;
+        mockRendition.display.mockClear();
+        const spineRecords = installUnloadedSpine();
+        const session = new ReaderSession('book.epub');
+        try {
+          const restored = await session.open(
+            document.createElement('div'),
+            badCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(restored).toBe(true);
+          expect(spineRecords[0]!.load).not.toHaveBeenCalled();
+          expect(spineRecords[0]!.unload).not.toHaveBeenCalled();
+          expect(mockRendition.display.mock.calls).toEqual([['chapter-four.xhtml']]);
+          expect(testState.activeSectionIndex).toBe(3);
+        } finally {
+          session.destroy();
+        }
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
+
+  it('unloads temporarily loaded sections on invalid saved CFIs while preserving preloaded sections', async () => {
+    const paragraph = testState.sections[1]!.contents.document.querySelector('p')!;
+    const point = document.createRange();
+    point.setStart(paragraph.firstChild!, 0);
+    point.collapse(true);
+    const validChapterTwoCfi = testState.sections[1]!.contents.cfiFromRange(point);
+    const staleOffsetCfi = validChapterTwoCfi.replace(/:\d+\)$/, ':999)');
+    const missingIdCfi = 'epubcfi(/6/4[section-2]!/2/2[missing-anchor]/1:0)';
+
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    try {
+      for (const invalidCfi of [staleOffsetCfi, missingIdCfi]) {
+        testState.activeSectionIndex = -1;
+        mockRendition.display.mockClear();
+        const unloadEvents: string[] = [];
+        const spineRecords = testState.sections.map((entry) => {
+          const record = {
+            href: entry.href,
+            index: entry.index,
+            document: undefined as Document | undefined,
+            contents: undefined as Element | undefined,
+            load: vi.fn(async () => {
+              record.document = entry.contents.document;
+              record.contents = entry.contents.document.documentElement;
+              return record.contents;
+            }),
+            cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+            unload: vi.fn(() => {
+              unloadEvents.push(`unload:${entry.href}`);
+              record.document = undefined;
+              record.contents = undefined;
+            }),
+          };
+          return record;
+        });
+        mockBook.spine.each.mockImplementation((visit) => {
+          for (const record of spineRecords) {
+            visit(record as unknown as Parameters<typeof visit>[0]);
+          }
+        });
+        const baseDisplay = mockRendition.display.getMockImplementation();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          unloadEvents.push(`display:${target ?? ''}`);
+          await baseDisplay?.(target);
+        });
+
+        const session = new ReaderSession('book.epub');
+        try {
+          await session.open(
+            document.createElement('div'),
+            invalidCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(spineRecords[1]!.load).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.contents).toBeUndefined();
+          expect(spineRecords[1]!.document).toBeUndefined();
+          expect(unloadEvents).toEqual(['unload:chapter-two.xhtml', 'display:chapter-four.xhtml']);
+        } finally {
+          session.destroy();
+        }
+      }
+
+      // Preloaded section (wasLoaded = true) is not unloaded when validation fails
+      testState.activeSectionIndex = -1;
+      mockRendition.display.mockClear();
+      const preloadedUnload = vi.fn();
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const entry of testState.sections) {
+          visit({
+            href: entry.href,
+            index: entry.index,
+            document: entry.contents.document,
+            contents: entry.contents.document.documentElement,
+            load: vi.fn(async () => entry.contents.document.documentElement),
+            cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+            unload: entry.index === 1 ? preloadedUnload : vi.fn(),
+          } as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      const preloadedSession = new ReaderSession('book.epub');
+      try {
+        await preloadedSession.open(
+          document.createElement('div'),
+          staleOffsetCfi,
+          null,
+          0.85,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        expect(preloadedUnload).not.toHaveBeenCalled();
+      } finally {
+        preloadedSession.destroy();
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
+
+  it('unloads unrendered sections on superseded generations, destroyed sessions, and failed display fallbacks', async () => {
+    const validChapterTwoCfi = testState.sections[1]!.contents.cfiFromNode(
+      testState.sections[1]!.contents.document.querySelector('p')!,
+    );
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    const createSpineHarness = (onChapterTwoLoad?: () => Promise<void>) => {
+      const events: string[] = [];
+      const spineRecords = testState.sections.map((entry) => {
+        const record = {
+          href: entry.href,
+          index: entry.index,
+          document: undefined as Document | undefined,
+          contents: undefined as Element | undefined,
+          load: vi.fn(async () => {
+            if (entry.index === 1 && onChapterTwoLoad) {
+              await onChapterTwoLoad();
+            }
+            record.document = entry.contents.document;
+            record.contents = entry.contents.document.documentElement;
+            return record.contents;
+          }),
+          cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+          unload: vi.fn(() => {
+            events.push(`unload:${entry.href}`);
+            record.document = undefined;
+            record.contents = undefined;
+          }),
+        };
+        return record;
+      });
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const record of spineRecords) {
+          visit(record as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      return { spineRecords, events };
+    };
+
+    try {
+      // 1. Superseded generation during validateSavedCfi (another section rendered -> unloads unrendered chapter-two)
+      {
+        testState.activeSectionIndex = -1;
+        const loadGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness(() => loadGate.promise);
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() => expect(spineRecords[1]!.load).toHaveBeenCalledOnce());
+        const supersedePromise = session.displayServerPercentage(0.85);
+        await vi.waitFor(() => expect(testState.activeSectionIndex).toBe(3));
+        loadGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        await expect(supersedePromise).resolves.toBe(true);
+        expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+        expect(spineRecords[1]!.contents).toBeUndefined();
+        session.destroy();
+      }
+
+      // 2. Superseded generation where concurrent navigation already rendered chapter-two -> skips unload
+      {
+        testState.activeSectionIndex = -1;
+        const loadGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness(() => loadGate.promise);
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() => expect(spineRecords[1]!.load).toHaveBeenCalledOnce());
+        const supersedeSameChapter = session.displayServerLocation('//body/DocFragment[2]/body');
+        await vi.waitFor(() => expect(testState.activeSectionIndex).toBe(1));
+        loadGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        await expect(supersedeSameChapter).resolves.toBe(true);
+        expect(spineRecords[1]!.unload).not.toHaveBeenCalled();
+        expect(spineRecords[1]!.contents).toBeDefined();
+        session.destroy();
+      }
+
+      // 3. Destroyed session while displayAtGeneration is in flight after validateSavedCfi retained section
+      {
+        testState.activeSectionIndex = -1;
+        const displayGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          if (target === validChapterTwoCfi) {
+            await displayGate.promise;
+          }
+        });
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() =>
+          expect(mockRendition.display).toHaveBeenCalledWith(validChapterTwoCfi),
+        );
+        expect(spineRecords[1]!.contents).toBeDefined();
+        session.destroy();
+        displayGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        expect(spineRecords[1]!.unload).toHaveBeenCalled();
+        expect(spineRecords[1]!.contents).toBeUndefined();
+        expect(spineRecords[1]!.document).toBeUndefined();
+      }
+
+      // 4. Fallback open when displayAtGeneration aborts or throws after validateSavedCfi retained section
+      for (const failureMode of ['abort', 'throw'] as const) {
+        testState.activeSectionIndex = -1;
+        const { spineRecords, events } = createSpineHarness();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          events.push(`display:${target ?? ''}`);
+          if (target === validChapterTwoCfi) {
+            if (failureMode === 'abort') {
+              const abort = new Error('EPUB view destroyed before display completed.');
+              abort.name = 'TurnleafViewDisplayAborted';
+              throw abort;
+            }
+            throw new Error('Section display failed');
+          }
+          const found = testState.sections.find((section) => section.href === target);
+          if (!found) throw new Error(`Unknown section: ${target}`);
+          testState.activeSectionIndex = found.index;
+          testState.displayedPage = 1;
+          testState.currentCfi = null;
+        });
+
+        const session = new ReaderSession('book.epub');
+        try {
+          const restored = await session.open(
+            document.createElement('div'),
+            validChapterTwoCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(restored).toBe(true);
+          expect(testState.activeSectionIndex).toBe(3);
+          expect(spineRecords[1]!.load).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.contents).toBeUndefined();
+          expect(events).toEqual([
+            `display:${validChapterTwoCfi}`,
+            'unload:chapter-two.xhtml',
+            'display:chapter-four.xhtml',
+          ]);
+        } finally {
+          session.destroy();
+        }
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
 });
 
 describe('ReaderSession publisher formatting cascade', () => {
