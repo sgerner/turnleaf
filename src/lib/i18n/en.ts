@@ -779,6 +779,8 @@ export const en = {
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
+  'notesBackup.pasteJsonHint':
+    'Paste a version 2 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',

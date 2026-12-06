@@ -44,6 +44,8 @@ const MAX_BACKUP_CHARACTERS = 5 * 1024 * 1024;
 const MAX_BACKUP_BOOKS = 10_000;
 const SERVER_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
 
+export const READING_NOTES_BACKUP_PLACEHOLDER = `{"format":"turnleaf-reading-notes","version":2,"serverFingerprint":"${'0'.repeat(64)}","books":[]}`;
+
 export function bookmarksPreferenceKey(bookId: string): string {
   return `${BOOKMARKS_PREFERENCE_PREFIX}${bookId}`;
 }

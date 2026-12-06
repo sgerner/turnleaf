@@ -1022,4 +1022,114 @@ describe('Library filter preference persistence', () => {
       expect(document.activeElement?.id).toBe('library-results');
     }
   });
+
+  it('hides role="listbox", clears aria-expanded and aria-controls, and renders No matches outside listbox on unmatched combobox queries', async () => {
+    await mountLibrary();
+
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    flushSync(() => {
+      filterToggle.click();
+    });
+
+    const panel = target.querySelector<HTMLElement>('#library-filter-panel')!;
+    const checkComboboxUnmatchedState = (
+      inputId: string,
+      matchingQuery: string,
+      dismissMode: 'escape' | 'enter',
+    ): void => {
+      const input = panel.querySelector<HTMLInputElement>(`#${inputId}[role="combobox"]`)!;
+      const listbox = panel.querySelector<HTMLElement>(`#${inputId}-listbox[role="listbox"]`)!;
+      const wrapper = input.closest('[data-total-options]')!;
+      const status = wrapper.querySelector<HTMLElement>('[role="status"]')!;
+
+      expect(input.getAttribute('aria-expanded')).toBe('false');
+      expect(input.getAttribute('aria-controls')).toBeNull();
+      expect(input.getAttribute('aria-activedescendant')).toBeNull();
+      expect(listbox.hidden).toBe(true);
+
+      flushSync(() => {
+        input.focus();
+        input.click();
+      });
+      expect(input.getAttribute('aria-expanded')).toBe('true');
+      expect(input.getAttribute('aria-controls')).toBe(`${inputId}-listbox`);
+      expect(listbox.hidden).toBe(false);
+      expect(listbox.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+      expect(listbox.querySelector('p')).toBeNull();
+
+      // Type an unmatched query -> listbox hides with zero children, No matches renders outside listbox
+      input.value = 'NoMatchingEntryXYZ';
+      flushSync(() => {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      expect(input.getAttribute('aria-expanded')).toBe('false');
+      expect(input.getAttribute('aria-controls')).toBeNull();
+      expect(input.getAttribute('aria-activedescendant')).toBeNull();
+      expect(listbox.hidden).toBe(true);
+      expect(listbox.children.length).toBe(0);
+
+      const emptyParagraph = wrapper.querySelector('p');
+      expect(emptyParagraph).not.toBeNull();
+      expect(listbox.contains(emptyParagraph)).toBe(false);
+      expect(emptyParagraph?.textContent?.trim()).toBe(t('library.filterNoMatches'));
+      expect(status.textContent).toBe(t('library.filterNoMatches'));
+
+      // Refine query back to a match -> listbox expands again with role="option" children
+      input.value = matchingQuery;
+      flushSync(() => {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(input.getAttribute('aria-expanded')).toBe('true');
+      expect(input.getAttribute('aria-controls')).toBe(`${inputId}-listbox`);
+      expect(listbox.hidden).toBe(false);
+      expect(listbox.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+      expect(wrapper.querySelector('p')).toBeNull();
+
+      // Unmatched again, then dismiss via Escape or Enter
+      input.value = 'StillUnmatchedXYZ';
+      flushSync(() => {
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(wrapper.querySelector('p')).not.toBeNull();
+
+      flushSync(() => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: dismissMode === 'escape' ? 'Escape' : 'Enter',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(input.value).toBe('');
+      expect(input.getAttribute('aria-expanded')).toBe('false');
+      expect(input.getAttribute('aria-controls')).toBeNull();
+      expect(listbox.hidden).toBe(true);
+      expect(wrapper.querySelector('p')).toBeNull();
+    };
+
+    checkComboboxUnmatchedState('library-author-filter', 'Ada', 'escape');
+    checkComboboxUnmatchedState('library-series-filter', 'Comp', 'enter');
+
+    // Also verify outside pointerdown dismisses an unmatched query cleanly
+    const authorInput = panel.querySelector<HTMLInputElement>('#library-author-filter')!;
+    const authorWrapper = authorInput.closest('[data-total-options]')!;
+    flushSync(() => {
+      authorInput.focus();
+    });
+    authorInput.value = 'OutsideDismissXYZ';
+    flushSync(() => {
+      authorInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(authorWrapper.querySelector('p')).not.toBeNull();
+
+    flushSync(() => {
+      document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    });
+    expect(authorInput.value).toBe('');
+    expect(authorWrapper.querySelector('p')).toBeNull();
+  });
 });
