@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: derive legacy spine baselines and commit remote opens after restore
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
