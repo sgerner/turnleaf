@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as databaseModule from './database';
 import {
   getBooks,
   reconcileBooks,
@@ -13,10 +14,12 @@ import {
 import {
   computeReadingListBookOrder,
   deriveShelfCatalog,
+  emptyServerShelves,
   getServerShelves,
   saveCollectionShelves,
   saveReadingListShelves,
   saveServerLibraries,
+  saveServerShelves,
   saveWantToReadShelf,
   writersOfBook,
 } from './shelves';
@@ -375,5 +378,100 @@ describe('offline shelf and co-author persistence', () => {
       [8, 1],
       [9, 0],
     ]);
+  });
+
+  it('diffs incoming shelf sections including remoteItemCount against previousSnapshot and preserves omitted sections on partial failures', async () => {
+    const updateBrowserSpy = vi.spyOn(databaseModule, 'updateBrowserShelfData');
+
+    const initial = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            remoteItemCount: 2,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
+      },
+      emptyServerShelves(),
+    );
+    expect(initial.changed).toBe(true);
+    expect(initial.snapshot.wantToReadSynced).toBe(true);
+    expect(initial.snapshot.readingLists[0]?.remoteItemCount).toBe(2);
+    expect(initial.snapshot.collections[0]?.remoteItemCount).toBe(1);
+    expect(updateBrowserSpy).toHaveBeenCalledTimes(1);
+
+    updateBrowserSpy.mockClear();
+
+    // Unchanged refresh performs zero browser writes
+    const second = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            remoteItemCount: 2,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
+      },
+      initial.snapshot,
+    );
+    expect(second.changed).toBe(false);
+    expect(updateBrowserSpy).not.toHaveBeenCalled();
+
+    // Updating remoteItemCount (e.g. non-EPUB items added/removed remotely) persists the new count
+    const countUpdated = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            remoteItemCount: 4,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [
+          { id: 8, title: 'Classics', promoted: true, remoteItemCount: 1, seriesIds: [10] },
+        ],
+      },
+      initial.snapshot,
+    );
+    expect(countUpdated.changed).toBe(true);
+    expect(updateBrowserSpy).toHaveBeenCalledTimes(1);
+
+    // Partial failure (readingLists and collections undefined) keeps prior sections intact
+    const partialFallback = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [10],
+      },
+      countUpdated.snapshot,
+    );
+    expect(partialFallback.changed).toBe(true);
+    expect(partialFallback.snapshot.wantToReadSeriesIds).toEqual([10]);
+    expect(partialFallback.snapshot.readingLists).toEqual(countUpdated.snapshot.readingLists);
+    expect(partialFallback.snapshot.collections).toEqual(countUpdated.snapshot.collections);
+    expect(await getServerShelves(server.id)).toEqual(partialFallback.snapshot);
   });
 });

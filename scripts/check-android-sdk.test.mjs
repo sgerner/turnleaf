@@ -129,11 +129,16 @@ describe('Android SDK preflight', () => {
     expect(validateJavaCompatibility(11).ok).toBe(false);
     expect(validateJavaCompatibility(null).ok).toBe(false);
     expect(formatJavaFailure(validateJavaCompatibility(11))).toContain('Java 11 is too old');
+    let capturedJavaOptions;
     expect(
       detectJavaCompatibility({
-        run: () => ({ stdout: '', stderr: 'openjdk version "21.0.12" 2026-07-21' }),
+        run: (_cmd, _args, options) => {
+          capturedJavaOptions = options;
+          return { stdout: '', stderr: 'openjdk version "21.0.12" 2026-07-21' };
+        },
       }),
     ).toStrictEqual({ ok: true, major: 21, minimum: 17 });
+    expect(capturedJavaOptions).toEqual({ encoding: 'utf8', timeout: 10_000 });
     expect(
       detectJavaCompatibility({
         run: () => ({ stdout: '', stderr: 'java: command not found', error: new Error('missing') }),

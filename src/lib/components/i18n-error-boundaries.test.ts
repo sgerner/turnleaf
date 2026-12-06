@@ -195,6 +195,7 @@ import { KavitaError } from '../kavita/client';
 import { assertSafeTransferTarget, redirectTarget } from '../kavita/redirects';
 import { EpubValidationError } from '../downloads/epub-validation';
 import { EpubTransferError } from '../downloads/native-download';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { ServerUrlError } from '../kavita/url';
 import {
   clearBootLocaleCache,
@@ -209,7 +210,9 @@ import type { BookRecord, ServerConfig } from '../database/database';
 const NON_ENGLISH_LOCALES: readonly LocaleCode[] = ['de', 'es', 'fr', 'hi', 'ja', 'pt', 'zh-Hans'];
 
 const ENGLISH_LEAK_FRAGMENTS = [
+  'Enter a Kavita server URL.',
   'Enter a full http:// or https:// Kavita server URL.',
+  'Do not include usernames, passwords, or query strings in the server URL.',
   'Kavita rejected this auth key.',
   'Unable to reach Kavita',
   'Kavita could not be reached',
@@ -466,6 +469,24 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
     }> = [
       {
         setup: () => {
+          urlInput.value = '   ';
+          urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+          keyInput.value = 'secret';
+          keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        expected: (locale) => translate(locale, 'onboarding.error.emptyServerUrl'),
+      },
+      {
+        setup: () => {
+          urlInput.value = 'https://user:pass@books.example.com?token=1';
+          urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+          keyInput.value = 'secret';
+          keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        expected: (locale) => translate(locale, 'onboarding.error.serverUrlCredentialsOrQuery'),
+      },
+      {
+        setup: () => {
           urlInput.value = 'ftp://books.example.com';
           urlInput.dispatchEvent(new Event('input', { bubbles: true }));
           keyInput.value = 'secret';
@@ -661,6 +682,10 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         expectedKey: 'library.msg.downloadInvalidUrl',
       },
       {
+        error: new EpubTransferError(undefined, false, false, true),
+        expectedKey: 'library.msg.downloadInvalidUrl',
+      },
+      {
         error: new KavitaError('Kavita returned an unexpected response.', 'invalid-response'),
         expectedKey: 'library.msg.downloadInvalidResponse',
       },
@@ -678,6 +703,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
     for (const item of downloadErrors) {
       for (const locale of NON_ENGLISH_LOCALES) {
+        await clearDiagnostics();
         await setLocalePreference(locale);
         flushSync();
         downloadEpubMock.mockRejectedValueOnce(item.error);
@@ -706,6 +732,11 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
             expect(alertText).not.toContain(fragment);
           }
         });
+        if (item.expectedKey === 'library.msg.downloadInvalidUrl') {
+          expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
+            'download endpoint=/api/Download/chapter detail=download-invalid-url',
+          );
+        }
       }
     }
 
@@ -773,6 +804,29 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       const addrErrText =
         target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
       expect(addrErrText).toBe(translate(locale, 'onboarding.error.apiNotFound404'));
+    }
+
+    inlineAddressInput.value = 'https://user:pass@books.example.com?token=1';
+    inlineAddressInput.dispatchEvent(new Event('input', { bubbles: true }));
+    inlineAddressInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelector('#settings-address-error')?.textContent?.trim()).toBe(
+        translate('zh-Hans', 'onboarding.error.serverUrlCredentialsOrQuery'),
+      );
+    });
+    expect(keyInput.getAttribute('aria-invalid')).toBeNull();
+
+    for (const locale of NON_ENGLISH_LOCALES) {
+      await setLocalePreference(locale);
+      flushSync();
+      const addrErrText =
+        target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
+      expect(addrErrText).toBe(translate(locale, 'onboarding.error.serverUrlCredentialsOrQuery'));
+      for (const fragment of ENGLISH_LEAK_FRAGMENTS) {
+        expect(addrErrText).not.toContain(fragment);
+      }
     }
 
     const cancelAddressBtn = inlineAddressInput
