@@ -8,12 +8,14 @@ import {
 } from '../kavita/work-identity';
 import {
   MAX_ANNOTATIONS,
+  parseStoredAnnotationItems,
   parseStoredAnnotations,
   type StoredAnnotation,
 } from './annotation-records';
 import {
   hasCustomBookmarkLabel,
   MAX_BOOKMARKS,
+  parseBookmarkItems,
   parseBookmarks,
   type StoredReaderLocation,
 } from './bookmarks';
@@ -29,6 +31,14 @@ export const READING_NOTE_PREFERENCE_PREFIXES = [
   ANNOTATIONS_PREFERENCE_PREFIX,
   NOTE_META_PREFERENCE_PREFIX,
 ] as const;
+
+export function readingNotePreferencePrefixesForServer(
+  serverId: string,
+  prefixes: readonly string[] = READING_NOTE_PREFERENCE_PREFIXES,
+): string[] {
+  const scopedSuffix = `${serverId}:`;
+  return prefixes.map((prefix) => `${prefix}${scopedSuffix}`);
+}
 
 export interface PortableBookCoordinates {
   libraryId?: number | null;
@@ -89,6 +99,8 @@ const MAX_BACKUP_BOOKS = 10_000;
 const SERVER_FINGERPRINT_PATTERN = /^[a-f0-9]{64}$/;
 const ROTATED_SERVER_ID_PATTERN = /^server_[a-z0-9]+(?:_[a-z0-9]+)*$/;
 const BOOK_COORDINATE_SUFFIX_PATTERN = /^(\d+):(\d+)(?::(\d+))?$/;
+
+export const READING_NOTES_BACKUP_PLACEHOLDER = `{"format":"turnleaf-reading-notes","version":2,"serverFingerprint":"${'0'.repeat(64)}","books":[]}`;
 
 export function bookmarksPreferenceKey(bookId: string): string {
   return `${BOOKMARKS_PREFERENCE_PREFIX}${bookId}`;
@@ -197,7 +209,7 @@ function getPrefValue(
 ): string | undefined {
   if (preferences instanceof Map) return preferences.get(key);
   const record = preferences as Record<string, string>;
-  return typeof record[key] === 'string' ? record[key] : undefined;
+  return Object.hasOwn(record, key) && typeof record[key] === 'string' ? record[key] : undefined;
 }
 
 function prefEntries(
@@ -288,24 +300,45 @@ export function hasSavedNotesInPreferences(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
   bookId: string,
 ): boolean {
-  return (
-    parseBookmarks(getPrefValue(preferences, bookmarksPreferenceKey(bookId)) ?? null).length > 0 ||
-    parseStoredAnnotations(getPrefValue(preferences, annotationsPreferenceKey(bookId)) ?? null)
-      .length > 0
+  const rawBookmarks = getPrefValue(preferences, bookmarksPreferenceKey(bookId));
+  if (rawBookmarks && rawBookmarks.trim() !== '[]' && parseBookmarks(rawBookmarks).length > 0) {
+    return true;
+  }
+  const rawAnnotations = getPrefValue(preferences, annotationsPreferenceKey(bookId));
+  return Boolean(
+    rawAnnotations &&
+    rawAnnotations.trim() !== '[]' &&
+    parseStoredAnnotations(rawAnnotations).length > 0,
   );
+}
+
+export function candidateReadingNoteBookIds(
+  preferences: ReadonlyMap<string, string> | Record<string, string>,
+  serverId?: string,
+): Set<string> {
+  const bookIdPrefix = serverId === undefined ? null : `${serverId}:`;
+  const candidates = new Set<string>();
+  for (const [key, raw] of prefEntries(preferences)) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '[]') continue;
+    let bookId: string | null = null;
+    if (key.startsWith(BOOKMARKS_PREFERENCE_PREFIX)) {
+      bookId = key.slice(BOOKMARKS_PREFERENCE_PREFIX.length);
+    } else if (key.startsWith(ANNOTATIONS_PREFERENCE_PREFIX)) {
+      bookId = key.slice(ANNOTATIONS_PREFERENCE_PREFIX.length);
+    }
+    if (bookId && (bookIdPrefix === null || bookId.startsWith(bookIdPrefix))) {
+      candidates.add(bookId);
+    }
+  }
+  return candidates;
 }
 
 export function bookIdsWithSavedNotes(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
+  serverId?: string,
 ): Set<string> {
-  const candidates = new Set<string>();
-  for (const [key] of prefEntries(preferences)) {
-    if (key.startsWith(BOOKMARKS_PREFERENCE_PREFIX)) {
-      candidates.add(key.slice(BOOKMARKS_PREFERENCE_PREFIX.length));
-    } else if (key.startsWith(ANNOTATIONS_PREFERENCE_PREFIX)) {
-      candidates.add(key.slice(ANNOTATIONS_PREFERENCE_PREFIX.length));
-    }
-  }
+  const candidates = candidateReadingNoteBookIds(preferences, serverId);
   return new Set(
     [...candidates].filter((bookId) => hasSavedNotesInPreferences(preferences, bookId)),
   );
@@ -316,19 +349,48 @@ export function collectLibraryReadingNotes(
   knownBooks: readonly BookNoteMetadata[],
   serverId?: string,
 ): ReadingNotesBookBackup[] {
-  const metadataById = new Map(knownBooks.map((book) => [book.id, book]));
+  const parsedCandidates: Array<{
+    bookId: string;
+    bookmarks: StoredReaderLocation[];
+    annotations: StoredAnnotation[];
+  }> = [];
+  const matchedIds = new Set<string>();
+  for (const bookId of candidateReadingNoteBookIds(preferences, serverId)) {
+    const rawBookmarks = getPrefValue(preferences, bookmarksPreferenceKey(bookId));
+    const bookmarks =
+      rawBookmarks && rawBookmarks.trim() !== '[]' ? parseBookmarks(rawBookmarks) : [];
+    const rawAnnotations = getPrefValue(preferences, annotationsPreferenceKey(bookId));
+    const annotations =
+      rawAnnotations && rawAnnotations.trim() !== '[]'
+        ? parseStoredAnnotations(rawAnnotations)
+        : [];
+    if (bookmarks.length === 0 && annotations.length === 0) continue;
+    parsedCandidates.push({ bookId, bookmarks, annotations });
+    matchedIds.add(bookId);
+  }
+  if (parsedCandidates.length === 0) return [];
+
+  const metadataById = new Map<string, BookNoteMetadata>();
+  for (const book of knownBooks) {
+    if (matchedIds.has(book.id)) {
+      metadataById.set(book.id, book);
+    }
+  }
+
   const items: ReadingNotesBookBackup[] = [];
-  for (const bookId of bookIdsWithSavedNotes(preferences)) {
-    if (serverId !== undefined && !bookId.startsWith(`${serverId}:`)) continue;
-    const bookmarks = capBookmarks(
-      parseBookmarks(getPrefValue(preferences, bookmarksPreferenceKey(bookId)) ?? null),
-    );
-    const annotations = capAnnotations(
-      parseStoredAnnotations(getPrefValue(preferences, annotationsPreferenceKey(bookId)) ?? null),
-    );
+  for (const {
+    bookId,
+    bookmarks: parsedBookmarks,
+    annotations: parsedAnnotations,
+  } of parsedCandidates) {
+    const bookmarks = capBookmarks(parsedBookmarks);
+    const annotations = capAnnotations(parsedAnnotations);
     if (bookmarks.length === 0 && annotations.length === 0) continue;
     const known = metadataById.get(bookId);
-    const saved = parseStoredNoteMetadata(getPrefValue(preferences, noteMetaPreferenceKey(bookId)));
+    const saved =
+      !known || !known.title || known.author == null || known.series == null
+        ? parseStoredNoteMetadata(getPrefValue(preferences, noteMetaPreferenceKey(bookId)))
+        : null;
     const coordinates = mergePortableCoordinates(known, saved);
     items.push({
       bookId,
@@ -411,10 +473,10 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
       throw new Error(t('notesBackup.error.tooManyAnnotations', { bookId }));
     }
 
-    const bookmarks = capBookmarks(parseBookmarks(JSON.stringify(entry.bookmarks ?? [])));
-    const annotations = capAnnotations(
-      parseStoredAnnotations(JSON.stringify(entry.annotations ?? [])),
-    );
+    const bookmarks = entry.bookmarks ? capBookmarks(parseBookmarkItems(entry.bookmarks)) : [];
+    const annotations = entry.annotations
+      ? capAnnotations(parseStoredAnnotationItems(entry.annotations))
+      : [];
     if (bookmarks.length === 0 && annotations.length === 0) continue;
     const title =
       typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : bookId;
@@ -523,16 +585,20 @@ function mergeResolvedBackupBook(
   entry: EligibleBackupBookEntry,
   matchedCatalog?: EnrichedCatalogCandidate,
 ): void {
-  const coordinates = mergePortableCoordinates(
-    matchedCatalog ?? {
-      libraryId: entry.libraryId,
-      seriesId: entry.seriesId,
-      chapterId: entry.chapterId,
-      chapterKey: entry.chapterKey,
-      fileId: entry.fileId,
-    },
-    entry.book,
-  );
+  const coordinates = matchedCatalog
+    ? hasPortableCoordinates(entry.book)
+      ? mergePortableCoordinates(matchedCatalog, entry.book)
+      : {}
+    : mergePortableCoordinates(
+        {
+          libraryId: entry.libraryId,
+          seriesId: entry.seriesId,
+          chapterId: entry.chapterId,
+          chapterKey: entry.chapterKey,
+          fileId: entry.fileId,
+        },
+        entry.book,
+      );
   const resolvedTitle =
     matchedCatalog?.title || (entry.hasSemanticTitle ? entry.book.title : targetBookId);
   const resolvedAuthor = matchedCatalog?.author ?? entry.book.author;
@@ -1009,6 +1075,49 @@ export function mergeAnnotations(
   return capAnnotations([...byCfi.values()]);
 }
 
+function isSameBookmarkRecord(left: StoredReaderLocation, right: StoredReaderLocation): boolean {
+  return (
+    left.id === right.id &&
+    left.cfi === right.cfi &&
+    left.href === right.href &&
+    left.percentage === right.percentage &&
+    left.label === right.label &&
+    left.savedAt === right.savedAt
+  );
+}
+
+function isSameAnnotationRecord(left: StoredAnnotation, right: StoredAnnotation): boolean {
+  return (
+    left.id === right.id &&
+    left.cfi === right.cfi &&
+    left.excerpt === right.excerpt &&
+    left.note === right.note &&
+    left.createdAt === right.createdAt &&
+    left.href === right.href &&
+    left.chapter === right.chapter &&
+    left.percentage === right.percentage
+  );
+}
+
+function hasUnchangedRecords<T extends { id: string }>(
+  serializedNext: string,
+  existingRaw: string | undefined,
+  currentItems: readonly T[],
+  nextItems: readonly T[],
+  isSameRecord: (left: T, right: T) => boolean,
+): boolean {
+  if (existingRaw === undefined) return false;
+  if (serializedNext === existingRaw) return true;
+  if (currentItems.length !== nextItems.length) return false;
+  if (JSON.stringify(currentItems) !== existingRaw) return false;
+  const currentById = new Map(currentItems.map((item) => [item.id, item]));
+  if (currentById.size !== nextItems.length) return false;
+  return nextItems.every((item) => {
+    const current = currentById.get(item.id);
+    return current !== undefined && isSameRecord(current, item);
+  });
+}
+
 export function buildRestorePreferencesUpdate(
   backup: ReadingNotesBackup,
   existingPreferences: ReadonlyMap<string, string> | Record<string, string>,
@@ -1016,26 +1125,48 @@ export function buildRestorePreferencesUpdate(
   const updates = new Map<string, string>();
   let restoredBookCount = 0;
   for (const book of backup.books) {
-    const currentBookmarks = parseBookmarks(
-      getPrefValue(existingPreferences, bookmarksPreferenceKey(book.bookId)) ?? null,
-    );
-    const currentAnnotations = parseStoredAnnotations(
-      getPrefValue(existingPreferences, annotationsPreferenceKey(book.bookId)) ?? null,
-    );
+    const bookmarksKey = bookmarksPreferenceKey(book.bookId);
+    const annotationsKey = annotationsPreferenceKey(book.bookId);
+    const existingBookmarksRaw = getPrefValue(existingPreferences, bookmarksKey);
+    const existingAnnotationsRaw = getPrefValue(existingPreferences, annotationsKey);
+    const currentBookmarks = parseBookmarks(existingBookmarksRaw ?? null);
+    const currentAnnotations = parseStoredAnnotations(existingAnnotationsRaw ?? null);
     const bookmarks = mergeBookmarks(currentBookmarks, book.bookmarks);
     const annotations = mergeAnnotations(currentAnnotations, book.annotations);
     if (bookmarks.length === 0 && annotations.length === 0) continue;
     restoredBookCount += 1;
     if (bookmarks.length > 0) {
-      updates.set(bookmarksPreferenceKey(book.bookId), JSON.stringify(bookmarks));
+      const serializedBookmarks = JSON.stringify(bookmarks);
+      if (
+        !hasUnchangedRecords(
+          serializedBookmarks,
+          existingBookmarksRaw,
+          currentBookmarks,
+          bookmarks,
+          isSameBookmarkRecord,
+        )
+      ) {
+        updates.set(bookmarksKey, serializedBookmarks);
+      }
     }
     if (annotations.length > 0) {
-      updates.set(annotationsPreferenceKey(book.bookId), JSON.stringify(annotations));
+      const serializedAnnotations = JSON.stringify(annotations);
+      if (
+        !hasUnchangedRecords(
+          serializedAnnotations,
+          existingAnnotationsRaw,
+          currentAnnotations,
+          annotations,
+          isSameAnnotationRecord,
+        )
+      ) {
+        updates.set(annotationsKey, serializedAnnotations);
+      }
     }
 
-    const currentMeta = parseStoredNoteMetadata(
-      getPrefValue(existingPreferences, noteMetaPreferenceKey(book.bookId)),
-    );
+    const noteMetaKey = noteMetaPreferenceKey(book.bookId);
+    const existingMetaRaw = getPrefValue(existingPreferences, noteMetaKey);
+    const currentMeta = parseStoredNoteMetadata(existingMetaRaw);
     const coordinates = mergePortableCoordinates(currentMeta, book);
     const meta: StoredBookNoteMetadata = {
       title: currentMeta?.title ?? book.title,
@@ -1049,7 +1180,21 @@ export function buildRestorePreferencesUpdate(
       meta.series ||
       hasPortableCoordinates(coordinates)
     ) {
-      updates.set(noteMetaPreferenceKey(book.bookId), JSON.stringify(meta));
+      const serializedMeta = JSON.stringify(meta);
+      const metaUnchanged =
+        serializedMeta === existingMetaRaw ||
+        (currentMeta !== null &&
+          currentMeta.title === meta.title &&
+          currentMeta.author === meta.author &&
+          currentMeta.series === meta.series &&
+          (currentMeta.libraryId ?? null) === (meta.libraryId ?? null) &&
+          (currentMeta.seriesId ?? null) === (meta.seriesId ?? null) &&
+          (currentMeta.chapterId ?? null) === (meta.chapterId ?? null) &&
+          (currentMeta.chapterKey ?? null) === (meta.chapterKey ?? null) &&
+          (currentMeta.fileId ?? null) === (meta.fileId ?? null));
+      if (!metaUnchanged) {
+        updates.set(noteMetaKey, serializedMeta);
+      }
     }
   }
   return { updates, restoredBookCount };

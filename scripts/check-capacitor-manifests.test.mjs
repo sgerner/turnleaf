@@ -1,14 +1,28 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
   parseCapacitorConfig,
   parseXmlPlist,
   projectRoot,
   resolveInstalledCapacitorPlugins,
+  resolveLockPackagePath,
   stripCodeComments,
   toCapacitorSwiftPackageName,
   toGradleProjectName,
@@ -103,6 +117,95 @@ describe('Capacitor plugin resolution and XML plist parsing', () => {
     ]) {
       const parsed = parseXmlPlist(badXml, 'test.plist');
       expect(parsed.ok).toBe(false);
+    }
+  });
+
+  it('normalizes repo paths and parses lockfile chains, overrides, Package.swift keys, and hoisted paths without loading jsdom', () => {
+    expect(normalizeRepoPath('  ././scripts\\capacitor-plugins.mjs  ')).toBe(
+      'scripts/capacitor-plugins.mjs',
+    );
+    expect(normalizeRepoPath('/packages/local-plugin/')).toBe('packages/local-plugin/');
+    expect(normalizeRepoPath('.nvmrc')).toBe('.nvmrc');
+    expect(normalizeRepoPath('')).toBe('');
+    expect(normalizeRepoPath(null)).toBe('');
+
+    expect(extractNodeModulesPackageChain('node_modules/@capacitor/cli/node_modules/tar')).toEqual([
+      '@capacitor/cli',
+      'tar',
+    ]);
+    expect(
+      extractNodeModulesPackageChain(
+        'packages/local-plugin/node_modules/@capacitor/core/node_modules/tar',
+      ),
+    ).toEqual(['@capacitor/core', 'tar']);
+    expect(extractNodeModulesPackageChain('src/lib/app.ts')).toEqual([]);
+    expect(extractNodeModulesPackageChain('my_node_modules/pkg')).toEqual([]);
+
+    expect(extractNodeModulesPackageName('node_modules/@capacitor/cli/node_modules/tar')).toBe(
+      'tar',
+    );
+    expect(
+      extractNodeModulesPackageName('packages/local-plugin/node_modules/@aparajita/secure'),
+    ).toBe('@aparajita/secure');
+    expect(extractNodeModulesPackageName('src/App.svelte')).toBe('');
+
+    expect(extractOverridePackageName('tar@^8.0.4')).toBe('tar');
+    expect(extractOverridePackageName('tar')).toBe('tar');
+    expect(extractOverridePackageName('@capacitor/cli@^8.6.3')).toBe('@capacitor/cli');
+    expect(extractOverridePackageName('@capacitor/cli')).toBe('@capacitor/cli');
+    expect(extractOverridePackageName('.')).toBe('');
+    expect(extractOverridePackageName('')).toBe('');
+
+    const swiftKeys = extractPackageSwiftNodeModuleKeys(
+      [
+        '.package(name: "CapApp", path: "../../../node_modules/@capacitor/app"),\r',
+        '.package(name: "Custom", path: "..\\\\..\\\\..\\\\node_modules\\\\@acme\\\\custom-plugin/"),\r',
+        '.package(name: "Cordova", path: "../../capacitor-cordova-ios-plugins"),\r',
+      ].join('\n'),
+    );
+    expect([...swiftKeys]).toEqual([
+      'node_modules/@capacitor/app',
+      'node_modules/@acme/custom-plugin',
+    ]);
+
+    const packages = {
+      'node_modules/tar': { version: '8.0.4' },
+      'node_modules/shared-leaf': { version: '1.0.0' },
+      'node_modules/@capacitor/cli': { version: '8.6.3' },
+      'node_modules/@capacitor/cli/node_modules/tar': { version: '7.5.0' },
+      'packages/local-plugin': { version: '0.1.0' },
+    };
+    expect(resolveLockPackagePath(packages, 'node_modules/@capacitor/cli', 'tar')).toBe(
+      'node_modules/@capacitor/cli/node_modules/tar',
+    );
+    expect(resolveLockPackagePath(packages, 'node_modules/@capacitor/cli', 'shared-leaf')).toBe(
+      'node_modules/shared-leaf',
+    );
+    expect(resolveLockPackagePath(packages, './packages/local-plugin', 'shared-leaf')).toBe(
+      'node_modules/shared-leaf',
+    );
+    expect(resolveLockPackagePath(packages, '', 'missing-pkg')).toBeNull();
+
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'turnleaf-cap-leaf-preinstall-'));
+    try {
+      mkdirSync(join(isolatedDir, 'scripts'), { recursive: true });
+      copyFileSync(
+        join(projectRoot, 'scripts', 'capacitor-plugins.mjs'),
+        join(isolatedDir, 'scripts', 'capacitor-plugins.mjs'),
+      );
+      const probe = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          'import { normalizeRepoPath, extractOverridePackageName } from "./scripts/capacitor-plugins.mjs"; console.log(normalizeRepoPath("./a\\\\b"), extractOverridePackageName("@capacitor/cli@^8.6.3"));',
+        ],
+        { cwd: isolatedDir, encoding: 'utf8' },
+      );
+      expect(probe.status).toBe(0);
+      expect(probe.stdout.trim()).toBe('a/b @capacitor/cli');
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
     }
   });
 });
@@ -290,6 +393,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     expect(cleanExec).toHaveBeenCalledWith('git', ['status', '--porcelain', '--', 'android'], {
       cwd: '/repo',
       encoding: 'utf8',
+      timeout: 15_000,
     });
 
     const loggedDiffs = [];
