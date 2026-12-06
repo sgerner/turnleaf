@@ -1,12 +1,13 @@
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  findPublishedReleaseForRevision,
   GH_COMMAND_TIMEOUT_MS,
   GH_UPLOAD_TIMEOUT_MS,
-  findPublishedReleaseForRevision,
   hasCompleteReleaseAssets,
   isCleanSemverTag,
   matchesTestedRevision,
@@ -14,6 +15,7 @@ import {
   runGh,
   runPreflight,
   runPublish,
+  validateLocalPayload,
 } from './github-release.mjs';
 
 const TESTED_REVISION = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4';
@@ -76,9 +78,13 @@ describe('GitHub release deduplication and draft staging', () => {
     return dir;
   }
 
+  function sha256Hex(value) {
+    return createHash('sha256').update(value).digest('hex');
+  }
+
   function createPayloadDir({
     apkContent = 'signed-apk-binary-payload',
-    shaContent = '0123456789abcdef  app-release.apk\n',
+    shaContent = `${sha256Hex(apkContent)}  app-release.apk\n`,
     bundleContent = '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n',
     notesContent = `- Ship release improvements\n\nTested revision: \`${TESTED_REVISION}\`\n`,
   } = {}) {
@@ -87,11 +93,43 @@ describe('GitHub release deduplication and draft staging', () => {
     writeFileSync(join(payloadDir, 'app-release.apk.sha256'), shaContent);
     writeFileSync(join(payloadDir, 'app-release.apk.intoto.jsonl'), bundleContent);
     writeFileSync(join(payloadDir, 'turnleaf-release-notes.md'), notesContent);
+    const apkSha256 = sha256Hex(apkContent);
+    const shaFileSha256 = sha256Hex(shaContent);
+    const bundleSha256 = sha256Hex(bundleContent);
+    const notesSha256 = sha256Hex(notesContent);
+    const apkSize = Buffer.byteLength(apkContent);
+    const shaSize = Buffer.byteLength(shaContent);
+    const bundleSize = Buffer.byteLength(bundleContent);
+    const stagedAssets = [
+      {
+        name: 'app-release.apk',
+        size: apkSize,
+        digest: `sha256:${apkSha256}`,
+        state: 'uploaded',
+      },
+      {
+        name: 'app-release.apk.sha256',
+        size: shaSize,
+        digest: `sha256:${shaFileSha256}`,
+        state: 'uploaded',
+      },
+      {
+        name: 'app-release.apk.intoto.jsonl',
+        size: bundleSize,
+        digest: `sha256:${bundleSha256}`,
+        state: 'uploaded',
+      },
+    ];
     return {
       payloadDir,
-      apkSize: Buffer.byteLength(apkContent),
-      shaSize: Buffer.byteLength(shaContent),
-      bundleSize: Buffer.byteLength(bundleContent),
+      apkSize,
+      shaSize,
+      bundleSize,
+      apkSha256,
+      shaFileSha256,
+      bundleSha256,
+      notesSha256,
+      stagedAssets,
     };
   }
 
@@ -272,8 +310,8 @@ describe('GitHub release deduplication and draft staging', () => {
     ).rejects.toThrow(/app-release\.apk\.intoto\.jsonl/);
   });
 
-  it('stages a new snapshot draft, uploads with --clobber, verifies byte sizes, and publishes with --latest=false', async () => {
-    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
+  it('stages a new snapshot draft, uploads with --clobber, verifies byte sizes and digests, and publishes with --latest=false', async () => {
+    const { payloadDir, apkSha256, bundleSha256, notesSha256, stagedAssets } = createPayloadDir();
     let releaseListCalls = 0;
 
     const { calls, spawnImpl } = createFakeSpawn((_command, args) => {
@@ -287,11 +325,7 @@ describe('GitHub release deduplication and draft staging', () => {
             makeRelease({
               tagName: 'v0.3.5+77',
               draft: true,
-              assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
-              ],
+              assets: stagedAssets,
             }),
           ]),
         };
@@ -308,6 +342,9 @@ describe('GitHub release deduplication and draft staging', () => {
         RELEASE_TAG: 'v0.3.5+77',
         VERSION_BASE: '0.3.5',
         TESTED_REVISION,
+        EXPECTED_APK_SHA256: apkSha256,
+        EXPECTED_BUNDLE_SHA256: bundleSha256,
+        EXPECTED_NOTES_SHA256: notesSha256,
       },
       payloadDir,
       spawnImpl,
@@ -363,7 +400,13 @@ describe('GitHub release deduplication and draft staging', () => {
     expect(isCleanSemverTag('v0.5.0-rc.1')).toBe(false);
     expect(isCleanSemverTag('0.5.0')).toBe(false);
 
-    const publishedSnapshot = makeRelease({ tagName: 'v0.5.0+287', draft: false });
+    const { payloadDir, apkSha256, bundleSha256, notesSha256, stagedAssets } = createPayloadDir();
+    const publishedSnapshot = makeRelease({
+      tagName: 'v0.5.0+287',
+      draft: false,
+      assets: stagedAssets,
+    });
+
     expect(findPublishedReleaseForRevision([publishedSnapshot], TESTED_REVISION)?.tag_name).toBe(
       'v0.5.0+287',
     );
@@ -422,7 +465,6 @@ describe('GitHub release deduplication and draft staging', () => {
     expect(readFileSync(dispatchPreflightOutput, 'utf8')).toBe('already_released=true\n');
 
     // 3. Clean v0.5.0 runPublish proceeds past v0.5.0+287 and promotes with --latest
-    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
     let publishListCalls = 0;
     const cleanPublishRun = createFakeSpawn((_command, args) => {
       if (args[0] === 'api' && args[1] === '--paginate') {
@@ -436,11 +478,7 @@ describe('GitHub release deduplication and draft staging', () => {
             makeRelease({
               tagName: 'v0.5.0',
               draft: true,
-              assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
-              ],
+              assets: stagedAssets,
             }),
           ]),
         };
@@ -457,6 +495,9 @@ describe('GitHub release deduplication and draft staging', () => {
         RELEASE_TAG: 'v0.5.0',
         VERSION_BASE: '0.5.0',
         TESTED_REVISION,
+        EXPECTED_APK_SHA256: apkSha256,
+        EXPECTED_BUNDLE_SHA256: bundleSha256,
+        EXPECTED_NOTES_SHA256: notesSha256,
       },
       payloadDir,
       spawnImpl: cleanPublishRun.spawnImpl,
@@ -473,8 +514,12 @@ describe('GitHub release deduplication and draft staging', () => {
       'sgerner/turnleaf',
     ]);
 
-    // 4. Once clean v0.5.0 is published, both tag preflight and runPublish deduplicate cleanly
-    const publishedClean = makeRelease({ tagName: 'v0.5.0', draft: false });
+    // 4. Once clean v0.5.0 is published with verified digests, both tag preflight and runPublish deduplicate cleanly
+    const publishedClean = makeRelease({
+      tagName: 'v0.5.0',
+      draft: false,
+      assets: stagedAssets,
+    });
     const cleanExistsSpawn = createFakeSpawn(() => ({
       stdout: JSON.stringify([publishedSnapshot, publishedClean]),
     }));
@@ -496,6 +541,9 @@ describe('GitHub release deduplication and draft staging', () => {
         RELEASE_TAG: 'v0.5.0',
         VERSION_BASE: '0.5.0',
         TESTED_REVISION,
+        EXPECTED_APK_SHA256: apkSha256,
+        EXPECTED_BUNDLE_SHA256: bundleSha256,
+        EXPECTED_NOTES_SHA256: notesSha256,
       },
       payloadDir,
       spawnImpl: cleanExistsSpawn.spawnImpl,
@@ -505,7 +553,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('reuses an existing draft for the same tag and overwrites partial assets via --clobber', async () => {
-    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
+    const { payloadDir, stagedAssets } = createPayloadDir();
     let releaseListCalls = 0;
 
     const { calls, spawnImpl } = createFakeSpawn((_command, args) => {
@@ -527,11 +575,7 @@ describe('GitHub release deduplication and draft staging', () => {
             makeRelease({
               tagName: 'v0.3.5+78',
               draft: true,
-              assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
-              ],
+              assets: stagedAssets,
             }),
           ]),
         };
@@ -581,7 +625,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('repairs an incomplete release matching the tested revision and rejects mismatched published tags', async () => {
-    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
+    const { payloadDir, apkSize, shaSize, stagedAssets } = createPayloadDir();
     let repairListCalls = 0;
 
     const repairRun = createFakeSpawn((_command, args) => {
@@ -606,11 +650,7 @@ describe('GitHub release deduplication and draft staging', () => {
             makeRelease({
               tagName: 'v0.3.5+79',
               draft: false,
-              assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
-              ],
+              assets: stagedAssets,
             }),
           ]),
         };
@@ -633,8 +673,22 @@ describe('GitHub release deduplication and draft staging', () => {
       log: () => {},
     });
 
+    expect(repairRun.calls[1].args).toEqual([
+      'release',
+      'edit',
+      'v0.3.5+79',
+      '--title',
+      'Turnleaf 0.3.5',
+      '--notes-file',
+      join(payloadDir, 'turnleaf-release-notes.md'),
+      '--target',
+      TESTED_REVISION,
+      '--repo',
+      'sgerner/turnleaf',
+    ]);
     expect(repairRun.calls.map((call) => call.args[1])).toEqual([
       '--paginate',
+      'edit',
       'upload',
       '--paginate',
       'repos/sgerner/turnleaf/git/ref/heads/master',
@@ -668,7 +722,7 @@ describe('GitHub release deduplication and draft staging', () => {
   });
 
   it('keeps the release in draft when asset upload fails, remote sizes mismatch, or master advances', async () => {
-    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
+    const { payloadDir, bundleSize, stagedAssets } = createPayloadDir();
 
     // 1. Asset upload failure
     const uploadFailure = createFakeSpawn((_command, args) => {
@@ -708,9 +762,9 @@ describe('GitHub release deduplication and draft staging', () => {
               tagName: 'v0.3.5+81',
               draft: true,
               assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize - 1, state: 'uploaded' },
+                stagedAssets[0],
+                stagedAssets[1],
+                { ...stagedAssets[2], size: bundleSize - 1 },
               ],
             }),
           ]),
@@ -745,11 +799,7 @@ describe('GitHub release deduplication and draft staging', () => {
             makeRelease({
               tagName: 'v0.3.5+82',
               draft: true,
-              assets: [
-                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
-                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
-                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
-              ],
+              assets: stagedAssets,
             }),
           ]),
         };
@@ -778,6 +828,283 @@ describe('GitHub release deduplication and draft staging', () => {
       }),
     ).rejects.toThrow('Master moved before release promotion');
     expect(movedMaster.calls.some((call) => call.args.includes('--draft=false'))).toBe(false);
+  });
+
+  it('verifies local SHA-256 digests against app-release.apk.sha256 and EXPECTED_*_SHA256 env vars and rejects remote digest mismatches', async () => {
+    const { payloadDir, apkSha256, shaFileSha256, bundleSha256, notesSha256, stagedAssets } =
+      createPayloadDir();
+
+    const validated = validateLocalPayload(payloadDir, TESTED_REVISION, {
+      EXPECTED_APK_SHA256: apkSha256,
+      EXPECTED_BUNDLE_SHA256: bundleSha256,
+      EXPECTED_NOTES_SHA256: notesSha256,
+    });
+    expect(validated.notesDigest).toBe(`sha256:${notesSha256}`);
+    expect(validated.expectedDigests).toEqual({
+      'app-release.apk': `sha256:${apkSha256}`,
+      'app-release.apk.sha256': `sha256:${shaFileSha256}`,
+      'app-release.apk.intoto.jsonl': `sha256:${bundleSha256}`,
+    });
+
+    // Local app-release.apk.sha256 mismatch
+    const wrongChecksumPayload = createPayloadDir({
+      shaContent: `${'0'.repeat(64)}  app-release.apk\n`,
+    });
+    expect(() => validateLocalPayload(wrongChecksumPayload.payloadDir, TESTED_REVISION)).toThrow(
+      /app-release\.apk\.sha256/,
+    );
+
+    // Local EXPECTED_APK_SHA256, EXPECTED_BUNDLE_SHA256, EXPECTED_NOTES_SHA256 mismatches and malformed values
+    expect(() =>
+      validateLocalPayload(payloadDir, TESTED_REVISION, {
+        EXPECTED_APK_SHA256: 'a'.repeat(64),
+      }),
+    ).toThrow(/EXPECTED_APK_SHA256/);
+    expect(() =>
+      validateLocalPayload(payloadDir, TESTED_REVISION, {
+        EXPECTED_BUNDLE_SHA256: 'b'.repeat(64),
+      }),
+    ).toThrow(/EXPECTED_BUNDLE_SHA256/);
+    expect(() =>
+      validateLocalPayload(payloadDir, TESTED_REVISION, {
+        EXPECTED_NOTES_SHA256: 'c'.repeat(64),
+      }),
+    ).toThrow(/EXPECTED_NOTES_SHA256/);
+    expect(() =>
+      validateLocalPayload(payloadDir, TESTED_REVISION, {
+        EXPECTED_APK_SHA256: '',
+      }),
+    ).toThrow(/Invalid EXPECTED_APK_SHA256/);
+
+    // Allow null/omitted asset.digest on older published releases during preflight, but reject malformed sha256: values and extra assets
+    const legacyNullDigestRelease = makeRelease({
+      tagName: 'v0.4.0',
+      assets: [
+        { name: 'app-release.apk', size: 4096, digest: null, state: 'uploaded' },
+        { name: 'app-release.apk.sha256', size: 85, digest: null, state: 'uploaded' },
+        { name: 'app-release.apk.intoto.jsonl', size: 1536, digest: null, state: 'uploaded' },
+      ],
+    });
+    expect(hasCompleteReleaseAssets(legacyNullDigestRelease)).toBe(true);
+    expect(findPublishedReleaseForRevision([legacyNullDigestRelease], TESTED_REVISION)).toEqual(
+      legacyNullDigestRelease,
+    );
+
+    for (const badDigest of [
+      'sha256:short',
+      'sha256:' + 'A'.repeat(64),
+      'md5:' + '0'.repeat(64),
+      '',
+    ]) {
+      const malformedDigestRelease = makeRelease({
+        tagName: 'v0.5.0',
+        assets: [{ ...stagedAssets[0], digest: badDigest }, stagedAssets[1], stagedAssets[2]],
+      });
+      expect(hasCompleteReleaseAssets(malformedDigestRelease)).toBe(false);
+    }
+
+    const extraAssetRelease = makeRelease({
+      tagName: 'v0.5.0',
+      assets: [
+        ...stagedAssets,
+        {
+          name: 'extra-unsigned.apk',
+          size: 1024,
+          digest: `sha256:${'f'.repeat(64)}`,
+          state: 'uploaded',
+        },
+      ],
+    });
+    expect(hasCompleteReleaseAssets(extraAssetRelease)).toBe(false);
+
+    // Remote asset.digest mismatch or missing digest during publish keeps draft unpublished
+    let tamperedListCalls = 0;
+    const tamperedRemoteDigest = createFakeSpawn((_command, args) => {
+      if (args[0] === 'api' && args[1] === '--paginate') {
+        tamperedListCalls += 1;
+        if (tamperedListCalls === 1) return { stdout: '[]' };
+        return {
+          stdout: JSON.stringify([
+            makeRelease({
+              tagName: 'v0.5.0+90',
+              draft: true,
+              assets: [
+                { ...stagedAssets[0], digest: `sha256:${'9'.repeat(64)}` },
+                stagedAssets[1],
+                stagedAssets[2],
+              ],
+            }),
+          ]),
+        };
+      }
+      return { stdout: '' };
+    });
+
+    await expect(
+      runPublish({
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          RELEASE_TAG: 'v0.5.0+90',
+          VERSION_BASE: '0.5.0',
+          TESTED_REVISION,
+          EXPECTED_APK_SHA256: apkSha256,
+          EXPECTED_BUNDLE_SHA256: bundleSha256,
+          EXPECTED_NOTES_SHA256: notesSha256,
+        },
+        payloadDir,
+        spawnImpl: tamperedRemoteDigest.spawnImpl,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/failed verification/);
+    expect(tamperedRemoteDigest.calls.some((call) => call.args.includes('--draft=false'))).toBe(
+      false,
+    );
+  });
+
+  it('deletes unexpected assets from reused drafts via gh release delete-asset and aborts promotion if deletion fails', async () => {
+    const { payloadDir, apkSha256, bundleSha256, notesSha256, stagedAssets } = createPayloadDir();
+    let cleanListCalls = 0;
+
+    const cleanDraftRun = createFakeSpawn((_command, args) => {
+      if (args[0] === 'api' && args[1] === '--paginate') {
+        cleanListCalls += 1;
+        if (cleanListCalls === 1) {
+          return {
+            stdout: JSON.stringify([
+              makeRelease({
+                tagName: 'v0.5.0+91',
+                draft: true,
+                assets: [
+                  { name: 'extra-unsigned.apk', size: 2048, state: 'uploaded' },
+                  { name: 'app-release.apk', size: 512, state: 'uploaded' },
+                  { name: 'stale-notes.txt', size: 64, state: 'uploaded' },
+                ],
+              }),
+            ]),
+          };
+        }
+        return {
+          stdout: JSON.stringify([
+            makeRelease({
+              tagName: 'v0.5.0+91',
+              draft: true,
+              assets: stagedAssets,
+            }),
+          ]),
+        };
+      }
+      if (args[0] === 'api' && args[1] === 'repos/sgerner/turnleaf/git/ref/heads/master') {
+        return { stdout: JSON.stringify({ object: { sha: TESTED_REVISION } }) };
+      }
+      return { stdout: '' };
+    });
+
+    await runPublish({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        RELEASE_TAG: 'v0.5.0+91',
+        VERSION_BASE: '0.5.0',
+        TESTED_REVISION,
+        EXPECTED_APK_SHA256: apkSha256,
+        EXPECTED_BUNDLE_SHA256: bundleSha256,
+        EXPECTED_NOTES_SHA256: notesSha256,
+      },
+      payloadDir,
+      spawnImpl: cleanDraftRun.spawnImpl,
+      log: () => {},
+    });
+
+    expect(cleanDraftRun.calls.map((call) => call.args)).toEqual([
+      ['api', '--paginate', 'repos/sgerner/turnleaf/releases?per_page=100'],
+      [
+        'release',
+        'edit',
+        'v0.5.0+91',
+        '--draft',
+        '--title',
+        'Turnleaf 0.5.0',
+        '--notes-file',
+        join(payloadDir, 'turnleaf-release-notes.md'),
+        '--target',
+        TESTED_REVISION,
+        '--repo',
+        'sgerner/turnleaf',
+      ],
+      [
+        'release',
+        'delete-asset',
+        'v0.5.0+91',
+        'extra-unsigned.apk',
+        '--yes',
+        '--repo',
+        'sgerner/turnleaf',
+      ],
+      [
+        'release',
+        'delete-asset',
+        'v0.5.0+91',
+        'stale-notes.txt',
+        '--yes',
+        '--repo',
+        'sgerner/turnleaf',
+      ],
+      [
+        'release',
+        'upload',
+        'v0.5.0+91',
+        join(payloadDir, 'app-release.apk'),
+        join(payloadDir, 'app-release.apk.sha256'),
+        join(payloadDir, 'app-release.apk.intoto.jsonl'),
+        '--clobber',
+        '--repo',
+        'sgerner/turnleaf',
+      ],
+      ['api', '--paginate', 'repos/sgerner/turnleaf/releases?per_page=100'],
+      ['api', 'repos/sgerner/turnleaf/git/ref/heads/master'],
+      [
+        'release',
+        'edit',
+        'v0.5.0+91',
+        '--draft=false',
+        '--latest=false',
+        '--repo',
+        'sgerner/turnleaf',
+      ],
+    ]);
+
+    // Failure of gh release delete-asset keeps draft unpublished
+    const failedDeleteRun = createFakeSpawn((_command, args) => {
+      if (args[0] === 'api' && args[1] === '--paginate') {
+        return {
+          stdout: JSON.stringify([
+            makeRelease({
+              tagName: 'v0.5.0+92',
+              draft: true,
+              assets: [{ name: 'extra-unsigned.apk', size: 2048, state: 'uploaded' }],
+            }),
+          ]),
+        };
+      }
+      if (args[0] === 'release' && args[1] === 'delete-asset') {
+        return { exitCode: 1, stderr: 'HTTP 403 Forbidden' };
+      }
+      return { stdout: '' };
+    });
+
+    await expect(
+      runPublish({
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          RELEASE_TAG: 'v0.5.0+92',
+          VERSION_BASE: '0.5.0',
+          TESTED_REVISION,
+        },
+        payloadDir,
+        spawnImpl: failedDeleteRun.spawnImpl,
+        log: () => {},
+      }),
+    ).rejects.toThrow('HTTP 403 Forbidden');
+    expect(failedDeleteRun.calls.some((call) => call.args.includes('--draft=false'))).toBe(false);
   });
 
   it('enforces 60s default and 300s upload timeouts in runGh and escalates hung gh calls to SIGKILL', async () => {

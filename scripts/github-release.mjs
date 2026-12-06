@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,14 @@ export const REQUIRED_RELEASE_ASSETS = [
 ];
 
 const CLEAN_SEMVER_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const RELEASE_SEARCH_OPTION_KEYS = new Set([
+  'releaseTag',
+  'requireCleanSemver',
+  'expectedSizes',
+  'expectedDigests',
+]);
 
 export function isCleanSemverTag(tagName) {
   return CLEAN_SEMVER_TAG_PATTERN.test(String(tagName ?? '').trim());
@@ -38,6 +47,65 @@ function resolveTargetReleaseTag(env = {}) {
   }
 
   return '';
+}
+
+function computeSha256Digest(buffer) {
+  return `sha256:${createHash('sha256').update(buffer).digest('hex')}`;
+}
+
+function normalizeExpectedDigest(rawValue) {
+  if (typeof rawValue !== 'string') return null;
+  const trimmed = rawValue.trim();
+  if (SHA256_DIGEST_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
+  if (SHA256_HEX_PATTERN.test(trimmed)) {
+    return `sha256:${trimmed}`;
+  }
+  return null;
+}
+
+function readOptionalExpectedDigest(env, name) {
+  if (!env || env[name] === undefined) {
+    return null;
+  }
+  const normalized = normalizeExpectedDigest(env[name]);
+  if (!normalized) {
+    throw new Error(
+      `Invalid ${name} digest: expected a 64-character lowercase hex SHA-256 or sha256:<64-hex>.`,
+    );
+  }
+  return normalized;
+}
+
+function parseApkSha256File(contents, filePath) {
+  const lines = String(contents)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length !== 1) {
+    throw new Error(
+      `Invalid SHA-256 checksum file ${filePath}: expected exactly one checksum entry.`,
+    );
+  }
+
+  const match = /^([0-9a-f]{64})(?:\s+\*?(.+))?$/.exec(lines[0]);
+  if (!match) {
+    throw new Error(
+      `Invalid SHA-256 checksum file ${filePath}: expected a 64-character lowercase hex digest.`,
+    );
+  }
+
+  if (match[2] !== undefined) {
+    const recordedTarget = match[2].trim();
+    if (recordedTarget !== 'app-release.apk') {
+      throw new Error(
+        `SHA-256 checksum target mismatch in ${filePath}: expected app-release.apk, got ${recordedTarget}.`,
+      );
+    }
+  }
+
+  return `sha256:${match[1]}`;
 }
 
 export function normalizeReleaseNotes(body) {
@@ -133,8 +201,13 @@ export function parsePaginatedReleases(rawOutput) {
   return releases;
 }
 
-export function hasCompleteReleaseAssets(release, expectedSizes = null) {
-  if (!release || typeof release !== 'object' || !Array.isArray(release.assets)) {
+export function hasCompleteReleaseAssets(release, expectedSizes = null, expectedDigests = null) {
+  if (
+    !release ||
+    typeof release !== 'object' ||
+    !Array.isArray(release.assets) ||
+    release.assets.length !== REQUIRED_RELEASE_ASSETS.length
+  ) {
     return false;
   }
 
@@ -152,18 +225,69 @@ export function hasCompleteReleaseAssets(release, expectedSizes = null) {
       return false;
     }
     if (expectedSizes && expectedSizes[requiredName] !== undefined) {
-      return asset.size === expectedSizes[requiredName];
+      if (asset.size !== expectedSizes[requiredName]) {
+        return false;
+      }
+    }
+    if (asset.digest !== undefined && asset.digest !== null) {
+      if (typeof asset.digest !== 'string' || !SHA256_DIGEST_PATTERN.test(asset.digest)) {
+        return false;
+      }
+    }
+    if (expectedDigests && expectedDigests[requiredName] !== undefined) {
+      const expectedDigest = normalizeExpectedDigest(expectedDigests[requiredName]);
+      if (!expectedDigest || asset.digest !== expectedDigest) {
+        return false;
+      }
     }
     return true;
   });
 }
 
+function normalizeReleaseSearchOptions(optionsOrExpectedSizes = {}, maybeExpectedDigests = null) {
+  if (!optionsOrExpectedSizes || typeof optionsOrExpectedSizes !== 'object') {
+    return {
+      requireCleanSemver: false,
+      expectedSizes: null,
+      expectedDigests: maybeExpectedDigests,
+    };
+  }
+
+  const keys = Object.keys(optionsOrExpectedSizes);
+  const isOptionsObject =
+    maybeExpectedDigests === null &&
+    (keys.length === 0 || keys.some((key) => RELEASE_SEARCH_OPTION_KEYS.has(key)));
+
+  if (!isOptionsObject) {
+    return {
+      requireCleanSemver: false,
+      expectedSizes: optionsOrExpectedSizes,
+      expectedDigests: maybeExpectedDigests,
+    };
+  }
+
+  const releaseTag = String(optionsOrExpectedSizes.releaseTag ?? '').trim();
+  const requireCleanSemver =
+    optionsOrExpectedSizes.requireCleanSemver ?? isCleanSemverTag(releaseTag);
+  return {
+    requireCleanSemver: Boolean(requireCleanSemver),
+    expectedSizes: optionsOrExpectedSizes.expectedSizes ?? null,
+    expectedDigests: optionsOrExpectedSizes.expectedDigests ?? null,
+  };
+}
+
 export function findPublishedReleaseForRevision(
   releases,
   testedRevision,
-  { releaseTag = '', requireCleanSemver = isCleanSemverTag(releaseTag) } = {},
+  optionsOrExpectedSizes = {},
+  maybeExpectedDigests = null,
 ) {
   if (!Array.isArray(releases)) return null;
+
+  const { requireCleanSemver, expectedSizes, expectedDigests } = normalizeReleaseSearchOptions(
+    optionsOrExpectedSizes,
+    maybeExpectedDigests,
+  );
 
   return (
     releases.find(
@@ -174,7 +298,7 @@ export function findPublishedReleaseForRevision(
         release.prerelease === false &&
         (!requireCleanSemver || isCleanSemverTag(release.tag_name)) &&
         matchesTestedRevision(release.body, testedRevision) &&
-        hasCompleteReleaseAssets(release),
+        hasCompleteReleaseAssets(release, expectedSizes, expectedDigests),
     ) ?? null
   );
 }
@@ -288,9 +412,10 @@ export async function runPreflight({
   };
 }
 
-function validateLocalPayload(payloadDir, testedRevision) {
+export function validateLocalPayload(payloadDir, testedRevision, env = {}) {
   const notesPath = join(payloadDir, 'turnleaf-release-notes.md');
-  const notesContent = readFileSync(notesPath, 'utf8');
+  const notesBuffer = readFileSync(notesPath);
+  const notesContent = notesBuffer.toString('utf8');
   if (!notesContent.trim()) {
     throw new Error(`Release notes file ${notesPath} is empty.`);
   }
@@ -299,9 +424,13 @@ function validateLocalPayload(payloadDir, testedRevision) {
       `Release notes file ${notesPath} does not contain ${testedRevisionMarker(testedRevision)}.`,
     );
   }
+  const notesDigest = computeSha256Digest(notesBuffer);
 
   const expectedSizes = {};
+  const expectedDigests = {};
   const assetPaths = [];
+  let sha256FilePath = '';
+  let sha256FileContent = '';
 
   for (const assetName of REQUIRED_RELEASE_ASSETS) {
     const assetPath = join(payloadDir, assetName);
@@ -309,15 +438,73 @@ function validateLocalPayload(payloadDir, testedRevision) {
     if (!stat.isFile() || stat.size <= 0) {
       throw new Error(`Release asset ${assetPath} is missing or empty.`);
     }
+    const assetBuffer = readFileSync(assetPath);
     expectedSizes[assetName] = stat.size;
+    expectedDigests[assetName] = computeSha256Digest(assetBuffer);
     assetPaths.push(assetPath);
+    if (assetName === 'app-release.apk.sha256') {
+      sha256FilePath = assetPath;
+      sha256FileContent = assetBuffer.toString('utf8');
+    }
+  }
+
+  const checksumApkDigest = parseApkSha256File(sha256FileContent, sha256FilePath);
+  if (expectedDigests['app-release.apk'] !== checksumApkDigest) {
+    throw new Error(
+      `APK SHA-256 digest mismatch against app-release.apk.sha256: expected ${checksumApkDigest}, got ${expectedDigests['app-release.apk']}.`,
+    );
+  }
+
+  const expectedApkDigest = readOptionalExpectedDigest(env, 'EXPECTED_APK_SHA256');
+  if (expectedApkDigest && expectedDigests['app-release.apk'] !== expectedApkDigest) {
+    throw new Error(
+      `APK SHA-256 digest mismatch against EXPECTED_APK_SHA256: expected ${expectedApkDigest}, got ${expectedDigests['app-release.apk']}.`,
+    );
+  }
+
+  const expectedBundleDigest = readOptionalExpectedDigest(env, 'EXPECTED_BUNDLE_SHA256');
+  if (
+    expectedBundleDigest &&
+    expectedDigests['app-release.apk.intoto.jsonl'] !== expectedBundleDigest
+  ) {
+    throw new Error(
+      `Provenance bundle SHA-256 digest mismatch against EXPECTED_BUNDLE_SHA256: expected ${expectedBundleDigest}, got ${expectedDigests['app-release.apk.intoto.jsonl']}.`,
+    );
+  }
+
+  const expectedNotesDigest = readOptionalExpectedDigest(env, 'EXPECTED_NOTES_SHA256');
+  if (expectedNotesDigest && notesDigest !== expectedNotesDigest) {
+    throw new Error(
+      `Release notes SHA-256 digest mismatch against EXPECTED_NOTES_SHA256: expected ${expectedNotesDigest}, got ${notesDigest}.`,
+    );
   }
 
   return {
     notesPath,
+    notesDigest,
     assetPaths,
     expectedSizes,
+    expectedDigests,
   };
+}
+
+function collectUnexpectedAssetNames(release) {
+  const seen = new Set();
+  const names = [];
+  for (const asset of Array.isArray(release?.assets) ? release.assets : []) {
+    if (
+      asset &&
+      typeof asset === 'object' &&
+      typeof asset.name === 'string' &&
+      asset.name.trim() &&
+      !REQUIRED_RELEASE_ASSETS.includes(asset.name) &&
+      !seen.has(asset.name)
+    ) {
+      seen.add(asset.name);
+      names.push(asset.name);
+    }
+  }
+  return names;
 }
 
 export async function runPublish({
@@ -335,7 +522,11 @@ export async function runPublish({
   const testedRevision = requireEnvValue(env, 'TESTED_REVISION');
   const releaseTitle = `Turnleaf ${versionBase}`;
 
-  const { notesPath, assetPaths, expectedSizes } = validateLocalPayload(payloadDir, testedRevision);
+  const { notesPath, assetPaths, expectedSizes, expectedDigests } = validateLocalPayload(
+    payloadDir,
+    testedRevision,
+    env,
+  );
 
   const releases = await fetchAllReleases({
     repository,
@@ -346,6 +537,8 @@ export async function runPublish({
   });
   const existingComplete = findPublishedReleaseForRevision(releases, testedRevision, {
     releaseTag,
+    expectedSizes,
+    expectedDigests,
   });
   if (existingComplete) {
     log(
@@ -357,6 +550,8 @@ export async function runPublish({
   const existingTagRelease = releases.find(
     (release) => release && typeof release === 'object' && release.tag_name === releaseTag,
   );
+
+  const deletedUnexpectedAssets = new Set();
 
   if (!existingTagRelease) {
     await runGh(
@@ -401,6 +596,31 @@ export async function runPublish({
     throw new Error(
       `Release ${releaseTag} already exists and does not match tested revision ${testedRevision}.`,
     );
+  } else {
+    await runGh(
+      [
+        'release',
+        'edit',
+        releaseTag,
+        '--title',
+        releaseTitle,
+        '--notes-file',
+        notesPath,
+        '--target',
+        testedRevision,
+        '--repo',
+        repository,
+      ],
+      { label: 'gh release edit', env, spawnImpl, timeoutMs, killGraceMs },
+    );
+  }
+
+  for (const unexpectedName of collectUnexpectedAssetNames(existingTagRelease)) {
+    await runGh(
+      ['release', 'delete-asset', releaseTag, unexpectedName, '--yes', '--repo', repository],
+      { label: 'gh release delete-asset', env, spawnImpl, timeoutMs, killGraceMs },
+    );
+    deletedUnexpectedAssets.add(unexpectedName);
   }
 
   await runGh(['release', 'upload', releaseTag, ...assetPaths, '--clobber', '--repo', repository], {
@@ -411,14 +631,14 @@ export async function runPublish({
     killGraceMs,
   });
 
-  const updatedReleases = await fetchAllReleases({
+  let updatedReleases = await fetchAllReleases({
     repository,
     env,
     spawnImpl,
     timeoutMs,
     killGraceMs,
   });
-  const stagedRelease = updatedReleases.find(
+  let stagedRelease = updatedReleases.find(
     (release) => release && typeof release === 'object' && release.tag_name === releaseTag,
   );
 
@@ -426,13 +646,46 @@ export async function runPublish({
     throw new Error(`Staged release ${releaseTag} could not be found via GitHub API.`);
   }
 
-  if (!hasCompleteReleaseAssets(stagedRelease, expectedSizes)) {
-    const actualSummary = REQUIRED_RELEASE_ASSETS.map((name) => {
+  const remainingUnexpected = collectUnexpectedAssetNames(stagedRelease).filter(
+    (name) => !deletedUnexpectedAssets.has(name),
+  );
+  if (remainingUnexpected.length > 0) {
+    for (const unexpectedName of remainingUnexpected) {
+      await runGh(
+        ['release', 'delete-asset', releaseTag, unexpectedName, '--yes', '--repo', repository],
+        { label: 'gh release delete-asset', env, spawnImpl, timeoutMs, killGraceMs },
+      );
+    }
+    updatedReleases = await fetchAllReleases({
+      repository,
+      env,
+      spawnImpl,
+      timeoutMs,
+      killGraceMs,
+    });
+    stagedRelease = updatedReleases.find(
+      (release) => release && typeof release === 'object' && release.tag_name === releaseTag,
+    );
+    if (!stagedRelease) {
+      throw new Error(`Staged release ${releaseTag} could not be found via GitHub API.`);
+    }
+  }
+
+  if (!hasCompleteReleaseAssets(stagedRelease, expectedSizes, expectedDigests)) {
+    const summaryParts = REQUIRED_RELEASE_ASSETS.map((name) => {
       const asset = Array.isArray(stagedRelease.assets)
         ? stagedRelease.assets.find((item) => item?.name === name)
         : null;
-      return `${name}: expected ${expectedSizes[name]} bytes, got ${asset ? `${asset.size} bytes` : 'missing'}`;
-    }).join('; ');
+      if (!asset) {
+        return `${name}: expected ${expectedSizes[name]} bytes (${expectedDigests[name]}), got missing`;
+      }
+      return `${name}: expected ${expectedSizes[name]} bytes (${expectedDigests[name]}), got ${asset.size} bytes (${asset.digest ?? 'no digest'})`;
+    });
+    const lingeringUnexpected = collectUnexpectedAssetNames(stagedRelease);
+    if (lingeringUnexpected.length > 0) {
+      summaryParts.push(`unexpected assets: ${lingeringUnexpected.join(', ')}`);
+    }
+    const actualSummary = summaryParts.join('; ');
     throw new Error(
       `Uploaded release assets for ${releaseTag} failed verification (${actualSummary}).`,
     );
@@ -466,15 +719,23 @@ export async function runPublish({
 
 export async function main(
   argv = process.argv.slice(2),
-  { env = process.env, spawnImpl, payloadDir = 'release-payload', log = console.log } = {},
+  {
+    env = process.env,
+    spawnImpl,
+    payloadDir = 'release-payload',
+    timeoutMs = GH_COMMAND_TIMEOUT_MS,
+    uploadTimeoutMs = GH_UPLOAD_TIMEOUT_MS,
+    killGraceMs,
+    log = console.log,
+  } = {},
 ) {
   const [subcommand] = argv;
   if (subcommand === 'preflight') {
-    await runPreflight({ env, spawnImpl, log });
+    await runPreflight({ env, spawnImpl, timeoutMs, killGraceMs, log });
     return;
   }
   if (subcommand === 'publish') {
-    await runPublish({ env, payloadDir, spawnImpl, log });
+    await runPublish({ env, payloadDir, spawnImpl, timeoutMs, uploadTimeoutMs, killGraceMs, log });
     return;
   }
   throw new Error('Usage: node scripts/github-release.mjs <preflight|publish>');

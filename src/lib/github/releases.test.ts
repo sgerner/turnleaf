@@ -222,6 +222,63 @@ describe('fetchLatestGithubRelease and checkLatestGithubRelease', () => {
     });
   });
 
+  it('prefers app-release.apk over earlier APK assets and rejects untrusted app-release.apk without falling back', async () => {
+    const extraApkAsset = {
+      name: 'extra-unsigned.apk',
+      size: 2_097_152,
+      browser_download_url:
+        'https://github.com/sgerner/turnleaf/releases/download/v0.3.3%2B4/extra-unsigned.apk',
+    };
+
+    mockRelease({
+      ...trustedRelease,
+      assets: [extraApkAsset, trustedAsset],
+    });
+
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'update_available',
+      release: expect.objectContaining({
+        downloadUrl: trustedAsset.browser_download_url,
+        apkSizeBytes: trustedAsset.size,
+      }),
+    });
+
+    // Rejects untrusted app-release.apk rather than falling back to extra-unsigned.apk
+    mockRelease({
+      ...trustedRelease,
+      assets: [
+        extraApkAsset,
+        {
+          ...trustedAsset,
+          browser_download_url:
+            'https://evil.example/sgerner/turnleaf/releases/download/v0.3.3%2B4/app-release.apk',
+        },
+      ],
+    });
+
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'update_available',
+      release: expect.objectContaining({
+        downloadUrl: null,
+        apkSizeBytes: null,
+      }),
+    });
+
+    // Falls back to another trusted APK only when app-release.apk is absent from the release
+    mockRelease({
+      ...trustedRelease,
+      assets: [extraApkAsset],
+    });
+
+    await expect(checkLatestGithubRelease('0.3.2')).resolves.toEqual({
+      status: 'update_available',
+      release: expect.objectContaining({
+        downloadUrl: extraApkAsset.browser_download_url,
+        apkSizeBytes: extraApkAsset.size,
+      }),
+    });
+  });
+
   it('classifies HTTP 429 and rate-limit-exhausted HTTP 403 as rate_limited and records diagnostics', async () => {
     vi.stubGlobal(
       'fetch',

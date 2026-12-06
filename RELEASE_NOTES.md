@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: verify release digests and enforce publish guards
+- ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
 - feat: add continuity recovery banner and reset guardrails
 - feat: focus chapter illustrations inline with compact viewer layout
 - fix(android): validate XML manifests, test lint, and APK badging
