@@ -1373,26 +1373,17 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     await mountLibrary();
     expect(target.textContent).not.toContain('Continue reading');
 
-    // Switch to active Reading List offline: skips remote-only Bridge Novella and surfaces downloaded Final Reckoning
+    // Switch to active Reading List offline: surfaces immediate successor Bridge Novella as Unavailable offline without skipping ahead to Final Reckoning
     clickShelf('List: Cross-Series Reading Order (3)');
-    expect(target.textContent).toContain('Continue reading · Next in list');
-    const continueOfflineBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
-      (el) => el.textContent?.includes('Continue reading · Next in list'),
-    );
-    expect(continueOfflineBtn).toBeDefined();
-    expect(continueOfflineBtn?.textContent).toContain('Final Reckoning');
+    const continueOfflineBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]');
+    expect(continueOfflineBtn).not.toBeNull();
+    expect(continueOfflineBtn?.textContent).toContain('Continue reading · Next in list');
+    expect(continueOfflineBtn?.textContent).toContain('Bridge Novella');
+    expect(continueOfflineBtn?.textContent).not.toContain('Final Reckoning');
+    expect(continueOfflineBtn?.textContent).toContain('Unavailable offline');
+    expect(continueOfflineBtn?.disabled).toBe(true);
 
-    // Opening from Continue reading · Next in list launches Reader
-    continueOfflineBtn!.click();
-    await vi.waitFor(() => {
-      expect(target.querySelector('[data-reader-back]')).not.toBeNull();
-    });
-    target.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
-    await vi.waitFor(() => {
-      expect(target.querySelector('#library-results')).not.toBeNull();
-    });
-
-    // Now mount online with active Reading List persisted: surfaces item N + 1 (Bridge Novella) across series
+    // Now mount online with active Reading List persisted: surfaces item N + 1 (Bridge Novella) enabled with Download to resume
     networkConnected = true;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
     vi.stubGlobal(
@@ -1506,10 +1497,158 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
 
     await mountLibrary();
     await vi.waitFor(() => {
-      const continueOnlineBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
-        (el) => el.textContent?.includes('Continue reading · Next in list'),
-      );
+      const continueOnlineBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]');
       expect(continueOnlineBtn?.textContent).toContain('Bridge Novella');
+      expect(continueOnlineBtn?.textContent).toContain('Download to resume');
+      expect(continueOnlineBtn?.disabled).toBe(false);
+    });
+  });
+
+  it('scopes continuation below the shelf bar, advances Reading Lists across series with a list eyebrow, and shows disabled offline cues without skipping volumes', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({
+        id: 'server-1:10:100:1',
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: 1,
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        volumeNumber: 1,
+        series: 'Light Novel Saga',
+        title: 'Chapter 1 (Part 1)',
+        pages: 100,
+        pagesRead: 100,
+        lastReadAt: '2026-06-03T00:00:00.000Z',
+        downloadPath: 'books/ln-part-1.epub',
+      }),
+      makeBook({
+        id: 'server-1:10:100:2',
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: 2,
+        chapterEpubIndex: 1,
+        multiFileChapter: true,
+        volumeNumber: 1,
+        series: 'Light Novel Saga',
+        title: 'Chapter 1 (Part 2)',
+        pages: 100,
+        pagesRead: 0,
+        downloadPath: 'books/ln-part-2.epub',
+      }),
+      makeBook({
+        id: 'server-1:20:201',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 201,
+        volumeNumber: 1,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 1',
+        pages: 200,
+        pagesRead: 200,
+        lastReadAt: '2026-06-02T00:00:00.000Z',
+        downloadPath: 'books/commuter-1.epub',
+      }),
+      makeBook({
+        id: 'server-1:20:202',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 202,
+        volumeNumber: 2,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 2',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: null,
+        downloadStatus: 'none',
+      }),
+      makeBook({
+        id: 'server-1:20:203',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 203,
+        volumeNumber: 3,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 3',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: 'books/commuter-3.epub',
+      }),
+      makeBook({
+        id: 'server-1:30:301',
+        libraryId: 1,
+        seriesId: 30,
+        chapterId: 301,
+        volumeNumber: 1,
+        series: 'Crossover Companion',
+        title: 'Companion Story',
+        pages: 150,
+        pagesRead: 0,
+        downloadPath: 'books/companion-1.epub',
+      }),
+    ]);
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Light Novels', type: 2 },
+      { id: 2, name: 'Commuter Shelf', type: 2 },
+    ]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 12,
+        title: 'Curated Crossover',
+        promoted: false,
+        remoteItemCount: 2,
+        items: [
+          { order: 0, seriesId: 20, chapterId: 201 },
+          { order: 1, seriesId: 30, chapterId: 301 },
+        ],
+      },
+    ]);
+
+    await mountLibrary();
+
+    // Shelf bar precedes the continuation card in DOM order so switching shelves does not shift shelf pills
+    const shelfBar = target.querySelector('[role="group"][aria-label="Library shelves"]')!;
+    let continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(shelfBar).not.toBeNull();
+    expect(continueBtn).not.toBeNull();
+    expect(
+      Boolean(shelfBar.compareDocumentPosition(continueBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // All books: most recently completed is Chapter 1 (Part 1), so continuation promotes Chapter 1 (Part 2)
+    expect(continueBtn.textContent).toContain('Continue reading · Next part');
+    expect(continueBtn.textContent).toContain('Chapter 1 (Part 2)');
+    expect(continueBtn.disabled).toBe(false);
+
+    // Commuter Shelf (offline): Commuter Volume 1 was completed, Volume 2 lacks a download, Volume 3 is downloaded.
+    // Card names Volume 2 as unavailable offline with open disabled instead of promoting Volume 3.
+    clickShelf('Commuter Shelf (3)');
+    continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(continueBtn).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Commuter Volume 2');
+    expect(continueBtn.textContent).not.toContain('Commuter Volume 3');
+    expect(continueBtn.textContent).toContain('Unavailable offline');
+    expect(continueBtn.disabled).toBe(true);
+
+    continueBtn.click();
+    flushSync();
+    expect(target.querySelector('[data-reader-back]')).toBeNull();
+
+    // Reading List shelf: excludes Light Novel Saga and advances from Commuter Volume 1 -> Companion Story across series
+    clickShelf('List: Curated Crossover (2)');
+    continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(continueBtn).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Continue reading · Next in list');
+    expect(continueBtn.textContent).toContain('Companion Story');
+    expect(continueBtn.textContent).not.toContain('Chapter 1 (Part 2)');
+    expect(continueBtn.disabled).toBe(false);
+    expect(renderedTitles()).toEqual(['Companion Story']);
+
+    // Opening a downloaded next-in-list book offline launches Reader
+    continueBtn.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-reader-back]')).not.toBeNull();
     });
   });
 });
