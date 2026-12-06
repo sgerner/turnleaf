@@ -710,6 +710,28 @@ describe('detectIosChanges git event, API push recovery, and diff integration', 
           })
         ).iosChanged,
       ).toBe(true);
+
+      const fetchCallTimeouts = [];
+      const hungFetchResult = await detectIosChanges({
+        cwd: repoDir,
+        env: {
+          GITHUB_EVENT_NAME: 'pull_request',
+          PULL_REQUEST_BASE_SHA: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+          PULL_REQUEST_HEAD_SHA: baseSha,
+        },
+        allowFetch: true,
+        execFileSyncImpl: (command, args, options) => {
+          if (args[0] === 'fetch') {
+            fetchCallTimeouts.push(options?.timeout);
+            const timeoutErr = new Error('spawnSync git ETIMEDOUT');
+            timeoutErr.code = 'ETIMEDOUT';
+            throw timeoutErr;
+          }
+          return execFileSync(command, args, options);
+        },
+      });
+      expect(fetchCallTimeouts).toEqual([30_000]);
+      expect(hungFetchResult.iosChanged).toBe(true);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }
