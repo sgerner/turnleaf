@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor: unify bounded copy loops in Android transfers
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries
 - test: replace obsolete Svelte teardown shims in Library tests
