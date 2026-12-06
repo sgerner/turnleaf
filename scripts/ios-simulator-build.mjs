@@ -1,9 +1,13 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncIosProject } from './ios-sync.mjs';
+import { runPipedCommand } from './run-command.mjs';
+
+export const XCODE_SIMULATOR_BUILD_TIMEOUT_MS = 900_000;
+export const PLUTIL_TIMEOUT_MS = 15_000;
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const projectRoot = dirname(scriptDirectory);
@@ -79,90 +83,93 @@ function formatActionsAnnotationMessage(lines) {
   return lines.join('\n').replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 }
 
-export function runXcodeBuild(
+export async function runXcodeBuild(
   args,
   {
     cwd = projectRoot,
     env = process.env,
-    spawnImpl = spawn,
+    spawnImpl,
     stdout = process.stdout,
     stderr = process.stderr,
+    timeoutMs = XCODE_SIMULATOR_BUILD_TIMEOUT_MS,
+    killGraceMs,
     onErrorAnnotation = (annotation) => console.error(annotation),
   } = {},
 ) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const recentLines = [];
-    const errorLines = [];
-    const pendingByStream = new Map();
+  const recentLines = [];
+  const errorLines = [];
+  const pendingByStream = new Map();
 
-    const recordLine = (rawLine) => {
-      const line = rawLine.trim();
-      if (!line) {
-        return;
+  const recordLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) {
+      return;
+    }
+    recentLines.push(line);
+    if (recentLines.length > 40) {
+      recentLines.shift();
+    }
+    if (XCODE_DIAGNOSTIC_PATTERN.test(line)) {
+      errorLines.push(line);
+      if (errorLines.length > 20) {
+        errorLines.shift();
       }
-      recentLines.push(line);
-      if (recentLines.length > 40) {
-        recentLines.shift();
-      }
-      if (XCODE_DIAGNOSTIC_PATTERN.test(line)) {
-        errorLines.push(line);
-        if (errorLines.length > 20) {
-          errorLines.shift();
-        }
-      }
-    };
+    }
+  };
 
-    const recordChunk = (chunk, targetStream) => {
-      targetStream.write(chunk);
-      const combined = (pendingByStream.get(targetStream) ?? '') + chunk.toString('utf8');
-      const parts = combined.split(/\r?\n/);
-      pendingByStream.set(targetStream, parts.pop() ?? '');
-      for (const part of parts) {
-        recordLine(part);
-      }
-    };
+  const recordChunk = (chunk, targetStream) => {
+    targetStream.write(chunk);
+    const combined = (pendingByStream.get(targetStream) ?? '') + chunk.toString('utf8');
+    const parts = combined.split(/\r?\n/);
+    pendingByStream.set(targetStream, parts.pop() ?? '');
+    for (const part of parts) {
+      recordLine(part);
+    }
+  };
 
-    const child = spawnImpl('xcodebuild', args, {
+  try {
+    await runPipedCommand('xcodebuild', args, {
       cwd,
       env,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      label: 'xcodebuild',
+      timeoutMs,
+      captureOutput: false,
+      includeStderrInError: false,
+      onStdout: (chunk) => recordChunk(chunk, stdout),
+      onStderr: (chunk) => recordChunk(chunk, stderr),
+      ...(spawnImpl ? { spawnImpl } : {}),
+      ...(killGraceMs !== undefined ? { killGraceMs } : {}),
     });
-    child.stdout.on('data', (chunk) => recordChunk(chunk, stdout));
-    child.stderr.on('data', (chunk) => recordChunk(chunk, stderr));
-    child.once('error', rejectPromise);
-    child.once('close', (code, signal) => {
-      for (const trailing of pendingByStream.values()) {
-        recordLine(trailing);
-      }
-      if (code === 0) {
-        resolvePromise();
-        return;
-      }
-      const summaryLines = extractXcodeErrors(errorLines.length > 0 ? errorLines : recentLines);
-      if (env.GITHUB_ACTIONS === 'true' && summaryLines.length > 0) {
-        onErrorAnnotation(
-          `::error title=xcodebuild simulator build failed::${formatActionsAnnotationMessage(summaryLines)}`,
-        );
-      }
-      const error = new Error(
-        signal ? `xcodebuild terminated by ${signal}` : `xcodebuild exited with code ${code}`,
+    for (const trailing of pendingByStream.values()) {
+      recordLine(trailing);
+    }
+  } catch (error) {
+    for (const trailing of pendingByStream.values()) {
+      recordLine(trailing);
+    }
+    const summaryLines = extractXcodeErrors(errorLines.length > 0 ? errorLines : recentLines);
+    if (env.GITHUB_ACTIONS === 'true' && summaryLines.length > 0) {
+      onErrorAnnotation(
+        `::error title=xcodebuild simulator build failed::${formatActionsAnnotationMessage(summaryLines)}`,
       );
-      error.exitCode = code ?? 1;
-      rejectPromise(error);
-    });
-  });
+    }
+    throw error;
+  }
 }
 
-function readPlistShortVersion(infoPlistPath, execFileSyncImpl = execFileSync) {
+export function readPlistShortVersion(infoPlistPath, execFileSyncImpl = execFileSync) {
   return execFileSyncImpl(
     'plutil',
     ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', infoPlistPath],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', timeout: PLUTIL_TIMEOUT_MS },
   ).trim();
 }
 
-function lintPlistFile(plistPath, execFileSyncImpl = execFileSync) {
-  execFileSyncImpl('plutil', ['-lint', plistPath], { encoding: 'utf8' });
+export function lintPlistFile(plistPath, execFileSyncImpl = execFileSync) {
+  execFileSyncImpl('plutil', ['-lint', plistPath], {
+    encoding: 'utf8',
+    timeout: PLUTIL_TIMEOUT_MS,
+  });
 }
 
 export function verifyBuiltSimulatorApp({

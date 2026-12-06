@@ -95,6 +95,7 @@ function setupReleaseRepoFixture({
   chmodSync(join(seedDir, '.githooks', 'post-commit'), 0o755);
 
   for (const scriptName of [
+    'run-command.mjs',
     'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
@@ -1845,6 +1846,7 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       const { worktree, remoteDir } = setupReleaseRepoFixture();
       const initialHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       let pushFailed = false;
+      const recordedTimeouts = [];
 
       await expect(
         main(['minor'], {
@@ -1852,11 +1854,17 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
           stdio: 'pipe',
           execFileSyncImpl: (command, args, options) => {
             if (command === 'git' && args[0] === 'push') {
+              recordedTimeouts.push(['push', options?.timeout]);
               pushFailed = true;
-              throw new Error('fatal: the remote end hung up unexpectedly');
+              const timeoutError = new Error('spawnSync git ETIMEDOUT');
+              timeoutError.code = 'ETIMEDOUT';
+              throw timeoutError;
             }
             if (pushFailed && command === 'git' && args[0] === 'ls-remote') {
-              throw new Error('fatal: unable to connect to origin');
+              recordedTimeouts.push(['ls-remote', options?.timeout]);
+              const lsTimeoutError = new Error('spawnSync git ls-remote ETIMEDOUT');
+              lsTimeoutError.code = 'ETIMEDOUT';
+              throw lsTimeoutError;
             }
             return execFileSync(command, args, options);
           },
@@ -1865,6 +1873,11 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       ).rejects.toThrow(
         /Remote release state is unavailable .* preserved local release commit and tag/,
       );
+
+      expect(recordedTimeouts).toEqual([
+        ['push', 120_000],
+        ['ls-remote', 30_000],
+      ]);
 
       const localHead = git(worktree, ['rev-parse', 'HEAD']).trim();
       expect(localHead).not.toBe(initialHead);

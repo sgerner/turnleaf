@@ -7,6 +7,7 @@ const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const projectRoot = dirname(scriptDirectory);
 
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
+export const GIT_COMMAND_TIMEOUT_MS = 30_000;
 const GITHUB_API_TIMEOUT_MS = 10_000;
 const DEFAULT_PUSH_WORKFLOW_FILE = 'ci.yml';
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
@@ -552,12 +553,16 @@ export function compareManifestIosSnapshots(
   }
 }
 
-function runGit(args, { cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
+function runGit(
+  args,
+  { cwd = projectRoot, execFileSyncImpl = execFileSync, timeout = GIT_COMMAND_TIMEOUT_MS } = {},
+) {
   return execFileSyncImpl('git', args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: GIT_MAX_BUFFER,
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   });
 }
 

@@ -7,10 +7,14 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  PLUTIL_TIMEOUT_MS,
+  XCODE_SIMULATOR_BUILD_TIMEOUT_MS,
   buildXcodeSimulatorArgs,
   defaultSpmCacheDir,
   extractXcodeErrors,
+  lintPlistFile,
   main as runIosSimulatorMain,
+  readPlistShortVersion,
   resolveSimulatorArchs,
   runXcodeBuild,
   shouldCleanXcodeBuild,
@@ -19,7 +23,11 @@ import {
 } from './ios-simulator-build.mjs';
 import {
   IOS_CAP_SYNC_TIMEOUT_MS,
+  IOS_GIT_CLEAN_TIMEOUT_MS,
+  IOS_GIT_LS_REMOTE_TIMEOUT_MS,
+  IOS_SPM_RESOLVE_TIMEOUT_MS,
   IOS_WEB_BUILD_TIMEOUT_MS,
+  IOS_XCODE_VERSION_TIMEOUT_MS,
   LOCKSTEP_CAPACITOR_PACKAGES,
   canReuseWebBuild,
   computeIosCacheKeys,
@@ -976,7 +984,7 @@ let package = Package(
       expect(execSpy).toHaveBeenCalledWith(
         'git',
         ['ls-remote', '--tags', 'https://github.com/sqlcipher/SQLCipher.swift.git'],
-        { encoding: 'utf8' },
+        { encoding: 'utf8', timeout: IOS_GIT_LS_REMOTE_TIMEOUT_MS },
       );
 
       const refreshedResolved = JSON.parse(readFileSync(resolvedPath, 'utf8'));
@@ -1031,8 +1039,32 @@ let package = Package(
           '-clonedSourcePackagesDirPath',
           '/tmp/custom-spm',
         ],
-        expect.objectContaining({ cwd: tempRepo }),
+        expect.objectContaining({
+          cwd: tempRepo,
+          timeout: IOS_SPM_RESOLVE_TIMEOUT_MS,
+        }),
       );
+
+      writeFileSync(resolvedPath, existingLocked);
+      const timeoutDarwinSpy = vi.fn((cmd, args) => {
+        if (cmd === 'xcodebuild' && args[0] === '-resolvePackageDependencies') {
+          const timeoutErr = new Error('spawnSync xcodebuild ETIMEDOUT');
+          timeoutErr.code = 'ETIMEDOUT';
+          throw timeoutErr;
+        }
+        if (cmd === 'git' && args[0] === 'ls-remote') {
+          return lsRemoteOutput;
+        }
+        throw new Error(`Unexpected command: ${cmd} ${args.join(' ')}`);
+      });
+      await syncIosProject({
+        manifestsOnly: true,
+        rootDir: tempRepo,
+        platform: 'darwin',
+        execFileSyncImpl: timeoutDarwinSpy,
+      });
+      expect(timeoutDarwinSpy).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(readFileSync(resolvedPath, 'utf8')).pins).toEqual(refreshedResolved.pins);
     } finally {
       rmSync(tempRepo, { recursive: true, force: true });
     }
@@ -1227,13 +1259,16 @@ let package = Package(
     expect(pbxprojEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
     expect(pbxprojEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
 
-    const repoKeys = computeIosCacheKeys({
-      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+    const xcodeVersionSpy = vi.fn(() => 'Xcode 16.2\nBuild version 16C5032a\n');
+    const probedKeys = computeIosCacheKeys({
       env: {},
+      execFileSyncImpl: xcodeVersionSpy,
     });
-    expect(repoKeys.spmKey).toMatch(/^[0-9a-f]{64}$/);
-    expect(repoKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
-    expect(repoKeys.intermediatesKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(probedKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
+    expect(xcodeVersionSpy).toHaveBeenCalledWith('xcodebuild', ['-version'], {
+      encoding: 'utf8',
+      timeout: IOS_XCODE_VERSION_TIMEOUT_MS,
+    });
   });
 
   it('computes --cache-keys from CLI before npm ci when node_modules is absent', () => {
@@ -1549,5 +1584,62 @@ describe('iOS simulator build helpers', () => {
         lintPlistImpl: lintSpy,
       }),
     ).toThrow('CFBundleShortVersionString (0.3.3)');
+
+    const plutilExecSpy = vi.fn(() => '0.5.0\n');
+    expect(readPlistShortVersion('/App.app/Info.plist', plutilExecSpy)).toBe('0.5.0');
+    expect(plutilExecSpy).toHaveBeenCalledWith(
+      'plutil',
+      ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', '/App.app/Info.plist'],
+      { encoding: 'utf8', timeout: PLUTIL_TIMEOUT_MS },
+    );
+
+    lintPlistFile('/App.app/PrivacyInfo.xcprivacy', plutilExecSpy);
+    expect(plutilExecSpy).toHaveBeenLastCalledWith(
+      'plutil',
+      ['-lint', '/App.app/PrivacyInfo.xcprivacy'],
+      { encoding: 'utf8', timeout: PLUTIL_TIMEOUT_MS },
+    );
+  });
+
+  it('bounds runXcodeBuild with XCODE_SIMULATOR_BUILD_TIMEOUT_MS and escalates hung builds from SIGTERM to SIGKILL', async () => {
+    expect(XCODE_SIMULATOR_BUILD_TIMEOUT_MS).toBe(900_000);
+    expect(IOS_GIT_CLEAN_TIMEOUT_MS).toBe(15_000);
+
+    const killSignals = [];
+    const annotations = [];
+    const hungSpawnImpl = vi.fn(() => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn((signal) => {
+        killSignals.push(signal);
+      });
+      queueMicrotask(() => {
+        child.stderr.write('/repo/ios/App/App/AppDelegate.swift:10:5: error: hung swiftc\n');
+      });
+      return child;
+    });
+
+    await expect(
+      runXcodeBuild(['build'], {
+        cwd: '/repo',
+        env: { GITHUB_ACTIONS: 'true' },
+        spawnImpl: hungSpawnImpl,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        timeoutMs: 25,
+        killGraceMs: 25,
+        onErrorAnnotation: (annotation) => annotations.push(annotation),
+      }),
+    ).rejects.toMatchObject({
+      message: 'xcodebuild timed out after 25ms',
+      code: 'ETIMEDOUT',
+      exitCode: 1,
+    });
+
+    expect(killSignals).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(annotations).toEqual([
+      '::error title=xcodebuild simulator build failed::/repo/ios/App/App/AppDelegate.swift:10:5: error: hung swiftc',
+    ]);
   });
 });

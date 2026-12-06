@@ -290,6 +290,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     expect(cleanExec).toHaveBeenCalledWith('git', ['status', '--porcelain', '--', 'android'], {
       cwd: '/repo',
       encoding: 'utf8',
+      timeout: 15_000,
     });
 
     const loggedDiffs = [];

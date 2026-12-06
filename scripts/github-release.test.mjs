@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  GH_COMMAND_TIMEOUT_MS,
+  GH_UPLOAD_TIMEOUT_MS,
   findPublishedReleaseForRevision,
   hasCompleteReleaseAssets,
   matchesTestedRevision,
   parsePaginatedReleases,
+  runGh,
   runPreflight,
   runPublish,
 } from './github-release.mjs';
@@ -618,5 +621,76 @@ describe('GitHub release deduplication and draft staging', () => {
       }),
     ).rejects.toThrow('Master moved before release promotion');
     expect(movedMaster.calls.some((call) => call.args.includes('--draft=false'))).toBe(false);
+  });
+
+  it('enforces 60s default and 300s upload timeouts in runGh and escalates hung gh calls to SIGKILL', async () => {
+    expect(GH_COMMAND_TIMEOUT_MS).toBe(60_000);
+    expect(GH_UPLOAD_TIMEOUT_MS).toBe(300_000);
+
+    const killSignals = [];
+    const hungSpawn = (_command, _args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (signal) => {
+        killSignals.push(signal);
+      };
+      return child;
+    };
+
+    await expect(
+      runGh(['api', 'repos/sgerner/turnleaf/releases'], {
+        label: 'gh api releases',
+        spawnImpl: hungSpawn,
+        timeoutMs: 25,
+        killGraceMs: 25,
+      }),
+    ).rejects.toMatchObject({
+      message: 'gh api releases timed out after 25ms',
+      code: 'ETIMEDOUT',
+      exitCode: 1,
+    });
+    expect(killSignals).toEqual(['SIGTERM', 'SIGKILL']);
+
+    const { payloadDir } = createPayloadDir();
+    const uploadKillSignals = [];
+    const hungUploadSpawn = (_command, args) => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = (signal) => {
+        uploadKillSignals.push(signal);
+      };
+      if (args[0] === 'release' && args[1] === 'upload') {
+        return child;
+      }
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from(args[0] === 'api' ? '[]' : '', 'utf8'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    };
+
+    await expect(
+      runPublish({
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          RELEASE_TAG: 'v0.5.0',
+          VERSION_BASE: '0.5.0',
+          TESTED_REVISION,
+        },
+        payloadDir,
+        spawnImpl: hungUploadSpawn,
+        timeoutMs: 500,
+        uploadTimeoutMs: 25,
+        killGraceMs: 25,
+        log: () => {},
+      }),
+    ).rejects.toMatchObject({
+      message: 'gh release upload timed out after 25ms',
+      code: 'ETIMEDOUT',
+      exitCode: 1,
+    });
+    expect(uploadKillSignals).toEqual(['SIGTERM', 'SIGKILL']);
   });
 });

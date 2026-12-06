@@ -726,6 +726,31 @@ describe('check-release-inputs', () => {
       expect(fromAncestorTag.shouldRelease).toBe(false);
       expect(fromAncestorTag.baseRevision).toBe(firstSha);
 
+      // 3b. Hung gh api call times out with SIGTERM -> SIGKILL and still falls back to nearest v* ancestor (v0.1.0)
+      const hungGhSignals = [];
+      const hungGhSpawn = (command, args, options) => {
+        if (command === 'gh') {
+          const child = new EventEmitter();
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.kill = (signal) => {
+            hungGhSignals.push(signal);
+          };
+          return child;
+        }
+        return noReleaseSpawn.spawnImpl(command, args, options);
+      };
+      const fromHungGhFallback = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: docsSha },
+        spawnImpl: hungGhSpawn,
+        timeoutMs: 25,
+        killGraceMs: 25,
+      });
+      expect(hungGhSignals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(fromHungGhFallback.shouldRelease).toBe(false);
+      expect(fromHungGhFallback.baseRevision).toBe(firstSha);
+
       // 4. TESTED_REVISION equals base_revision -> should_release=false
       const sameRevision = await evaluateReleaseInputs({
         cwd: repoDir,
