@@ -818,6 +818,47 @@ function extractGradientSurfaceColor(backgroundImage: string): {
     alpha: Math.min(1, alphaSum / stops.length),
   };
 }
+
+interface LightPublisherSurfaceState {
+  paletteSignature: string;
+  sanitized: boolean;
+  dirty: boolean;
+  resyncQueued: boolean;
+  drainMutations: (() => void) | null;
+  disconnect: (() => void) | null;
+}
+
+function getLightSurfacePaletteSignature(palette: ResolvedReaderPalette): string {
+  const { highlight } = palette;
+  return `${palette.background}\0${palette.text}\0${highlight.fill}\0${highlight['fill-opacity']}\0${highlight.stroke}\0${highlight['stroke-opacity']}\0${highlight['stroke-width']}\0${highlight['mix-blend-mode']}`;
+}
+
+function isInternalReaderStyleElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  if (element.localName.toLowerCase() !== 'style') return false;
+  return element.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) || element.hasAttribute(FONT_STYLE_ATTR);
+}
+
+function isAuthorStyleOrLinkElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  const tag = element.localName.toLowerCase();
+  if (tag === 'style') return !isInternalReaderStyleElement(element);
+  return tag === 'link';
+}
+
+function nodeContainsAuthorStyleOrLink(node: Node): boolean {
+  if (isAuthorStyleOrLinkElement(node)) return true;
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  if (typeof element.querySelectorAll !== 'function') return false;
+  for (const candidate of element.querySelectorAll('style, link')) {
+    if (isAuthorStyleOrLinkElement(candidate)) return true;
+  }
+  return false;
+}
+
 const VIEWPORT_RECT_EPSILON = 0.5;
 const MAX_LINK_BUCKET_SPAN = 256;
 
@@ -5531,6 +5572,8 @@ export class ReaderSession {
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
   private readonly savedLightInlineStyles = new Map<Document, Map<HTMLElement, string | null>>();
+  private readonly lightSurfaceStates = new Map<Document, LightPublisherSurfaceState>();
+  private internalLightSurfaceWriteDepth = 0;
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
@@ -8146,7 +8189,10 @@ export class ReaderSession {
     }
     this.tapBoundsTarget = null;
     this.viewportClick = null;
-    for (const doc of [...this.savedLightInlineStyles.keys()]) {
+    for (const doc of new Set([
+      ...this.savedLightInlineStyles.keys(),
+      ...this.lightSurfaceStates.keys(),
+    ])) {
       this.restoreLightPublisherSurfaces(doc);
     }
     if (this.epubContainer) {
@@ -8455,11 +8501,14 @@ export class ReaderSession {
     const doc = view.contents?.document;
     if (
       doc &&
-      !this.savedLightInlineStyles.has(doc) &&
       (this.appearance?.mode ?? 'light') === 'light' &&
       this.appearance?.publisherStyles !== false
     ) {
-      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+      const lightPalette = this.resolvePalette('light');
+      if (!this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+        this.restoreLightPublisherSurfaces(doc);
+        this.syncLightPublisherSurfaces(doc, lightPalette);
+      }
     }
     const state = this.registerHighlightView(view, section);
     this.syncViewHighlights(view, state, true);
@@ -8761,10 +8810,16 @@ export class ReaderSession {
       this.applyThemeCssToDocument(doc, this.themeCss);
     }
     const publisherStyles = this.appearance?.publisherStyles !== false;
-    this.restoreLightPublisherSurfaces(doc);
-    this.syncPublisherStyles(doc, publisherStyles);
-    if ((this.appearance?.mode ?? 'light') === 'light' && publisherStyles) {
-      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    const lightPalette =
+      (this.appearance?.mode ?? 'light') === 'light' && publisherStyles
+        ? this.resolvePalette('light')
+        : null;
+    if (!lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+      this.restoreLightPublisherSurfaces(doc);
+      this.syncPublisherStyles(doc, publisherStyles);
+      if (lightPalette) {
+        this.syncLightPublisherSurfaces(doc, lightPalette);
+      }
     }
     syncDocumentWritingMode(doc);
     if (!publisherStyles) {
@@ -8936,6 +8991,7 @@ export class ReaderSession {
         const activeContents = view.contents ?? loadedContents;
         if (activeContents) {
           this.instrumentContentsWritingMode(activeContents);
+          this.wrapContentsColumns(activeContents as Contents);
           await this.harden(activeContents as Contents);
           if (!isViewAlive()) {
             throw createAbortedViewDisplayError();
@@ -9547,37 +9603,42 @@ export class ReaderSession {
   }
 
   private syncPublisherStyles(document: Document, enabled: boolean): void {
-    document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
-      const isAuthorStyle =
-        node.localName.toLowerCase() === 'style'
-          ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
-          : isStylesheetLink(node);
-      if (!isAuthorStyle) return;
-      (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
-      if (!enabled) {
-        if (!this.authorStyleMedia.has(node)) {
-          this.authorStyleMedia.set(node, node.getAttribute('media'));
+    this.runInternalLightSurfaceWrite(document, () => {
+      document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
+        const isAuthorStyle =
+          node.localName.toLowerCase() === 'style'
+            ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
+            : isStylesheetLink(node);
+        if (!isAuthorStyle) return;
+        (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
+        if (!enabled) {
+          if (!this.authorStyleMedia.has(node)) {
+            this.authorStyleMedia.set(node, node.getAttribute('media'));
+          }
+          node.setAttribute('media', 'not all');
+        } else if (this.authorStyleMedia.has(node)) {
+          const previousMedia = this.authorStyleMedia.get(node) ?? null;
+          if (previousMedia === null) node.removeAttribute('media');
+          else node.setAttribute('media', previousMedia);
+          this.authorStyleMedia.delete(node);
         }
-        node.setAttribute('media', 'not all');
-      } else if (this.authorStyleMedia.has(node)) {
-        const previousMedia = this.authorStyleMedia.get(node) ?? null;
-        if (previousMedia === null) node.removeAttribute('media');
-        else node.setAttribute('media', previousMedia);
-        this.authorStyleMedia.delete(node);
-      }
-    });
+      });
 
-    document.body?.querySelectorAll<HTMLElement>('*').forEach((element) => {
-      if (!enabled) {
-        const inlineStyle = element.getAttribute('style');
-        if (inlineStyle !== null) {
-          this.authorInlineStyles.set(element, inlineStyle);
-          element.removeAttribute('style');
+      document.body?.querySelectorAll<HTMLElement>('*').forEach((element) => {
+        if (!enabled) {
+          const inlineStyle = element.getAttribute('style');
+          if (inlineStyle !== null) {
+            this.authorInlineStyles.set(element, inlineStyle);
+            element.removeAttribute('style');
+          }
+        } else if (!element.hasAttribute('style')) {
+          const savedStyle = this.authorInlineStyles.get(element);
+          if (savedStyle !== undefined) {
+            element.setAttribute('style', savedStyle);
+            this.authorInlineStyles.delete(element);
+          }
         }
-      } else if (!element.hasAttribute('style')) {
-        const savedStyle = this.authorInlineStyles.get(element);
-        if (savedStyle !== undefined) element.setAttribute('style', savedStyle);
-      }
+      });
     });
   }
 
@@ -9895,21 +9956,248 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
   }
 
+  private runInternalLightSurfaceWrite<T>(document: Document | null | undefined, fn: () => T): T {
+    if (!document) return fn();
+    if (this.internalLightSurfaceWriteDepth === 0) {
+      this.lightSurfaceStates.get(document)?.drainMutations?.();
+    }
+    this.internalLightSurfaceWriteDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.lightSurfaceStates.get(document)?.drainMutations?.();
+      this.internalLightSurfaceWriteDepth = Math.max(0, this.internalLightSurfaceWriteDepth - 1);
+    }
+  }
+
+  private clearLightPublisherSurfaceState(document: Document | null | undefined): void {
+    if (!document) return;
+    const state = this.lightSurfaceStates.get(document);
+    if (!state) return;
+    this.lightSurfaceStates.delete(document);
+    state.disconnect?.();
+  }
+
+  private isLightPublisherSurfaceStateFresh(
+    document: Document | null | undefined,
+    palette: ResolvedReaderPalette,
+  ): boolean {
+    if (!document?.defaultView) return false;
+    const state = this.lightSurfaceStates.get(document);
+    if (!state) return false;
+    state.drainMutations?.();
+    return (
+      !state.dirty &&
+      state.sanitized === this.sanitizedDocuments.has(document) &&
+      state.paletteSignature === getLightSurfacePaletteSignature(palette)
+    );
+  }
+
+  private isDocumentHardening(document: Document): boolean {
+    for (const contents of this.hardeningContents) {
+      if (contents.document === document) return true;
+    }
+    return false;
+  }
+
+  private recordLightPublisherSurfaceState(
+    document: Document,
+    palette: ResolvedReaderPalette,
+  ): void {
+    this.clearLightPublisherSurfaceState(document);
+    const state: LightPublisherSurfaceState = {
+      paletteSignature: getLightSurfacePaletteSignature(palette),
+      sanitized: this.sanitizedDocuments.has(document),
+      dirty: false,
+      resyncQueued: false,
+      drainMutations: null,
+      disconnect: null,
+    };
+
+    const scheduleResync = () => {
+      if (state.resyncQueued) return;
+      state.resyncQueued = true;
+      queueMicrotask(() => {
+        state.resyncQueued = false;
+        if (this.destroyed || !this.rendition) return;
+        if (this.lightSurfaceStates.get(document) !== state) return;
+        state.drainMutations?.();
+        if (!state.dirty) return;
+        if (this.isDocumentHardening(document)) return;
+        if (!document.defaultView) {
+          this.restoreLightPublisherSurfaces(document);
+          return;
+        }
+        const publisherStyles = this.appearance?.publisherStyles !== false;
+        if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
+          this.restoreLightPublisherSurfaces(document);
+          return;
+        }
+        const nextPalette = this.resolvePalette('light');
+        this.restoreLightPublisherSurfaces(document);
+        this.syncLightPublisherSurfaces(document, nextPalette);
+      });
+    };
+
+    const markDirty = () => {
+      state.dirty = true;
+      scheduleResync();
+    };
+
+    const dropSavedElementStyle = (target: Node) => {
+      const saved = this.savedLightInlineStyles.get(document);
+      if (!saved) return;
+      saved.delete(target as HTMLElement);
+      if (saved.size === 0) {
+        this.savedLightInlineStyles.delete(document);
+      }
+    };
+
+    const cleanups: Array<() => void> = [];
+    const observeTarget = document.documentElement ?? document.body;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        if (this.internalLightSurfaceWriteDepth > 0) return;
+        let mutated = false;
+        const currentBody = document.body;
+        for (const record of records) {
+          if (record.type === 'attributes') {
+            const target = record.target as Element;
+            const attr = record.attributeName?.toLowerCase() ?? '';
+            if (isInternalReaderStyleElement(target)) continue;
+            if (attr === SAVED_TABINDEX_ATTR) continue;
+            if (
+              attr === 'tabindex' &&
+              this.syncingColumnLinksDepth > 0 &&
+              !documentStylesMentionTabIndex(document)
+            ) {
+              continue;
+            }
+            if (target === document.documentElement) {
+              if (attr === 'style') continue;
+              mutated = true;
+              continue;
+            }
+            if (isAuthorStyleOrLinkElement(target)) {
+              mutated = true;
+              continue;
+            }
+            const inBody =
+              currentBody !== null && (target === currentBody || currentBody.contains(target));
+            if (attr === 'style') {
+              if (inBody || this.savedLightInlineStyles.get(document)?.has(target as HTMLElement)) {
+                dropSavedElementStyle(target);
+                mutated = true;
+              }
+              continue;
+            }
+            if (inBody) {
+              mutated = true;
+            }
+          } else if (record.type === 'characterData') {
+            const parent = record.target.parentElement;
+            if (isInternalReaderStyleElement(parent)) continue;
+            if (
+              isAuthorStyleOrLinkElement(parent) ||
+              (currentBody !== null && currentBody.contains(record.target))
+            ) {
+              mutated = true;
+            }
+          } else if (record.type === 'childList') {
+            const target = record.target;
+            if (isInternalReaderStyleElement(target)) continue;
+            if (
+              isAuthorStyleOrLinkElement(target) ||
+              (currentBody !== null && (target === currentBody || currentBody.contains(target)))
+            ) {
+              mutated = true;
+              continue;
+            }
+            for (const node of [...record.addedNodes, ...record.removedNodes]) {
+              if (
+                (node.nodeType === Node.ELEMENT_NODE &&
+                  (node as Element).localName.toLowerCase() === 'body') ||
+                nodeContainsAuthorStyleOrLink(node)
+              ) {
+                mutated = true;
+                break;
+              }
+            }
+          }
+        }
+        if (mutated) {
+          markDirty();
+        }
+      };
+
+      const observer = new MutationObserver(handleRecords);
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+      state.drainMutations = () => {
+        const pending = observer.takeRecords();
+        if (pending.length > 0 && this.internalLightSurfaceWriteDepth === 0) {
+          handleRecords(pending);
+        }
+      };
+      cleanups.push(() => {
+        observer.disconnect();
+        state.drainMutations = null;
+      });
+    }
+
+    if (typeof document.addEventListener === 'function') {
+      const handleStylesheetLoad = (event: Event) => {
+        if (this.internalLightSurfaceWriteDepth > 0) return;
+        const target = event.target;
+        if (!target || (target as Node).nodeType !== Node.ELEMENT_NODE) return;
+        const element = target as Element;
+        const tag = element.localName.toLowerCase();
+        if (tag === 'style') {
+          if (!isInternalReaderStyleElement(element)) markDirty();
+          return;
+        }
+        if (tag === 'link' && isStylesheetLink(element)) {
+          markDirty();
+        }
+      };
+      document.addEventListener('load', handleStylesheetLoad, true);
+      cleanups.push(() => {
+        document.removeEventListener('load', handleStylesheetLoad, true);
+      });
+    }
+
+    state.disconnect = () => {
+      for (const cleanup of cleanups) cleanup();
+      cleanups.length = 0;
+    };
+    this.lightSurfaceStates.set(document, state);
+  }
+
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
     if (!document) return;
+    this.lightSurfaceStates.get(document)?.drainMutations?.();
+    this.clearLightPublisherSurfaceState(document);
     const savedStyles = this.savedLightInlineStyles.get(document);
     if (!savedStyles) return;
     this.savedLightInlineStyles.delete(document);
-    for (const [element, style] of savedStyles) {
-      if (style === null) element.removeAttribute('style');
-      else element.setAttribute('style', style);
-    }
+    this.runInternalLightSurfaceWrite(document, () => {
+      for (const [element, style] of savedStyles) {
+        if (style === null) element.removeAttribute('style');
+        else element.setAttribute('style', style);
+      }
+    });
   }
 
   private syncLightPublisherSurfaces(document: Document, palette: ResolvedReaderPalette): void {
     const win = document.defaultView;
     const body = document.body;
     if (!win || !body?.querySelectorAll) return;
+
+    this.clearLightPublisherSurfaceState(document);
 
     const pageBg = parseCssColor(palette.background) ?? [255, 255, 255];
     const highlightFill = parseCssColor(palette.highlight.fill) ?? pageBg;
@@ -9935,87 +10223,94 @@ export class ReaderSession {
       }
     };
 
-    for (const element of body.querySelectorAll<HTMLElement>('*')) {
-      const tag = element.localName.toLowerCase();
-      if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
-      if (element.closest('svg, img, video, canvas, audio, a[href]')) continue;
+    this.runInternalLightSurfaceWrite(document, () => {
+      for (const element of body.querySelectorAll<HTMLElement>('*')) {
+        const tag = element.localName.toLowerCase();
+        if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
+        if (element.closest('svg, img, video, canvas, audio, a[href]')) continue;
 
-      const parentState =
-        (element.parentElement && surfaceStates.get(element.parentElement)) ?? rootState;
-      const computed = win.getComputedStyle(element);
-      const rawBgColor = computed.backgroundColor?.trim() ?? '';
-      const rawBgImage = computed.backgroundImage?.trim() ?? '';
-      const parsedBg = rawBgColor ? parseCssColorWithAlpha(rawBgColor) : null;
-      const hasBgImage = Boolean(rawBgImage && rawBgImage.toLowerCase() !== 'none');
-      const hasGradient = hasBgImage && CSS_GRADIENT_PATTERN.test(rawBgImage);
-      const gradientColor = hasGradient ? extractGradientSurfaceColor(rawBgImage) : null;
-      const hasText = hasBgImage && Boolean(element.textContent?.trim());
-      const remainingMaxAlpha = Math.max(
-        0,
-        (LIGHT_PUBLISHER_MAX_TINT_ALPHA - parentState.alpha) /
-          Math.max(1e-6, 1 - parentState.alpha),
-      );
+        const parentState =
+          (element.parentElement && surfaceStates.get(element.parentElement)) ?? rootState;
+        const computed = win.getComputedStyle(element);
+        const rawBgColor = computed.backgroundColor?.trim() ?? '';
+        const rawBgImage = computed.backgroundImage?.trim() ?? '';
+        const parsedBg = rawBgColor ? parseCssColorWithAlpha(rawBgColor) : null;
+        const hasBgImage = Boolean(rawBgImage && rawBgImage.toLowerCase() !== 'none');
+        const hasGradient = hasBgImage && CSS_GRADIENT_PATTERN.test(rawBgImage);
+        const gradientColor = hasGradient ? extractGradientSurfaceColor(rawBgImage) : null;
+        const hasText = hasBgImage && Boolean(element.textContent?.trim());
+        const remainingMaxAlpha = Math.max(
+          0,
+          (LIGHT_PUBLISHER_MAX_TINT_ALPHA - parentState.alpha) /
+            Math.max(1e-6, 1 - parentState.alpha),
+        );
 
-      const effectiveSource = parsedBg && parsedBg.alpha > 0 ? parsedBg : gradientColor;
-      let nextState = parentState;
+        const effectiveSource = parsedBg && parsedBg.alpha > 0 ? parsedBg : gradientColor;
+        let nextState = parentState;
 
-      if (effectiveSource && effectiveSource.alpha > 0) {
-        const needsTintRewrite =
-          effectiveSource.alpha > remainingMaxAlpha + 1e-4 ||
-          hasGradient ||
-          (hasBgImage && hasText);
-        if (needsTintRewrite) {
-          const tint = unmixTranslucentSurfaceTint(
-            effectiveSource.rgb,
-            parentState.bg,
-            remainingMaxAlpha,
-            effectiveSource.alpha,
-          );
+        if (effectiveSource && effectiveSource.alpha > 0) {
+          const needsTintRewrite =
+            effectiveSource.alpha > remainingMaxAlpha + 1e-4 ||
+            hasGradient ||
+            (hasBgImage && hasText);
+          if (needsTintRewrite) {
+            const tint = unmixTranslucentSurfaceTint(
+              effectiveSource.rgb,
+              parentState.bg,
+              remainingMaxAlpha,
+              effectiveSource.alpha,
+            );
+            ensureSavedInlineStyle(element);
+            element.style.setProperty('background-color', tint.css);
+            element.style.setProperty('background-image', 'none');
+            nextState = {
+              bg: blendRgb(tint.rgb, parentState.bg, tint.alpha),
+              hl: blendRgb(tint.rgb, parentState.hl, tint.alpha),
+              alpha: 1 - (1 - parentState.alpha) * (1 - tint.alpha),
+            };
+          } else {
+            nextState = {
+              bg: blendRgb(effectiveSource.rgb, parentState.bg, effectiveSource.alpha),
+              hl: blendRgb(effectiveSource.rgb, parentState.hl, effectiveSource.alpha),
+              alpha: 1 - (1 - parentState.alpha) * (1 - effectiveSource.alpha),
+            };
+          }
+        } else if (hasGradient || (hasBgImage && hasText)) {
           ensureSavedInlineStyle(element);
-          element.style.setProperty('background-color', tint.css);
           element.style.setProperty('background-image', 'none');
-          nextState = {
-            bg: blendRgb(tint.rgb, parentState.bg, tint.alpha),
-            hl: blendRgb(tint.rgb, parentState.hl, tint.alpha),
-            alpha: 1 - (1 - parentState.alpha) * (1 - tint.alpha),
-          };
-        } else {
-          nextState = {
-            bg: blendRgb(effectiveSource.rgb, parentState.bg, effectiveSource.alpha),
-            hl: blendRgb(effectiveSource.rgb, parentState.hl, effectiveSource.alpha),
-            alpha: 1 - (1 - parentState.alpha) * (1 - effectiveSource.alpha),
-          };
         }
-      } else if (hasGradient || (hasBgImage && hasText)) {
-        ensureSavedInlineStyle(element);
-        element.style.setProperty('background-image', 'none');
-      }
 
-      surfaceStates.set(element, nextState);
+        surfaceStates.set(element, nextState);
 
-      const rawFgColor = computed.color?.trim() ?? '';
-      const parsedFg = rawFgColor ? parseCssColorWithAlpha(rawFgColor) : null;
-      if (parsedFg && parsedFg.alpha > 0) {
-        const fgOnBg =
-          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.bg, parsedFg.alpha) : parsedFg.rgb;
-        const fgOnHl =
-          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.hl, parsedFg.alpha) : parsedFg.rgb;
-        if (
-          contrastRatio(fgOnBg, nextState.bg) < 4.6 ||
-          contrastRatio(fgOnHl, nextState.hl) < 4.6
-        ) {
-          const clampedFg = clampRgbContrastAgainstSurfaces(
-            parsedFg.rgb,
-            [nextState.bg, nextState.hl],
-            4.6,
-          );
-          ensureSavedInlineStyle(element);
-          element.style.setProperty('color', formatHexColor(clampedFg));
+        const rawFgColor = computed.color?.trim() ?? '';
+        const parsedFg = rawFgColor ? parseCssColorWithAlpha(rawFgColor) : null;
+        if (parsedFg && parsedFg.alpha > 0) {
+          const fgOnBg =
+            parsedFg.alpha < 1
+              ? blendRgb(parsedFg.rgb, nextState.bg, parsedFg.alpha)
+              : parsedFg.rgb;
+          const fgOnHl =
+            parsedFg.alpha < 1
+              ? blendRgb(parsedFg.rgb, nextState.hl, parsedFg.alpha)
+              : parsedFg.rgb;
+          if (
+            contrastRatio(fgOnBg, nextState.bg) < 4.6 ||
+            contrastRatio(fgOnHl, nextState.hl) < 4.6
+          ) {
+            const clampedFg = clampRgbContrastAgainstSurfaces(
+              parsedFg.rgb,
+              [nextState.bg, nextState.hl],
+              4.6,
+            );
+            ensureSavedInlineStyle(element);
+            element.style.setProperty('color', formatHexColor(clampedFg));
+          }
         }
       }
-    }
+    });
 
     if (savedStyles.size > 0) this.savedLightInlineStyles.set(document, savedStyles);
+    this.recordLightPublisherSurfaceState(document, palette);
   }
 
   private getContentReadiness(contents: Contents): ContentReadiness {
@@ -10812,20 +11107,24 @@ export class ReaderSession {
   }
 
   private disableOffscreenLink(element: HTMLElement): void {
-    if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
-      element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
-    }
-    if (element.getAttribute('tabindex') !== '-1') {
-      element.setAttribute('tabindex', '-1');
-    }
+    this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
+      if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
+        element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
+      }
+      if (element.getAttribute('tabindex') !== '-1') {
+        element.setAttribute('tabindex', '-1');
+      }
+    });
   }
 
   private restoreSavedTabIndex(element: HTMLElement): void {
     if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) return;
-    const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
-    element.removeAttribute(SAVED_TABINDEX_ATTR);
-    if (saved === '') element.removeAttribute('tabindex');
-    else element.setAttribute('tabindex', saved);
+    this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
+      const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
+      element.removeAttribute(SAVED_TABINDEX_ATTR);
+      if (saved === '') element.removeAttribute('tabindex');
+      else element.setAttribute('tabindex', saved);
+    });
   }
 
   private getOrCreateContentLinkState(
@@ -13240,7 +13539,9 @@ export class ReaderSession {
     const needsTemporaryTabIndex =
       !element.hasAttribute('tabindex') && !element.matches(NATIVELY_FOCUSABLE_SELECTOR);
     if (needsTemporaryTabIndex) {
-      element.setAttribute('tabindex', '-1');
+      this.runInternalLightSurfaceWrite(doc, () => {
+        element.setAttribute('tabindex', '-1');
+      });
       let cleaned = false;
       const cleanupTemporaryTabIndex = () => {
         if (cleaned) return;
@@ -13250,7 +13551,9 @@ export class ReaderSession {
           !element.hasAttribute(SAVED_TABINDEX_ATTR) &&
           element.getAttribute('tabindex') === '-1'
         ) {
-          element.removeAttribute('tabindex');
+          this.runInternalLightSurfaceWrite(doc, () => {
+            element.removeAttribute('tabindex');
+          });
         }
       };
       element.addEventListener('blur', cleanupTemporaryTabIndex);
@@ -13949,11 +14252,13 @@ export class ReaderSession {
       });
     }
 
+    const internalLayoutMethods = new Set(['scaler', 'fit', 'size']);
     for (const methodName of [
       'expand',
       'resizeCheck',
       'scaler',
       'fit',
+      'size',
       'css',
       'addClass',
       'removeClass',
@@ -13964,7 +14269,9 @@ export class ReaderSession {
       if (typeof originalMethod === 'function' && !('_isMockFunction' in originalMethod)) {
         const boundMethod = (originalMethod as (...args: unknown[]) => unknown).bind(contents);
         contentsWithEvents[methodName] = (...args: unknown[]) => {
-          const result = boundMethod(...args);
+          const result = internalLayoutMethods.has(methodName)
+            ? this.runInternalLightSurfaceWrite(contents.document, () => boundMethod(...args))
+            : boundMethod(...args);
           this.invalidateVisualIndex(contents.document);
           if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
             return Promise.resolve(result).finally(() => {
@@ -13973,6 +14280,17 @@ export class ReaderSession {
           }
           return result;
         };
+      }
+    }
+
+    for (const accessorName of ['width', 'height', 'contentWidth', 'contentHeight', 'viewport']) {
+      const originalAccessor = contentsWithEvents[accessorName];
+      if (typeof originalAccessor === 'function' && !('_isMockFunction' in originalAccessor)) {
+        const boundAccessor = (originalAccessor as (...args: unknown[]) => unknown).bind(contents);
+        contentsWithEvents[accessorName] = (...args: unknown[]) =>
+          args.length > 0 && args[0] !== undefined
+            ? this.runInternalLightSurfaceWrite(contents.document, () => boundAccessor(...args))
+            : boundAccessor(...args);
       }
     }
 
@@ -13987,21 +14305,23 @@ export class ReaderSession {
       gap: number,
       dir: string,
     ) => {
-      originalColumns(width, height, columnWidth, gap, dir);
-      this.invalidateVisualIndex(contents.document);
-      const appearance = this.appearance;
-      const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
-      if (!appearance || !content?.style) return;
+      this.runInternalLightSurfaceWrite(contents.document, () => {
+        originalColumns(width, height, columnWidth, gap, dir);
+        this.invalidateVisualIndex(contents.document);
+        const appearance = this.appearance;
+        const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
+        if (!appearance || !content?.style) return;
 
-      const writingMode =
-        typeof (contents as Contents & { writingMode?: () => string }).writingMode === 'function'
-          ? contents.writingMode('')
-          : '';
-      const isVertical = typeof writingMode === 'string' && writingMode.startsWith('vertical');
-      if (isVertical) return;
+        const writingMode =
+          typeof (contents as Contents & { writingMode?: () => string }).writingMode === 'function'
+            ? contents.writingMode('')
+            : '';
+        const isVertical = typeof writingMode === 'string' && writingMode.startsWith('vertical');
+        if (isVertical) return;
 
-      content.style.setProperty('padding-top', '0.5rem', 'important');
-      content.style.setProperty('padding-bottom', `${appearance.bottomMargin}px`, 'important');
+        content.style.setProperty('padding-top', '0.5rem', 'important');
+        content.style.setProperty('padding-bottom', `${appearance.bottomMargin}px`, 'important');
+      });
     };
   }
 
@@ -14940,10 +15260,12 @@ export class ReaderSession {
       if (doc && !documents.has(doc)) {
         documents.add(doc);
         this.applyThemeCssToDocument(doc, css);
-        this.restoreLightPublisherSurfaces(doc);
-        this.syncPublisherStyles(doc, publisherStyles);
-        if (lightPalette) {
-          this.syncLightPublisherSurfaces(doc, lightPalette);
+        if (!lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+          this.restoreLightPublisherSurfaces(doc);
+          this.syncPublisherStyles(doc, publisherStyles);
+          if (lightPalette) {
+            this.syncLightPublisherSurfaces(doc, lightPalette);
+          }
         }
       }
       if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
@@ -14963,25 +15285,27 @@ export class ReaderSession {
 
   private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document) return;
-    const head =
-      document.head ??
-      document.documentElement?.insertBefore(
-        document.createElementNS(document.documentElement.namespaceURI, 'head'),
-        document.documentElement.firstChild,
+    this.runInternalLightSurfaceWrite(document, () => {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElementNS(document.documentElement.namespaceURI, 'head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      let style = Array.from(head.children).find(
+        (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
       );
-    if (!head) return;
-    let style = Array.from(head.children).find(
-      (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
-    );
-    if (!style) {
-      style = document.createElementNS(head.namespaceURI, 'style');
-      style.id = TURNLEAF_STYLE_ID;
-      head.appendChild(style);
-    }
-    if (style.textContent !== css) {
-      style.textContent = css;
-      this.invalidateVisualIndex(document);
-    }
+      if (!style) {
+        style = document.createElementNS(head.namespaceURI, 'style');
+        style.id = TURNLEAF_STYLE_ID;
+        head.appendChild(style);
+      }
+      if (style.textContent !== css) {
+        style.textContent = css;
+        this.invalidateVisualIndex(document);
+      }
+    });
   }
 
   private getSpine(): NonNullable<ReaderSession['spine']> {
