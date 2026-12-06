@@ -9,6 +9,7 @@ import type * as DiagnosticsLogModule from './log';
 
 const env = vi.hoisted(() => ({
   native: false,
+  platform: 'android' as 'android' | 'ios' | 'web',
   files: new Map<string, string>(),
   failDocumentsWrite: false,
   failGetServer: false,
@@ -29,7 +30,7 @@ const env = vi.hoisted(() => ({
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     isNativePlatform: () => env.native,
-    getPlatform: () => (env.native ? 'android' : 'web'),
+    getPlatform: () => (env.native ? env.platform : 'web'),
     convertFileSrc: (value: string) => value,
   },
   CapacitorHttp: {
@@ -132,6 +133,8 @@ import { Filesystem } from '@capacitor/filesystem';
 import App from '../../App.svelte';
 import DiagnosticsPanel from '../components/DiagnosticsPanel.svelte';
 import Onboarding from '../components/Onboarding.svelte';
+import { IOSNoteExport } from '../native/ios-note-export';
+import { AppPrivateTransfer } from '../native/private-transfer';
 import { clearDiagnostics, exportDiagnostics, getDiagnosticCount, recordDiagnostic } from './log';
 
 const mountedComponents: Array<Record<string, unknown>> = [];
@@ -197,6 +200,7 @@ function assertControlsReferencesResolve(root: ParentNode): HTMLElement[] {
 describe('shared diagnostics across onboarding and startup', () => {
   beforeEach(async () => {
     env.native = false;
+    env.platform = 'android';
     env.files.clear();
     env.failDocumentsWrite = false;
     env.failGetServer = false;
@@ -206,6 +210,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     env.savedServer = null;
     env.savedApiKey = null;
     window.localStorage.clear();
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     await clearDiagnostics();
   });
@@ -488,8 +493,9 @@ describe('shared diagnostics across onboarding and startup', () => {
     });
   });
 
-  it('hydrates prior logs on startup failure inside <main> with <h1>, scopes role="alert", exports to Directory.Documents on native, expands on export failure, and clears on reset', async () => {
+  it('hydrates prior logs on startup failure inside <main> with <h1>, scopes role="alert", exports via Android SAF picker without Directory.Documents, expands on export failure, and clears on reset', async () => {
     env.native = true;
+    env.platform = 'android';
     env.failGetServer = true;
     env.files.set(
       'DATA:diagnostics.json',
@@ -502,6 +508,10 @@ describe('shared diagnostics across onboarding and startup', () => {
         },
       ]),
     );
+
+    const exportTextSpy = vi
+      .spyOn(AppPrivateTransfer, 'exportText')
+      .mockResolvedValueOnce({ exported: true, fileName: 'turnleaf-diagnostics-picked.txt' });
 
     const { container } = renderComponent(App);
 
@@ -534,38 +544,52 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(collapsedStartupPanel?.hidden).toBe(true);
     expect(collapsedStartupPanel?.querySelector('textarea')).toBeNull();
 
-    // Native export succeeds and writes sanitized log to Directory.Documents while announcing outside role="alert".
+    // Native Android export succeeds via AppPrivateTransfer.exportText without touching Directory.Documents.
     const downloadButton = buttonByText(main, 'Download log');
     expect(alert.contains(downloadButton)).toBe(false);
     downloadButton.click();
 
     await waitForUi(() => {
-      expect(Filesystem.writeFile).toHaveBeenCalledWith(
-        expect.objectContaining({
-          directory: 'DOCUMENTS',
-          encoding: 'utf8',
-        }),
-      );
+      expect(exportTextSpy).toHaveBeenCalledOnce();
     });
+    expect(Filesystem.writeFile).not.toHaveBeenCalledWith(
+      expect.objectContaining({ directory: 'DOCUMENTS' }),
+    );
     const statusRegion = main.querySelector<HTMLElement>('[role="status"]');
     expect(statusRegion).not.toBeNull();
     expect(alert.contains(statusRegion)).toBe(false);
-    expect(statusRegion?.textContent).toContain('Saved to Documents as turnleaf-diagnostics-');
+    await waitForUi(() => {
+      expect(statusRegion?.textContent).toContain(
+        'Saved as turnleaf-diagnostics-picked.txt. Review it before sharing.',
+      );
+    });
 
-    const exportedDocEntry = Array.from(env.files.entries()).find(([key]) =>
-      key.startsWith('DOCUMENTS:turnleaf-diagnostics-'),
-    );
-    expect(exportedDocEntry).toBeDefined();
-    expect(exportedDocEntry?.[1]).toContain(
+    const exportedPayload = exportTextSpy.mock.calls[0]?.[0];
+    expect(exportedPayload?.fileName).toMatch(/^turnleaf-diagnostics-\d+\.txt$/);
+    expect(exportedPayload?.content).toContain(
       '2026-11-21T08:00:00.000Z response endpoint=/api/Library/libraries status=500',
     );
-    expect(exportedDocEntry?.[1]).toContain(
+    expect(exportedPayload?.content).toContain(
       'startup endpoint=local/database detail=database-open-failed',
     );
-    expect(exportedDocEntry?.[1]).not.toContain('secret.example');
+    expect(exportedPayload?.content).not.toContain('secret.example');
+    expect(Array.from(env.files.keys()).some((key) => key.startsWith('DOCUMENTS:'))).toBe(false);
 
-    // When Directory.Documents write fails, expands readonly textarea and updates aria-expanded to true.
-    env.failDocumentsWrite = true;
+    // Dismissing the Android picker clears exporting quietly without expanding the fallback viewer.
+    exportTextSpy.mockResolvedValueOnce({ exported: false });
+    downloadButton.click();
+
+    await waitForUi(() => {
+      expect(exportTextSpy).toHaveBeenCalledTimes(2);
+      expect(downloadButton.disabled).toBe(false);
+    });
+    expect(statusRegion?.textContent).toBe('');
+    expect(toggleButton.getAttribute('aria-expanded')).toBe('false');
+
+    // When the Android picker is unavailable, expands readonly textarea and updates aria-expanded to true.
+    exportTextSpy.mockRejectedValueOnce(
+      new Error('No document picker is available on this device.'),
+    );
     downloadButton.click();
 
     const textarea = await waitForUi(() => {
@@ -591,6 +615,74 @@ describe('shared diagnostics across onboarding and startup', () => {
       expect(getDiagnosticCount()).toBe(0);
       expect(env.files.has('DATA:diagnostics.json')).toBe(false);
     });
+  });
+
+  it('exports iOS diagnostics via IOSNoteExport.exportText and opens the fallback viewer on cancel or error', async () => {
+    env.native = true;
+    env.platform = 'ios';
+    recordDiagnostic({
+      category: 'startup',
+      endpoint: 'local/filesystem',
+      detail: 'namespace-file-cleanup-failed',
+    });
+
+    const iosExportSpy = vi
+      .spyOn(IOSNoteExport, 'exportText')
+      .mockResolvedValueOnce({ exported: true, fileName: 'turnleaf-diagnostics-ios.txt' });
+
+    const { container } = renderComponent(DiagnosticsPanel, {});
+    const downloadButton = buttonByText(container, 'Download log');
+    const statusRegion = container.querySelector<HTMLElement>('[role="status"]')!;
+
+    downloadButton.click();
+
+    await waitForUi(() => {
+      expect(iosExportSpy).toHaveBeenCalledOnce();
+      expect(statusRegion.textContent).toBe(
+        'Saved as turnleaf-diagnostics-ios.txt. Review it before sharing.',
+      );
+    });
+    expect(Filesystem.writeFile).not.toHaveBeenCalledWith(
+      expect.objectContaining({ directory: 'DOCUMENTS' }),
+    );
+    expect(iosExportSpy.mock.calls[0]?.[0]).toMatchObject({
+      filename: expect.stringMatching(/^turnleaf-diagnostics-\d+\.txt$/),
+      content: expect.stringContaining(
+        'startup endpoint=local/filesystem detail=namespace-file-cleanup-failed',
+      ),
+    });
+    expect(container.querySelector('textarea[aria-label="Turnleaf diagnostics log"]')).toBeNull();
+
+    // Canceling the iOS picker opens the fallback log viewer and clears exporting.
+    iosExportSpy.mockResolvedValueOnce({ exported: false });
+    downloadButton.click();
+
+    const cancelTextarea = await waitForUi(() => {
+      const field = container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Turnleaf diagnostics log"]',
+      );
+      expect(field).not.toBeNull();
+      return field!;
+    });
+    expect(downloadButton.disabled).toBe(false);
+    expect(cancelTextarea.value).toContain('detail=namespace-file-cleanup-failed');
+    expect(buttonByText(container, 'Hide diagnostics').getAttribute('aria-expanded')).toBe('true');
+
+    // Collapse viewer, then verify missing picker rejection also opens fallback viewer.
+    buttonByText(container, 'Hide diagnostics').click();
+    flushSync();
+    expect(container.querySelector('textarea[aria-label="Turnleaf diagnostics log"]')).toBeNull();
+
+    iosExportSpy.mockRejectedValueOnce(new Error('Text export is unavailable.'));
+    downloadButton.click();
+
+    await waitForUi(() => {
+      expect(
+        container.querySelector('textarea[aria-label="Turnleaf diagnostics log"]'),
+      ).not.toBeNull();
+    });
+    expect(statusRegion.textContent).toContain('Download is unavailable here.');
+    expect(downloadButton.disabled).toBe(false);
   });
 
   it('exposes unique disclosure IDs, custom panelId support, and persistent status in Settings DiagnosticsPanel', async () => {
@@ -651,12 +743,12 @@ describe('shared diagnostics across onboarding and startup', () => {
   });
 
   it('renders identical DOM structure, button order, classes, rows, and ARIA attributes across compact and settings modes', async () => {
-    let resolveWrite: (() => void) | null = null;
+    let resolveExport: (() => void) | null = null;
     env.native = true;
-    vi.mocked(Filesystem.writeFile).mockImplementationOnce(
+    vi.spyOn(AppPrivateTransfer, 'exportText').mockImplementationOnce(
       () =>
         new Promise((resolve) => {
-          resolveWrite = () => resolve({ uri: 'file://DOCUMENTS/turnleaf-diagnostics.txt' });
+          resolveExport = () => resolve({ exported: true, fileName: 'turnleaf-diagnostics.txt' });
         }),
     );
 
@@ -700,7 +792,7 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(buttonByText(compactRoot, 'View diagnostics').disabled).toBe(false);
     expect(buttonByText(compactRoot, 'Clear diagnostics').disabled).toBe(false);
 
-    resolveWrite!();
+    resolveExport!();
     await waitForUi(() => {
       expect(buttonByText(compactRoot, 'Download log').disabled).toBe(false);
     });

@@ -210,7 +210,9 @@ import type { BookRecord, ServerConfig } from '../database/database';
 const NON_ENGLISH_LOCALES: readonly LocaleCode[] = ['de', 'es', 'fr', 'hi', 'ja', 'pt', 'zh-Hans'];
 
 const ENGLISH_LEAK_FRAGMENTS = [
+  'Enter a Kavita server URL.',
   'Enter a full http:// or https:// Kavita server URL.',
+  'Do not include usernames, passwords, or query strings in the server URL.',
   'Kavita rejected this auth key.',
   'Unable to reach Kavita',
   'Kavita could not be reached',
@@ -465,6 +467,24 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       setup: () => void;
       expected: (locale: LocaleCode) => string;
     }> = [
+      {
+        setup: () => {
+          urlInput.value = '   ';
+          urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+          keyInput.value = 'secret';
+          keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        expected: (locale) => translate(locale, 'onboarding.error.emptyServerUrl'),
+      },
+      {
+        setup: () => {
+          urlInput.value = 'https://user:pass@books.example.com?token=1';
+          urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+          keyInput.value = 'secret';
+          keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        },
+        expected: (locale) => translate(locale, 'onboarding.error.serverUrlCredentialsOrQuery'),
+      },
       {
         setup: () => {
           urlInput.value = 'ftp://books.example.com';
@@ -784,6 +804,29 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
       const addrErrText =
         target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
       expect(addrErrText).toBe(translate(locale, 'onboarding.error.apiNotFound404'));
+    }
+
+    inlineAddressInput.value = 'https://user:pass@books.example.com?token=1';
+    inlineAddressInput.dispatchEvent(new Event('input', { bubbles: true }));
+    inlineAddressInput
+      .closest('form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => {
+      expect(target.querySelector('#settings-address-error')?.textContent?.trim()).toBe(
+        translate('zh-Hans', 'onboarding.error.serverUrlCredentialsOrQuery'),
+      );
+    });
+    expect(keyInput.getAttribute('aria-invalid')).toBeNull();
+
+    for (const locale of NON_ENGLISH_LOCALES) {
+      await setLocalePreference(locale);
+      flushSync();
+      const addrErrText =
+        target.querySelector('#settings-address-error')?.textContent?.trim() ?? '';
+      expect(addrErrText).toBe(translate(locale, 'onboarding.error.serverUrlCredentialsOrQuery'));
+      for (const fragment of ENGLISH_LEAK_FRAGMENTS) {
+        expect(addrErrText).not.toContain(fragment);
+      }
     }
 
     const cancelAddressBtn = inlineAddressInput

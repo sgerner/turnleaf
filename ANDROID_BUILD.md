@@ -49,14 +49,14 @@ Debug APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 Android builds pin the Gradle Wrapper distribution in `android/gradle/wrapper/gradle-wrapper.properties` to the official binary-only `gradle-<version>-bin.zip` archive with `distributionSha256Sum` and `validateDistributionUrl=true`, and `scripts/android-build.mjs` verifies both `distributionSha256Sum` and the `android/gradle/wrapper/gradle-wrapper.jar` SHA-256 (`621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8`) before invoking `./gradlew` (paired with `gradle/actions/wrapper-validation` in CI, CodeQL, and release workflows).
 
-Gradle dependency locking (`lockAllConfigurations()`) is enabled across:
+Gradle dependency locking (`LockMode.STRICT`) is enabled across:
 
-- `android/settings-gradle.lockfile` (`settings.gradle` plugin classpath)
-- `android/buildscript-gradle.lockfile` (root `build.gradle` `buildscript` classpath)
-- `android/app/gradle.lockfile` (`:app` configurations)
-- `android/gradle/dependency-locks/<subproject>.lockfile` (all Capacitor Android plugin subprojects resolved from `node_modules/`, redirected into tracked repository files so `node_modules/` stays clean)
+- `android/settings-gradle.lockfile` (`settings.gradle` plugin classpath via `lockAllConfigurations()`)
+- `android/buildscript-gradle.lockfile` (root `build.gradle` `buildscript` classpath via `lockAllConfigurations()`)
+- `android/app/gradle.lockfile` (`:app` resolvable configurations, excluding AGP's synthetic `androidApis` configuration)
+- `android/gradle/dependency-locks/<subproject>.lockfile` (all Capacitor Android plugin subprojects resolved from `node_modules/`, redirected into tracked repository files so `node_modules/` stays clean, with variant-less `*DependenciesMetadata` configurations disambiguated to `BuildTypeAttr = 'release'`)
 
-Use `npm run android:check` to verify wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and locked Gradle resolution. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
+`scripts/android-build.mjs` verifies tracked lockfile entries before invoking Gradle in every non-`lock` mode (`check`, `debug`, `lint`, and `release`), and `npm run android:check` (run in CI and before `Initialize CodeQL` in `.github/workflows/codeql.yml`) verifies wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and strict locked Gradle resolution across all non-`androidApis` resolvable configurations. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
 
 ```bash
 npm run android:lock -- --no-daemon

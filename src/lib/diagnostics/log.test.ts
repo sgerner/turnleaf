@@ -117,7 +117,7 @@ describe('diagnostic log', () => {
       path: 'books[0].Secret Title',
       expected: 'Very private title',
       actualType: 'Private book title',
-      detail: 'Private book title',
+      detail: 'Private book title' as never,
     });
     const text = exportDiagnostics({ appVersion: 'test', platform: 'web' });
     expect(text).not.toContain('Secret Title');
@@ -189,22 +189,52 @@ describe('diagnostic log', () => {
     expect(getDiagnosticCount()).toBe(0);
   });
 
-  it('caps exported text even if unusually long routes and field paths are supplied', () => {
-    for (let index = 0; index < 100; index += 1) {
+  it('caps exported text by dropping oldest whole lines first while keeping newest events intact', () => {
+    for (let index = 0; index < 99; index += 1) {
       recordDiagnostic({
         category: 'validation',
-        endpoint: `/api/${'A'.repeat(200)}`,
-        path: `field${'A'.repeat(150)}`,
-        expected: 'object',
-        actualType: 'object',
+        endpoint: `/api/Series_${String(index).padStart(2, '0')}_${'A'.repeat(120)}`,
+        status: 500,
+        path: `field_${String(index).padStart(2, '0')}_${'B'.repeat(171)}`,
+        expected: 'array of optional nonempty known series detail object format',
+        actualType: 'undefined',
+        detail: 'cleanup-journal-persist-failed',
       });
     }
-    expect(
-      exportDiagnostics({ appVersion: 'test', platform: 'android' }).length,
-    ).toBeLessThanOrEqual(48_000);
+    recordDiagnostic({
+      category: 'download',
+      endpoint: '/api/Download/chapter',
+      status: 400,
+      path: 'newest_event_marker',
+      expected: 'string',
+      actualType: 'object',
+      detail: 'download-invalid-url',
+    });
+
+    const exported = exportDiagnostics({
+      appVersion: '0.5.0',
+      platform: 'android',
+      kavitaVersion: '0.8.8',
+    });
+    expect(exported.length).toBeLessThanOrEqual(48_000);
+    expect(exported).toContain('Turnleaf diagnostics\nApp version: 0.5.0\nPlatform: android');
+    expect(exported).toContain('Events: 100');
+    expect(exported).not.toContain('field_00_');
+    const lines = exported.split('\n');
+    expect(lines.at(-1)).toContain(
+      'download endpoint=/api/Download/chapter status=400 path=newest_event_marker expected=string actual=object detail=download-invalid-url',
+    );
+    const eventLines = lines.slice(7);
+    expect(eventLines.length).toBeGreaterThan(0);
+    expect(eventLines.length).toBeLessThan(100);
+    for (const line of eventLines) {
+      expect(line).toMatch(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z (?:validation|download) endpoint=/,
+      );
+    }
   });
 
-  it('records allowlisted startup and setup tokens while redacting raw non-API URLs', () => {
+  it('records allowlisted startup, setup, and v0.5.0 tokens while redacting raw non-API URLs', () => {
     recordDiagnostic({
       category: 'startup',
       endpoint: 'local/database',
@@ -212,8 +242,29 @@ describe('diagnostic log', () => {
     });
     recordDiagnostic({
       category: 'startup',
+      endpoint: 'local/database',
+      detail: 'cleanup-journal-persist-failed',
+    });
+    recordDiagnostic({
+      category: 'startup',
+      endpoint: 'local/filesystem',
+      detail: 'namespace-file-cleanup-failed',
+    });
+    recordDiagnostic({
+      category: 'startup',
       endpoint: 'local/credentials',
       detail: 'credential-read-failed',
+    });
+    recordDiagnostic({
+      category: 'mapping',
+      endpoint: '/api/ReadingList/lists',
+      actualType: 'object',
+      detail: 'shelf-sync-failed',
+    });
+    recordDiagnostic({
+      category: 'download',
+      endpoint: '/api/Download/chapter',
+      detail: 'download-invalid-url',
     });
     recordDiagnostic({
       category: 'response',
@@ -243,9 +294,17 @@ describe('diagnostic log', () => {
       detail: 'invalid-server-url',
     });
 
-    const text = exportDiagnostics({ appVersion: '0.3.5', platform: 'android' });
+    const text = exportDiagnostics({ appVersion: '0.5.0', platform: 'android' });
     expect(text).toContain('startup endpoint=local/database detail=database-open-failed');
+    expect(text).toContain('startup endpoint=local/database detail=cleanup-journal-persist-failed');
+    expect(text).toContain(
+      'startup endpoint=local/filesystem detail=namespace-file-cleanup-failed',
+    );
     expect(text).toContain('startup endpoint=local/credentials detail=credential-read-failed');
+    expect(text).toContain(
+      'mapping endpoint=/api/ReadingList/lists actual=object detail=shelf-sync-failed',
+    );
+    expect(text).toContain('download endpoint=/api/Download/chapter detail=download-invalid-url');
     expect(text).toContain(
       'response endpoint=github/releases/latest status=429 detail=rate-limited',
     );
