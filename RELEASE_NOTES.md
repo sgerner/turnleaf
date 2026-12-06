@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: filter reader focus resets and cache page-turn lookups
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
