@@ -4,6 +4,7 @@
 
 - test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests
 - fix: keep reading progress local for all EPUBs in multi-file Kavita chapters.
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 

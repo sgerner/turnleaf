@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CapacitorHttp, type HttpOptions, type HttpResponse } from '@capacitor/core';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, onDestroy, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
@@ -230,13 +230,11 @@ vi.mock('./Reader.svelte', async (importOriginal) => {
       const marker = document.createElement('div');
       marker.dataset.mockReader = 'true';
       anchor.before(marker);
-      return {
-        $destroy() {
-          marker.remove();
-          if (latestReaderProps === props) latestReaderProps = null;
-          if (latestMockReaderProps === capturedMockProps) latestMockReaderProps = null;
-        },
-      };
+      onDestroy(() => {
+        marker.remove();
+        if (latestReaderProps === props) latestReaderProps = null;
+        if (latestMockReaderProps === capturedMockProps) latestMockReaderProps = null;
+      });
     },
   };
 });
