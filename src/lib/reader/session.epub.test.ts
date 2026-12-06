@@ -62,6 +62,7 @@ import {
 import {
   ReaderSession,
   parseCfiSpineIndex,
+  registerEpubSpineSanitizer,
   resolveReaderKeyboardAction,
   resolveReaderSwipeAction,
   resolveReaderTapZone,
@@ -7950,6 +7951,247 @@ describe('ReaderSession', () => {
     ).toContain(deferredCh0.cfi);
 
     session.destroy();
+  });
+
+  it('applies normalized OPF dc:language across spine hooks, per-section hooks, and harden while ignoring undetermined metadata', async () => {
+    const spineHook = createMockSpineContentHook();
+    const standaloneBook = {
+      packaging: { navPath: '', ncxPath: '', metadata: { language: ' zh_Hans_CN ' } },
+      spine: { hooks: { content: spineHook } },
+    };
+    registerEpubSpineSanitizer(standaloneBook);
+
+    const bareXhtml = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>简体中文段落</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const standaloneSection = {
+      href: 'chapter-zh.xhtml',
+      index: 0,
+      document: bareXhtml,
+      contents: bareXhtml.documentElement,
+      hooks: standaloneBook.spine.hooks,
+      async load() {
+        await spineHook.trigger(bareXhtml, standaloneSection);
+        return bareXhtml.documentElement;
+      },
+      render: async () => '',
+    };
+    standaloneBook.spine = {
+      ...standaloneBook.spine,
+      spineItems: [standaloneSection],
+    } as typeof standaloneBook.spine;
+    registerEpubSpineSanitizer(standaloneBook);
+
+    const rendered = await standaloneSection.render();
+    const reparsed = new DOMParser().parseFromString(rendered, 'text/html');
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('zh-Hans-CN');
+
+    // Per-section hook forwarding and ReaderSession.harden fallback with live metadata
+    const perSectionHook = createMockSpineContentHook();
+    const perSectionDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Section hook text</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const customSection: MockSpineSection & { hooks: { content: typeof perSectionHook } } = {
+      href: 'first.xhtml',
+      index: 0,
+      document: perSectionDoc,
+      contents: perSectionDoc.documentElement,
+      hooks: { content: perSectionHook },
+      async load() {
+        await perSectionHook.trigger(perSectionDoc, customSection);
+        return perSectionDoc.documentElement;
+      },
+      render: async () => '',
+    };
+    mockBook.spine.sections = [customSection];
+    Object.defineProperty(mockBook.spine, 'spineItems', {
+      value: [customSection],
+      configurable: true,
+    });
+    (mockBook.packaging as { metadata?: { language?: string } }).metadata = {
+      language: ' fr_CA ',
+    };
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const sectionOutput = await customSection.render!();
+      const reparsedSection = new DOMParser().parseFromString(sectionOutput, 'text/html');
+      expect(reparsedSection.documentElement.getAttribute('lang')).toBe('fr-CA');
+
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      const liveHtmlDoc = document.implementation.createHTMLDocument('bare-live');
+      liveHtmlDoc.body.innerHTML = '<p>Bonjour le monde</p>';
+      await prepareContents({
+        document: liveHtmlDoc,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ removeAllRanges: () => {} }),
+        },
+        sectionIndex: 0,
+        destroy: vi.fn(),
+        on: vi.fn(),
+      });
+      expect(liveHtmlDoc.documentElement.getAttribute('lang')).toBe('fr-CA');
+
+      // Undetermined OPF language must not stamp lang="und" onto bare chapters
+      (mockBook.packaging as { metadata?: { language?: string } }).metadata = {
+        language: 'und',
+      };
+      const undHtmlDoc = document.implementation.createHTMLDocument('und-live');
+      undHtmlDoc.body.innerHTML = '<p>Unknown language chapter</p>';
+      await prepareContents({
+        document: undHtmlDoc,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ removeAllRanges: () => {} }),
+        },
+        sectionIndex: 0,
+        destroy: vi.fn(),
+        on: vi.fn(),
+      });
+      expect(undHtmlDoc.documentElement.hasAttribute('lang')).toBe(false);
+    } finally {
+      session.destroy();
+      viewport.remove();
+      Reflect.deleteProperty(mockBook.spine, 'spineItems');
+    }
+  });
+
+  it('resolves effective language and direction separately for illustration descriptions and captions', async () => {
+    const onIllustration = vi.fn();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:turnleaf-lang-svg');
+    (mockBook.packaging as { metadata?: { language?: string } }).metadata = { language: 'fr' };
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    try {
+      await session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+        undefined,
+        undefined,
+        onIllustration,
+      );
+
+      const click = getRenditionListener('click');
+      const doc = document.implementation.createHTMLDocument('multilingual-illustrations');
+      doc.documentElement.setAttribute('lang', 'fr');
+      doc.documentElement.setAttribute('dir', 'ltr');
+      Object.defineProperty(doc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+      doc.body.innerHTML = `
+        <figure id="mixed-figure">
+          <img
+            id="mixed-img"
+            src="images/astrolabe.png"
+            alt="Schematic of the brass rete"
+            lang="en_GB"
+            dir="ltr"
+            width="1200"
+            height="900"
+          />
+          <figcaption><p lang="ar" dir="rtl">شكل ١: شبكة الإسطرلاب النحاسية</p></figcaption>
+        </figure>
+        <figure id="svg-figure" lang="es" dir="ltr">
+          <svg id="localized-svg" viewBox="0 0 1000 700">
+            <title xml:lang="de_DE">Schnittansicht der Turbine</title>
+            <rect id="localized-svg-hit" width="1000" height="700" />
+          </svg>
+          <figcaption>Figura 3: Sección transversal.</figcaption>
+        </figure>
+        <img id="bare-img" src="images/ornament.png" alt="" width="400" height="300" />
+      `;
+
+      const contents = {
+        document: doc,
+        content: doc.body,
+        window: {
+          frameElement: frame,
+          innerWidth: 390,
+          location: { href: 'http://localhost/epub/OEBPS/chapter1.xhtml' },
+          getSelection: () => ({ isCollapsed: true }),
+        },
+      } as unknown as Contents;
+
+      click({ target: doc.getElementById('mixed-img'), clientX: 195, clientY: 200 }, contents);
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(1));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'http://localhost/epub/OEBPS/images/astrolabe.png',
+          alt: 'Schematic of the brass rete',
+          altLang: 'en-GB',
+          altDir: 'ltr',
+          caption: 'شكل ١: شبكة الإسطرلاب النحاسية',
+          captionLang: 'ar',
+          captionDir: 'rtl',
+          naturalWidth: 1200,
+          naturalHeight: 900,
+          revokeOnClose: false,
+        },
+        frame,
+      );
+
+      click(
+        { target: doc.getElementById('localized-svg-hit'), clientX: 195, clientY: 420 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(2));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'blob:turnleaf-lang-svg',
+          alt: 'Schnittansicht der Turbine',
+          altLang: 'de-DE',
+          altDir: 'ltr',
+          caption: 'Figura 3: Sección transversal.',
+          captionLang: 'es',
+          captionDir: 'ltr',
+          naturalWidth: 1000,
+          naturalHeight: 700,
+          revokeOnClose: true,
+        },
+        frame,
+      );
+
+      click({ target: doc.getElementById('bare-img'), clientX: 195, clientY: 640 }, contents);
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(3));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'http://localhost/epub/OEBPS/images/ornament.png',
+          alt: '',
+          caption: '',
+          naturalWidth: 400,
+          naturalHeight: 300,
+          revokeOnClose: false,
+        },
+        frame,
+      );
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
   });
 });
 

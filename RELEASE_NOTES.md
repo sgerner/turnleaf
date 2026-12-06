@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: normalize EPUB language tags before spine serialization
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

@@ -2,6 +2,7 @@
 
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setLocalePreference, syncDocumentLang } from '../i18n/index.svelte';
 import type { ReaderIllustration } from '../reader/session';
 import ReaderImageViewer from './ReaderImageViewer.svelte';
 
@@ -64,11 +65,13 @@ describe('ReaderImageViewer', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     if (mounted) {
       unmount(mounted);
       mounted = null;
     }
+    await setLocalePreference('en');
+    syncDocumentLang('en');
     vi.restoreAllMocks();
   });
 
@@ -229,5 +232,124 @@ describe('ReaderImageViewer', () => {
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('applies source language and direction tags to zoomed captions and descriptions while keeping toolbar controls in the UI locale', async () => {
+    await setLocalePreference('ja');
+    expect(document.documentElement.lang).toBe('ja');
+
+    const illustration: ReaderIllustration = {
+      src: 'blob:multilingual-illustration',
+      alt: 'Plan détaillé du port nord',
+      altLang: 'fr',
+      altDir: 'ltr',
+      caption: 'شكل ٢-١: خريطة أعماق الميناء الشمالي.',
+      captionLang: 'ar',
+      captionDir: 'rtl',
+      naturalWidth: 1400,
+      naturalHeight: 1000,
+      revokeOnClose: false,
+    };
+
+    mounted = mount(ReaderImageViewer, {
+      target,
+      props: {
+        illustration,
+        onClose: vi.fn(),
+      },
+    });
+    await tick();
+    flushSync();
+
+    const img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+    const primary = target.querySelector<HTMLParagraphElement>('.viewer-caption-primary')!;
+    const secondary = target.querySelector<HTMLParagraphElement>('.viewer-caption-secondary')!;
+    const closeBtn = target.querySelector<HTMLButtonElement>('.viewer-toolbar > button')!;
+
+    expect(img.getAttribute('alt')).toBe('Plan détaillé du port nord');
+    expect(img.getAttribute('lang')).toBe('fr');
+    expect(img.getAttribute('dir')).toBe('ltr');
+
+    expect(primary.textContent?.trim()).toBe('شكل ٢-١: خريطة أعماق الميناء الشمالي.');
+    expect(primary.getAttribute('lang')).toBe('ar');
+    expect(primary.getAttribute('dir')).toBe('rtl');
+
+    expect(secondary.textContent?.trim()).toBe('Plan détaillé du port nord');
+    expect(secondary.getAttribute('lang')).toBe('fr');
+    expect(secondary.getAttribute('dir')).toBe('ltr');
+
+    // Outer viewer buttons inherit the active Japanese UI locale without book-language overrides
+    expect(closeBtn.hasAttribute('lang')).toBe(false);
+    expect(document.documentElement.lang).toBe('ja');
+  });
+
+  it('uses caption language on the image when alt is empty, and keeps the fallback image label in the active UI locale when book text is absent', async () => {
+    await setLocalePreference('fr');
+    expect(document.documentElement.lang).toBe('fr');
+
+    const captionOnly: ReaderIllustration = {
+      src: 'blob:caption-only',
+      alt: '',
+      caption: 'Abb. 4: Querschnitt der Dampfturbine.',
+      captionLang: 'de',
+      captionDir: 'ltr',
+      naturalWidth: 1200,
+      naturalHeight: 800,
+      revokeOnClose: false,
+    };
+
+    mounted = mount(ReaderImageViewer, {
+      target,
+      props: {
+        illustration: captionOnly,
+        onClose: vi.fn(),
+      },
+    });
+    await tick();
+    flushSync();
+
+    let img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+    const primary = target.querySelector<HTMLParagraphElement>('.viewer-caption-primary')!;
+    expect(img.getAttribute('alt')).toBe('Abb. 4: Querschnitt der Dampfturbine.');
+    expect(img.getAttribute('lang')).toBe('de');
+    expect(img.getAttribute('dir')).toBe('ltr');
+    expect(primary.getAttribute('lang')).toBe('de');
+    expect(primary.getAttribute('dir')).toBe('ltr');
+    expect(target.querySelector('.viewer-caption-secondary')).toBeNull();
+
+    unmount(mounted);
+    mounted = null;
+
+    await setLocalePreference('ja');
+    expect(document.documentElement.lang).toBe('ja');
+
+    const unlabelled: ReaderIllustration = {
+      src: 'blob:unlabelled',
+      alt: '',
+      altLang: 'de',
+      altDir: 'ltr',
+      caption: '',
+      captionLang: 'de',
+      captionDir: 'ltr',
+      naturalWidth: 800,
+      naturalHeight: 600,
+      revokeOnClose: false,
+    };
+
+    mounted = mount(ReaderImageViewer, {
+      target,
+      props: {
+        illustration: unlabelled,
+        onClose: vi.fn(),
+      },
+    });
+    await tick();
+    flushSync();
+
+    img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+    expect(img.getAttribute('alt')).toBe('書籍の挿絵');
+    expect(img.hasAttribute('lang')).toBe(false);
+    expect(img.hasAttribute('dir')).toBe(false);
+    expect(target.querySelector('#reader-image-viewer-caption')).toBeNull();
   });
 });
