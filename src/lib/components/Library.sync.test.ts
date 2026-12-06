@@ -25,6 +25,7 @@ import {
   getReadingState,
   getSeriesSyncState,
   getSyncStatus,
+  markBookCompleted,
   markDownloaded,
   reconcileBooks,
   saveLocalProgress,
@@ -41,6 +42,7 @@ import {
   issue51SeriesSummary,
 } from '../kavita/fixtures/issue-51-catalog';
 import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
+import { mapSeriesToBooks } from '../kavita/mapper';
 import { KavitaError } from '../kavita/redirects';
 import type { KavitaSeriesDetail } from '../kavita/types';
 import {
@@ -5710,10 +5712,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     async (downloadErrorStatus, errorKind) => {
       const primaryServer = await seedPrimaryServer();
 
-      // Vol 3 (1406:2114, pages=5) is completed most recently, so Continue Reading initially selects Vol 5 (1407)
+      // Both parts of multi-file Vol 3 (1406:2114 and local-only 1406:2115) are completed, so Continue Reading initially selects Vol 5 (1407)
       const initialDetail = structuredClone(issue51VolumeDetail);
       initialDetail.volumes[0]!.chapters[0]!.pagesRead = 5;
       initialDetail.volumes[0]!.chapters[0]!.lastReadingProgressUtc = '2026-09-10T10:00:00Z';
+      const seededBooks = mapSeriesToBooks('primary', issue51SeriesSummary, initialDetail);
+      await reconcileBooks('primary', seededBooks, { preserveMissing: false });
+      const secondPart = seededBooks.find((b) => b.id === 'primary:82:1406:2115')!;
+      await markBookCompleted(secondPart);
 
       let currentDetail: KavitaSeriesDetail = initialDetail;
       let seriesListCalls = 0;

@@ -5,14 +5,25 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Capacitor } from '@capacitor/core';
+import * as databaseModule from './database';
 import {
   migrateDatabase,
+  queryPreferencesByPrefixOnConnection,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
   type SeriesFingerprint,
 } from './database';
+import { readingNotePreferencePrefixesForServer } from '../reader/notes-backup';
+import {
+  GET_SERVER_LIBRARIES_SQL,
+  GET_SERVER_SHELF_ITEMS_SQL,
+  GET_SERVER_SHELVES_SQL,
+  getServerShelves,
+  saveServerShelves,
+} from './shelves';
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
@@ -1803,6 +1814,889 @@ describe('native metadata transactions against SQLite', () => {
       .prepare('EXPLAIN QUERY PLAN SELECT * FROM books WHERE server_id=? ORDER BY title')
       .all(testServer.id) as Array<{ detail: string }>;
     expect(plan.some((row) => row.detail.includes('books_server_title_idx'))).toBe(true);
+  });
+
+  it('scopes progressive batch books, reading_state, and sync_queue reads to indexed keys with identical SQLite state across cross-series file_id and legacyChapterBookId rekeys', async () => {
+    async function seedEquivalenceDatabase() {
+      const opened = await createMemorySqliteDatabase({
+        id: 'primary',
+        displayName: 'Primary server',
+        baseUrl: 'https://primary.example.com',
+        credentialRef: 'primary-credential',
+        kavitaVersion: null,
+        lastConnectedAt: baseBook.createdAt,
+      });
+      const { db } = opened;
+      db.prepare(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+         VALUES ('secondary', 'Secondary server', 'https://secondary.example.com', 'secondary-credential', NULL, ?)`,
+      ).run(baseBook.createdAt);
+
+      const insertBook = db.prepare(
+        `INSERT INTO books
+          (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+           description_html, format, metadata_refreshed_at, download_path, download_status,
+           file_size, pages, pages_read, created_at, last_read_at, remote_available,
+           remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, has_cover_image,
+           file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress)
+         VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, '<p>Desc</p>', 'epub', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, 0, 1)`,
+      );
+      const insertReading = db.prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+         VALUES (?, 'epubcfi(/6/4)', '/p[1]', 0.4, '2026-09-08T12:00:00.000Z', 1, 2)`,
+      );
+      const insertQueue = db.prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, created_at, updated_at, revision)
+         VALUES (?, ?, '2026-09-08T12:00:00.000Z', '2026-09-08T12:00:00.000Z', 2)`,
+      );
+      const insertPref = db.prepare(
+        'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+      );
+
+      const initialTs = '2026-09-08T12:00:00.000Z';
+      db.exec('BEGIN');
+      for (let idx = 0; idx < 600; idx += 1) {
+        const seriesId = 100 + Math.floor(idx / 2);
+        const chapterId = 1_000 + idx;
+        const bookId = `primary:${seriesId}:${chapterId}`;
+        insertBook.run(
+          bookId,
+          'primary',
+          seriesId,
+          seriesId * 10,
+          chapterId,
+          `Background Book ${idx}`,
+          'Background Author',
+          `Background Series ${seriesId}`,
+          initialTs,
+          idx % 10 === 0 ? `books/bg-${idx}.epub` : null,
+          idx % 10 === 0 ? 'available' : 'none',
+          idx % 10 === 0 ? 150_000 : null,
+          240,
+          idx % 5 === 0 ? 96 : 0,
+          baseBook.createdAt,
+          idx % 5 === 0 ? initialTs : null,
+          150_000,
+          idx % 10 === 0 ? 150_000 : null,
+          idx % 10 === 0 ? 240 : null,
+          `isbn:97800001${String(idx).padStart(5, '0')}`,
+          1,
+          20_000 + idx,
+          `bg-${idx}.epub`,
+        );
+        if (idx % 5 === 0) {
+          insertReading.run(bookId);
+          insertQueue.run(
+            bookId,
+            JSON.stringify({
+              libraryId: 1,
+              seriesId,
+              volumeId: seriesId * 10,
+              chapterId,
+              pageNum: 96,
+              pageCount: 240,
+            }),
+          );
+        }
+      }
+
+      // Secondary server row to verify server_id isolation
+      insertBook.run(
+        'secondary:10:100',
+        'secondary',
+        10,
+        100,
+        100,
+        'Secondary Book',
+        'Other Author',
+        'Other Series',
+        initialTs,
+        null,
+        'none',
+        null,
+        180,
+        72,
+        baseBook.createdAt,
+        initialTs,
+        120_000,
+        null,
+        null,
+        null,
+        1,
+        5_001,
+        'secondary.epub',
+      );
+      insertReading.run('secondary:10:100');
+      insertQueue.run(
+        'secondary:10:100',
+        '{"libraryId":1,"seriesId":10,"volumeId":100,"chapterId":100,"pageNum":72,"pageCount":180}',
+      );
+
+      // 1. Cross-series file_id move source (series 10 -> series 25, fileId 5001)
+      insertBook.run(
+        'primary:10:100',
+        'primary',
+        10,
+        100,
+        100,
+        'Moved Across Series',
+        'Ursula K. Le Guin',
+        'Old Shelf Series',
+        initialTs,
+        'books/moved-5001.epub',
+        'available',
+        310_000,
+        200,
+        80,
+        baseBook.createdAt,
+        initialTs,
+        310_000,
+        310_000,
+        200,
+        'isbn:9780000905001',
+        1,
+        5_001,
+        'moved-5001.epub',
+      );
+      insertReading.run('primary:10:100');
+      insertQueue.run(
+        'primary:10:100',
+        '{"libraryId":1,"seriesId":10,"volumeId":100,"chapterId":100,"pageNum":80,"pageCount":200}',
+      );
+      insertPref.run('readerBookmarks:primary:10:100', '[{"id":"bm-move"}]', initialTs);
+      db.prepare(
+        `INSERT INTO annotations (id, book_id, excerpt, created_at, updated_at)
+         VALUES ('ann-move', 'primary:10:100', 'Passage', ?, ?)`,
+      ).run(initialTs, initialTs);
+      db.prepare(
+        `INSERT INTO bookmarks (id, book_id, label, saved_at, updated_at)
+         VALUES ('bm-move-row', 'primary:10:100', 'Ch 4', ?, ?)`,
+      ).run(initialTs, initialTs);
+      db.prepare(
+        `INSERT INTO reading_history (book_id, id, cfi, href, percentage, label, saved_at)
+         VALUES ('primary:10:100', 'hist-move', 'epubcfi(/6/4)', 'ch4.xhtml', 0.4, 'Ch 4', ?)`,
+      ).run(initialTs);
+
+      // 2. Legacy null-file_id chapter upgraded via legacyChapterBookId to multi-file EPUB
+      insertBook.run(
+        'primary:11:110',
+        'primary',
+        11,
+        110,
+        110,
+        'Legacy Chapter',
+        'Octavia E. Butler',
+        'Patternist',
+        initialTs,
+        'books/legacy-110.epub',
+        'available',
+        280_000,
+        150,
+        60,
+        baseBook.createdAt,
+        initialTs,
+        280_000,
+        280_000,
+        150,
+        null,
+        0,
+        null,
+        null,
+      );
+      insertReading.run('primary:11:110');
+      insertQueue.run(
+        'primary:11:110',
+        '{"libraryId":1,"seriesId":11,"volumeId":110,"chapterId":110,"pageNum":60,"pageCount":150}',
+      );
+      insertPref.run('readerAnnotations:primary:11:110', '[{"id":"ann-legacy"}]', initialTs);
+
+      // 3. In-place page-count change book
+      insertBook.run(
+        'primary:12:120',
+        'primary',
+        12,
+        120,
+        120,
+        'In-Place Updated',
+        'Gene Wolfe',
+        'New Sun',
+        initialTs,
+        null,
+        'none',
+        null,
+        200,
+        80,
+        baseBook.createdAt,
+        initialTs,
+        220_000,
+        null,
+        null,
+        null,
+        1,
+        5_004,
+        'in-place.epub',
+      );
+      insertReading.run('primary:12:120');
+      insertQueue.run(
+        'primary:12:120',
+        '{"libraryId":1,"seriesId":12,"volumeId":120,"chapterId":120,"pageNum":80,"pageCount":200}',
+      );
+      db.exec('COMMIT');
+
+      return opened;
+    }
+
+    const scoped = await seedEquivalenceDatabase();
+    activeDb = scoped.db;
+    const reference = await seedEquivalenceDatabase();
+    try {
+      const legacyServerWideAdapter: Parameters<typeof reconcileBooksInTransaction>[0] = {
+        ...reference.adapter,
+        query(statement, values) {
+          if (
+            statement.includes('FROM books WHERE server_id=? AND') ||
+            statement.includes('\nUNION\n')
+          ) {
+            return reference.adapter.query(
+              `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
+                title, author, series, pages, pages_read, created_at, last_read_at,
+                download_path, download_status, file_size, remote_file_size,
+                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image
+              FROM books WHERE server_id=?`,
+              ['primary'],
+            );
+          }
+          if (statement.includes('FROM reading_state WHERE book_id IN (')) {
+            return reference.adapter.query(
+              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
+              FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
+              ['primary'],
+            );
+          }
+          if (statement.includes('FROM sync_queue WHERE book_id IN (')) {
+            return reference.adapter.query(
+              `SELECT book_id, payload_json
+              FROM sync_queue WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
+              ['primary'],
+            );
+          }
+          return reference.adapter.query(statement, values);
+        },
+      };
+
+      let scopedDataRowsRead = 0;
+      const queryPlanDetails: string[] = [];
+      const instrumentedScopedAdapter: Parameters<typeof reconcileBooksInTransaction>[0] = {
+        ...scoped.adapter,
+        async query(statement, values = []) {
+          const result = await scoped.adapter.query(statement, values);
+          if (
+            statement.includes('FROM books ') ||
+            statement.includes('FROM reading_state ') ||
+            statement.includes('FROM sync_queue ')
+          ) {
+            scopedDataRowsRead += result.values.length;
+            const planRows = scoped.db
+              .prepare(`EXPLAIN QUERY PLAN ${statement}`)
+              .all(...(values as SQLInputValue[])) as Array<{ detail: string }>;
+            for (const row of planRows) {
+              queryPlanDetails.push(row.detail);
+            }
+          }
+          return result;
+        },
+      };
+
+      const batchOneBooks: BookRecord[] = [
+        {
+          ...baseBook,
+          id: 'primary:25:250',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 25,
+          volumeId: 250,
+          chapterId: 250,
+          fileId: 5_001,
+          fileName: 'moved-5001.epub',
+          title: 'Moved Across Series',
+          author: 'Ursula K. Le Guin',
+          series: 'New Shelf Series',
+          pages: 250,
+          pagesRead: 0,
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 320_000,
+          remoteFileSize: 320_000,
+          chapterKey: 'isbn:9780000905001',
+        },
+        {
+          ...baseBook,
+          id: 'primary:11:110:5002',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 11,
+          volumeId: 110,
+          chapterId: 110,
+          fileId: 5_002,
+          fileName: 'legacy-part1.epub',
+          title: 'Legacy Chapter',
+          author: 'Octavia E. Butler',
+          series: 'Patternist',
+          pages: 180,
+          pagesRead: 0,
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 280_000,
+          remoteFileSize: 280_000,
+          chapterEpubIndex: 0,
+          multiFileChapter: true,
+          syncProgress: true,
+        },
+        {
+          ...baseBook,
+          id: 'primary:11:110:5003',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 11,
+          volumeId: 110,
+          chapterId: 110,
+          fileId: 5_003,
+          fileName: 'legacy-part2.epub',
+          title: 'Legacy Chapter (Part 2)',
+          author: 'Octavia E. Butler',
+          series: 'Patternist',
+          pages: 120,
+          pagesRead: 0,
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 190_000,
+          remoteFileSize: 190_000,
+          chapterEpubIndex: 1,
+          multiFileChapter: true,
+          syncProgress: false,
+        },
+        {
+          ...baseBook,
+          id: 'primary:12:120',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 12,
+          volumeId: 120,
+          chapterId: 120,
+          fileId: 5_004,
+          fileName: 'in-place.epub',
+          title: 'In-Place Updated',
+          author: 'Gene Wolfe',
+          series: 'New Sun',
+          pages: 250,
+          pagesRead: 100,
+          lastReadAt: '2026-09-09T00:00:00.000Z',
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: 230_000,
+          remoteFileSize: 230_000,
+          hasCoverImage: true,
+        },
+      ];
+      delete batchOneBooks[0]!.hasCoverImage;
+      delete batchOneBooks[1]!.hasCoverImage;
+      delete batchOneBooks[2]!.hasCoverImage;
+
+      const batchTwoBooks: BookRecord[] = [
+        {
+          ...baseBook,
+          id: 'primary:13:130',
+          serverId: 'primary',
+          libraryId: 1,
+          seriesId: 13,
+          volumeId: 130,
+          chapterId: 130,
+          title: 'Brand New Chapter Without FileId',
+          author: 'Lois McMaster Bujold',
+          series: 'Vorkosigan',
+          pages: 310,
+          pagesRead: 0,
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+        },
+      ];
+
+      const fp25: SeriesFingerprint = {
+        seriesId: 25,
+        libraryId: 1,
+        name: 'New Shelf Series',
+        format: 3,
+        pages: 250,
+        pagesRead: 100,
+        created: '2026-01-01T00:00:00.000Z',
+        latestReadDate: '2026-09-09T00:00:00.000Z',
+        lastChapterAddedUtc: '2026-09-09T00:00:00.000Z',
+      };
+
+      const snapshotStartedAt = '2026-09-10T00:00:00.000Z';
+      const refreshedAt = '2026-09-10T00:00:05.000Z';
+
+      const [scopedRemap1, referenceRemap1] = await Promise.all([
+        reconcileBooksInTransaction(
+          instrumentedScopedAdapter,
+          'primary',
+          batchOneBooks,
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+          { seriesFingerprints: [fp25] },
+        ),
+        reconcileBooksInTransaction(
+          legacyServerWideAdapter,
+          'primary',
+          batchOneBooks,
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+          { seriesFingerprints: [fp25] },
+        ),
+      ]);
+      expect(scopedRemap1).toEqual(referenceRemap1);
+      expect(scopedRemap1).toEqual(
+        new Map([
+          ['primary:10:100', 'primary:25:250'],
+          ['primary:11:110', 'primary:11:110:5002'],
+        ]),
+      );
+
+      // Brand-new non-fileId book batch + empty fingerprint-only batch
+      await Promise.all([
+        reconcileBooksInTransaction(
+          instrumentedScopedAdapter,
+          'primary',
+          batchTwoBooks,
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+        ),
+        reconcileBooksInTransaction(
+          legacyServerWideAdapter,
+          'primary',
+          batchTwoBooks,
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+        ),
+      ]);
+      const rowsBeforeEmptyBatch = scopedDataRowsRead;
+      await Promise.all([
+        reconcileBooksInTransaction(
+          instrumentedScopedAdapter,
+          'primary',
+          [],
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+          { seriesFingerprints: [{ ...fp25, seriesId: 13, name: 'Vorkosigan' }] },
+        ),
+        reconcileBooksInTransaction(
+          legacyServerWideAdapter,
+          'primary',
+          [],
+          refreshedAt,
+          true,
+          snapshotStartedAt,
+          { seriesFingerprints: [{ ...fp25, seriesId: 13, name: 'Vorkosigan' }] },
+        ),
+      ]);
+      expect(scopedDataRowsRead).toBe(rowsBeforeEmptyBatch);
+
+      // Scoped queries use indexes and read only matched rows rather than the 600+ background catalog
+      expect(scopedDataRowsRead).toBeLessThan(20);
+      expect(
+        queryPlanDetails.some((detail) => detail.includes(BOOKS_SERIES_SERVER_INDEX_NAME)),
+      ).toBe(true);
+      expect(queryPlanDetails.some((detail) => detail.includes(BOOKS_SERVER_FILE_INDEX_NAME))).toBe(
+        true,
+      );
+      expect(queryPlanDetails.some((detail) => detail.includes('sqlite_autoindex_books_1'))).toBe(
+        true,
+      );
+      expect(
+        queryPlanDetails.some((detail) => detail.includes('sqlite_autoindex_reading_state_1')),
+      ).toBe(true);
+      expect(
+        queryPlanDetails.some((detail) => detail.includes('sqlite_autoindex_sync_queue_1')),
+      ).toBe(true);
+      expect(
+        queryPlanDetails.some((detail) => /\bSCAN (books|reading_state|sync_queue)\b/.test(detail)),
+      ).toBe(false);
+
+      const snapshotAllTables = (target: DatabaseSync) => ({
+        books: target.prepare('SELECT * FROM books ORDER BY id').all(),
+        readingState: target.prepare('SELECT * FROM reading_state ORDER BY book_id').all(),
+        syncQueue: target.prepare('SELECT * FROM sync_queue ORDER BY book_id').all(),
+        preferences: target.prepare('SELECT * FROM preferences ORDER BY key').all(),
+        annotations: target.prepare('SELECT * FROM annotations ORDER BY id').all(),
+        bookmarks: target.prepare('SELECT * FROM bookmarks ORDER BY id').all(),
+        readingHistory: target.prepare('SELECT * FROM reading_history ORDER BY book_id, id').all(),
+        seriesFingerprints: target
+          .prepare('SELECT * FROM series_fingerprints ORDER BY server_id, series_id')
+          .all(),
+      });
+
+      expect(snapshotAllTables(scoped.db)).toEqual(snapshotAllTables(reference.db));
+      expect(readBook(scoped.db, 'primary:25:250')).toMatchObject({
+        has_cover_image: null,
+        download_path: 'books/moved-5001.epub',
+        pages_read: 100,
+      });
+
+      // Follow up with a complete delta sweep (preserveMissing: false) and confirm state stays identical
+      const retainedSeries = new Set<number>(
+        Array.from({ length: 300 }, (_, index) => 100 + index),
+      );
+      const allFetched = [...batchOneBooks, ...batchTwoBooks];
+      const sweepOptions = {
+        retainedSeriesIds: retainedSeries,
+        retainedBookIds: new Set(allFetched.map((book) => book.id)),
+        keptFingerprintSeriesIds: new Set([13, 25]),
+      };
+      await Promise.all([
+        reconcileBooksInTransaction(
+          scoped.adapter,
+          'primary',
+          allFetched,
+          '2026-09-10T00:00:10.000Z',
+          false,
+          snapshotStartedAt,
+          sweepOptions,
+        ),
+        reconcileBooksInTransaction(
+          reference.adapter,
+          'primary',
+          allFetched,
+          '2026-09-10T00:00:10.000Z',
+          false,
+          snapshotStartedAt,
+          sweepOptions,
+        ),
+      ]);
+
+      expect(snapshotAllTables(scoped.db)).toEqual(snapshotAllTables(reference.db));
+      expect(scoped.db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      reference.db.close();
+    }
+  });
+
+  it('chunks partial-batch books, reading_state, and sync_queue IN clauses within 500 parameters for snapshots over 500 books', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const initialTs = '2026-09-08T00:00:00.000Z';
+    const insertBook = db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         format, metadata_refreshed_at, download_status, pages, pages_read, created_at,
+         last_read_at, remote_available, file_id, file_name)
+       VALUES (?, 'primary', 1, ?, ?, ?, ?, 'Author', ?, 'epub', ?, 'none', 200, 50, ?, ?, 1, ?, ?)`,
+    );
+    const insertReading = db.prepare(
+      `INSERT INTO reading_state
+        (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+       VALUES (?, 'epubcfi(/6/2)', '/p[1]', 0.25, ?, 1, 1)`,
+    );
+    const insertQueue = db.prepare(
+      `INSERT INTO sync_queue
+        (book_id, payload_json, created_at, updated_at, revision)
+       VALUES (?, ?, ?, ?, 1)`,
+    );
+
+    const totalBooks = 620;
+    db.exec('BEGIN');
+    for (let idx = 0; idx < totalBooks; idx += 1) {
+      const seriesId = idx + 1;
+      const chapterId = 1_000 + idx;
+      const bookId = `primary:${seriesId}:${chapterId}`;
+      const fileId = idx < 560 ? 30_000 + idx : null;
+      insertBook.run(
+        bookId,
+        seriesId,
+        seriesId * 10,
+        chapterId,
+        `Book ${idx}`,
+        `Series ${seriesId}`,
+        initialTs,
+        baseBook.createdAt,
+        initialTs,
+        fileId,
+        fileId == null ? null : `book-${idx}.epub`,
+      );
+      if (idx < 540) {
+        insertReading.run(bookId, initialTs);
+        insertQueue.run(
+          bookId,
+          JSON.stringify({
+            libraryId: 1,
+            seriesId,
+            volumeId: seriesId * 10,
+            chapterId,
+            pageNum: 50,
+            pageCount: 200,
+          }),
+          initialTs,
+          initialTs,
+        );
+      }
+    }
+    db.exec('COMMIT');
+
+    const incomingBatch: BookRecord[] = Array.from({ length: totalBooks }, (_, idx) => {
+      const seriesId = idx === 0 ? 9_999 : idx + 1;
+      const chapterId = 1_000 + idx;
+      const isLegacyUpgrade = idx >= 560;
+      const fileId = 30_000 + idx;
+      const id = isLegacyUpgrade
+        ? `primary:${seriesId}:${chapterId}:${fileId}`
+        : `primary:${seriesId}:${chapterId}`;
+      return {
+        ...baseBook,
+        id,
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId,
+        volumeId: seriesId * 10,
+        chapterId,
+        fileId,
+        fileName: `book-${idx}.epub`,
+        title: `Book ${idx} Refreshed`,
+        series: `Series ${seriesId}`,
+        pages: 240,
+        pagesRead: 60,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+        ...(isLegacyUpgrade ? { multiFileChapter: true, chapterEpubIndex: 0 } : {}),
+      };
+    });
+
+    const queryParamCounts: number[] = [];
+    const unionQueryCount = { count: 0 };
+    const checkingAdapter: Parameters<typeof reconcileBooksInTransaction>[0] = {
+      async query(statement, values = []) {
+        queryParamCounts.push(values.length);
+        expect(values.length).toBeLessThanOrEqual(500);
+        if (
+          statement.includes('\nUNION\n') ||
+          statement.includes('FROM books WHERE server_id=? AND')
+        ) {
+          unionQueryCount.count += 1;
+        }
+        return adapter.query(statement, values);
+      },
+      executeSet(tasks) {
+        expect(Math.max(...tasks.map((task) => task.values?.length ?? 0))).toBeLessThan(999);
+        return adapter.executeSet(tasks);
+      },
+    };
+
+    const remapped = await reconcileBooksInTransaction(
+      checkingAdapter,
+      'primary',
+      incomingBatch,
+      '2026-09-10T00:00:00.000Z',
+      true,
+      '2026-09-10T00:00:00.000Z',
+    );
+
+    // 1 cross-series file_id move (idx 0) + 60 legacyChapterBookId upgrades (idx 560..619)
+    expect(remapped.size).toBe(61);
+    expect(remapped.get('primary:1:1000')).toBe('primary:9999:1000');
+    expect(remapped.get('primary:561:1560')).toBe('primary:561:1560:30560');
+    expect(unionQueryCount.count).toBeGreaterThan(1);
+    expect(Math.max(...queryParamCounts)).toBeLessThanOrEqual(500);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM books').get()).toEqual({ count: totalBooks });
+
+    const movedQueue = db
+      .prepare('SELECT payload_json FROM sync_queue WHERE book_id=?')
+      .get('primary:9999:1000') as { payload_json: string } | undefined;
+    expect(movedQueue).toBeDefined();
+    expect(JSON.parse(movedQueue!.payload_json)).toMatchObject({
+      seriesId: 9_999,
+      pageNum: 60,
+      pageCount: 240,
+    });
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('keeps row reads and latency bounded across 25 progressive 8-series batches from 500 to 10,000 books', async () => {
+    const datasetSizes = [500, 5_000, 10_000] as const;
+    const batchCount = 25;
+    const seriesPerBatch = 8;
+    const booksPerSeries = 2;
+    const metrics: Array<{
+      bookCount: number;
+      rowsRead: number;
+      unscopedEquivalentRows: number;
+      elapsedMs: number;
+    }> = [];
+
+    for (const bookCount of datasetSizes) {
+      const { db, adapter } = await createMemorySqliteDatabase({
+        id: 'primary',
+        displayName: 'Primary server',
+        baseUrl: 'https://primary.example.com',
+        credentialRef: 'primary-credential',
+        kavitaVersion: null,
+        lastConnectedAt: baseBook.createdAt,
+      });
+      try {
+        const initialTs = '2026-09-01T00:00:00.000Z';
+        const insertBook = db.prepare(
+          `INSERT INTO books
+            (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+             format, metadata_refreshed_at, download_status, pages, pages_read, created_at,
+             last_read_at, remote_available, file_id, file_name)
+           VALUES (?, 'primary', 1, ?, ?, ?, ?, ?, ?, 'epub', ?, 'none', 200, ?, ?, ?, 1, ?, ?)`,
+        );
+        const insertReading = db.prepare(
+          `INSERT INTO reading_state
+            (book_id, cfi, kavita_xpath, percentage, local_updated_at, pending_sync, sync_revision)
+           VALUES (?, 'epubcfi(/6/4)', '/p[1]', 0.25, ?, 1, 1)`,
+        );
+        const insertQueue = db.prepare(
+          `INSERT INTO sync_queue
+            (book_id, payload_json, created_at, updated_at, revision)
+           VALUES (?, ?, ?, ?, 1)`,
+        );
+
+        let readingAndQueueCount = 0;
+        db.exec('BEGIN');
+        for (let idx = 0; idx < bookCount; idx += 1) {
+          const seriesId = Math.floor(idx / booksPerSeries) + 1;
+          const chapterId = idx + 1;
+          const bookId = `primary:${seriesId}:${chapterId}`;
+          const hasState = idx % 5 === 0;
+          insertBook.run(
+            bookId,
+            seriesId,
+            seriesId * 10,
+            chapterId,
+            `Book ${idx}`,
+            `Author ${seriesId % 50}`,
+            `Series ${seriesId}`,
+            initialTs,
+            hasState ? 50 : 0,
+            baseBook.createdAt,
+            hasState ? initialTs : null,
+            10_000 + idx,
+            `book-${idx}.epub`,
+          );
+          if (hasState) {
+            readingAndQueueCount += 2;
+            insertReading.run(bookId, initialTs);
+            insertQueue.run(
+              bookId,
+              JSON.stringify({
+                libraryId: 1,
+                seriesId,
+                volumeId: seriesId * 10,
+                chapterId,
+                pageNum: 50,
+                pageCount: 200,
+              }),
+              initialTs,
+              initialTs,
+            );
+          }
+        }
+        db.exec('COMMIT');
+
+        let rowsRead = 0;
+        const countingAdapter: Parameters<typeof reconcileBooksInTransaction>[0] = {
+          ...adapter,
+          async query(statement, values = []) {
+            expect(values.length).toBeLessThanOrEqual(500);
+            const res = await adapter.query(statement, values);
+            rowsRead += res.values.length;
+            return res;
+          },
+        };
+
+        const started = performance.now();
+        for (let batchIdx = 0; batchIdx < batchCount; batchIdx += 1) {
+          const firstSeries = batchIdx * seriesPerBatch + 1;
+          const batchBooks: BookRecord[] = [];
+          const batchFingerprints: SeriesFingerprint[] = [];
+          for (let offset = 0; offset < seriesPerBatch; offset += 1) {
+            const seriesId = firstSeries + offset;
+            batchFingerprints.push({
+              seriesId,
+              libraryId: 1,
+              name: `Series ${seriesId}`,
+              format: 3,
+              pages: 420,
+              pagesRead: 50,
+              created: '2026-01-01T00:00:00.000Z',
+              latestReadDate: initialTs,
+              lastChapterAddedUtc: initialTs,
+            });
+            for (let b = 0; b < booksPerSeries; b += 1) {
+              const idx = (seriesId - 1) * booksPerSeries + b;
+              const chapterId = idx + 1;
+              batchBooks.push({
+                ...baseBook,
+                id: `primary:${seriesId}:${chapterId}`,
+                serverId: 'primary',
+                libraryId: 1,
+                seriesId,
+                volumeId: seriesId * 10,
+                chapterId,
+                fileId: 10_000 + idx,
+                fileName: `book-${idx}.epub`,
+                title: `Book ${idx} Refreshed`,
+                author: `Author ${seriesId % 50}`,
+                series: `Series ${seriesId}`,
+                pages: b === 0 ? 220 : 200,
+                pagesRead: idx % 5 === 0 ? 55 : 0,
+                lastReadAt: idx % 5 === 0 ? initialTs : null,
+                downloadPath: null,
+                downloadStatus: 'none',
+                fileSize: null,
+              });
+            }
+          }
+          await reconcileBooksInTransaction(
+            countingAdapter,
+            'primary',
+            batchBooks,
+            '2026-09-10T00:00:00.000Z',
+            true,
+            '2026-09-10T00:00:00.000Z',
+            { seriesFingerprints: batchFingerprints },
+          );
+        }
+        const elapsedMs = performance.now() - started;
+        metrics.push({
+          bookCount,
+          rowsRead,
+          unscopedEquivalentRows: batchCount * (bookCount + readingAndQueueCount),
+          elapsedMs,
+        });
+        expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      } finally {
+        db.close();
+      }
+    }
+
+    // All three dataset tiers (500, 5,000, 10,000) read the exact same O(batch) row count (560 rows)
+    expect(metrics.map((entry) => entry.rowsRead)).toEqual([560, 560, 560]);
+    for (const entry of metrics) {
+      expect(entry.rowsRead).toBeLessThan(entry.unscopedEquivalentRows / 25);
+      expect(entry.elapsedMs).toBeLessThan(2_500);
+    }
   });
 
   it('removes only the target server preferences and filters for the active server', async () => {
@@ -4406,5 +5300,386 @@ describe('populated v11-to-v12 shelf migration', () => {
       { shelf_id: 'primary:reading-list:7', series_id: 42 },
     ]);
     expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+});
+
+describe('SQLite shelf query plans and diffed batched multi-row persistence', () => {
+  let activeDb: DatabaseSync | null = null;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    activeDb?.close();
+    activeDb = null;
+  });
+
+  it('executes getServerShelves queries without temporary B-tree sorts while preserving V16_MIGRATION_VERSION', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase();
+    activeDb = db;
+
+    expect(await adapter.getVersion()).toEqual({ version: V16_MIGRATION_VERSION });
+
+    for (const sql of [
+      GET_SERVER_LIBRARIES_SQL,
+      GET_SERVER_SHELVES_SQL,
+      GET_SERVER_SHELF_ITEMS_SQL,
+    ]) {
+      const planRows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{
+        detail?: string;
+      }>;
+      expect(planRows.length).toBeGreaterThan(0);
+      for (const row of planRows) {
+        expect(String(row.detail ?? '')).not.toContain('USE TEMP B-TREE');
+      }
+    }
+  });
+
+  it('commits changed shelf sections in one transaction with <900 bound parameters per statement and skips unchanged writes', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase(testServer);
+    activeDb = db;
+
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    const txSpy = vi
+      .spyOn(databaseModule, 'runNativeShelfTransaction')
+      .mockImplementation(async (tasks) => {
+        for (const task of tasks) {
+          expect((task.values ?? []).length).toBeLessThan(900);
+        }
+        await adapter.executeSet(
+          tasks.map((task) => ({
+            statement: task.statement,
+            values: task.values ?? [],
+          })),
+        );
+      });
+    const querySpy = vi
+      .spyOn(databaseModule, 'runNativeShelfQuery')
+      .mockImplementation(async (statement, values) => {
+        const result = await adapter.query(statement, values);
+        return result.values;
+      });
+
+    const libraries = Array.from({ length: 240 }, (_, index) => ({
+      id: 240 - index,
+      name: `Library ${240 - index}`,
+      type: 2,
+    }));
+    const readingLists = Array.from({ length: 130 }, (_, index) => ({
+      id: index + 1,
+      title: `Reading List ${index + 1}`,
+      promoted: index % 2 === 0,
+      ...(index % 3 === 0 ? { remoteItemCount: 5 } : {}),
+      items: Array.from({ length: 5 }, (__, itemIndex) => ({
+        order: itemIndex,
+        seriesId: index * 10 + itemIndex + 1,
+        chapterId: index * 100 + itemIndex + 1,
+      })),
+    }));
+    const collections = Array.from({ length: 120 }, (_, index) => ({
+      id: index + 1,
+      title: `Collection ${index + 1}`,
+      promoted: false,
+      ...(index % 2 === 0 ? { remoteItemCount: 3 } : {}),
+      seriesIds: [index + 1, index + 2, index + 3],
+    }));
+
+    const first = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [10, 20, 30],
+        readingLists,
+        collections,
+      },
+      null,
+    );
+
+    expect(first.changed).toBe(true);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Cold-start readback matches the in-memory snapshot identically
+    const coldStart = await getServerShelves(testServer.id);
+    expect(coldStart).toEqual(first.snapshot);
+    expect(querySpy).toHaveBeenCalledTimes(3);
+
+    txSpy.mockClear();
+    querySpy.mockClear();
+
+    // Unchanged refresh skips SQLite writes and readback queries completely
+    const unchanged = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [10, 20, 30, 10],
+        readingLists,
+        collections,
+      },
+      first.snapshot,
+    );
+    expect(unchanged.changed).toBe(false);
+    expect(unchanged.snapshot).toBe(first.snapshot);
+    expect(txSpy).not.toHaveBeenCalled();
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Modifying two sections commits both in a single transaction while leaving unchanged tables untouched
+    const updatedCollections = collections.slice(0, 2);
+    const partial = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [99],
+        readingLists,
+        collections: updatedCollections,
+      },
+      first.snapshot,
+    );
+    expect(partial.changed).toBe(true);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    const partialStatements = txSpy.mock.calls[0]![0].map((task) => task.statement);
+    expect(partialStatements.some((sql) => sql.includes('server_libraries'))).toBe(false);
+    expect(txSpy.mock.calls[0]![0][0]?.values).toEqual([
+      testServer.id,
+      'want-to-read',
+      'collection',
+    ]);
+    expect(await getServerShelves(testServer.id)).toEqual(partial.snapshot);
+  });
+
+  it('uses primary-key and leading book_id index range plans without full table scans', async () => {
+    const { db } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary',
+      baseUrl: 'https://primary.example',
+      credentialRef: 'cred-primary',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-10-01T00:00:00.000Z',
+    });
+    activeDb = db;
+
+    const capturedQueries: Array<{ statement: string; values: unknown[] }> = [];
+    const adapter = createSqliteTestAdapter({
+      databasePath: ':memory:',
+      database: db,
+      isOpen: true,
+      beforeQuery(statement, values = []) {
+        capturedQueries.push({ statement, values });
+      },
+    });
+
+    await queryPreferencesByPrefixOnConnection(
+      adapter,
+      readingNotePreferencePrefixesForServer('primary'),
+    );
+
+    expect(capturedQueries).toHaveLength(3);
+    for (const { statement, values } of capturedQueries) {
+      expect(statement).not.toContain('LIKE');
+      const planDetails = (
+        db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...(values as SQLInputValue[])) as Array<{
+          detail: string;
+        }>
+      ).map((row) => row.detail);
+
+      expect(planDetails.some((detail) => detail.startsWith('SCAN '))).toBe(false);
+      if (statement.startsWith('SELECT key, value FROM preferences WHERE')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH preferences USING INDEX sqlite_autoindex_preferences_1'),
+          ),
+        ).toBe(true);
+      } else if (statement.includes('FROM annotations')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH annotations USING INDEX annotations_book_created_idx'),
+          ),
+        ).toBe(true);
+        expect(
+          planDetails.some((detail) =>
+            detail.includes(
+              'SEARCH preferences USING COVERING INDEX sqlite_autoindex_preferences_1',
+            ),
+          ),
+        ).toBe(true);
+      } else if (statement.includes('FROM bookmarks')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH bookmarks USING INDEX bookmarks_book_saved_idx'),
+          ),
+        ).toBe(true);
+        expect(
+          planDetails.some((detail) =>
+            detail.includes(
+              'SEARCH preferences USING COVERING INDEX sqlite_autoindex_preferences_1',
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    const bookMetaPlan = (
+      db
+        .prepare(
+          'EXPLAIN QUERY PLAN SELECT id, title, author, series FROM books WHERE server_id = ? AND id IN (?, ?)',
+        )
+        .all('primary', 'primary:1:1', 'primary:1:2') as Array<{ detail: string }>
+    ).map((row) => row.detail);
+    expect(
+      bookMetaPlan.some((detail) =>
+        detail.includes('SEARCH books USING INDEX sqlite_autoindex_books_1'),
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps [] in preferences authoritative over study rows, serializes table-only rows, and isolates servers', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary',
+      baseUrl: 'https://primary.example',
+      credentialRef: 'cred-primary',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-10-01T00:00:00.000Z',
+    });
+    activeDb = db;
+    const now = '2026-10-01T00:00:00.000Z';
+
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES ('secondary', 'Secondary', 'https://secondary.example', 'cred-secondary', '0.8.8', ?)`,
+    ).run(now);
+
+    const insertBook = db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         format, metadata_refreshed_at, download_status, pages, pages_read, created_at)
+       VALUES (?, ?, 1, 1, 1, ?, ?, 'Author', 'Series', 'epub', ?, 'none', 100, 0, ?)`,
+    );
+    insertBook.run('primary:1:1', 'primary', 1, 'Cleared Book', now, now);
+    insertBook.run('primary:1:2', 'primary', 2, 'Table Only Book', now, now);
+    insertBook.run('secondary:1:3', 'secondary', 3, 'Foreign Server Book', now, now);
+
+    // Book 1 has authoritative empty '[]' in preferences AND stale study rows in tables
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerBookmarks:primary:1:1',
+      '[]',
+      now,
+    );
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerAnnotations:primary:1:1',
+      '[]',
+      now,
+    );
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:1:stale-bm', 'primary:1:1', 'cfi-stale', 'ch1.xhtml', 0.1, 'Stale', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:1:stale-ann', 'primary:1:1', 'cfi-stale', 'Stale', 'Note', ?, ?, 'synced')`,
+    ).run(now, now);
+
+    // Book 2 has NO preference keys, one synced row, and one pending_delete row in each study table
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:2:bm-keep', 'primary:1:2', 'cfi-keep', 'ch2.xhtml', 0.4, 'Keep', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:2:bm-del', 'primary:1:2', 'cfi-del', 'ch2.xhtml', 0.5, 'Deleted', ?, ?, 'pending_delete')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, href, percentage, chapter_title, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:2:ann-keep', 'primary:1:2', 'cfi-ann', 'ch2.xhtml', 0.4, 'Chapter 2', 'Excerpt', 'My note', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:2:ann-del', 'primary:1:2', 'cfi-ann-del', 'Deleted', '', ?, ?, 'pending_delete')`,
+    ).run(now, now);
+
+    // Secondary server has both preferences and table-only rows that must not leak into primary reads
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerNoteMeta:secondary:1:3',
+      '{"title":"Foreign"}',
+      now,
+    );
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('secondary:1:3:bm-foreign', 'secondary:1:3', 'cfi-f', 'ch1.xhtml', 0.2, 'Foreign', ?, ?, 'synced')`,
+    ).run(now, now);
+
+    const primaryValues = await queryPreferencesByPrefixOnConnection(
+      adapter,
+      readingNotePreferencePrefixesForServer('primary'),
+    );
+
+    expect(primaryValues.get('readerBookmarks:primary:1:1')).toBe('[]');
+    expect(primaryValues.get('readerAnnotations:primary:1:1')).toBe('[]');
+    expect(JSON.parse(primaryValues.get('readerBookmarks:primary:1:2') ?? '[]')).toEqual([
+      {
+        id: 'bm-keep',
+        cfi: 'cfi-keep',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        label: 'Keep',
+        savedAt: now,
+      },
+    ]);
+    expect(JSON.parse(primaryValues.get('readerAnnotations:primary:1:2') ?? '[]')).toEqual([
+      {
+        id: 'ann-keep',
+        cfi: 'cfi-ann',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        chapter: 'Chapter 2',
+        excerpt: 'Excerpt',
+        note: 'My note',
+        createdAt: now,
+      },
+    ]);
+    expect([...primaryValues.keys()].some((key) => key.includes('secondary:'))).toBe(false);
+  });
+
+  it('handles literal % and _ characters and high Unicode code points in prefix range bounds', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase(null);
+    activeDb = db;
+    const now = '2026-10-01T00:00:00.000Z';
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+
+    // Literal % and _ must not behave as LIKE wildcards
+    insertPref.run('ns%1_a:match', 'yes', now);
+    insertPref.run('nsX1Ya:wildcard-trap', 'no', now);
+    insertPref.run('ns%1_b:neighbor', 'no', now);
+
+    // High BMP (\uD7FF, \uFFFF), astral plane emoji (U+1F4DA), and max Unicode scalar (\u{10FFFF})
+    insertPref.run('hi\uD7FF:match', 'd7ff', now);
+    insertPref.run('hi\uE000:after', 'e000', now);
+    insertPref.run('bmp\uFFFF:match', 'ffff', now);
+    insertPref.run('bmp\u{10000}:after', '10000', now);
+    insertPref.run('astral📚:match', 'emoji', now);
+    insertPref.run('astral📝:after', 'next-emoji', now);
+    insertPref.run('max\u{10FFFF}tail', 'max-with-prefix', now);
+    insertPref.run('may', 'after-max-prefix', now);
+    insertPref.run('\u{10FFFF}:top', 'top-scalar', now);
+
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['ns%1_a:'])),
+    ).toEqual({ 'ns%1_a:match': 'yes' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['hi\uD7FF'])),
+    ).toEqual({ 'hi\uD7FF:match': 'd7ff' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['bmp\uFFFF'])),
+    ).toEqual({ 'bmp\uFFFF:match': 'ffff' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['astral📚'])),
+    ).toEqual({ 'astral📚:match': 'emoji' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['max\u{10FFFF}'])),
+    ).toEqual({ 'max\u{10FFFF}tail': 'max-with-prefix' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['\u{10FFFF}'])),
+    ).toEqual({ '\u{10FFFF}:top': 'top-scalar' });
   });
 });

@@ -855,21 +855,32 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
   return detail;
 }
 
+const omittedItemCountShelves = new WeakSet<object>();
+
+export function hasKnownShelfItemCount(shelf: { itemCount: number }): boolean {
+  return !omittedItemCountShelves.has(shelf);
+}
+
 export function normalizeReadingLists(payload: unknown): KavitaReadingList[] {
   if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
   return payload.map((value, index) => {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, READING_LISTS_ENDPOINT, '$', index, 'title').trim();
-    return {
+    let itemCountFallback = false;
+    const itemCountOmitted = row.itemCount === undefined || row.itemCount === null;
+    const normalized: KavitaReadingList = {
       id: idValue,
       title: rawTitle || `Reading List ${idValue}`,
       promoted: row.promoted === true,
-      itemCount:
-        row.itemCount === undefined
-          ? 0
-          : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount'),
+      itemCount: itemCountOmitted
+        ? 0
+        : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount', () => {
+            itemCountFallback = true;
+          }),
     };
+    if (itemCountOmitted || itemCountFallback) omittedItemCountShelves.add(normalized);
+    return normalized;
   });
 }
 
@@ -908,14 +919,19 @@ export function normalizeCollections(payload: unknown): KavitaCollection[] {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, COLLECTIONS_ENDPOINT, '$', index, 'title').trim();
-    return {
+    let itemCountFallback = false;
+    const itemCountOmitted = row.itemCount === undefined || row.itemCount === null;
+    const normalized: KavitaCollection = {
       id: idValue,
       title: rawTitle || `Collection ${idValue}`,
       promoted: row.promoted === true,
-      itemCount:
-        row.itemCount === undefined
-          ? 0
-          : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount'),
+      itemCount: itemCountOmitted
+        ? 0
+        : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount', () => {
+            itemCountFallback = true;
+          }),
     };
+    if (itemCountOmitted || itemCountFallback) omittedItemCountShelves.add(normalized);
+    return normalized;
   });
 }
