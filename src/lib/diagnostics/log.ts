@@ -11,7 +11,7 @@ export type DiagnosticEvent = {
   path?: string | undefined;
   expected?: string | undefined;
   actualType?: string | undefined;
-  detail?: string | undefined;
+  detail?: DiagnosticDetail | undefined;
 };
 
 export type DiagnosticContext = {
@@ -28,7 +28,7 @@ type StoredDiagnostic = Required<Pick<DiagnosticEvent, 'category' | 'endpoint'>>
   path?: string;
   expected?: string;
   actualType?: string;
-  detail?: string;
+  detail?: DiagnosticDetail;
 };
 
 const MAX_ENTRIES = 100;
@@ -63,6 +63,7 @@ const LOCAL_ENDPOINTS = new Set([
   'github/releases/latest',
   'local/credentials',
   'local/database',
+  'local/filesystem',
   'local/setup',
 ]);
 
@@ -128,14 +129,16 @@ function sanitizeActualType(value: string | undefined): string | undefined {
   return normalized && ACTUAL_TYPES.has(normalized) ? normalized : undefined;
 }
 
-const ALLOWED = new Set([
+const ALLOWED_DETAILS = [
   'authentication',
+  'cleanup-journal-persist-failed',
   'credential-cleanup-failed',
   'credential-read-failed',
   'credential-save-failed',
   'database-open-failed',
   'database-reset-failed',
   'download-connection',
+  'download-invalid-url',
   'download-retry',
   'download-status-unconfirmed',
   'download-storage',
@@ -151,6 +154,7 @@ const ALLOWED = new Set([
   'library-refresh-failed',
   'missing-auth-key',
   'missing-field',
+  'namespace-file-cleanup-failed',
   'network',
   'network-error',
   'no-book-libraries',
@@ -158,12 +162,17 @@ const ALLOWED = new Set([
   'server',
   'server-save-failed',
   'setup-failed',
+  'shelf-sync-failed',
   'stale-credential-persist-failed',
   'timeout',
-]);
+] as const;
 
-function sanitizeDetail(value: string | undefined): string | undefined {
-  return value && ALLOWED.has(value) ? value : undefined;
+export type DiagnosticDetail = (typeof ALLOWED_DETAILS)[number];
+
+const ALLOWED = new Set<string>(ALLOWED_DETAILS);
+
+function sanitizeDetail(value: string | undefined): DiagnosticDetail | undefined {
+  return value && ALLOWED.has(value) ? (value as DiagnosticDetail) : undefined;
 }
 
 function isCategory(value: string): value is DiagnosticCategory {
@@ -441,7 +450,7 @@ function sanitizeContextValue(value: string | null | undefined, maxLength: numbe
 }
 
 export function exportDiagnostics(context: DiagnosticContext): string {
-  const lines = [
+  const headerLines = [
     'Turnleaf diagnostics',
     `App version: ${sanitizeContextValue(context.appVersion, 32)}`,
     `Platform: ${sanitizeContextValue(context.platform, 24)}`,
@@ -450,6 +459,7 @@ export function exportDiagnostics(context: DiagnosticContext): string {
     `Events: ${diagnostics.length}`,
     '',
   ];
+  const eventLines: string[] = [];
   for (const entry of diagnostics) {
     const fields = [
       `${entry.at} ${entry.category}`,
@@ -460,7 +470,27 @@ export function exportDiagnostics(context: DiagnosticContext): string {
       entry.actualType ? `actual=${entry.actualType}` : undefined,
       entry.detail ? `detail=${entry.detail}` : undefined,
     ].filter(Boolean);
-    lines.push(fields.join(' '));
+    eventLines.push(fields.join(' '));
   }
-  return lines.join('\n').slice(0, MAX_LOG_CHARS);
+  const header = headerLines.join('\n');
+  if (eventLines.length === 0) {
+    return header.slice(0, MAX_LOG_CHARS);
+  }
+  const full = `${header}\n${eventLines.join('\n')}`;
+  if (full.length <= MAX_LOG_CHARS) {
+    return full;
+  }
+  const retained: string[] = [];
+  let remaining = MAX_LOG_CHARS - header.length;
+  for (let index = eventLines.length - 1; index >= 0; index -= 1) {
+    const line = eventLines[index]!;
+    const needed = line.length + 1;
+    if (needed > remaining) {
+      break;
+    }
+    retained.push(line);
+    remaining -= needed;
+  }
+  retained.reverse();
+  return retained.length > 0 ? `${header}\n${retained.join('\n')}` : header.slice(0, MAX_LOG_CHARS);
 }

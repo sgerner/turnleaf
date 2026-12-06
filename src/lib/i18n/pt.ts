@@ -11,6 +11,8 @@ export const pt: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'Colar backup JSON',
   'notesBackup.hidePasteRestore': 'Ocultar restauração do JSON colado',
   'notesBackup.pasteJsonLabel': 'Cole o JSON das notas de leitura do Turnleaf',
+  'notesBackup.pasteJsonHint':
+    'Cole um objeto JSON de backup do Turnleaf versão 2 exportado deste servidor Kavita (incluindo serverFingerprint e books).',
   'notesBackup.restorePastedJson': 'Restaurar JSON colado',
   'notesBackup.exportedReadingNotes': 'Notas de leitura exportadas',
   'notesBackup.selectAll': 'Selecionar tudo',
@@ -141,7 +143,10 @@ export const pt: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'A conexão funcionou, mas a configuração local não pôde ser salva e a chave não pôde ser removida. Tente novamente ou remova o servidor nas configurações.',
   'onboarding.error.setupFailed': 'O Turnleaf não conseguiu concluir a configuração.',
+  'onboarding.error.emptyServerUrl': 'Insira o endereço do seu servidor Kavita.',
   'onboarding.error.invalidServerUrl': 'Insira uma URL de servidor Kavita HTTP ou HTTPS válida.',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'Remova as credenciais e os parâmetros de consulta do endereço do servidor.',
   'onboarding.error.credentialSaveFailed':
     'O Turnleaf não conseguiu salvar a chave do Kavita no armazenamento seguro.',
   'kavita.error.authRejected': 'O Kavita rejeitou esta chave de autenticação.',
@@ -189,8 +194,7 @@ export const pt: PartialMessages = {
   'diagnostics.copied': 'Diagnóstico copiado. Revise antes de compartilhar.',
   'diagnostics.copyUnavailable':
     'Não é possível copiar aqui. Abra o registro abaixo para selecionar e copiar, ou baixe-o.',
-  'diagnostics.savedToDocuments':
-    'Salvo em Documentos como {filename}. Revise antes de compartilhar.',
+  'diagnostics.savedToDocuments': 'Salvo como {filename}. Revise antes de compartilhar.',
   'diagnostics.downloadReviewHint':
     'Revise o registro antes de compartilhar. Se o arquivo não foi baixado, selecione e copie abaixo.',
   'diagnostics.downloadUnavailable':
@@ -198,6 +202,7 @@ export const pt: PartialMessages = {
   'diagnostics.cleared': 'Diagnóstico limpo.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Ir para a pesquisa da biblioteca',
   'library.skipToBooks': 'Ir para os livros da biblioteca',
   'library.openingReader': 'Abrindo leitor…',
   'library.readerLoadError':
@@ -211,8 +216,10 @@ export const pt: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Atualizar biblioteca',
   'library.refreshTitle': 'Atualizar',
   'library.continueReadingNextVolume': 'Continuar lendo · Próximo volume',
+  'library.continueReadingNextPart': 'Continuar lendo · Próxima parte',
   'library.continueReadingNextInList': 'Continuar lendo · Próximo na lista',
   'library.downloadToResumeSuffix': '· Baixar para retomar',
+  'library.unavailableOfflineSuffix': '· Indisponível offline',
   'library.continueReading': 'Continuar lendo',
   'library.unknownAuthor': 'Autor desconhecido',
   'library.complete': 'concluído',
@@ -244,6 +251,8 @@ export const pt: PartialMessages = {
   'library.shelfReadingListLabel': 'Lista: {title}',
   'library.shelfCollectionLabel': 'Coleção: {title}',
   'library.fallbackLibraryName': 'Biblioteca {id}',
+  'library.moreShelvesAriaLabel': 'Mais estantes da biblioteca',
+  'library.moreShelvesPlaceholder': 'Mais estantes ({count})',
   'library.author': 'Autor',
   'library.allAuthors': 'Todos os autores',
   'library.series': 'Série',
@@ -253,6 +262,7 @@ export const pt: PartialMessages = {
   'library.clearFilterValue': 'Limpar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opções disponíveis.',
+  'library.filterMatchesTruncated': 'Mostrando {shown} de {total} opções. Digite para filtrar.',
   'library.filterNoMatches': 'Nenhuma opção correspondente.',
   'library.activeFiltersAriaLabel': 'Filtros ativos',
   'library.activeFiltersCountNone': 'Nenhum filtro ativo.',
@@ -424,6 +434,8 @@ export const pt: PartialMessages = {
   'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
+  'bookActions.showMoreSynopsis': 'Mostrar sinopse completa',
+  'bookActions.showLessSynopsis': 'Mostrar menos sinopse',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marcar “{title}” como lido?',
@@ -729,6 +741,7 @@ export const pt: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Locais recentes',
   'reader.bookmarks.recentEmpty': 'As viradas de página recentes aparecerão aqui.',
   'reader.bookmarks.currentPage': 'página atual',
+  'reader.bookmarks.markdownHeading': 'Marcadores de {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Destaques e notas',
@@ -756,7 +769,10 @@ export const pt: PartialMessages = {
   'reader.annotations.noMatches': 'Nenhum destaque corresponde aos seus filtros.',
   'reader.annotations.clearFilters': 'Limpar filtros',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Exportar Markdown filtrado ({count})',
   'reader.annotations.copyMarkdown': 'Copiar Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copiar Markdown filtrado ({count})',
+  'reader.annotations.includeBookmarks': 'Incluir marcadores ({count})',
   'reader.annotations.exportedMarkdown': 'Markdown exportado',
   'reader.annotations.empty': 'Nenhum destaque ainda.',
   'reader.annotations.editNote': 'Editar nota',
@@ -774,7 +790,10 @@ export const pt: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Destaque excluído.',
   'reader.annotations.highlightAndNoteDeleted': 'Destaque e nota excluídos.',
   'reader.annotations.highlightSaved': 'Destaque salvo.',
+  'reader.annotations.highlightSavedTruncated': 'Destaque salvo (encurtado para {max} caracteres).',
   'reader.annotations.highlightAndNoteSaved': 'Destaque e nota salvos.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Destaque e nota salvos (encurtados para {max} caracteres).',
   'reader.annotations.limitReached':
     'Você pode salvar até {max} destaques por livro. Exclua um para adicionar outro.',
   'reader.annotations.selectionCopied': 'Texto selecionado copiado.',
@@ -784,6 +803,8 @@ export const pt: PartialMessages = {
   'reader.annotations.savedToDocuments': 'Salvo em Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copie o Markdown do campo abaixo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
+  'reader.annotations.markdownAuthor': 'Autor: {author}',
+  'reader.annotations.markdownSeries': 'Série: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Ir para a última posição do Kavita?',
@@ -817,9 +838,13 @@ export const pt: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustração em 100% do tamanho real',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Mover para a esquerda',
+  'reader.imageViewer.panUp': 'Mover para cima',
+  'reader.imageViewer.panDown': 'Mover para baixo',
+  'reader.imageViewer.panRight': 'Mover para a direita',
   'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
   'reader.imageViewer.keyboardHelp':
-    'Use mais e menos ou os botões para aplicar zoom, as setas ou arraste para mover quando ampliado e Escape para fechar.',
+    'Use mais e menos ou os botões para aplicar zoom, as setas, os botões de movimento ou arraste para mover quando ampliado e Escape para fechar.',
   'reader.imageViewer.illustrationAlt': 'Ilustração do livro',
 
   // Book accessibility labels
@@ -849,4 +874,15 @@ export const pt: PartialMessages = {
   'continuity.keepingAction': 'Mantendo biblioteca…',
   'continuity.resetAction': 'Redefinir dados locais',
   'continuity.resettingAction': 'Redefinindo…',
+  'continuity.detail.server': 'Servidor',
+  'continuity.detail.account': 'Conta do Kavita',
+  'continuity.detail.accountUnverified': 'Não verificada',
+  'continuity.detail.libraries': 'Bibliotecas',
+  'continuity.detail.localData': 'Neste dispositivo',
+  'continuity.detail.booksOne': '{count} livro salvo',
+  'continuity.detail.booksOther': '{count} livros salvos',
+  'continuity.detail.downloadsOne': '{count} arquivo baixado',
+  'continuity.detail.downloadsOther': '{count} arquivos baixados',
+  'continuity.detail.pendingSyncOne': '{count} sincronização pendente',
+  'continuity.detail.pendingSyncOther': '{count} sincronizações pendentes',
 };

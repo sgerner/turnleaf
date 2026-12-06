@@ -269,9 +269,20 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
   function clickShelf(label: string): void {
     const group = target.querySelector('[role="group"][aria-label="Library shelves"]');
     expect(group).not.toBeNull();
-    const btn = [...group!.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
-    expect(btn).toBeDefined();
-    btn!.click();
+    const inlineButtons = [...group!.querySelectorAll('button')];
+    expect(inlineButtons.length).toBeLessThanOrEqual(5);
+    const btn = inlineButtons.find((b) => b.textContent?.trim() === label);
+    if (btn) {
+      btn.click();
+      flushSync();
+      return;
+    }
+    const picker = group!.querySelector<HTMLSelectElement>('select[data-shelf-picker]');
+    expect(picker).not.toBeNull();
+    const option = [...picker!.options].find((opt) => opt.textContent?.trim() === label);
+    expect(option).toBeDefined();
+    picker!.value = option!.value;
+    picker!.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
   }
 
@@ -785,6 +796,12 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     seriesInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     flushSync();
 
+    // While #library-filter-panel is still open, [data-active-filters-status] announces the true active count
+    // (shelf Modern + sort Recently added + author Octavia E. Butler + series Earthseed + Hide completed toggle = 5)
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      '5 active filters',
+    );
+
     // Collapse More filters panel -> removable chips appear and announce active count
     target
       .querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')!
@@ -798,7 +815,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     expect(chipRegion!.textContent).toContain('Author: Octavia E. Butler');
     expect(chipRegion!.textContent).toContain('Series: Earthseed');
     expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
-      '4 active filters',
+      '5 active filters',
     );
 
     // Remount Library.svelte (simulating App.svelte server address edit flow / app restart)
@@ -941,6 +958,141 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       expect(target.querySelector('#library-results')).not.toBeNull();
     });
     expect(stage.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('hides zero-EPUB custom shelves, renders #library-search above a 5-pill bounded shelf switcher, reaches #library-search via skip link, and counts active toggles', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({
+        id: 'server-1:1:1',
+        libraryId: 1,
+        seriesId: 1,
+        chapterId: 101,
+        title: 'Book One',
+        author: 'Author One',
+        writers: ['Author One'],
+      }),
+      makeBook({
+        id: 'server-1:2:2',
+        libraryId: 2,
+        seriesId: 2,
+        chapterId: 202,
+        title: 'Book Two',
+        author: 'Author Two',
+        writers: ['Author Two'],
+      }),
+    ]);
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Sci-Fi', type: 2 },
+      { id: 2, name: 'Fantasy', type: 2 },
+      { id: 3, name: 'Zero EPUB Library', type: 2 },
+    ]);
+    await saveWantToReadShelf(server.id, [999]); // zero matching EPUB books; Want to Read stays count-free
+    await saveReadingListShelves(server.id, [
+      {
+        id: 1,
+        title: 'Manga Only List',
+        promoted: false,
+        items: [{ order: 0, seriesId: 888, chapterId: 888 }],
+      },
+      {
+        id: 2,
+        title: 'EPUB List A',
+        promoted: false,
+        items: [{ order: 0, seriesId: 1, chapterId: 101 }],
+      },
+      {
+        id: 3,
+        title: 'EPUB List B',
+        promoted: false,
+        items: [{ order: 0, seriesId: 2, chapterId: 202 }],
+      },
+      {
+        id: 4,
+        title: 'EPUB List C',
+        promoted: false,
+        items: [{ order: 0, seriesId: 1, chapterId: 101 }],
+      },
+    ]);
+    await saveCollectionShelves(server.id, [
+      { id: 10, title: 'Comics Only Collection', promoted: false, seriesIds: [777] },
+      { id: 11, title: 'EPUB Collection D', promoted: false, seriesIds: [2] },
+    ]);
+
+    await mountLibrary();
+
+    // Skip link reaches #library-search directly
+    const skipToSearch = target.querySelector<HTMLAnchorElement>('a[href="#library-search"]');
+    expect(skipToSearch).not.toBeNull();
+    skipToSearch!.click();
+    flushSync();
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    expect(document.activeElement).toBe(searchInput);
+
+    // #library-search renders above the shelf switcher
+    const shelfGroup = target.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Library shelves"]',
+    )!;
+    expect(shelfGroup).not.toBeNull();
+    expect(
+      Boolean(searchInput.compareDocumentPosition(shelfGroup) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // All books and Want to Read stay count-free; populated custom shelves show counts; zero-EPUB custom shelves are hidden
+    const inlineButtons = [...shelfGroup.querySelectorAll('button')];
+    expect(inlineButtons).toHaveLength(5);
+    expect(inlineButtons.map((b) => b.textContent?.trim())).toEqual([
+      'All books',
+      'Want to Read',
+      'Sci-Fi (1)',
+      'Fantasy (1)',
+      'List: EPUB List A (1)',
+    ]);
+
+    const shelfPicker = shelfGroup.querySelector<HTMLSelectElement>('select[data-shelf-picker]')!;
+    expect(shelfPicker).not.toBeNull();
+    const pickerLabels = [...shelfPicker.options].map((opt) => opt.textContent?.trim());
+    expect(pickerLabels).toEqual([
+      'More shelves (3)',
+      'List: EPUB List B (1)',
+      'List: EPUB List C (1)',
+      'Collection: EPUB Collection D (1)',
+    ]);
+    expect(shelfGroup.textContent).not.toContain('Zero EPUB Library');
+    expect(shelfGroup.textContent).not.toContain('Manga Only List');
+    expect(shelfGroup.textContent).not.toContain('Comics Only Collection');
+
+    // Selecting an overflow shelf from the inline picker filters books and updates active filter count even with panel open
+    clickShelf('Collection: EPUB Collection D (1)');
+    expect(renderedTitles()).toEqual(['Book Two']);
+    expect(shelfPicker.value).toBe('collection:11');
+
+    target
+      .querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')!
+      .click();
+    flushSync();
+    // Active shelf (1) + Hide completed toggle (1) = 2 active filters while #library-filter-panel is open
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      '2 active filters',
+    );
+
+    // Clearing all filters resets active count to No active filters
+    target.querySelector<HTMLButtonElement>('button[aria-label="Clear library filters"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      'No active filters.',
+    );
+
+    // Saved Want to Read preference stays selectable and shows empty shelf state when it has zero EPUB books
+    await setPreference('libraryShelf', 'want-to-read');
+    await mountLibrary();
+    expect(target.querySelector('#library-results')?.textContent).toContain(
+      'No books in Want to Read.',
+    );
+    expect(
+      [...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button')].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toContain('Want to Read');
   });
 
   it('hides zero-EPUB custom shelves, shows compact EPUB counts, ignores non-EPUB/deleted chapters, and skips unchanged or zero-item detail fetches', async () => {
@@ -1089,7 +1241,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       requestedUrls.some((url) => url.includes('/api/Series/series-by-collection?collectionId=10')),
     ).toBe(false);
 
-    // Shelf bar keeps All books and Want to Read count-free, shows populated EPUB counts, and hides zero-EPUB custom shelves
+    // Shelf bar keeps All books and Want to Read count-free, shows populated EPUB counts, caps inline pills at 5, and places the 6th shelf in the overflow picker while hiding zero-EPUB custom shelves
     const shelfGroup = target.querySelector('[role="group"][aria-label="Library shelves"]')!;
     const shelfButtons = [...shelfGroup.querySelectorAll('button')];
     const shelfLabels = shelfButtons.map((btn) => btn.textContent?.trim());
@@ -1099,12 +1251,19 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       'Novels (2)',
       'Light Novels (1)',
       'List: Mixed Crossover (1)',
-      'Collection: Hugo Picks (2)',
     ]);
     for (const btn of shelfButtons) {
       expect(btn.className).toContain('min-h-11');
       expect(btn.getAttribute('aria-pressed')).toMatch(/^(true|false)$/);
     }
+    const overflowPicker = shelfGroup.querySelector<HTMLSelectElement>(
+      'select[data-shelf-picker]',
+    )!;
+    expect(overflowPicker).not.toBeNull();
+    expect([...overflowPicker.options].map((opt) => opt.textContent?.trim())).toEqual([
+      'More shelves (1)',
+      'Collection: Hugo Picks (2)',
+    ]);
 
     // Selecting List: Mixed Crossover (1) shows only Dune and zero unlisted EPUB volumes (Dune Messiah)
     clickShelf('List: Mixed Crossover (1)');
@@ -1382,26 +1541,17 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     await mountLibrary();
     expect(target.textContent).not.toContain('Continue reading');
 
-    // Switch to active Reading List offline: skips remote-only Bridge Novella and surfaces downloaded Final Reckoning
+    // Switch to active Reading List offline: surfaces immediate successor Bridge Novella as Unavailable offline without skipping ahead to Final Reckoning
     clickShelf('List: Cross-Series Reading Order (3)');
-    expect(target.textContent).toContain('Continue reading · Next in list');
-    const continueOfflineBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
-      (el) => el.textContent?.includes('Continue reading · Next in list'),
-    );
-    expect(continueOfflineBtn).toBeDefined();
-    expect(continueOfflineBtn?.textContent).toContain('Final Reckoning');
+    const continueOfflineBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]');
+    expect(continueOfflineBtn).not.toBeNull();
+    expect(continueOfflineBtn?.textContent).toContain('Continue reading · Next in list');
+    expect(continueOfflineBtn?.textContent).toContain('Bridge Novella');
+    expect(continueOfflineBtn?.textContent).not.toContain('Final Reckoning');
+    expect(continueOfflineBtn?.textContent).toContain('Unavailable offline');
+    expect(continueOfflineBtn?.disabled).toBe(true);
 
-    // Opening from Continue reading · Next in list launches Reader
-    continueOfflineBtn!.click();
-    await vi.waitFor(() => {
-      expect(target.querySelector('[data-reader-back]')).not.toBeNull();
-    });
-    target.querySelector<HTMLButtonElement>('[data-reader-back]')!.click();
-    await vi.waitFor(() => {
-      expect(target.querySelector('#library-results')).not.toBeNull();
-    });
-
-    // Now mount online with active Reading List persisted: surfaces item N + 1 (Bridge Novella) across series
+    // Now mount online with active Reading List persisted: surfaces item N + 1 (Bridge Novella) enabled with Download to resume
     networkConnected = true;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
     vi.stubGlobal(
@@ -1515,10 +1665,158 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
 
     await mountLibrary();
     await vi.waitFor(() => {
-      const continueOnlineBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
-        (el) => el.textContent?.includes('Continue reading · Next in list'),
-      );
+      const continueOnlineBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]');
       expect(continueOnlineBtn?.textContent).toContain('Bridge Novella');
+      expect(continueOnlineBtn?.textContent).toContain('Download to resume');
+      expect(continueOnlineBtn?.disabled).toBe(false);
+    });
+  });
+
+  it('scopes continuation below the shelf bar, advances Reading Lists across series with a list eyebrow, and shows disabled offline cues without skipping volumes', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({
+        id: 'server-1:10:100:1',
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: 1,
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        volumeNumber: 1,
+        series: 'Light Novel Saga',
+        title: 'Chapter 1 (Part 1)',
+        pages: 100,
+        pagesRead: 100,
+        lastReadAt: '2026-06-03T00:00:00.000Z',
+        downloadPath: 'books/ln-part-1.epub',
+      }),
+      makeBook({
+        id: 'server-1:10:100:2',
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: 2,
+        chapterEpubIndex: 1,
+        multiFileChapter: true,
+        volumeNumber: 1,
+        series: 'Light Novel Saga',
+        title: 'Chapter 1 (Part 2)',
+        pages: 100,
+        pagesRead: 0,
+        downloadPath: 'books/ln-part-2.epub',
+      }),
+      makeBook({
+        id: 'server-1:20:201',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 201,
+        volumeNumber: 1,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 1',
+        pages: 200,
+        pagesRead: 200,
+        lastReadAt: '2026-06-02T00:00:00.000Z',
+        downloadPath: 'books/commuter-1.epub',
+      }),
+      makeBook({
+        id: 'server-1:20:202',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 202,
+        volumeNumber: 2,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 2',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: null,
+        downloadStatus: 'none',
+      }),
+      makeBook({
+        id: 'server-1:20:203',
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 203,
+        volumeNumber: 3,
+        series: 'Commuter Series',
+        title: 'Commuter Volume 3',
+        pages: 200,
+        pagesRead: 0,
+        downloadPath: 'books/commuter-3.epub',
+      }),
+      makeBook({
+        id: 'server-1:30:301',
+        libraryId: 1,
+        seriesId: 30,
+        chapterId: 301,
+        volumeNumber: 1,
+        series: 'Crossover Companion',
+        title: 'Companion Story',
+        pages: 150,
+        pagesRead: 0,
+        downloadPath: 'books/companion-1.epub',
+      }),
+    ]);
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Light Novels', type: 2 },
+      { id: 2, name: 'Commuter Shelf', type: 2 },
+    ]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 12,
+        title: 'Curated Crossover',
+        promoted: false,
+        remoteItemCount: 2,
+        items: [
+          { order: 0, seriesId: 20, chapterId: 201 },
+          { order: 1, seriesId: 30, chapterId: 301 },
+        ],
+      },
+    ]);
+
+    await mountLibrary();
+
+    // Shelf bar precedes the continuation card in DOM order so switching shelves does not shift shelf pills
+    const shelfBar = target.querySelector('[role="group"][aria-label="Library shelves"]')!;
+    let continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(shelfBar).not.toBeNull();
+    expect(continueBtn).not.toBeNull();
+    expect(
+      Boolean(shelfBar.compareDocumentPosition(continueBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // All books: most recently completed is Chapter 1 (Part 1), so continuation promotes Chapter 1 (Part 2)
+    expect(continueBtn.textContent).toContain('Continue reading · Next part');
+    expect(continueBtn.textContent).toContain('Chapter 1 (Part 2)');
+    expect(continueBtn.disabled).toBe(false);
+
+    // Commuter Shelf (offline): Commuter Volume 1 was completed, Volume 2 lacks a download, Volume 3 is downloaded.
+    // Card names Volume 2 as unavailable offline with open disabled instead of promoting Volume 3.
+    clickShelf('Commuter Shelf (3)');
+    continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(continueBtn).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Commuter Volume 2');
+    expect(continueBtn.textContent).not.toContain('Commuter Volume 3');
+    expect(continueBtn.textContent).toContain('Unavailable offline');
+    expect(continueBtn.disabled).toBe(true);
+
+    continueBtn.click();
+    flushSync();
+    expect(target.querySelector('[data-reader-back]')).toBeNull();
+
+    // Reading List shelf: excludes Light Novel Saga and advances from Commuter Volume 1 -> Companion Story across series
+    clickShelf('List: Curated Crossover (2)');
+    continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    expect(continueBtn).not.toBeNull();
+    expect(continueBtn.textContent).toContain('Continue reading · Next in list');
+    expect(continueBtn.textContent).toContain('Companion Story');
+    expect(continueBtn.textContent).not.toContain('Chapter 1 (Part 2)');
+    expect(continueBtn.disabled).toBe(false);
+    expect(renderedTitles()).toEqual(['Companion Story']);
+
+    // Opening a downloaded next-in-list book offline launches Reader
+    continueBtn.click();
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-reader-back]')).not.toBeNull();
     });
   });
 
