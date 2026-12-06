@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
