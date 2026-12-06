@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: normalize Kavita wire sync and project local progress
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
