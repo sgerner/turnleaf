@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add continuity recovery banner and reset guardrails
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
