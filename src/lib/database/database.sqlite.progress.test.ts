@@ -4842,11 +4842,20 @@ describe('native progress transactions against SQLite', () => {
       0.4,
       9,
     );
-    expect(JSON.parse((await database.getPendingSync(server.id))[0]!.payload)).toMatchObject({
+    const [livePending] = await database.getPendingSync(server.id);
+    expect(JSON.parse(livePending!.payload)).toMatchObject({
       chapterId: 500,
       pageNum: 10,
       bookScrollId: '//body/DocFragment[10]/body/p[1]',
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        livePending!.bookId,
+        livePending!.revision,
+        livePending!.updatedAt,
+      ),
+    ).resolves.toEqual(livePending);
 
     // 2. Startup recovery preserves catalog remote_file_size and pages
     const recoveryCatalogBook = {
@@ -4902,6 +4911,14 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 25,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        completedPending.bookId,
+        completedPending.revision,
+        completedPending.updatedAt,
+      ),
+    ).resolves.toEqual(completedPending);
 
     // 4. In-progress 10-page book at pageNum = 5 upgraded to 25 pages uploads pageNum = 13 across in-place and lineage-remapped reconciliations
     const inProgressBook = {
@@ -4945,6 +4962,14 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 13,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        inPlacePending.bookId,
+        inPlacePending.revision,
+        inPlacePending.updatedAt,
+      ),
+    ).resolves.toEqual(inPlacePending);
     // Lineage remap at 25 pages keeps pageNum = 13 without double-scaling
     await database.reconcileBooks(server.id, [
       {
@@ -4974,6 +4999,102 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 13,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toEqual(remappedPending);
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision + 1,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision,
+        '1999-01-01T00:00:00.000Z',
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        inProgressBook.id,
+        remappedPending.revision,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toBeNull();
+
+    // Missing-column fallback uses 8-column routing query and rethrows non-column errors
+    native.beforeQuery = (statement) => {
+      if (statement.includes('books.downloaded_pages')) {
+        throw new Error('NO SUCH COLUMN: books.downloaded_pages');
+      }
+    };
+    try {
+      const fallbackPending = (await database.getPendingSync(server.id)).find(
+        (row) => row.bookId === remappedPending.bookId,
+      )!;
+      expect(JSON.parse(fallbackPending.payload)).toMatchObject({
+        seriesId: 54,
+        chapterId: 540,
+        pageNum: 13,
+        bookScrollId: null,
+      });
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).resolves.toEqual(fallbackPending);
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision + 1,
+          remappedPending.updatedAt,
+        ),
+      ).resolves.toBeNull();
+
+      native.beforeQuery = () => {
+        throw new Error('SQLITE_BUSY: database is locked');
+      };
+      await expect(database.getPendingSync(server.id)).rejects.toThrow(
+        'SQLITE_BUSY: database is locked',
+      );
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).rejects.toThrow('SQLITE_BUSY: database is locked');
+
+      native.beforeQuery = () => {
+        throw 'no such column';
+      };
+      await expect(database.getPendingSync(server.id)).rejects.toBe('no such column');
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).rejects.toBe('no such column');
+    } finally {
+      native.beforeQuery = null;
+    }
 
     // 5. Adopting remote progress onto an outdated copy clears kavita_xpath & server_xpath in SQLite
     const stateBefore = await database.getReadingState(remappedSqlite!.id);
@@ -5137,5 +5258,413 @@ describe('native progress transactions against SQLite', () => {
       user_version: number;
     };
     expect(versionRow.user_version).toBe(16);
+  });
+
+  it('falls back to 8-column routing queries across getPendingSync and getActivePendingSyncItem when SQLite lacks V8 book columns', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    await database.saveLocalProgress(
+      book,
+      'epubcfi(/6/8!/4/2/1:0)',
+      '//body/DocFragment[4]/body/p[1]',
+      0.2,
+      3,
+    );
+
+    native.database?.exec('ALTER TABLE books DROP COLUMN downloaded_pages');
+    native.database
+      ?.prepare('UPDATE books SET series_id = 77, chapter_id = 770 WHERE id = ?')
+      .run(book.id);
+
+    const [pending] = await database.getPendingSync(server.id);
+    expect(pending).toBeDefined();
+    expect(JSON.parse(pending!.payload)).toMatchObject({
+      libraryId: book.libraryId,
+      seriesId: 77,
+      volumeId: book.volumeId,
+      chapterId: 770,
+      pageNum: 4,
+      bookScrollId: '//body/DocFragment[4]/body/p[1]',
+    });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        pending!.bookId,
+        pending!.revision,
+        pending!.updatedAt,
+      ),
+    ).resolves.toEqual(pending);
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        pending!.bookId,
+        pending!.revision + 1,
+        pending!.updatedAt,
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it('executes 2 SQLite statements when saving one highlight on 199 synced annotations and keeps unchanged rows synced', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const db = native.database!;
+    const key = `readerAnnotations:${book.id}`;
+    const syncedAnnotations = Array.from({ length: 199 }, (_, index) => ({
+      id: `ann-${index + 1}`,
+      cfi: `epubcfi(/6/${(index % 10) * 2 + 2}!/4/${index + 1})`,
+      excerpt: `Synced passage ${index + 1}`,
+      note: `Synced note ${index + 1}`,
+      createdAt: `2026-02-01T00:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`,
+      href: 'chapter-1.xhtml',
+      chapter: 'Chapter 1',
+      percentage: 0.25,
+    }));
+
+    const insertAnnotation = db.prepare(
+      `INSERT INTO annotations
+        (id, book_id, remote_id, cfi, xpath, ending_xpath, page_number, slot_index,
+         contains_spoiler, context, chapter_title, href, percentage, excerpt, note,
+         created_at, updated_at, sync_state, sync_revision)
+       VALUES (?, ?, ?, ?, '//body/DocFragment[1]/body', '//body/DocFragment[1]/body', 0, 0,
+               0, ?, ?, ?, ?, ?, ?, ?, '2026-02-02T00:00:00.000Z', 'synced', 4)`,
+    );
+    db.exec('BEGIN');
+    for (const [index, item] of syncedAnnotations.entries()) {
+      insertAnnotation.run(
+        `${book.id}:${item.id}`,
+        book.id,
+        1000 + index,
+        item.cfi,
+        item.excerpt,
+        item.chapter,
+        item.href,
+        item.percentage,
+        item.excerpt,
+        item.note,
+        item.createdAt,
+      );
+    }
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      key,
+      JSON.stringify(syncedAnnotations),
+      '2026-02-02T00:00:00.000Z',
+    );
+    db.exec('COMMIT');
+
+    let executedStatements: string[] = [];
+    const baseAdapter = createSqliteTestAdapter(native);
+    native.createAdapter = () => ({
+      ...baseAdapter,
+      async executeSet(tasks: Parameters<typeof baseAdapter.executeSet>[0], transaction = true) {
+        executedStatements = tasks.map((task) => task.statement ?? '');
+        return baseAdapter.executeSet(tasks, transaction);
+      },
+    });
+    const reopened = await reopenDatabase(database);
+    await reopened.openDatabase();
+
+    const newHighlight = {
+      id: 'ann-200',
+      cfi: 'epubcfi(/6/24!/4/200)',
+      excerpt: 'Brand new passage',
+      note: 'Brand new note',
+      createdAt: '2026-02-03T00:00:00.000Z',
+      href: 'chapter-2.xhtml',
+      chapter: 'Chapter 2',
+      percentage: 0.5,
+    };
+    await reopened.setPreferences(
+      new Map([[key, JSON.stringify([...syncedAnnotations, newHighlight])]]),
+    );
+
+    expect(executedStatements).toHaveLength(2);
+    expect(
+      native.database
+        ?.prepare(
+          "SELECT COUNT(*) AS count FROM annotations WHERE book_id=? AND sync_state='synced' AND sync_revision=4",
+        )
+        .get(book.id),
+    ).toEqual({ count: 199 });
+    expect(
+      native.database
+        ?.prepare('SELECT sync_state, sync_revision FROM annotations WHERE id=?')
+        .get(`${book.id}:ann-200`),
+    ).toEqual({ sync_state: 'pending_create', sync_revision: 1 });
+  });
+
+  it('updates only changed table-only synced rows and resurrects pending_delete rows on conflict', async () => {
+    const database = await importDatabase();
+    await seedDatabase(database);
+    const db = native.database!;
+    const insertBookmark = db.prepare(
+      `INSERT INTO bookmarks
+        (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+         saved_at, updated_at, sync_state, sync_revision)
+       VALUES (?, ?, ?, ?, '//body/DocFragment[1]/body', ?, ?, 0, ?, ?, ?, ?, ?)`,
+    );
+    insertBookmark.run(
+      `${book.id}:bm-unchanged`,
+      book.id,
+      501,
+      'epubcfi(/6/2!/4/2)',
+      'chapter-1.xhtml',
+      0.2,
+      'Keep synced',
+      '2026-02-01T00:00:00.000Z',
+      '2026-02-02T00:00:00.000Z',
+      'synced',
+      7,
+    );
+    insertBookmark.run(
+      `${book.id}:bm-edited`,
+      book.id,
+      502,
+      'epubcfi(/6/4!/4/2)',
+      'chapter-2.xhtml',
+      0.4,
+      'Before rename',
+      '2026-02-01T01:00:00.000Z',
+      '2026-02-02T00:00:00.000Z',
+      'synced',
+      9,
+    );
+    insertBookmark.run(
+      `${book.id}:bm-deleted`,
+      book.id,
+      503,
+      'epubcfi(/6/6!/4/2)',
+      'chapter-3.xhtml',
+      0.6,
+      'Deleted remotely pending',
+      '2026-02-01T02:00:00.000Z',
+      '2026-02-02T00:00:00.000Z',
+      'pending_delete',
+      11,
+    );
+
+    const key = `readerBookmarks:${book.id}`;
+    const hydrated = await database.getPreferences([key]);
+    const current = JSON.parse(hydrated.get(key) ?? '[]') as Array<Record<string, unknown>>;
+    expect(current).toHaveLength(2);
+
+    const next = [
+      ...current.map((entry) =>
+        entry.id === 'bm-edited' ? { ...entry, label: 'After rename' } : entry,
+      ),
+      {
+        id: 'bm-deleted',
+        cfi: 'epubcfi(/6/6!/4/2)',
+        href: 'chapter-3.xhtml',
+        percentage: 0.6,
+        label: 'Deleted remotely pending',
+        savedAt: '2026-02-01T02:00:00.000Z',
+      },
+    ];
+    await database.setPreferences(new Map([[key, JSON.stringify(next)]]));
+
+    expect(
+      db
+        .prepare('SELECT label, sync_state, sync_revision FROM bookmarks WHERE id=?')
+        .get(`${book.id}:bm-unchanged`),
+    ).toEqual({
+      label: 'Keep synced',
+      sync_state: 'synced',
+      sync_revision: 7,
+    });
+    expect(
+      db
+        .prepare('SELECT label, sync_state, sync_revision FROM bookmarks WHERE id=?')
+        .get(`${book.id}:bm-edited`),
+    ).toEqual({
+      label: 'After rename',
+      sync_state: 'pending_update',
+      sync_revision: 10,
+    });
+    expect(
+      db
+        .prepare('SELECT label, sync_state, sync_revision FROM bookmarks WHERE id=?')
+        .get(`${book.id}:bm-deleted`),
+    ).toEqual({
+      label: 'Deleted remotely pending',
+      sync_state: 'pending_update',
+      sync_revision: 12,
+    });
+  });
+
+  it('executes 2 SQLite statements when restoring one new annotation across a 2,000-book backup and filters missing book IDs', async () => {
+    const database = await importDatabase();
+    const {
+      annotationsPreferenceKey,
+      bookmarksPreferenceKey,
+      noteMetaPreferenceKey,
+      parseReadingNotesBackup,
+      serializeReadingNotesBackup,
+    } = await import('../reader/notes-backup');
+    await database.saveServer(server);
+    const db = native.database!;
+
+    const insertBook = db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series, format,
+         metadata_refreshed_at)
+       VALUES (?, ?, 1, ?, 1, ?, ?, 'Author', 'Series', 'epub', '2026-02-01T00:00:00.000Z')`,
+    );
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    const insertBookmark = db.prepare(
+      `INSERT INTO bookmarks
+        (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+         saved_at, updated_at, sync_state, sync_revision)
+       VALUES (?, ?, 1, 'epubcfi(/6/2!/4/2)', '//body/DocFragment[1]/body', 'ch1.xhtml', 0.1, 0,
+               'Bookmark 1', '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z', 'synced', 2)`,
+    );
+    const insertAnnotation = db.prepare(
+      `INSERT INTO annotations
+        (id, book_id, remote_id, cfi, xpath, ending_xpath, page_number, slot_index,
+         contains_spoiler, context, excerpt, note, created_at, updated_at, sync_state, sync_revision)
+       VALUES (?, ?, 1, 'epubcfi(/6/4!/4/2)', '//body/DocFragment[2]/body', '//body/DocFragment[2]/body',
+               1, 0, 0, 'Excerpt 1', 'Excerpt 1', 'Note 1', '2026-02-01T00:00:00.000Z',
+               '2026-02-01T00:00:00.000Z', 'synced', 3)`,
+    );
+
+    const baseBm = {
+      id: 'bm-1',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      href: 'ch1.xhtml',
+      percentage: 0.1,
+      label: 'Bookmark 1',
+      savedAt: '2026-02-01T00:00:00.000Z',
+    };
+    const baseAnn = {
+      id: 'ann-1',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      excerpt: 'Excerpt 1',
+      note: 'Note 1',
+      createdAt: '2026-02-01T00:00:00.000Z',
+    };
+    const backupBooks: Array<{
+      bookId: string;
+      title: string;
+      author: string | null;
+      series: string | null;
+      bookmarks: (typeof baseBm)[];
+      annotations: (typeof baseAnn)[];
+    }> = [];
+
+    db.exec('BEGIN');
+    for (let i = 1; i <= 2000; i += 1) {
+      const bookId = `${server.id}:${i}:${i}`;
+      const title = `Book ${i}`;
+      insertBook.run(bookId, server.id, i, i, title);
+      insertBookmark.run(`${bookId}:bm-1`, bookId);
+      insertAnnotation.run(`${bookId}:ann-1`, bookId);
+      insertPref.run(
+        bookmarksPreferenceKey(bookId),
+        JSON.stringify([baseBm]),
+        '2026-02-01T00:00:00.000Z',
+      );
+      insertPref.run(
+        annotationsPreferenceKey(bookId),
+        JSON.stringify([baseAnn]),
+        '2026-02-01T00:00:00.000Z',
+      );
+      insertPref.run(
+        noteMetaPreferenceKey(bookId),
+        JSON.stringify({ title, author: 'Author', series: 'Series' }),
+        '2026-02-01T00:00:00.000Z',
+      );
+      backupBooks.push({
+        bookId,
+        title,
+        author: 'Author',
+        series: 'Series',
+        bookmarks: [baseBm],
+        annotations:
+          i === 1500
+            ? [
+                baseAnn,
+                {
+                  id: 'ann-2',
+                  cfi: 'epubcfi(/6/6!/4/2)',
+                  excerpt: 'Added excerpt',
+                  note: 'Added note',
+                  createdAt: '2026-02-02T00:00:00.000Z',
+                },
+              ]
+            : [baseAnn],
+      });
+    }
+    db.exec('COMMIT');
+
+    const statementSets: string[][] = [];
+    const baseAdapter = createSqliteTestAdapter(native);
+    native.createAdapter = () => ({
+      ...baseAdapter,
+      async executeSet(tasks: Parameters<typeof baseAdapter.executeSet>[0], transaction = true) {
+        statementSets.push(tasks.map((task) => task.statement ?? ''));
+        return baseAdapter.executeSet(tasks, transaction);
+      },
+    });
+    const reopened = await reopenDatabase(database);
+    await reopened.openDatabase();
+    statementSets.length = 0;
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(backupBooks, 'a'.repeat(64)),
+    );
+    await expect(reopened.restoreReadingNotesBackup(backup, server.id)).resolves.toBe(2000);
+    expect(statementSets).toHaveLength(1);
+    expect(statementSets[0]).toHaveLength(2);
+    expect(
+      native.database
+        ?.prepare(
+          "SELECT COUNT(*) AS count FROM annotations WHERE sync_state='synced' AND sync_revision=3",
+        )
+        .get(),
+    ).toEqual({ count: 2000 });
+    expect(
+      native.database
+        ?.prepare(
+          "SELECT COUNT(*) AS count FROM bookmarks WHERE sync_state='synced' AND sync_revision=2",
+        )
+        .get(),
+    ).toEqual({ count: 2000 });
+
+    // Restoring the identical 2,000-book backup runs zero SQLite writes and returns 2000.
+    statementSets.length = 0;
+    await expect(reopened.restoreReadingNotesBackup(backup, server.id)).resolves.toBe(2000);
+    expect(statementSets).toEqual([]);
+
+    // Restoring notes for a book ID missing from books writes preferences without FK errors.
+    const orphanBookId = `${server.id}:99999:99999`;
+    const orphanBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: orphanBookId,
+            title: 'Orphan Book',
+            author: null,
+            series: null,
+            bookmarks: [baseBm],
+            annotations: [baseAnn],
+          },
+        ],
+        'a'.repeat(64),
+      ),
+    );
+    await expect(reopened.restoreReadingNotesBackup(orphanBackup, server.id)).resolves.toBe(1);
+    expect(
+      native.database
+        ?.prepare('SELECT value FROM preferences WHERE key=?')
+        .get(annotationsPreferenceKey(orphanBookId)),
+    ).toEqual({ value: JSON.stringify([baseAnn]) });
+    expect(
+      native.database
+        ?.prepare('SELECT COUNT(*) AS count FROM annotations WHERE book_id=?')
+        .get(orphanBookId),
+    ).toEqual({ count: 0 });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });
