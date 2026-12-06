@@ -4,6 +4,7 @@
 
 - test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests
 - fix: keep reading progress local for all EPUBs in multi-file Kavita chapters.
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 

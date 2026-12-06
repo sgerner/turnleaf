@@ -10,11 +10,14 @@ import {
 import {
   BLOCK_SCALAR_NODE_TYPES,
   INLINE_SCALAR_NODE_TYPES,
+  auditDuplicateMappingKeys,
+  auditJobTimeoutMinutes,
   buildAliasContext,
   collectMappingEntries,
   getEntryLine,
   getNodeLine,
   isMappingNode,
+  isMultilineScalar,
   isSequenceNode,
   unwrapNode,
 } from './workflow-yaml-ast.mjs';
@@ -30,6 +33,13 @@ const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 const YAML_FILE_PATTERN = /\.(?:yml|yaml)$/;
 const ACTION_MANIFEST_NAMES = new Set(['action.yml', 'action.yaml']);
 const LOCAL_ACTION_MANIFESTS = ['action.yml', 'action.yaml', 'Dockerfile'];
+const LOCAL_ACTION_MANIFEST_SET = new Set(LOCAL_ACTION_MANIFESTS);
+const DOCKERFILE_STAGE_ALIAS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const ANDROID_RELEASE_CONCURRENCY_JOBS = new Set([
+  'build-release-apk',
+  'attest-release-apk',
+  'publish-github-release',
+]);
 const VALID_PERMISSION_SCOPES = new Set([
   'actions',
   'artifact-metadata',
@@ -477,10 +487,11 @@ function validateLocalTargetOnDisk(refPart, cwd, kind) {
     }
 
     hasActionManifest = true;
-    if (ACTION_MANIFEST_NAMES.has(manifestName)) {
+    if (LOCAL_ACTION_MANIFEST_SET.has(manifestName)) {
       referencedManifests.push({
         filePath: logicalCandidate,
         realPath: realCandidate,
+        kind: manifestName === 'Dockerfile' ? 'dockerfile' : 'yaml',
       });
     }
   }
@@ -495,14 +506,81 @@ function validateLocalTargetOnDisk(refPart, cwd, kind) {
   return { ok: true, referencedManifests };
 }
 
-function isMultilineScalar(node) {
-  if (!node) return false;
-  if (BLOCK_SCALAR_NODE_TYPES.has(node.type)) return true;
-  if (!INLINE_SCALAR_NODE_TYPES.has(node.type)) return false;
-  if (typeof node.value === 'string' && /[\r\n]/.test(node.value)) return true;
-  const startLine = node.position?.start?.line;
-  const endLine = node.position?.end?.line;
-  return startLine !== undefined && endLine !== undefined && startLine !== endLine;
+function validateDockerActionImageOnDisk(imagePath, actionFilePath, cwd) {
+  const resolvedCwd = resolve(cwd);
+  let realCwd;
+  try {
+    realCwd = realpathSync(resolvedCwd);
+  } catch {
+    return { ok: false, reason: `docker action image "${imagePath}" does not exist in repository` };
+  }
+
+  const logicalActionPath = isAbsolute(actionFilePath)
+    ? resolve(actionFilePath)
+    : resolve(resolvedCwd, actionFilePath);
+  const resolvedTarget = resolve(dirname(logicalActionPath), imagePath);
+
+  if (!isRealPathContainedInRoot(resolvedCwd, resolvedTarget)) {
+    return { ok: false, reason: `docker action image "${imagePath}" escapes repository root` };
+  }
+
+  let targetLstat;
+  try {
+    targetLstat = lstatSync(resolvedTarget);
+  } catch {
+    return { ok: false, reason: `docker action image "${imagePath}" does not exist in repository` };
+  }
+
+  let realTarget;
+  try {
+    realTarget = realpathSync(resolvedTarget);
+  } catch {
+    if (targetLstat.isSymbolicLink()) {
+      try {
+        const rawLink = readlinkSync(resolvedTarget);
+        if (isEscapingBrokenSymlinkTarget(resolvedTarget, rawLink, resolvedCwd, realCwd)) {
+          return {
+            ok: false,
+            reason: `docker action image "${imagePath}" escapes repository root`,
+          };
+        }
+      } catch {
+        // Fall through to missing target error.
+      }
+      return {
+        ok: false,
+        reason: `docker action image "${imagePath}" symlink target does not exist in repository`,
+      };
+    }
+    return { ok: false, reason: `docker action image "${imagePath}" does not exist in repository` };
+  }
+
+  if (!isRealPathContainedInRoot(realCwd, realTarget)) {
+    return { ok: false, reason: `docker action image "${imagePath}" escapes repository root` };
+  }
+
+  let targetStats;
+  try {
+    targetStats = statSync(realTarget);
+  } catch {
+    return { ok: false, reason: `docker action image "${imagePath}" does not exist in repository` };
+  }
+
+  if (!targetStats.isFile()) {
+    return {
+      ok: false,
+      reason: `docker action image "${imagePath}" must point to an existing Dockerfile file`,
+    };
+  }
+
+  return {
+    ok: true,
+    manifest: {
+      filePath: resolvedTarget,
+      realPath: realTarget,
+      kind: 'dockerfile',
+    },
+  };
 }
 
 function extractTrailingComment(
@@ -554,8 +632,241 @@ function getActionRepoKey(actionSlug) {
   return actionSlug.split('/').slice(0, 2).join('/').toLowerCase();
 }
 
+function getContainerRepoKey(imageName) {
+  const lastSlash = imageName.lastIndexOf('/');
+  const tagColon = imageName.indexOf(':', lastSlash + 1);
+  const repo = tagColon === -1 ? imageName : imageName.slice(0, tagColon);
+  return `container:${repo.toLowerCase()}`;
+}
+
+function registerContainerImagePin(pinRegistry, violations, filePath, line, validation) {
+  const imageKey = getContainerRepoKey(validation.image);
+  const existingPin = pinRegistry.get(imageKey);
+  if (!existingPin) {
+    pinRegistry.set(imageKey, {
+      filePath,
+      line,
+      image: validation.image,
+      digest: validation.digest,
+    });
+    return;
+  }
+
+  if (
+    existingPin.digest !== validation.digest ||
+    existingPin.image.toLowerCase() !== validation.image.toLowerCase()
+  ) {
+    violations.push({
+      filePath,
+      line,
+      reason: `container image "${validation.image}@${validation.digest}" mismatches "${existingPin.image}@${existingPin.digest}" at ${existingPin.filePath}:${existingPin.line}`,
+    });
+  }
+}
+
+function isDockerfilePath(filePath) {
+  if (typeof filePath !== 'string' || YAML_FILE_PATTERN.test(filePath)) {
+    return false;
+  }
+  const name = basename(filePath);
+  return name === 'Dockerfile' || /^Dockerfile\.[^\\/]+$/i.test(name);
+}
+
+function isSingleGitHubExpression(value) {
+  if (!value.startsWith('${{') || !value.endsWith('}}')) {
+    return false;
+  }
+  const inner = value.slice(3, -2).trim();
+  if (!inner) {
+    return false;
+  }
+  let inSingleQuote = false;
+  for (let i = 0; i < inner.length; i += 1) {
+    if (inner[i] === "'") {
+      if (inSingleQuote && inner[i + 1] === "'") {
+        i += 1;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (!inSingleQuote && inner[i] === '}' && inner[i + 1] === '}') {
+      return false;
+    }
+  }
+  return !inSingleQuote;
+}
+
+export function auditDockerfileContent(content, filePath = '<Dockerfile>', options = {}) {
+  const { pinRegistry = new Map() } = options;
+  const violations = [];
+  let checkedCount = 0;
+
+  const rawLines = String(content).split(/\r?\n/);
+  let escapeChar = '\\';
+  let inDirectives = true;
+  const instructions = [];
+  let pendingText = '';
+  let pendingLine = 1;
+
+  for (let index = 0; index < rawLines.length; index += 1) {
+    const rawLine = rawLines[index];
+    const trimmed = rawLine.trim();
+
+    if (inDirectives && pendingText === '') {
+      if (trimmed.startsWith('#')) {
+        const directiveMatch = /^#\s*([A-Za-z][A-Za-z0-9_-]*)\s*=\s*(.+?)\s*$/.exec(trimmed);
+        if (directiveMatch) {
+          if (
+            directiveMatch[1].toLowerCase() === 'escape' &&
+            (directiveMatch[2] === '\\' || directiveMatch[2] === '`')
+          ) {
+            escapeChar = directiveMatch[2];
+          }
+          continue;
+        }
+      }
+      inDirectives = false;
+    }
+
+    if (trimmed.startsWith('#')) {
+      continue;
+    }
+
+    if (!trimmed) {
+      if (pendingText !== '') {
+        instructions.push({ line: pendingLine, text: pendingText.trim() });
+        pendingText = '';
+      }
+      continue;
+    }
+
+    if (pendingText === '') {
+      pendingLine = index + 1;
+    }
+
+    const rightTrimmed = rawLine.trimEnd();
+    if (rightTrimmed.endsWith(escapeChar)) {
+      pendingText += `${rightTrimmed.slice(0, -1).trimEnd()} `;
+    } else {
+      pendingText += rightTrimmed;
+      instructions.push({ line: pendingLine, text: pendingText.trim() });
+      pendingText = '';
+    }
+  }
+
+  if (pendingText !== '') {
+    instructions.push({ line: pendingLine, text: pendingText.trim() });
+  }
+
+  const stageAliases = new Set();
+  let sawFrom = false;
+
+  for (const instruction of instructions) {
+    const fromMatch = /^FROM(?:\s+(.*))?$/i.exec(instruction.text);
+    if (!fromMatch) {
+      continue;
+    }
+
+    sawFrom = true;
+    checkedCount += 1;
+    const rest = (fromMatch[1] ?? '').trim();
+    const tokens = rest ? rest.split(/\s+/) : [];
+
+    let tokenIndex = 0;
+    let invalidFlag = false;
+    while (tokenIndex < tokens.length && tokens[tokenIndex].startsWith('--')) {
+      const flag = tokens[tokenIndex];
+      const eqIndex = flag.indexOf('=');
+      if (eqIndex <= 2 || eqIndex === flag.length - 1) {
+        invalidFlag = true;
+        break;
+      }
+      tokenIndex += 1;
+    }
+
+    if (invalidFlag || tokenIndex >= tokens.length) {
+      violations.push({
+        filePath,
+        line: instruction.line,
+        reason: 'Dockerfile FROM instruction must specify a base image pinned to @sha256:<64-hex>',
+      });
+      continue;
+    }
+
+    const imageRef = tokens[tokenIndex];
+    const trailing = tokens.slice(tokenIndex + 1);
+    let stageAlias = null;
+    let stageAliasRaw = null;
+
+    if (trailing.length > 0) {
+      if (
+        trailing.length !== 2 ||
+        !/^as$/i.test(trailing[0]) ||
+        !DOCKERFILE_STAGE_ALIAS_PATTERN.test(trailing[1])
+      ) {
+        violations.push({
+          filePath,
+          line: instruction.line,
+          reason: `invalid Dockerfile FROM stage syntax "${instruction.text}"`,
+        });
+        continue;
+      }
+      stageAliasRaw = trailing[1];
+      stageAlias = stageAliasRaw.toLowerCase();
+    }
+
+    const isScratch = imageRef === 'scratch';
+    const isPriorStageAlias = stageAliases.has(imageRef.toLowerCase());
+
+    if (!isScratch && !isPriorStageAlias) {
+      const validation = validateContainerImage(imageRef);
+      if (!validation.ok) {
+        violations.push({
+          filePath,
+          line: instruction.line,
+          reason: validation.reason,
+        });
+      } else {
+        registerContainerImagePin(pinRegistry, violations, filePath, instruction.line, validation);
+      }
+    }
+
+    if (stageAlias !== null) {
+      if (stageAliases.has(stageAlias)) {
+        violations.push({
+          filePath,
+          line: instruction.line,
+          reason: `duplicate Dockerfile stage alias "${stageAliasRaw}"`,
+        });
+      }
+      stageAliases.add(stageAlias);
+    }
+  }
+
+  if (!sawFrom) {
+    checkedCount += 1;
+    violations.push({
+      filePath,
+      line: 1,
+      reason: 'Dockerfile must declare at least one FROM instruction',
+    });
+  }
+
+  return { checkedCount, violations };
+}
+
 export function auditWorkflowContent(content, filePath = '<workflow>', options = {}) {
-  const { cwd = null, pinRegistry = new Map(), referencedManifests = null } = options;
+  const {
+    cwd = null,
+    pinRegistry = new Map(),
+    referencedManifests = null,
+    dockerfile = false,
+  } = options;
+  if (dockerfile || isDockerfilePath(filePath)) {
+    return auditDockerfileContent(content, filePath, { pinRegistry });
+  }
+
   const violations = [];
   let checkedCount = 0;
 
@@ -703,7 +1014,10 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         line,
         reason: validation.reason,
       });
+      return;
     }
+
+    registerContainerImagePin(pinRegistry, violations, filePath, line, validation);
   }
 
   function auditJobContainerEntry(containerEntry, aliasCtx) {
@@ -857,8 +1171,8 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
   function auditCheckoutPersistCredentials(stepEntries, usesEntry, aliasCtx) {
     const usesLine = getEntryLine(usesEntry);
-    const withEntry = stepEntries.find((candidate) => candidate.keyName === 'with');
-    if (!withEntry) {
+    const stepWithEntries = stepEntries.filter((candidate) => candidate.keyName === 'with');
+    if (stepWithEntries.length === 0) {
       violations.push({
         filePath,
         line: usesLine,
@@ -867,68 +1181,72 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return;
     }
 
-    const withLine = getEntryLine(withEntry, usesLine);
-    const rawWithNode = withEntry.valueWrapper?.children?.[0] ?? null;
-    if (!rawWithNode) {
-      violations.push({
-        filePath,
-        line: withLine,
-        reason: 'actions/checkout step must set with.persist-credentials: false',
-      });
-      return;
-    }
+    for (const withEntry of stepWithEntries) {
+      const withLine = getEntryLine(withEntry, usesLine);
+      const rawWithNode = withEntry.valueWrapper?.children?.[0] ?? null;
+      if (!rawWithNode) {
+        violations.push({
+          filePath,
+          line: withLine,
+          reason: 'actions/checkout step must set with.persist-credentials: false',
+        });
+        continue;
+      }
 
-    const unwrappedWith = unwrapNode(rawWithNode, aliasCtx);
-    if (unwrappedWith.invalidAlias) return;
-    if (!isMappingNode(unwrappedWith.node)) {
-      violations.push({
-        filePath,
-        line: withLine,
-        reason: 'actions/checkout step must set with.persist-credentials: false',
-      });
-      return;
-    }
+      const unwrappedWith = unwrapNode(rawWithNode, aliasCtx);
+      if (unwrappedWith.invalidAlias) continue;
+      if (!isMappingNode(unwrappedWith.node)) {
+        violations.push({
+          filePath,
+          line: withLine,
+          reason: 'actions/checkout step must set with.persist-credentials: false',
+        });
+        continue;
+      }
 
-    const withOriginLine = rawWithNode.type === 'alias' ? withLine : withEntry.originLine;
-    const withEntries = collectMappingEntries(unwrappedWith.node, aliasCtx, withOriginLine);
-    const persistEntry = withEntries.find(
-      (candidate) => candidate.keyName === 'persist-credentials',
-    );
-    if (!persistEntry) {
-      violations.push({
-        filePath,
-        line: withLine,
-        reason: 'actions/checkout step must set with.persist-credentials: false',
-      });
-      return;
-    }
+      const withOriginLine = rawWithNode.type === 'alias' ? withLine : withEntry.originLine;
+      const withEntries = collectMappingEntries(unwrappedWith.node, aliasCtx, withOriginLine);
+      const persistEntries = withEntries.filter(
+        (candidate) => candidate.keyName === 'persist-credentials',
+      );
+      if (persistEntries.length === 0) {
+        violations.push({
+          filePath,
+          line: withLine,
+          reason: 'actions/checkout step must set with.persist-credentials: false',
+        });
+        continue;
+      }
 
-    const persistLine = getEntryLine(persistEntry, withLine);
-    const rawPersistNode = persistEntry.valueWrapper?.children?.[0] ?? null;
-    if (!rawPersistNode || isMultilineScalar(rawPersistNode)) {
-      violations.push({
-        filePath,
-        line: persistLine,
-        reason: 'actions/checkout persist-credentials must be false',
-      });
-      return;
-    }
+      for (const persistEntry of persistEntries) {
+        const persistLine = getEntryLine(persistEntry, withLine);
+        const rawPersistNode = persistEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawPersistNode || isMultilineScalar(rawPersistNode)) {
+          violations.push({
+            filePath,
+            line: persistLine,
+            reason: 'actions/checkout persist-credentials must be false',
+          });
+          continue;
+        }
 
-    const unwrappedPersist = unwrapNode(rawPersistNode, aliasCtx);
-    if (unwrappedPersist.invalidAlias) return;
-    const resolvedPersist = unwrappedPersist.node;
-    if (
-      !resolvedPersist ||
-      isMultilineScalar(resolvedPersist) ||
-      !INLINE_SCALAR_NODE_TYPES.has(resolvedPersist.type) ||
-      typeof resolvedPersist.value !== 'string' ||
-      resolvedPersist.value.trim() !== 'false'
-    ) {
-      violations.push({
-        filePath,
-        line: persistLine,
-        reason: 'actions/checkout persist-credentials must be false',
-      });
+        const unwrappedPersist = unwrapNode(rawPersistNode, aliasCtx);
+        if (unwrappedPersist.invalidAlias) continue;
+        const resolvedPersist = unwrappedPersist.node;
+        if (
+          !resolvedPersist ||
+          isMultilineScalar(resolvedPersist) ||
+          !INLINE_SCALAR_NODE_TYPES.has(resolvedPersist.type) ||
+          typeof resolvedPersist.value !== 'string' ||
+          resolvedPersist.value.trim() !== 'false'
+        ) {
+          violations.push({
+            filePath,
+            line: persistLine,
+            reason: 'actions/checkout persist-credentials must be false',
+          });
+        }
+      }
     }
   }
 
@@ -1060,6 +1378,303 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     }
   }
 
+  function auditConcurrencyEntry(
+    concurrencyEntry,
+    aliasCtx,
+    { isRoot = false, jobId = null, deferStandardChecks = false } = {},
+  ) {
+    const targetLabel = isRoot ? 'workflow root' : `job "${jobId}"`;
+    const concLine = getEntryLine(concurrencyEntry);
+    const rawConcNode = concurrencyEntry.valueWrapper?.children?.[0] ?? null;
+
+    if (!rawConcNode || isMultilineScalar(rawConcNode)) {
+      if (!deferStandardChecks) {
+        violations.push({
+          filePath,
+          line: concLine,
+          reason: `${targetLabel} concurrency must be an explicit mapping with group and cancel-in-progress`,
+        });
+      }
+      return;
+    }
+
+    const unwrappedConc = unwrapNode(rawConcNode, aliasCtx);
+    if (unwrappedConc.invalidAlias) return;
+    const resolvedConc = unwrappedConc.node;
+
+    if (!resolvedConc || isMultilineScalar(resolvedConc) || !isMappingNode(resolvedConc)) {
+      if (!deferStandardChecks) {
+        violations.push({
+          filePath,
+          line: concLine,
+          reason: `${targetLabel} concurrency must be an explicit mapping with group and cancel-in-progress`,
+        });
+      }
+      return;
+    }
+
+    const mapOriginLine = rawConcNode.type === 'alias' ? concLine : concurrencyEntry.originLine;
+    const fieldEntries = collectMappingEntries(resolvedConc, aliasCtx, mapOriginLine);
+
+    for (const field of fieldEntries) {
+      if (field.keyName !== 'group' && field.keyName !== 'cancel-in-progress') {
+        violations.push({
+          filePath,
+          line: getEntryLine(field, concLine),
+          reason: `unknown key "${field.keyName}" in ${targetLabel} concurrency`,
+        });
+      }
+    }
+
+    if (deferStandardChecks) {
+      return;
+    }
+
+    const groupEntries = fieldEntries.filter((candidate) => candidate.keyName === 'group');
+    if (groupEntries.length === 0) {
+      violations.push({
+        filePath,
+        line: concLine,
+        reason: `${targetLabel} concurrency must specify a non-empty group`,
+      });
+    } else {
+      for (const groupEntry of groupEntries) {
+        const groupLine = getEntryLine(groupEntry, concLine);
+        const rawGroupNode = groupEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawGroupNode || isMultilineScalar(rawGroupNode)) {
+          violations.push({
+            filePath,
+            line: groupLine,
+            reason: `${targetLabel} concurrency group must be a non-empty single-line string`,
+          });
+          continue;
+        }
+        const unwrappedGroup = unwrapNode(rawGroupNode, aliasCtx);
+        if (unwrappedGroup.invalidAlias) continue;
+        const resolvedGroup = unwrappedGroup.node;
+        if (
+          !resolvedGroup ||
+          isMultilineScalar(resolvedGroup) ||
+          !INLINE_SCALAR_NODE_TYPES.has(resolvedGroup.type) ||
+          typeof resolvedGroup.value !== 'string' ||
+          !resolvedGroup.value.trim()
+        ) {
+          violations.push({
+            filePath,
+            line: groupLine,
+            reason: `${targetLabel} concurrency group must be a non-empty single-line string`,
+          });
+        }
+      }
+    }
+
+    const cancelEntries = fieldEntries.filter(
+      (candidate) => candidate.keyName === 'cancel-in-progress',
+    );
+    if (cancelEntries.length === 0) {
+      violations.push({
+        filePath,
+        line: concLine,
+        reason: `${targetLabel} concurrency must specify cancel-in-progress as a boolean or \${{ ... }} expression`,
+      });
+    } else {
+      for (const cancelEntry of cancelEntries) {
+        const cancelLine = getEntryLine(cancelEntry, concLine);
+        const rawCancelNode = cancelEntry.valueWrapper?.children?.[0] ?? null;
+        if (!rawCancelNode || isMultilineScalar(rawCancelNode)) {
+          violations.push({
+            filePath,
+            line: cancelLine,
+            reason: `${targetLabel} concurrency cancel-in-progress must be a boolean or \${{ ... }} expression`,
+          });
+          continue;
+        }
+        const unwrappedCancel = unwrapNode(rawCancelNode, aliasCtx);
+        if (unwrappedCancel.invalidAlias) continue;
+        const resolvedCancel = unwrappedCancel.node;
+        if (
+          !resolvedCancel ||
+          isMultilineScalar(resolvedCancel) ||
+          !INLINE_SCALAR_NODE_TYPES.has(resolvedCancel.type) ||
+          typeof resolvedCancel.value !== 'string'
+        ) {
+          violations.push({
+            filePath,
+            line: cancelLine,
+            reason: `${targetLabel} concurrency cancel-in-progress must be a boolean or \${{ ... }} expression`,
+          });
+          continue;
+        }
+        const trimmedCancel = resolvedCancel.value.trim();
+        const isBoolean =
+          resolvedCancel.type === 'plain' &&
+          (trimmedCancel === 'true' || trimmedCancel === 'false');
+        const isExpression = isSingleGitHubExpression(trimmedCancel);
+        if (!isBoolean && !isExpression) {
+          violations.push({
+            filePath,
+            line: cancelLine,
+            reason: `${targetLabel} concurrency cancel-in-progress must be a boolean or \${{ ... }} expression`,
+          });
+        }
+      }
+    }
+  }
+
+  function auditDockerActionRuns(runsFields, aliasCtx, runsLine) {
+    const usingEntries = runsFields.filter((candidate) => candidate.keyName === 'using');
+    let isDockerAction = false;
+    let dockerUsingLine = runsLine;
+
+    for (const usingEntry of usingEntries) {
+      const rawUsingNode = usingEntry.valueWrapper?.children?.[0] ?? null;
+      if (!rawUsingNode || isMultilineScalar(rawUsingNode)) continue;
+      const unwrappedUsing = unwrapNode(rawUsingNode, aliasCtx);
+      if (unwrappedUsing.invalidAlias || !unwrappedUsing.node) continue;
+      if (
+        INLINE_SCALAR_NODE_TYPES.has(unwrappedUsing.node.type) &&
+        typeof unwrappedUsing.node.value === 'string' &&
+        unwrappedUsing.node.value.trim() === 'docker'
+      ) {
+        isDockerAction = true;
+        dockerUsingLine = getEntryLine(usingEntry, runsLine);
+      }
+    }
+
+    if (!isDockerAction) {
+      return;
+    }
+
+    const imageEntries = runsFields.filter((candidate) => candidate.keyName === 'image');
+    if (imageEntries.length === 0) {
+      checkedCount += 1;
+      violations.push({
+        filePath,
+        line: dockerUsingLine,
+        reason: 'docker action runs mapping must specify runs.image',
+      });
+      return;
+    }
+
+    for (const imageEntry of imageEntries) {
+      checkedCount += 1;
+      const imageLine = getEntryLine(imageEntry, dockerUsingLine);
+      const rawImageNode = imageEntry.valueWrapper?.children?.[0] ?? null;
+      if (!rawImageNode || isMultilineScalar(rawImageNode)) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: 'empty or multiline container image reference is not allowed',
+        });
+        continue;
+      }
+
+      const unwrappedImage = unwrapNode(rawImageNode, aliasCtx);
+      if (unwrappedImage.invalidAlias) continue;
+      const resolvedImage = unwrappedImage.node;
+      if (!resolvedImage || isMultilineScalar(resolvedImage)) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: 'empty or multiline container image reference is not allowed',
+        });
+        continue;
+      }
+
+      if (
+        !INLINE_SCALAR_NODE_TYPES.has(resolvedImage.type) ||
+        typeof resolvedImage.value !== 'string'
+      ) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: 'container image reference must be a single-line string scalar',
+        });
+        continue;
+      }
+
+      const imageValue = resolvedImage.value.trim();
+      if (!imageValue) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: 'empty or multiline container image reference is not allowed',
+        });
+        continue;
+      }
+
+      if (/\s/.test(imageValue)) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: `unexpected whitespace in docker action image "${imageValue}"`,
+        });
+        continue;
+      }
+
+      if (imageValue.startsWith('docker://')) {
+        const containerSpec = imageValue.slice('docker://'.length);
+        const validation = validateContainerImage(containerSpec);
+        if (!validation.ok) {
+          violations.push({
+            filePath,
+            line: imageLine,
+            reason: validation.reason,
+          });
+        } else {
+          registerContainerImagePin(pinRegistry, violations, filePath, imageLine, validation);
+        }
+        continue;
+      }
+
+      if (imageValue.includes('\\') || imageValue.startsWith('/')) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: `docker action image "${imageValue}" must be a relative Dockerfile path or docker://<image>@sha256:<64-hex>`,
+        });
+        continue;
+      }
+
+      if (imageValue.includes('@') || imageValue.includes(':')) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: `docker action image "${imageValue}" must use docker://<image>@sha256:<64-hex> for container images or a local Dockerfile path`,
+        });
+        continue;
+      }
+
+      const virtualRoot = '/__turnleaf_repo_root__';
+      const virtualActionPath = isAbsolute(filePath)
+        ? join(virtualRoot, basename(filePath))
+        : resolve(virtualRoot, filePath);
+      if (
+        !isRealPathContainedInRoot(virtualRoot, resolve(dirname(virtualActionPath), imageValue))
+      ) {
+        violations.push({
+          filePath,
+          line: imageLine,
+          reason: `docker action image "${imageValue}" escapes repository root`,
+        });
+        continue;
+      }
+
+      if (cwd) {
+        const diskCheck = validateDockerActionImageOnDisk(imageValue, filePath, cwd);
+        if (!diskCheck.ok) {
+          violations.push({
+            filePath,
+            line: imageLine,
+            reason: diskCheck.reason,
+          });
+        } else if (Array.isArray(referencedManifests) && diskCheck.manifest) {
+          referencedManifests.push(diskCheck.manifest);
+        }
+      }
+    }
+  }
+
   function auditStepsSequence(stepsEntry, aliasCtx) {
     const rawStepsNode = stepsEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawStepsNode) return;
@@ -1106,6 +1721,8 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     if (docIndex === 0) {
       primaryAliasContext = aliasCtx;
     }
+    auditDuplicateMappingKeys(documentNode, aliasCtx, filePath, violations);
+
     const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
     const rawRootContent = bodyNode?.children?.[0] ?? null;
     if (!rawRootContent) continue;
@@ -1118,6 +1735,14 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       aliasCtx,
       rawRootContent.type === 'alias' ? getNodeLine(rawRootContent) : null,
     );
+
+    const hasTopRuns = topEntries.some((entry) => entry.keyName === 'runs');
+    const hasTopJobs = topEntries.some((entry) => entry.keyName === 'jobs');
+    const isActionManifest =
+      ACTION_MANIFEST_NAMES.has(basename(filePath)) || (hasTopRuns && !hasTopJobs);
+    const isReleaseWorkflow = isAndroidReleaseWorkflowPath(filePath);
+    const rootConcurrencyEntries = topEntries.filter((entry) => entry.keyName === 'concurrency');
+    const hasRootConcurrency = rootConcurrencyEntries.length > 0;
 
     const onEntry = topEntries.find((candidate) => candidate.keyName === 'on');
     let isPullRequestWorkflow = false;
@@ -1343,18 +1968,65 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       }
     }
 
+    if (
+      !isActionManifest &&
+      !hasRootConcurrency &&
+      !hasTopJobs &&
+      !isReleaseWorkflow &&
+      !isPullRequestWorkflow
+    ) {
+      violations.push({
+        filePath,
+        line: getNodeLine(rootMap),
+        reason: 'workflow must declare concurrency at workflow root or on every job',
+      });
+    }
+
     for (const topEntry of topEntries) {
       if (topEntry.keyName === 'permissions') {
         auditPermissionsEntry(topEntry, aliasCtx, { isRoot: true });
+      } else if (topEntry.keyName === 'concurrency' && !isActionManifest) {
+        auditConcurrencyEntry(topEntry, aliasCtx, {
+          isRoot: true,
+          deferStandardChecks: isReleaseWorkflow || isPullRequestWorkflow,
+        });
       } else if (topEntry.keyName === 'jobs') {
         const rawJobsNode = topEntry.valueWrapper?.children?.[0] ?? null;
         if (!rawJobsNode) continue;
         const unwrappedJobs = unwrapNode(rawJobsNode, aliasCtx);
-        if (unwrappedJobs.invalidAlias || !isMappingNode(unwrappedJobs.node)) continue;
+        if (unwrappedJobs.invalidAlias || !isMappingNode(unwrappedJobs.node)) {
+          if (
+            !isActionManifest &&
+            !hasRootConcurrency &&
+            !isReleaseWorkflow &&
+            !isPullRequestWorkflow
+          ) {
+            violations.push({
+              filePath,
+              line: getEntryLine(topEntry),
+              reason: 'workflow must declare concurrency at workflow root or on every job',
+            });
+          }
+          continue;
+        }
 
         const jobsOriginLine =
           rawJobsNode.type === 'alias' ? getNodeLine(rawJobsNode) : topEntry.originLine;
         const jobEntries = collectMappingEntries(unwrappedJobs.node, aliasCtx, jobsOriginLine);
+
+        if (
+          jobEntries.length === 0 &&
+          !isActionManifest &&
+          !hasRootConcurrency &&
+          !isReleaseWorkflow &&
+          !isPullRequestWorkflow
+        ) {
+          violations.push({
+            filePath,
+            line: getEntryLine(topEntry),
+            reason: 'workflow must declare concurrency at workflow root or on every job',
+          });
+        }
 
         for (const jobEntry of jobEntries) {
           const rawJobNode = jobEntry.valueWrapper?.children?.[0] ?? null;
@@ -1385,6 +2057,34 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
             }
           }
 
+          if (!isActionManifest) {
+            const jobConcurrencyFields = jobFields.filter(
+              (candidate) => candidate.keyName === 'concurrency',
+            );
+            const deferJobConcurrency =
+              isReleaseWorkflow && ANDROID_RELEASE_CONCURRENCY_JOBS.has(jobEntry.keyName);
+            if (
+              jobConcurrencyFields.length === 0 &&
+              !hasRootConcurrency &&
+              !deferJobConcurrency &&
+              !isPullRequestWorkflow
+            ) {
+              violations.push({
+                filePath,
+                line: jobLine,
+                reason: `job "${jobEntry.keyName}" must declare concurrency (or set workflow-level concurrency)`,
+              });
+            } else {
+              for (const jobConcField of jobConcurrencyFields) {
+                auditConcurrencyEntry(jobConcField, aliasCtx, {
+                  isRoot: false,
+                  jobId: jobEntry.keyName,
+                  deferStandardChecks: deferJobConcurrency,
+                });
+              }
+            }
+          }
+
           if (isPullRequestWorkflow) {
             const jobIfEntry = jobFields.find((candidate) => candidate.keyName === 'if');
             const jobIfScalar = readAnyScalarString(jobIfEntry, aliasCtx);
@@ -1396,6 +2096,8 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
               });
             }
           }
+
+          auditJobTimeoutMinutes(jobEntry, jobFields, aliasCtx, filePath, violations, { jobLine });
 
           for (const jobField of jobFields) {
             if (jobField.keyName === 'uses') {
@@ -1415,9 +2117,12 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         const unwrappedRuns = unwrapNode(rawRunsNode, aliasCtx);
         if (unwrappedRuns.invalidAlias || !isMappingNode(unwrappedRuns.node)) continue;
 
+        const runsLine = getEntryLine(topEntry);
         const runsOriginLine =
           rawRunsNode.type === 'alias' ? getNodeLine(rawRunsNode) : topEntry.originLine;
         const runsFields = collectMappingEntries(unwrappedRuns.node, aliasCtx, runsOriginLine);
+
+        auditDockerActionRuns(runsFields, aliasCtx, runsLine);
 
         for (const runsField of runsFields) {
           if (runsField.keyName === 'steps') {
@@ -1542,7 +2247,7 @@ async function collectActionManifestsRecursively(
           visitedRealDirs,
         })),
       );
-    } else if (entry.isFile() && ACTION_MANIFEST_NAMES.has(entry.name)) {
+    } else if (entry.isFile() && LOCAL_ACTION_MANIFEST_SET.has(entry.name)) {
       const fileResolved = await resolveContainedEntry(fullPath, {
         resolvedCwd,
         realCwd,
@@ -1550,14 +2255,18 @@ async function collectActionManifestsRecursively(
         label: 'action manifest',
       });
       if (fileResolved?.stats.isFile()) {
-        collected.push({ filePath: fileResolved.filePath, realPath: fileResolved.realPath });
+        collected.push({
+          filePath: fileResolved.filePath,
+          realPath: fileResolved.realPath,
+          kind: entry.name === 'Dockerfile' ? 'dockerfile' : 'yaml',
+        });
       }
     } else if (entry.isSymbolicLink()) {
       const symlinkResolved = await resolveContainedEntry(fullPath, {
         resolvedCwd,
         realCwd,
         violations,
-        label: ACTION_MANIFEST_NAMES.has(entry.name) ? 'action manifest' : 'action path',
+        label: LOCAL_ACTION_MANIFEST_SET.has(entry.name) ? 'action manifest' : 'action path',
       });
       if (!symlinkResolved) continue;
       if (symlinkResolved.stats.isDirectory()) {
@@ -1569,10 +2278,11 @@ async function collectActionManifestsRecursively(
             visitedRealDirs,
           })),
         );
-      } else if (symlinkResolved.stats.isFile() && ACTION_MANIFEST_NAMES.has(entry.name)) {
+      } else if (symlinkResolved.stats.isFile() && LOCAL_ACTION_MANIFEST_SET.has(entry.name)) {
         collected.push({
           filePath: symlinkResolved.filePath,
           realPath: symlinkResolved.realPath,
+          kind: entry.name === 'Dockerfile' ? 'dockerfile' : 'yaml',
         });
       }
     }
@@ -1617,7 +2327,10 @@ async function isLikelyFileTarget(targetPath) {
   if (!targetLstat.isSymbolicLink()) return false;
   return stat(targetPath).then(
     (stats) => stats.isFile(),
-    () => YAML_FILE_PATTERN.test(targetPath) || ACTION_MANIFEST_NAMES.has(basename(targetPath)),
+    () =>
+      YAML_FILE_PATTERN.test(targetPath) ||
+      LOCAL_ACTION_MANIFEST_SET.has(basename(targetPath)) ||
+      isDockerfilePath(targetPath),
   );
 }
 
@@ -1720,6 +2433,7 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
         discoveredEntries.push({
           filePath: resolvedTarget.filePath,
           realPath: resolvedTarget.realPath,
+          kind: isDockerfilePath(resolvedTarget.filePath) ? 'dockerfile' : 'yaml',
         });
       } else if (resolvedTarget?.stats.isDirectory()) {
         await discoverDirectoryEntries(resolvedWorkflowsDir);
@@ -1758,6 +2472,7 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
       cwd: resolvedCwd,
       pinRegistry,
       referencedManifests,
+      dockerfile: current.kind === 'dockerfile',
     });
     totalChecked += result.checkedCount;
     violations.push(...result.violations);
