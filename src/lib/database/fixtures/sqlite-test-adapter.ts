@@ -14,7 +14,7 @@ export interface SqliteTestConnectionState {
   failTransactionAt?: number | null;
   failStatementMatching?: string | null;
   onTransactionTask?: ((index: number) => void | Promise<void>) | null;
-  beforeQuery?: ((statement: string) => void | Promise<void>) | null;
+  beforeQuery?: ((statement: string, values?: unknown[]) => void | Promise<void>) | null;
   beforeOpenDatabase?: (() => void | Promise<void>) | null;
 }
 
@@ -105,7 +105,7 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       statement: string,
       values: unknown[] = [],
     ): Promise<{ values: Record<string, unknown>[] }> {
-      await state.beforeQuery?.(statement);
+      await state.beforeQuery?.(statement, values);
       if (state.failPragmaContains && statement.includes(state.failPragmaContains)) {
         const match = state.failPragmaContains;
         state.failPragmaContains = null;

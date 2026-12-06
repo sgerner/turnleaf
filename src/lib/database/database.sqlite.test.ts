@@ -8,11 +8,13 @@ import type { capSQLiteSet } from '@capacitor-community/sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   migrateDatabase,
+  queryPreferencesByPrefixOnConnection,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
   type BookRecord,
   type SeriesFingerprint,
 } from './database';
+import { readingNotePreferencePrefixesForServer } from '../reader/notes-backup';
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
@@ -4248,5 +4250,252 @@ describe('populated v11-to-v12 shelf migration', () => {
       { shelf_id: 'primary:reading-list:7', series_id: 42 },
     ]);
     expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+});
+
+describe('scoped prefix queries, study table NOT EXISTS fallbacks, and index query plans', () => {
+  let activeDb: DatabaseSync | null = null;
+
+  afterEach(() => {
+    activeDb?.close();
+    activeDb = null;
+  });
+
+  it('uses primary-key and leading book_id index range plans without full table scans', async () => {
+    const { db } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary',
+      baseUrl: 'https://primary.example',
+      credentialRef: 'cred-primary',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-10-01T00:00:00.000Z',
+    });
+    activeDb = db;
+
+    const capturedQueries: Array<{ statement: string; values: unknown[] }> = [];
+    const adapter = createSqliteTestAdapter({
+      databasePath: ':memory:',
+      database: db,
+      isOpen: true,
+      beforeQuery(statement, values = []) {
+        capturedQueries.push({ statement, values });
+      },
+    });
+
+    await queryPreferencesByPrefixOnConnection(
+      adapter,
+      readingNotePreferencePrefixesForServer('primary'),
+    );
+
+    expect(capturedQueries).toHaveLength(3);
+    for (const { statement, values } of capturedQueries) {
+      expect(statement).not.toContain('LIKE');
+      const planDetails = (
+        db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...(values as SQLInputValue[])) as Array<{
+          detail: string;
+        }>
+      ).map((row) => row.detail);
+
+      expect(planDetails.some((detail) => detail.startsWith('SCAN '))).toBe(false);
+      if (statement.startsWith('SELECT key, value FROM preferences WHERE')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH preferences USING INDEX sqlite_autoindex_preferences_1'),
+          ),
+        ).toBe(true);
+      } else if (statement.includes('FROM annotations')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH annotations USING INDEX annotations_book_created_idx'),
+          ),
+        ).toBe(true);
+        expect(
+          planDetails.some((detail) =>
+            detail.includes(
+              'SEARCH preferences USING COVERING INDEX sqlite_autoindex_preferences_1',
+            ),
+          ),
+        ).toBe(true);
+      } else if (statement.includes('FROM bookmarks')) {
+        expect(
+          planDetails.some((detail) =>
+            detail.includes('SEARCH bookmarks USING INDEX bookmarks_book_saved_idx'),
+          ),
+        ).toBe(true);
+        expect(
+          planDetails.some((detail) =>
+            detail.includes(
+              'SEARCH preferences USING COVERING INDEX sqlite_autoindex_preferences_1',
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    const bookMetaPlan = (
+      db
+        .prepare(
+          'EXPLAIN QUERY PLAN SELECT id, title, author, series FROM books WHERE server_id = ? AND id IN (?, ?)',
+        )
+        .all('primary', 'primary:1:1', 'primary:1:2') as Array<{ detail: string }>
+    ).map((row) => row.detail);
+    expect(
+      bookMetaPlan.some((detail) =>
+        detail.includes('SEARCH books USING INDEX sqlite_autoindex_books_1'),
+      ),
+    ).toBe(true);
+  });
+
+  it('keeps [] in preferences authoritative over study rows, serializes table-only rows, and isolates servers', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary',
+      baseUrl: 'https://primary.example',
+      credentialRef: 'cred-primary',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-10-01T00:00:00.000Z',
+    });
+    activeDb = db;
+    const now = '2026-10-01T00:00:00.000Z';
+
+    db.prepare(
+      `INSERT INTO server_config
+        (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES ('secondary', 'Secondary', 'https://secondary.example', 'cred-secondary', '0.8.8', ?)`,
+    ).run(now);
+
+    const insertBook = db.prepare(
+      `INSERT INTO books
+        (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, series,
+         format, metadata_refreshed_at, download_status, pages, pages_read, created_at)
+       VALUES (?, ?, 1, 1, 1, ?, ?, 'Author', 'Series', 'epub', ?, 'none', 100, 0, ?)`,
+    );
+    insertBook.run('primary:1:1', 'primary', 1, 'Cleared Book', now, now);
+    insertBook.run('primary:1:2', 'primary', 2, 'Table Only Book', now, now);
+    insertBook.run('secondary:1:3', 'secondary', 3, 'Foreign Server Book', now, now);
+
+    // Book 1 has authoritative empty '[]' in preferences AND stale study rows in tables
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerBookmarks:primary:1:1',
+      '[]',
+      now,
+    );
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerAnnotations:primary:1:1',
+      '[]',
+      now,
+    );
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:1:stale-bm', 'primary:1:1', 'cfi-stale', 'ch1.xhtml', 0.1, 'Stale', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:1:stale-ann', 'primary:1:1', 'cfi-stale', 'Stale', 'Note', ?, ?, 'synced')`,
+    ).run(now, now);
+
+    // Book 2 has NO preference keys, one synced row, and one pending_delete row in each study table
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:2:bm-keep', 'primary:1:2', 'cfi-keep', 'ch2.xhtml', 0.4, 'Keep', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('primary:1:2:bm-del', 'primary:1:2', 'cfi-del', 'ch2.xhtml', 0.5, 'Deleted', ?, ?, 'pending_delete')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, href, percentage, chapter_title, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:2:ann-keep', 'primary:1:2', 'cfi-ann', 'ch2.xhtml', 0.4, 'Chapter 2', 'Excerpt', 'My note', ?, ?, 'synced')`,
+    ).run(now, now);
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, excerpt, note, created_at, updated_at, sync_state)
+       VALUES ('primary:1:2:ann-del', 'primary:1:2', 'cfi-ann-del', 'Deleted', '', ?, ?, 'pending_delete')`,
+    ).run(now, now);
+
+    // Secondary server has both preferences and table-only rows that must not leak into primary reads
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerNoteMeta:secondary:1:3',
+      '{"title":"Foreign"}',
+      now,
+    );
+    db.prepare(
+      `INSERT INTO bookmarks (id, book_id, cfi, href, percentage, label, saved_at, updated_at, sync_state)
+       VALUES ('secondary:1:3:bm-foreign', 'secondary:1:3', 'cfi-f', 'ch1.xhtml', 0.2, 'Foreign', ?, ?, 'synced')`,
+    ).run(now, now);
+
+    const primaryValues = await queryPreferencesByPrefixOnConnection(
+      adapter,
+      readingNotePreferencePrefixesForServer('primary'),
+    );
+
+    expect(primaryValues.get('readerBookmarks:primary:1:1')).toBe('[]');
+    expect(primaryValues.get('readerAnnotations:primary:1:1')).toBe('[]');
+    expect(JSON.parse(primaryValues.get('readerBookmarks:primary:1:2') ?? '[]')).toEqual([
+      {
+        id: 'bm-keep',
+        cfi: 'cfi-keep',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        label: 'Keep',
+        savedAt: now,
+      },
+    ]);
+    expect(JSON.parse(primaryValues.get('readerAnnotations:primary:1:2') ?? '[]')).toEqual([
+      {
+        id: 'ann-keep',
+        cfi: 'cfi-ann',
+        href: 'ch2.xhtml',
+        percentage: 0.4,
+        chapter: 'Chapter 2',
+        excerpt: 'Excerpt',
+        note: 'My note',
+        createdAt: now,
+      },
+    ]);
+    expect([...primaryValues.keys()].some((key) => key.includes('secondary:'))).toBe(false);
+  });
+
+  it('handles literal % and _ characters and high Unicode code points in prefix range bounds', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase(null);
+    activeDb = db;
+    const now = '2026-10-01T00:00:00.000Z';
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+
+    // Literal % and _ must not behave as LIKE wildcards
+    insertPref.run('ns%1_a:match', 'yes', now);
+    insertPref.run('nsX1Ya:wildcard-trap', 'no', now);
+    insertPref.run('ns%1_b:neighbor', 'no', now);
+
+    // High BMP (\uD7FF, \uFFFF), astral plane emoji (U+1F4DA), and max Unicode scalar (\u{10FFFF})
+    insertPref.run('hi\uD7FF:match', 'd7ff', now);
+    insertPref.run('hi\uE000:after', 'e000', now);
+    insertPref.run('bmp\uFFFF:match', 'ffff', now);
+    insertPref.run('bmp\u{10000}:after', '10000', now);
+    insertPref.run('astral📚:match', 'emoji', now);
+    insertPref.run('astral📝:after', 'next-emoji', now);
+    insertPref.run('max\u{10FFFF}tail', 'max-with-prefix', now);
+    insertPref.run('may', 'after-max-prefix', now);
+    insertPref.run('\u{10FFFF}:top', 'top-scalar', now);
+
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['ns%1_a:'])),
+    ).toEqual({ 'ns%1_a:match': 'yes' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['hi\uD7FF'])),
+    ).toEqual({ 'hi\uD7FF:match': 'd7ff' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['bmp\uFFFF'])),
+    ).toEqual({ 'bmp\uFFFF:match': 'ffff' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['astral📚'])),
+    ).toEqual({ 'astral📚:match': 'emoji' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['max\u{10FFFF}'])),
+    ).toEqual({ 'max\u{10FFFF}tail': 'max-with-prefix' });
+    expect(
+      Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['\u{10FFFF}'])),
+    ).toEqual({ '\u{10FFFF}:top': 'top-scalar' });
   });
 });

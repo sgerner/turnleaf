@@ -12,6 +12,7 @@
   import { fade, fly } from 'svelte/transition';
   import {
     getBookById,
+    getBookNoteMetadata,
     getBooks,
     getReadingState,
     getPreferences,
@@ -76,13 +77,15 @@
   } from '../downloads/download-session';
   import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
+    candidateReadingNoteBookIds,
     collectLibraryReadingNotes,
     createReadingNotesServerFingerprint,
     copyTextWithExecFallback,
     filterReadingNotesBackupForServer,
     parseReadingNotesBackup,
-    READING_NOTE_PREFERENCE_PREFIXES,
+    readingNotePreferencePrefixesForServer,
     serializeReadingNotesBackup,
+    type BookNoteMetadata,
     type ReadingNotesBookBackup,
   } from '../reader/notes-backup';
   import {
@@ -8799,12 +8802,31 @@
     session: NotesBackupSettingsSession,
   ): Promise<ReadingNotesBookBackup[] | null> {
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const [preferences, books] = await Promise.all([
-      getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES),
-      getBooks(session.serverId, { includeDescription: false }),
-    ]);
+    const preferences = await getPreferencesByPrefix(
+      readingNotePreferencePrefixesForServer(session.serverId),
+    );
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    return collectLibraryReadingNotes(preferences, books, session.serverId);
+    const candidateIds = candidateReadingNoteBookIds(preferences, session.serverId);
+    if (candidateIds.size === 0) return [];
+    const hydratedById = new SvelteMap<string, BookNoteMetadata>();
+    if (!localAccessBlocked) {
+      for (const source of [seededBooks, books]) {
+        for (const book of source) {
+          if (book.serverId === session.serverId && candidateIds.has(book.id)) {
+            hydratedById.set(book.id, book);
+          }
+        }
+      }
+    }
+    const missingIds = [...candidateIds].filter((bookId) => !hydratedById.has(bookId));
+    if (missingIds.length > 0) {
+      const fetchedMetadata = await getBookNoteMetadata(session.serverId, missingIds);
+      if (!isCurrentNotesBackupSettingsSession(session)) return null;
+      for (const book of fetchedMetadata) {
+        hydratedById.set(book.id, book);
+      }
+    }
+    return collectLibraryReadingNotes(preferences, [...hydratedById.values()], session.serverId);
   }
 
   async function exportLibraryNotesBackup(copy = false): Promise<void> {

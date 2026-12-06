@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: scope prefix reads and deduplicate backup parsing
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

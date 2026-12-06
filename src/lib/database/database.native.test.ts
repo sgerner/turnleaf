@@ -3471,3 +3471,185 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
 });
+
+it('uses half-open key/book_id ranges and NOT EXISTS study filters in native getPreferencesByPrefix, restoreReadingNotesBackup, and getBookNoteMetadata', async () => {
+  const {
+    getBookNoteMetadata,
+    getPreferencesByPrefix,
+    openDatabase,
+    resetLocalDatabase,
+    restoreReadingNotesBackup,
+  } = await import('./database');
+  const {
+    parseReadingNotesBackup,
+    readingNotePreferencePrefixesForServer,
+    serializeReadingNotesBackup,
+  } = await import('../reader/notes-backup');
+  await resetLocalDatabase();
+  mocks.reset();
+  await openDatabase();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+
+  const queries: Array<{ statement: string; values: unknown[] | undefined }> = [];
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    queries.push({ statement, values });
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return {
+        values: [{ key: 'readerBookmarks:primary:1:10', value: '[]' }],
+      };
+    }
+    if (statement.includes('FROM annotations')) {
+      return {
+        values: [
+          {
+            id: 'primary:1:11:ann-1',
+            book_id: 'primary:1:11',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            href: 'ch1.xhtml',
+            percentage: 0.3,
+            excerpt: 'Passage',
+            note: 'Thought',
+            created_at: '2026-10-01T00:00:00.000Z',
+            chapter_title: 'Chapter 1',
+          },
+        ],
+      };
+    }
+    if (statement.includes('FROM bookmarks')) {
+      return {
+        values: [
+          {
+            id: 'primary:1:12:bm-1',
+            book_id: 'primary:1:12',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'ch2.xhtml',
+            percentage: 0.5,
+            label: 'Halfway',
+            saved_at: '2026-10-01T00:00:00.000Z',
+          },
+        ],
+      };
+    }
+    if (statement.startsWith('SELECT id, title, author, series FROM books')) {
+      return {
+        values: values?.includes('primary:1:11')
+          ? [
+              {
+                id: 'primary:1:11',
+                title: 'Dune',
+                author: 'Frank Herbert',
+                series: null,
+              },
+            ]
+          : [],
+      };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  const prefixes = readingNotePreferencePrefixesForServer('primary');
+  const prefMap = await getPreferencesByPrefix(prefixes);
+  expect(prefMap.get('readerBookmarks:primary:1:10')).toBe('[]');
+  expect(JSON.parse(prefMap.get('readerAnnotations:primary:1:11') ?? '[]')).toEqual([
+    {
+      id: 'ann-1',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'ch1.xhtml',
+      percentage: 0.3,
+      excerpt: 'Passage',
+      note: 'Thought',
+      createdAt: '2026-10-01T00:00:00.000Z',
+      chapter: 'Chapter 1',
+    },
+  ]);
+  expect(JSON.parse(prefMap.get('readerBookmarks:primary:1:12') ?? '[]')).toEqual([
+    {
+      id: 'bm-1',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      href: 'ch2.xhtml',
+      percentage: 0.5,
+      label: 'Halfway',
+      savedAt: '2026-10-01T00:00:00.000Z',
+    },
+  ]);
+
+  expect(queries[0]?.statement).not.toContain('LIKE');
+  expect(queries[0]?.statement).toContain('(key >= ? AND key < ?)');
+  expect(queries[0]?.values).toEqual([
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary;',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary;',
+    'readerNoteMeta:primary:',
+    'readerNoteMeta:primary;',
+  ]);
+  const annotationQuery = queries.find((q) => q.statement.includes('FROM annotations'));
+  expect(annotationQuery?.statement).toContain('(book_id >= ? AND book_id < ?)');
+  expect(annotationQuery?.statement).toContain(
+    "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerAnnotations:' || annotations.book_id)",
+  );
+  expect(annotationQuery?.values).toEqual(['primary:', 'primary;']);
+
+  const bookmarkQuery = queries.find((q) => q.statement.includes('FROM bookmarks'));
+  expect(bookmarkQuery?.statement).toContain('(book_id >= ? AND book_id < ?)');
+  expect(bookmarkQuery?.statement).toContain(
+    "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerBookmarks:' || bookmarks.book_id)",
+  );
+  expect(bookmarkQuery?.values).toEqual(['primary:', 'primary;']);
+
+  // Verify restoreReadingNotesBackup scopes queries to the target server namespace
+  queries.length = 0;
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:1:11',
+          title: 'Dune',
+          author: 'Frank Herbert',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-restored',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'ch4.xhtml',
+              percentage: 0.75,
+              label: 'Restored',
+              savedAt: '2026-10-02T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'c'.repeat(64),
+    ),
+  );
+  await expect(restoreReadingNotesBackup(backup, 'primary')).resolves.toBe(1);
+  expect(queries[0]?.values).toEqual([
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary;',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary;',
+    'readerNoteMeta:primary:',
+    'readerNoteMeta:primary;',
+  ]);
+
+  // Verify getBookNoteMetadata selects only 4 columns and chunks parameter lists > 500
+  queries.length = 0;
+  await expect(getBookNoteMetadata('primary', [])).resolves.toEqual([]);
+  expect(queries).toHaveLength(0);
+
+  const manyIds = Array.from({ length: 505 }, (_, i) => `primary:1:${i + 1}`);
+  const metadata = await getBookNoteMetadata('primary', manyIds);
+  expect(metadata).toEqual([
+    { id: 'primary:1:11', title: 'Dune', author: 'Frank Herbert', series: null },
+  ]);
+  expect(queries).toHaveLength(2);
+  expect(queries[0]?.statement).toMatch(
+    /^SELECT id, title, author, series FROM books WHERE server_id = \? AND id IN \(/,
+  );
+  expect(queries[0]?.statement).not.toContain('reading_state');
+  expect(queries[0]?.statement).not.toContain('sync_queue');
+  expect(queries[0]?.values).toHaveLength(501);
+  expect(queries[1]?.values).toHaveLength(6);
+});
