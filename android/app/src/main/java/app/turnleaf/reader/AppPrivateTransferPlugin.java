@@ -32,6 +32,7 @@ import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -1248,40 +1249,428 @@ public class AppPrivateTransferPlugin extends Plugin {
         }
     }
 
-    static URI validateTransferUri(String rawUrl, String expectedServerOrigin)
+    static final class ValidatedHttpUrl {
+        final URL url;
+        final String urlString;
+        final String scheme;
+        final String host;
+        final int port;
+        final String rawPath;
+        final String rawQuery;
+        final String originKey;
+        final String visitedKey;
+
+        private ValidatedHttpUrl(
+            URL url,
+            String urlString,
+            String scheme,
+            String host,
+            int port,
+            String rawPath,
+            String rawQuery,
+            String originKey,
+            String visitedKey
+        ) {
+            this.url = url;
+            this.urlString = urlString;
+            this.scheme = scheme;
+            this.host = host;
+            this.port = port;
+            this.rawPath = rawPath;
+            this.rawQuery = rawQuery;
+            this.originKey = originKey;
+            this.visitedKey = visitedKey;
+        }
+
+        static ValidatedHttpUrl parse(
+            String rawUrl,
+            TransferFailure failure,
+            Integer status
+        ) throws TransferException {
+            if (rawUrl == null || rawUrl.isEmpty() || hasDisallowedUrlCharacters(rawUrl)) {
+                throw new TransferException(failure, status, null);
+            }
+            int schemePrefixLength = httpSchemePrefixLength(rawUrl);
+            if (schemePrefixLength < 0) {
+                throw new TransferException(failure, status, null);
+            }
+            URL parsed;
+            try {
+                parsed = new URL(rawUrl);
+            } catch (MalformedURLException | IllegalArgumentException error) {
+                throw new TransferException(failure, status, null);
+            }
+            return fromUrl(parsed, rawUrl, schemePrefixLength, failure, status);
+        }
+
+        static ValidatedHttpUrl fromResolvedUrl(
+            URL resolvedUrl,
+            TransferFailure failure,
+            Integer status
+        ) throws TransferException {
+            String serialized = resolvedUrl.toExternalForm();
+            if (
+                serialized == null ||
+                serialized.isEmpty() ||
+                hasDisallowedUrlCharacters(serialized)
+            ) {
+                throw new TransferException(failure, status, null);
+            }
+            int schemePrefixLength = httpSchemePrefixLength(serialized);
+            if (schemePrefixLength < 0) {
+                throw new TransferException(failure, status, null);
+            }
+            return fromUrl(resolvedUrl, serialized, schemePrefixLength, failure, status);
+        }
+
+        private static ValidatedHttpUrl fromUrl(
+            URL url,
+            String urlString,
+            int schemePrefixLength,
+            TransferFailure failure,
+            Integer status
+        ) throws TransferException {
+            String protocol = url.getProtocol();
+            String scheme = protocol != null ? protocol.toLowerCase(Locale.ROOT) : "";
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                throw new TransferException(failure, status, null);
+            }
+            if (url.getRef() != null || url.getUserInfo() != null) {
+                throw new TransferException(failure, status, null);
+            }
+
+            String authority = url.getAuthority();
+            String rawAuthority = extractRawAuthority(urlString, schemePrefixLength);
+            if (
+                authority == null ||
+                authority.isEmpty() ||
+                authority.indexOf('@') >= 0 ||
+                !authority.equals(rawAuthority)
+            ) {
+                throw new TransferException(failure, status, null);
+            }
+
+            String rawHost = url.getHost();
+            if (rawHost == null || rawHost.isEmpty() || !isValidHost(rawHost)) {
+                throw new TransferException(failure, status, null);
+            }
+
+            int port = url.getPort();
+            if (port == -1) {
+                if (!authority.equals(rawHost)) {
+                    throw new TransferException(failure, status, null);
+                }
+            } else {
+                if (port < 1 || port > 65535 || !authority.equals(rawHost + ":" + port)) {
+                    throw new TransferException(failure, status, null);
+                }
+            }
+
+            String lowerHost = rawHost.toLowerCase(Locale.ROOT);
+            int effectivePort = port != -1 ? port : ("https".equals(scheme) ? 443 : 80);
+            String originKey = scheme + "://" + lowerHost + ":" + effectivePort;
+
+            String rawPath = url.getPath() != null ? url.getPath() : "";
+            String rawQuery = url.getQuery();
+            boolean defaultPort =
+                port == -1 ||
+                ("http".equals(scheme) && port == 80) ||
+                ("https".equals(scheme) && port == 443);
+            String normalizedPath = rawPath.isEmpty() ? "/" : rawPath;
+            StringBuilder visited = new StringBuilder();
+            visited.append(scheme).append("://").append(lowerHost);
+            if (!defaultPort) {
+                visited.append(':').append(port);
+            }
+            visited.append(normalizedPath);
+            if (rawQuery != null) {
+                visited.append('?').append(rawQuery);
+            }
+
+            return new ValidatedHttpUrl(
+                url,
+                urlString,
+                scheme,
+                lowerHost,
+                port,
+                rawPath,
+                rawQuery,
+                originKey,
+                visited.toString()
+            );
+        }
+    }
+
+    private static int httpSchemePrefixLength(String value) {
+        if (value.regionMatches(true, 0, "https://", 0, 8)) {
+            return 8;
+        }
+        if (value.regionMatches(true, 0, "http://", 0, 7)) {
+            return 7;
+        }
+        return -1;
+    }
+
+    private static String extractRawAuthority(String value, int schemePrefixLength) {
+        int end = value.length();
+        for (int index = schemePrefixLength; index < value.length(); index += 1) {
+            char ch = value.charAt(index);
+            if (ch == '/' || ch == '?') {
+                end = index;
+                break;
+            }
+        }
+        return value.substring(schemePrefixLength, end);
+    }
+
+    private static boolean hasDisallowedUrlCharacters(String value) {
+        int queryIndex = value.indexOf('?');
+        int beforeQueryEnd = queryIndex >= 0 ? queryIndex : value.length();
+        for (int index = 0; index < value.length(); index += 1) {
+            char ch = value.charAt(index);
+            if (
+                ch <= 0x20 ||
+                ch == 0x7F ||
+                Character.isWhitespace(ch) ||
+                Character.isSpaceChar(ch)
+            ) {
+                return true;
+            }
+            if (ch == '#') {
+                return true;
+            }
+            if (ch == '\\' && index < beforeQueryEnd) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String extractSchemeBeforeDelimiter(String location) {
+        for (int index = 0; index < location.length(); index += 1) {
+            char ch = location.charAt(index);
+            if (ch == ':') {
+                return index > 0 ? location.substring(0, index) : null;
+            }
+            if (index == 0) {
+                if (!isAsciiLetter(ch)) {
+                    return null;
+                }
+            } else if (
+                !isAsciiLetter(ch) &&
+                !isAsciiDigit(ch) &&
+                ch != '+' &&
+                ch != '-' &&
+                ch != '.'
+            ) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isValidHost(String host) {
+        if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) {
+            return isValidBracketedIpv6(host);
+        }
+        String[] labels = host.split("\\.", -1);
+        for (String label : labels) {
+            if (label.isEmpty()) {
+                return false;
+            }
+        }
+        String lastLabel = labels[labels.length - 1];
+        if (endsInWhatwgNumber(lastLabel)) {
+            return isCanonicalIpv4(labels);
+        }
+        for (String label : labels) {
+            for (int index = 0; index < label.length(); index += 1) {
+                char ch = label.charAt(index);
+                if (!isAsciiLetter(ch) && !isAsciiDigit(ch) && ch != '-' && ch != '_') {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean endsInWhatwgNumber(String label) {
+        if (label.length() >= 2 && label.charAt(0) == '0' && (label.charAt(1) == 'x' || label.charAt(1) == 'X')) {
+            for (int index = 2; index < label.length(); index += 1) {
+                if (!isAsciiHexDigit(label.charAt(index))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        for (int index = 0; index < label.length(); index += 1) {
+            if (!isAsciiDigit(label.charAt(index))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isCanonicalIpv4(String[] labels) {
+        if (labels.length != 4) {
+            return false;
+        }
+        for (String label : labels) {
+            if (label.isEmpty() || label.length() > 3) {
+                return false;
+            }
+            if (label.length() > 1 && label.charAt(0) == '0') {
+                return false;
+            }
+            int value = 0;
+            for (int index = 0; index < label.length(); index += 1) {
+                char ch = label.charAt(index);
+                if (!isAsciiDigit(ch)) {
+                    return false;
+                }
+                value = value * 10 + (ch - '0');
+            }
+            if (value > 255) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isValidBracketedIpv6(String bracketedHost) {
+        if (
+            bracketedHost.length() < 4 ||
+            bracketedHost.charAt(0) != '[' ||
+            bracketedHost.charAt(bracketedHost.length() - 1) != ']'
+        ) {
+            return false;
+        }
+        String inner = bracketedHost.substring(1, bracketedHost.length() - 1);
+        if (inner.indexOf('%') >= 0 || inner.indexOf('[') >= 0 || inner.indexOf(']') >= 0) {
+            return false;
+        }
+        if ("::".equals(inner)) {
+            return true;
+        }
+        if (
+            (inner.startsWith(":") && !inner.startsWith("::")) ||
+            (inner.endsWith(":") && !inner.endsWith("::"))
+        ) {
+            return false;
+        }
+
+        int doubleColon = inner.indexOf("::");
+        if (doubleColon >= 0 && inner.indexOf("::", doubleColon + 2) >= 0) {
+            return false;
+        }
+
+        String[] leftGroups = doubleColon == 0
+            ? new String[0]
+            : (doubleColon > 0
+                ? inner.substring(0, doubleColon).split(":", -1)
+                : inner.split(":", -1));
+        String[] rightGroups = (doubleColon < 0 || doubleColon + 2 == inner.length())
+            ? new String[0]
+            : inner.substring(doubleColon + 2).split(":", -1);
+
+        int groupCount = 0;
+        for (int index = 0; index < leftGroups.length; index += 1) {
+            String group = leftGroups[index];
+            boolean canBeIpv4 = doubleColon < 0 && index == leftGroups.length - 1;
+            if (canBeIpv4 && group.indexOf('.') >= 0) {
+                if (!isCanonicalIpv4(group.split("\\.", -1))) {
+                    return false;
+                }
+                groupCount += 2;
+            } else {
+                if (!isValidIpv6HexGroup(group)) {
+                    return false;
+                }
+                groupCount += 1;
+            }
+        }
+        for (int index = 0; index < rightGroups.length; index += 1) {
+            String group = rightGroups[index];
+            boolean canBeIpv4 = index == rightGroups.length - 1;
+            if (canBeIpv4 && group.indexOf('.') >= 0) {
+                if (!isCanonicalIpv4(group.split("\\.", -1))) {
+                    return false;
+                }
+                groupCount += 2;
+            } else {
+                if (!isValidIpv6HexGroup(group)) {
+                    return false;
+                }
+                groupCount += 1;
+            }
+        }
+
+        return doubleColon >= 0 ? groupCount <= 7 : groupCount == 8;
+    }
+
+    private static boolean isValidIpv6HexGroup(String group) {
+        if (group.isEmpty() || group.length() > 4) {
+            return false;
+        }
+        for (int index = 0; index < group.length(); index += 1) {
+            if (!isAsciiHexDigit(group.charAt(index))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAsciiLetter(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    }
+
+    private static boolean isAsciiDigit(char ch) {
+        return ch >= '0' && ch <= '9';
+    }
+
+    private static boolean isAsciiHexDigit(char ch) {
+        return isAsciiDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+    }
+
+    static ValidatedHttpUrl validateTransferUri(String rawUrl, String expectedServerOrigin)
         throws TransferException {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new TransferException(TransferFailure.URL_REQUIRED);
         }
-        URI uri = parseHttpUri(rawUrl, TransferFailure.INVALID_DOWNLOAD_URL);
+        ValidatedHttpUrl validated = ValidatedHttpUrl.parse(
+            rawUrl,
+            TransferFailure.INVALID_DOWNLOAD_URL,
+            null
+        );
         String expectedOriginKey = null;
         String expectedScheme = null;
         if (expectedServerOrigin != null && !expectedServerOrigin.trim().isEmpty()) {
-            URI serverUri = parseHttpUri(
+            ValidatedHttpUrl serverUrl = ValidatedHttpUrl.parse(
                 expectedServerOrigin,
-                TransferFailure.INVALID_SERVER_ORIGIN
+                TransferFailure.INVALID_SERVER_ORIGIN,
+                null
             );
-            expectedOriginKey = originKey(serverUri);
-            expectedScheme = serverUri.getScheme().toLowerCase(Locale.ROOT);
+            expectedOriginKey = serverUrl.originKey;
+            expectedScheme = serverUrl.scheme;
         }
 
-        String resolvedOriginKey = expectedOriginKey != null ? expectedOriginKey : originKey(uri);
-        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        if (
-            !originKey(uri).equals(resolvedOriginKey) ||
-            uri.getRawUserInfo() != null ||
-            hasSensitiveAuthQuery(uri)
-        ) {
-            TransferFailure failure = "https".equals(expectedScheme) && "http".equals(scheme)
+        String resolvedOriginKey = expectedOriginKey != null
+            ? expectedOriginKey
+            : validated.originKey;
+        if (!validated.originKey.equals(resolvedOriginKey) || hasSensitiveAuthQuery(validated)) {
+            TransferFailure failure = "https".equals(expectedScheme) &&
+                "http".equals(validated.scheme)
                 ? TransferFailure.REDIRECT_HTTPS_DOWNGRADE
-                : TransferFailure.REDIRECT_DIFFERENT_SERVER;
+                : "http".equals(expectedScheme) && "https".equals(validated.scheme)
+                    ? TransferFailure.REDIRECT_HTTP_TO_HTTPS
+                    : TransferFailure.REDIRECT_DIFFERENT_SERVER;
             throw new TransferException(failure);
         }
-        return uri;
+        return validated;
     }
 
-    static URI resolveRedirectUri(
-        URI currentUri,
+    static ValidatedHttpUrl resolveRedirectUri(
+        ValidatedHttpUrl currentUrl,
         String expectedOriginKey,
         int status,
         String location
@@ -1292,35 +1681,57 @@ public class AppPrivateTransferPlugin extends Plugin {
         if (location == null || location.trim().isEmpty()) {
             throw new TransferException(TransferFailure.REDIRECT_MISSING_LOCATION, status, null);
         }
-
-        URI destination;
-        try {
-            URL resolvedUrl = new URL(currentUri.toURL(), location);
-            destination = resolvedUrl.toURI();
-        } catch (IOException | URISyntaxException | IllegalArgumentException error) {
+        if (hasDisallowedUrlCharacters(location)) {
             throw new TransferException(TransferFailure.REDIRECT_INVALID_LOCATION, status, null);
         }
 
-        String currentScheme = currentUri.getScheme().toLowerCase(Locale.ROOT);
-        String destScheme =
-            destination.getScheme() != null
-                ? destination.getScheme().toLowerCase(Locale.ROOT)
-                : "";
-        if (
-            (!"http".equals(destScheme) && !"https".equals(destScheme)) ||
-            destination.getHost() == null
-        ) {
+        String explicitScheme = extractSchemeBeforeDelimiter(location);
+        if (explicitScheme != null) {
+            String lowerScheme = explicitScheme.toLowerCase(Locale.ROOT);
+            if (!"http".equals(lowerScheme) && !"https".equals(lowerScheme)) {
+                throw new TransferException(
+                    TransferFailure.REDIRECT_DIFFERENT_SERVER,
+                    status,
+                    null
+                );
+            }
+            if (httpSchemePrefixLength(location) < 0) {
+                throw new TransferException(
+                    TransferFailure.REDIRECT_INVALID_LOCATION,
+                    status,
+                    null
+                );
+            }
+        }
+
+        URL resolvedUrl;
+        try {
+            resolvedUrl = new URL(currentUrl.url, location);
+        } catch (MalformedURLException | IllegalArgumentException error) {
+            throw new TransferException(TransferFailure.REDIRECT_INVALID_LOCATION, status, null);
+        }
+
+        String destProtocol = resolvedUrl.getProtocol();
+        String destScheme = destProtocol != null ? destProtocol.toLowerCase(Locale.ROOT) : "";
+        if (!"http".equals(destScheme) && !"https".equals(destScheme)) {
             throw new TransferException(TransferFailure.REDIRECT_DIFFERENT_SERVER, status, null);
         }
-        if ("https".equals(currentScheme) && "http".equals(destScheme)) {
+
+        ValidatedHttpUrl destination = ValidatedHttpUrl.fromResolvedUrl(
+            resolvedUrl,
+            TransferFailure.REDIRECT_INVALID_LOCATION,
+            status
+        );
+
+        if ("https".equals(currentUrl.scheme) && "http".equals(destination.scheme)) {
             throw new TransferException(TransferFailure.REDIRECT_HTTPS_DOWNGRADE, status, null);
         }
         if (
-            !originKey(destination).equals(expectedOriginKey) ||
-            destination.getRawUserInfo() != null ||
+            !destination.originKey.equals(expectedOriginKey) ||
             hasSensitiveAuthQuery(destination)
         ) {
-            TransferFailure failure = "http".equals(currentScheme) && "https".equals(destScheme)
+            TransferFailure failure = "http".equals(currentUrl.scheme) &&
+                "https".equals(destination.scheme)
                 ? TransferFailure.REDIRECT_HTTP_TO_HTTPS
                 : TransferFailure.REDIRECT_DIFFERENT_SERVER;
             throw new TransferException(failure, status, null);
@@ -1328,35 +1739,12 @@ public class AppPrivateTransferPlugin extends Plugin {
         return destination;
     }
 
-    private static URI parseHttpUri(String rawUrl, TransferFailure failure)
-        throws TransferException {
-        URI uri;
-        try {
-            uri = new URI(rawUrl.trim());
-        } catch (URISyntaxException error) {
-            throw new TransferException(failure);
-        }
-        String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(Locale.ROOT) : "";
-        if (
-            (!"http".equals(scheme) && !"https".equals(scheme)) ||
-            uri.getHost() == null ||
-            uri.getHost().isEmpty()
-        ) {
-            throw new TransferException(failure);
-        }
-        return uri;
+    static String originKey(ValidatedHttpUrl url) {
+        return url.originKey;
     }
 
-    static String originKey(URI uri) {
-        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        int port = uri.getPort();
-        int effectivePort = port != -1 ? port : ("https".equals(scheme) ? 443 : 80);
-        return scheme + "://" + host + ":" + effectivePort;
-    }
-
-    static boolean hasSensitiveAuthQuery(URI uri) {
-        String rawQuery = uri.getRawQuery();
+    static boolean hasSensitiveAuthQuery(ValidatedHttpUrl url) {
+        String rawQuery = url.rawQuery;
         if (rawQuery == null || rawQuery.isEmpty()) {
             return false;
         }
@@ -1378,30 +1766,6 @@ public class AppPrivateTransferPlugin extends Plugin {
             }
         }
         return false;
-    }
-
-    private static String normalizeVisitedKey(URI uri) {
-        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        int port = uri.getPort();
-        boolean defaultPort =
-            port == -1 ||
-            ("http".equals(scheme) && port == 80) ||
-            ("https".equals(scheme) && port == 443);
-        String path = uri.getRawPath();
-        if (path == null || path.isEmpty()) {
-            path = "/";
-        }
-        StringBuilder normalized = new StringBuilder();
-        normalized.append(scheme).append("://").append(host);
-        if (!defaultPort) {
-            normalized.append(':').append(port);
-        }
-        normalized.append(path);
-        if (uri.getRawQuery() != null) {
-            normalized.append('?').append(uri.getRawQuery());
-        }
-        return normalized.toString();
     }
 
     private static boolean isCancelled(CancellationCheck cancellationCheck) {
@@ -1509,19 +1873,19 @@ public class AppPrivateTransferPlugin extends Plugin {
         assertReadyForDispatch(transportCheck, cancellationCheck);
         File targetFile = resolvePrivateTargetFile(filesDir, rawPath, posixOps);
         Map<String, String> headers = validateHeaders(rawHeaders);
-        URI currentUri = validateTransferUri(rawUrl, serverOrigin);
-        String expectedOrigin = originKey(currentUri);
-        String currentUrlString = rawUrl.trim();
+        ValidatedHttpUrl currentUrl = validateTransferUri(rawUrl, serverOrigin);
+        String expectedOrigin = currentUrl.originKey;
+        String currentUrlString = currentUrl.urlString;
 
         Set<String> visited = new HashSet<>();
-        visited.add(normalizeVisitedKey(currentUri));
+        visited.add(currentUrl.visitedKey);
         int redirectCount = 0;
 
         while (true) {
             assertReadyForDispatch(transportCheck, cancellationCheck);
             HttpURLConnection connection = null;
             try {
-                URL url = currentUri.toURL();
+                URL url = currentUrl.url;
                 connection = (HttpURLConnection) url.openConnection();
                 if (connectionObserver != null) {
                     connectionObserver.onConnectionChanged(connection);
@@ -1555,7 +1919,12 @@ public class AppPrivateTransferPlugin extends Plugin {
                         );
                     }
                     String location = findHeaderCaseInsensitive(responseHeaders, "Location");
-                    URI nextUri = resolveRedirectUri(currentUri, expectedOrigin, status, location);
+                    ValidatedHttpUrl nextUrl = resolveRedirectUri(
+                        currentUrl,
+                        expectedOrigin,
+                        status,
+                        location
+                    );
                     redirectCount += 1;
                     if (redirectCount > MAX_REDIRECTS) {
                         throw new TransferException(
@@ -1564,12 +1933,11 @@ public class AppPrivateTransferPlugin extends Plugin {
                             null
                         );
                     }
-                    String visitedKey = normalizeVisitedKey(nextUri);
-                    if (!visited.add(visitedKey)) {
+                    if (!visited.add(nextUrl.visitedKey)) {
                         throw new TransferException(TransferFailure.REDIRECT_LOOP, status, null);
                     }
-                    currentUri = nextUri;
-                    currentUrlString = nextUri.toASCIIString();
+                    currentUrl = nextUrl;
+                    currentUrlString = nextUrl.urlString;
                     continue;
                 }
 
@@ -1665,10 +2033,10 @@ public class AppPrivateTransferPlugin extends Plugin {
                     if (!posixOps.isRegularFile(fd)) {
                         throw new TransferException(TransferFailure.OPEN_TARGET_FAILED);
                     }
-                    totalBytes = copyBoundedPosix(
+                    totalBytes = copyBounded(
                         input,
-                        posixOps,
-                        fd,
+                        (buffer, length) ->
+                            writeAllPosix(posixOps, fd, buffer, length, cancellationCheck),
                         activeUrl,
                         contentLength,
                         lengthComputable,
@@ -1699,7 +2067,7 @@ public class AppPrivateTransferPlugin extends Plugin {
                 try (OutputStream output = new FileOutputStream(targetFile, false)) {
                     totalBytes = copyBounded(
                         input,
-                        output,
+                        (buffer, length) -> output.write(buffer, 0, length),
                         activeUrl,
                         contentLength,
                         lengthComputable,
@@ -1726,45 +2094,9 @@ public class AppPrivateTransferPlugin extends Plugin {
         }
     }
 
-    private static long copyBoundedPosix(
-        InputStream input,
-        PosixFileOps posixOps,
-        FileDescriptor fd,
-        String activeUrl,
-        long contentLength,
-        boolean lengthComputable,
-        long maxDownloadBytes,
-        CancellationCheck cancellationCheck,
-        ProgressListener progressListener,
-        long initialLastProgressUpdate
-    ) throws IOException, TransferException {
-        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
-        long totalBytes = 0L;
-        long lastProgressUpdate = initialLastProgressUpdate;
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            assertNotCancelled(cancellationCheck);
-            totalBytes += read;
-            if (totalBytes > maxDownloadBytes) {
-                throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
-            }
-            writeAllPosix(posixOps, fd, buffer, read, cancellationCheck);
-            assertNotCancelled(cancellationCheck);
-            if (progressListener != null) {
-                long now = System.currentTimeMillis();
-                if (now - lastProgressUpdate >= PROGRESS_INTERVAL_MS) {
-                    progressListener.onProgress(
-                        activeUrl,
-                        totalBytes,
-                        lengthComputable ? contentLength : -1L,
-                        lengthComputable
-                    );
-                    lastProgressUpdate = now;
-                }
-            }
-        }
-        assertNotCancelled(cancellationCheck);
-        return totalBytes;
+    @FunctionalInterface
+    private interface ChunkWriter {
+        void write(byte[] buffer, int length) throws IOException, TransferException;
     }
 
     private static void writeAllPosix(
@@ -1797,7 +2129,7 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     private static long copyBounded(
         InputStream input,
-        OutputStream output,
+        ChunkWriter writer,
         String activeUrl,
         long contentLength,
         boolean lengthComputable,
@@ -1816,7 +2148,7 @@ public class AppPrivateTransferPlugin extends Plugin {
             if (totalBytes > maxDownloadBytes) {
                 throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
             }
-            output.write(buffer, 0, read);
+            writer.write(buffer, read);
             assertNotCancelled(cancellationCheck);
             if (progressListener != null) {
                 long now = System.currentTimeMillis();

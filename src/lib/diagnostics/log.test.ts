@@ -85,12 +85,20 @@ describe('diagnostic log', () => {
       body: { title: 'Private book title', apiKey: 'secret' },
     } as never);
 
+    recordDiagnostic({
+      category: 'download',
+      endpoint: 'http://kavita_server:5000/api/Download/chapter?chapterId=9',
+      detail: 'download-invalid-url',
+    });
+
     const text = exportDiagnostics({
       appVersion: '0.3.4+23',
       platform: 'android',
       kavitaVersion: '1.3.10',
     });
     expect(text).toContain('endpoint=/api/Series/v2');
+    expect(text).toContain('download endpoint=/api/Download/chapter detail=download-invalid-url');
+    expect(text).not.toContain('kavita_server');
     expect(text).toContain('status=200');
     expect(text).toContain('path=items[4].Name');
     expect(text).toContain('expected=string or null actual=null');

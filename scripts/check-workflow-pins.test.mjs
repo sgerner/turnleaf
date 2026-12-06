@@ -54,8 +54,18 @@ describe('workflow SHA pin verification', () => {
     expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
       ciWorkflow.indexOf('run: npm run android:debug'),
     );
+    const codeqlAndroidCheckStep = 'run: npm run android:check -- --no-daemon';
+    const codeqlInitStep = '- name: Initialize CodeQL';
+    const codeqlCompileJavaStep = 'run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon';
+    expect(codeqlWorkflow).toContain(codeqlAndroidCheckStep);
     expect(codeqlWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
-      codeqlWorkflow.indexOf('run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon'),
+      codeqlWorkflow.indexOf(codeqlAndroidCheckStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlAndroidCheckStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlInitStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlInitStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlCompileJavaStep),
     );
     expect(releaseWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
       releaseWorkflow.indexOf('run: npm run android:debug'),
@@ -90,25 +100,31 @@ describe('workflow SHA pin verification', () => {
     expect(depReviewWorkflow).toContain('retry-on-snapshot-warnings: true');
   });
 
-  it('gates macos-latest jobs on iOS changes and skips closed pull_request runs without path filters', async () => {
-    const [ciWorkflow, codeqlWorkflow] = await Promise.all([
+  it('gates macos-latest jobs on iOS changes and skips closed and non-base edited pull_request runs without path filters', async () => {
+    const [ciWorkflow, codeqlWorkflow, depReviewWorkflow] = await Promise.all([
       readFile(join(workflowsDir, 'ci.yml'), 'utf8'),
       readFile(join(workflowsDir, 'codeql.yml'), 'utf8'),
+      readFile(join(workflowsDir, 'dependency-review.yml'), 'utf8'),
     ]);
 
     expect(ciWorkflow).not.toMatch(/^\s+paths\s*:/m);
     expect(codeqlWorkflow).not.toMatch(/^\s+paths\s*:/m);
+    expect(depReviewWorkflow).not.toMatch(/^\s+paths\s*:/m);
 
+    expect(ciWorkflow).toContain('- edited');
     expect(ciWorkflow).toContain('- closed');
     expect(ciWorkflow).toContain('actions: read');
     expect(ciWorkflow).toContain('GITHUB_WORKFLOW_FILE: ci.yml');
     expect(ciWorkflow).toContain(
-      "if: github.event.action != 'closed' && needs.web-and-android-checks.outputs.ios_changed == 'true'",
+      "!(github.event.action == 'edited' && !github.event.changes.base.ref.from)",
     );
+    expect(ciWorkflow).toContain("needs.web-and-android-checks.result == 'success'");
+    expect(ciWorkflow).toContain("needs.web-and-android-checks.outputs.ios_changed == 'true'");
     expect(ciWorkflow).toContain('run: npm run ios:check');
     expect(ciWorkflow).toContain('ci-gate:');
     expect(ciWorkflow).toContain("if: always() && github.event.action != 'closed'");
 
+    expect(codeqlWorkflow).toContain('- edited');
     expect(codeqlWorkflow).toContain('- closed');
     expect(codeqlWorkflow).toContain('name: analyze (swift)');
     expect(codeqlWorkflow).toContain("needs.detect-ios-changes.result == 'success'");
@@ -120,26 +136,41 @@ describe('workflow SHA pin verification', () => {
     expect(codeqlWorkflow).toContain('category: /language:swift');
     expect(codeqlWorkflow).toContain('codeql-gate:');
     expect(codeqlWorkflow).toContain("if: always() && github.event.action != 'closed'");
+
+    expect(depReviewWorkflow).toContain('- edited');
+    expect(depReviewWorkflow).toContain('- closed');
+    expect(depReviewWorkflow).toContain('scan-dependencies:');
+    expect(depReviewWorkflow).toContain('dependency-review:');
+    expect(depReviewWorkflow).toContain("if: always() && github.event.action != 'closed'");
   });
 
-  it('executes codeql-gate shell logic deterministically across push, schedule, PR, and non-base edit events', async () => {
-    const codeqlWorkflow = await readFile(join(workflowsDir, 'codeql.yml'), 'utf8');
-    const ast = parsers.yaml.parse(codeqlWorkflow);
-    const rootMap = ast.children[0].children.find((node) => node.type === 'documentBody')
-      .children[0];
-    const jobsMap = rootMap.children.find((item) => item.children[0].children[0].value === 'jobs')
-      .children[1].children[0];
-    const gateJob = jobsMap.children.find(
-      (item) => item.children[0].children[0].value === 'codeql-gate',
-    ).children[1].children[0];
-    const stepsSeq = gateJob.children.find((item) => item.children[0].children[0].value === 'steps')
-      .children[1].children[0];
-    const runScript = stepsSeq.children[0].children[0].children.find(
-      (item) => item.children[0].children[0].value === 'run',
-    ).children[1].children[0].value;
+  it('executes codeql-gate, ci-gate, and dependency-review gate logic deterministically across push, schedule, PR, retarget, and non-base edit polling', async () => {
+    const extractGateScript = async (workflowFile, gateJobId) => {
+      const workflowContent = await readFile(join(workflowsDir, workflowFile), 'utf8');
+      const ast = parsers.yaml.parse(workflowContent);
+      const rootMap = ast.children[0].children.find((node) => node.type === 'documentBody')
+        .children[0];
+      const jobsMap = rootMap.children.find((item) => item.children[0].children[0].value === 'jobs')
+        .children[1].children[0];
+      const gateJob = jobsMap.children.find(
+        (item) => item.children[0].children[0].value === gateJobId,
+      ).children[1].children[0];
+      const stepsSeq = gateJob.children.find(
+        (item) => item.children[0].children[0].value === 'steps',
+      ).children[1].children[0];
+      return stepsSeq.children[0].children[0].children.find(
+        (item) => item.children[0].children[0].value === 'run',
+      ).children[1].children[0].value;
+    };
 
-    const execGateSync = (envOverrides) =>
-      spawnSync('sh', ['-c', runScript], {
+    const [codeqlRunScript, ciRunScript, depReviewRunScript] = await Promise.all([
+      extractGateScript('codeql.yml', 'codeql-gate'),
+      extractGateScript('ci.yml', 'ci-gate'),
+      extractGateScript('dependency-review.yml', 'dependency-review'),
+    ]);
+
+    const execCodeqlSync = (envOverrides) =>
+      spawnSync('sh', ['-c', codeqlRunScript], {
         encoding: 'utf8',
         env: {
           PATH: process.env.PATH,
@@ -154,22 +185,38 @@ describe('workflow SHA pin verification', () => {
         },
       });
 
-    // Non-iOS PR passes when analyze-swift skips
-    expect(execGateSync({}).status).toBe(0);
+    // Non-iOS PR passes when analyze-swift skips; retarget edited (BASE_REF_FROM set) checks direct results
+    expect(execCodeqlSync({}).status).toBe(0);
+    expect(
+      execCodeqlSync({
+        GITHUB_EVENT_ACTION: 'edited',
+        BASE_REF_FROM: 'feature/parent-stack',
+        IOS_CHANGED: 'true',
+        ANALYZE_SWIFT_RESULT: 'success',
+      }).status,
+    ).toBe(0);
+    expect(
+      execCodeqlSync({
+        GITHUB_EVENT_ACTION: 'edited',
+        BASE_REF_FROM: 'feature/parent-stack',
+        IOS_CHANGED: 'true',
+        ANALYZE_SWIFT_RESULT: 'skipped',
+      }).status,
+    ).toBe(1);
 
     // iOS PR fails if analyze-swift skips or fails, passes when analyze-swift succeeds
-    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'skipped' }).status).toBe(1);
-    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'failure' }).status).toBe(1);
-    expect(execGateSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'success' }).status).toBe(0);
+    expect(execCodeqlSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'skipped' }).status).toBe(1);
+    expect(execCodeqlSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'failure' }).status).toBe(1);
+    expect(execCodeqlSync({ IOS_CHANGED: 'true', ANALYZE_SWIFT_RESULT: 'success' }).status).toBe(0);
 
     // Upstream detect-ios-changes or analyze failures always fail codeql-gate
-    expect(execGateSync({ DETECT_IOS_RESULT: 'failure' }).status).toBe(1);
-    expect(execGateSync({ ANALYZE_RESULT: 'cancelled' }).status).toBe(1);
+    expect(execCodeqlSync({ DETECT_IOS_RESULT: 'failure' }).status).toBe(1);
+    expect(execCodeqlSync({ ANALYZE_RESULT: 'cancelled' }).status).toBe(1);
 
     // Default-branch push, schedule, and workflow_dispatch require analyze-swift=success even when ios_changed=false
     for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
       expect(
-        execGateSync({
+        execCodeqlSync({
           GITHUB_EVENT_NAME: eventName,
           GITHUB_EVENT_ACTION: '',
           IOS_CHANGED: 'false',
@@ -177,7 +224,7 @@ describe('workflow SHA pin verification', () => {
         }).status,
       ).toBe(1);
       expect(
-        execGateSync({
+        execCodeqlSync({
           GITHUB_EVENT_NAME: eventName,
           GITHUB_EVENT_ACTION: '',
           IOS_CHANGED: 'false',
@@ -186,51 +233,280 @@ describe('workflow SHA pin verification', () => {
       ).toBe(0);
     }
 
-    // Non-base PR title/body edit preserves prior passing CodeQL status and fails closed otherwise
-    let mockConclusion = 'success';
-    const server = createServer((req, res) => {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          workflow_runs: [
-            { id: 502, conclusion: 'skipped' },
-            { id: 501, conclusion: mockConclusion },
-          ],
-        }),
-      );
-    });
-    await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
-    try {
-      const { port } = server.address();
-      const execGateAsync = (extraEnv) =>
-        new Promise((resolveExit) => {
-          const child = spawn('sh', ['-c', runScript], {
-            stdio: ['ignore', 'pipe', 'pipe'],
-            env: {
-              PATH: process.env.PATH,
-              GITHUB_TOKEN: 'test-token',
-              GITHUB_API_URL: `http://127.0.0.1:${port}`,
-              GITHUB_REPOSITORY: 'sgerner/turnleaf',
-              GITHUB_RUN_ID: '502',
-              GITHUB_EVENT_NAME: 'pull_request',
-              GITHUB_EVENT_ACTION: 'edited',
-              BASE_REF_FROM: '',
-              PULL_REQUEST_HEAD_SHA: '1111111111111111111111111111111111111111',
-              DETECT_IOS_RESULT: 'skipped',
-              ANALYZE_RESULT: 'skipped',
-              ANALYZE_SWIFT_RESULT: 'skipped',
-              IOS_CHANGED: '',
-              ...extraEnv,
-            },
-          });
-          child.once('close', (code) => resolveExit(code));
-        });
+    const execCiSync = (envOverrides) =>
+      spawnSync('sh', ['-c', ciRunScript], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_EVENT_ACTION: 'synchronize',
+          BASE_REF_FROM: '',
+          WEB_CHECKS_RESULT: 'success',
+          ANDROID_SMOKE_RESULT: 'success',
+          IOS_SIMULATOR_RESULT: 'skipped',
+          IOS_CHANGED: 'false',
+          ...envOverrides,
+        },
+      });
 
-      expect(await execGateAsync({})).toBe(0);
-      mockConclusion = 'failure';
-      expect(await execGateAsync({})).toBe(1);
-    } finally {
-      await new Promise((resolveClose) => server.close(resolveClose));
+    expect(execCiSync({}).status).toBe(0);
+    expect(execCiSync({ IOS_CHANGED: 'true', IOS_SIMULATOR_RESULT: 'skipped' }).status).toBe(1);
+    expect(execCiSync({ IOS_CHANGED: 'true', IOS_SIMULATOR_RESULT: 'success' }).status).toBe(0);
+    expect(execCiSync({ WEB_CHECKS_RESULT: 'failure' }).status).toBe(1);
+    expect(execCiSync({ ANDROID_SMOKE_RESULT: 'cancelled' }).status).toBe(1);
+    expect(
+      execCiSync({
+        GITHUB_EVENT_ACTION: 'edited',
+        BASE_REF_FROM: 'feature/parent-stack',
+        IOS_CHANGED: 'true',
+        IOS_SIMULATOR_RESULT: 'success',
+      }).status,
+    ).toBe(0);
+
+    const execDepReviewSync = (envOverrides) =>
+      spawnSync('sh', ['-c', depReviewRunScript], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_EVENT_ACTION: 'synchronize',
+          BASE_REF_FROM: '',
+          SCAN_RESULT: 'success',
+          ...envOverrides,
+        },
+      });
+
+    expect(execDepReviewSync({}).status).toBe(0);
+    expect(execDepReviewSync({ SCAN_RESULT: 'failure' }).status).toBe(1);
+    expect(execDepReviewSync({ SCAN_RESULT: 'skipped' }).status).toBe(1);
+    expect(
+      execDepReviewSync({
+        GITHUB_EVENT_ACTION: 'edited',
+        BASE_REF_FROM: 'feature/parent-stack',
+        SCAN_RESULT: 'success',
+      }).status,
+    ).toBe(0);
+
+    const gateSpecs = [
+      {
+        workflowFile: 'codeql.yml',
+        gateName: 'codeql-gate',
+        label: 'CodeQL',
+        script: codeqlRunScript,
+        pollEnvKey: 'CODEQL_GATE_POLL_MS',
+        maxWaitEnvKey: 'CODEQL_GATE_MAX_WAIT_MS',
+        skippedEnv: {
+          DETECT_IOS_RESULT: 'skipped',
+          ANALYZE_RESULT: 'skipped',
+          ANALYZE_SWIFT_RESULT: 'skipped',
+          IOS_CHANGED: '',
+        },
+        upstreamJobs: ['detect-ios-changes', 'analyze', 'analyze (swift)'],
+      },
+      {
+        workflowFile: 'ci.yml',
+        gateName: 'ci-gate',
+        label: 'CI',
+        script: ciRunScript,
+        pollEnvKey: 'CI_GATE_POLL_MS',
+        maxWaitEnvKey: 'CI_GATE_MAX_WAIT_MS',
+        skippedEnv: {
+          WEB_CHECKS_RESULT: 'skipped',
+          ANDROID_SMOKE_RESULT: 'skipped',
+          IOS_SIMULATOR_RESULT: 'skipped',
+          IOS_CHANGED: '',
+        },
+        upstreamJobs: ['web-and-android-checks', 'ios-simulator-build', 'android-emulator-smoke'],
+      },
+      {
+        workflowFile: 'dependency-review.yml',
+        gateName: 'dependency-review',
+        label: 'Dependency Review',
+        script: depReviewRunScript,
+        pollEnvKey: 'DEPENDENCY_REVIEW_GATE_POLL_MS',
+        maxWaitEnvKey: 'DEPENDENCY_REVIEW_GATE_MAX_WAIT_MS',
+        skippedEnv: {
+          SCAN_RESULT: 'skipped',
+        },
+        upstreamJobs: ['scan-dependencies'],
+      },
+    ];
+
+    for (const spec of gateSpecs) {
+      let runsPolls = 0;
+      let finalConclusion = 'success';
+      let includeFailedGateOnlyRun = false;
+      let includePassedGateOnlyRun = false;
+      let neverComplete = false;
+      let runsHttpStatus = 200;
+      let jobsHttpStatus = 200;
+      const observedRunUrls = [];
+
+      const activeServer = createServer((req, res) => {
+        const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+
+        if (reqUrl.pathname.endsWith('/jobs')) {
+          if (jobsHttpStatus !== 200) {
+            res.writeHead(jobsHttpStatus, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ message: 'jobs error' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (
+            reqUrl.pathname.endsWith('/actions/runs/603/jobs') ||
+            reqUrl.pathname.endsWith('/actions/runs/605/jobs')
+          ) {
+            const gateConclusion = reqUrl.pathname.endsWith('/actions/runs/605/jobs')
+              ? 'success'
+              : 'failure';
+            res.end(
+              JSON.stringify({
+                jobs: [
+                  ...spec.upstreamJobs.map((name) => ({
+                    name,
+                    status: 'completed',
+                    conclusion: 'skipped',
+                  })),
+                  { name: spec.gateName, status: 'completed', conclusion: gateConclusion },
+                ],
+              }),
+            );
+            return;
+          }
+
+          const done = !neverComplete && runsPolls >= 2;
+          res.end(
+            JSON.stringify({
+              jobs: spec.upstreamJobs.map((name, idx) => ({
+                name,
+                status: idx === 0 && !done ? 'in_progress' : 'completed',
+                conclusion: idx === 0 && !done ? null : finalConclusion,
+              })),
+            }),
+          );
+          return;
+        }
+
+        observedRunUrls.push(reqUrl.pathname + reqUrl.search);
+        if (runsHttpStatus !== 200) {
+          res.writeHead(runsHttpStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'runs error' }));
+          return;
+        }
+
+        runsPolls += 1;
+        const done = !neverComplete && runsPolls >= 2;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            workflow_runs: [
+              { id: 606, status: 'in_progress', conclusion: null },
+              { id: 604, status: 'completed', conclusion: 'skipped' },
+              ...(includePassedGateOnlyRun
+                ? [{ id: 605, status: 'completed', conclusion: 'success' }]
+                : []),
+              ...(includeFailedGateOnlyRun
+                ? [{ id: 603, status: 'completed', conclusion: 'failure' }]
+                : []),
+              {
+                id: 601,
+                status: done ? 'completed' : 'in_progress',
+                conclusion: done ? finalConclusion : null,
+              },
+            ],
+          }),
+        );
+      });
+
+      await new Promise((resolveListen) => activeServer.listen(0, '127.0.0.1', resolveListen));
+      try {
+        const { port } = activeServer.address();
+        const execPollingGate = (extraEnv = {}) =>
+          new Promise((resolveExit) => {
+            const child = spawn('sh', ['-c', spec.script], {
+              stdio: ['ignore', 'pipe', 'pipe'],
+              env: {
+                PATH: process.env.PATH,
+                GITHUB_TOKEN: 'test-token',
+                GITHUB_API_URL: `http://127.0.0.1:${port}`,
+                GITHUB_REPOSITORY: 'sgerner/turnleaf',
+                GITHUB_RUN_ID: '606',
+                GITHUB_EVENT_NAME: 'pull_request',
+                GITHUB_EVENT_ACTION: 'edited',
+                BASE_REF_FROM: '',
+                PULL_REQUEST_HEAD_SHA: '117257ce4e928fe0efc82e67e25ec793167c8227',
+                [spec.pollEnvKey]: '15',
+                [spec.maxWaitEnvKey]: '500',
+                ...spec.skippedEnv,
+                ...extraEnv,
+              },
+            });
+            let stderr = '';
+            child.stderr.on('data', (chunk) => {
+              stderr += String(chunk);
+            });
+            child.once('close', (code) => resolveExit({ code, stderr }));
+          });
+
+        // 1. Active in_progress run polls until completion without status=completed query param
+        runsPolls = 0;
+        includeFailedGateOnlyRun = false;
+        includePassedGateOnlyRun = false;
+        neverComplete = false;
+        runsHttpStatus = 200;
+        jobsHttpStatus = 200;
+        finalConclusion = 'success';
+        const activePass = await execPollingGate();
+        expect(activePass).toEqual({ code: 0, stderr: '' });
+        expect(runsPolls).toBeGreaterThanOrEqual(2);
+        expect(observedRunUrls[0]).toContain(`/actions/workflows/${spec.workflowFile}/runs?`);
+        expect(observedRunUrls[0]).not.toContain('status=completed');
+
+        // 2. Prior failed gate-only edit run never shadows active passing real run
+        runsPolls = 0;
+        includeFailedGateOnlyRun = true;
+        includePassedGateOnlyRun = false;
+        finalConclusion = 'success';
+        const shadowedByFailedGate = await execPollingGate();
+        expect(shadowedByFailedGate).toEqual({ code: 0, stderr: '' });
+        expect(runsPolls).toBeGreaterThanOrEqual(2);
+
+        // 3. Prior passed gate-only edit run never masks a failing real/retarget run
+        runsPolls = 0;
+        includeFailedGateOnlyRun = false;
+        includePassedGateOnlyRun = true;
+        finalConclusion = 'failure';
+        const shadowedByPassedGate = await execPollingGate();
+        expect(shadowedByPassedGate.code).toBe(1);
+        expect(shadowedByPassedGate.stderr).toContain(`No prior passing ${spec.label} run found`);
+
+        // 4. Fails closed when deadline expires on stuck active run
+        runsPolls = 0;
+        includePassedGateOnlyRun = false;
+        neverComplete = true;
+        const timeoutResult = await execPollingGate({ [spec.maxWaitEnvKey]: '35' });
+        expect(timeoutResult.code).toBe(1);
+        expect(timeoutResult.stderr).toContain(
+          `Timed out waiting for active ${spec.label} run 601`,
+        );
+
+        // 5. Fails closed when /runs or /jobs API lookup returns HTTP 5xx
+        neverComplete = false;
+        runsHttpStatus = 503;
+        const runsApiError = await execPollingGate();
+        expect(runsApiError.code).toBe(1);
+        expect(runsApiError.stderr).toContain(`${spec.label} history lookup returned HTTP 503`);
+
+        runsHttpStatus = 200;
+        jobsHttpStatus = 502;
+        const jobsApiError = await execPollingGate();
+        expect(jobsApiError.code).toBe(1);
+        expect(jobsApiError.stderr).toContain(
+          `${spec.label} jobs lookup for run 601 returned HTTP 502`,
+        );
+      } finally {
+        await new Promise((resolveClose) => activeServer.close(resolveClose));
+      }
     }
   });
 
@@ -889,8 +1165,33 @@ describe('workflow SHA pin verification', () => {
           (field) => field.children[0].children[0].value === 'permissions',
         );
         expect(permField, `${fileName} job "${jobId}" must declare permissions`).toBeTruthy();
-        if (fileName === 'ci.yml' && jobId === 'ci-gate') {
-          expect(permField.children[1].children[0].children).toEqual([]);
+        const jobPermEntries = permField.children[1].children[0].children.map((entry) => [
+          entry.children[0].children[0].value,
+          entry.children[1].children[0].value,
+        ]);
+        if (
+          (fileName === 'ci.yml' && jobId === 'ci-gate') ||
+          (fileName === 'codeql.yml' && jobId === 'codeql-gate') ||
+          (fileName === 'dependency-review.yml' && jobId === 'dependency-review')
+        ) {
+          expect(
+            jobPermEntries,
+            `${fileName} gate "${jobId}" must grant actions: read only`,
+          ).toEqual([['actions', 'read']]);
+          const stepsField = jobNode.children.find(
+            (field) => field.children[0].children[0].value === 'steps',
+          );
+          const stepUses = (stepsField.children[1].children[0].children ?? [])
+            .map((stepItem) =>
+              stepItem.children[0].children.find(
+                (stepField) => stepField.children[0].children[0].value === 'uses',
+              ),
+            )
+            .filter(Boolean);
+          expect(stepUses, `${fileName} gate "${jobId}" must remain checkout-free`).toEqual([]);
+        }
+        if (fileName === 'dependency-review.yml' && jobId === 'scan-dependencies') {
+          expect(jobPermEntries).toEqual([['contents', 'read']]);
         }
       }
 
@@ -988,7 +1289,10 @@ describe('workflow SHA pin verification', () => {
 
       await writeFile(
         join(tempDir, 'missing-job-perms.yml'),
-        ciOriginal.replace('    permissions: {}\n', ''),
+        ciOriginal.replace(
+          /(\n {2}ci-gate:[\s\S]*?)\n {4}permissions:\n {6}actions: read\n/,
+          '$1\n',
+        ),
       );
       const missingPermsCli = spawnSync(
         process.execPath,
@@ -1014,6 +1318,97 @@ describe('workflow SHA pin verification', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it('enforces PR trigger parity, edit-aware concurrency, and closed guards across pull_request workflows', () => {
+    const validPrWorkflow = [
+      'name: PR Guard Check',
+      'on:',
+      '  pull_request:',
+      '    types:',
+      '      - opened',
+      '      - synchronize',
+      '      - reopened',
+      '      - edited',
+      '      - closed',
+      'concurrency:',
+      "  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}",
+      "  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}",
+      'permissions:',
+      '  contents: read',
+      'jobs:',
+      '  scan:',
+      '    if: >-',
+      "      github.event.action != 'closed' &&",
+      "      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)",
+      '    runs-on: ubuntu-latest',
+      '    permissions:',
+      '      contents: read',
+      '    steps:',
+      '      - run: echo ok',
+      '  gate:',
+      '    needs: scan',
+      "    if: always() && github.event.action != 'closed'",
+      '    runs-on: ubuntu-latest',
+      '    permissions:',
+      '      actions: read',
+      '    steps:',
+      '      - run: echo gate',
+    ].join('\n');
+
+    expect(auditWorkflowContent(validPrWorkflow, '.github/workflows/pr.yml').violations).toEqual(
+      [],
+    );
+
+    const barePrWorkflow = [
+      'on:',
+      '  pull_request:',
+      'concurrency:',
+      '  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
+      "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+      'permissions:',
+      '  contents: read',
+      'jobs:',
+      '  unconditional-job:',
+      '    runs-on: ubuntu-latest',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo ok',
+      '  or-bypass-gate:',
+      "    if: always() || github.event.action != 'closed'",
+      '    runs-on: ubuntu-latest',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo bypass',
+    ].join('\n');
+
+    const barePrResult = auditWorkflowContent(
+      barePrWorkflow,
+      '.github/workflows/dependency-review.yml',
+    );
+    expect(barePrResult.violations.map((v) => v.reason)).toEqual([
+      'pull_request trigger must declare explicit activity types: opened, synchronize, reopened, edited, closed',
+      expect.stringContaining('concurrency.group must isolate non-base edited runs'),
+      expect.stringContaining('concurrency.cancel-in-progress must preserve active runs'),
+      'job "unconditional-job" in pull_request workflow must guard against closed events with "github.event.action != \'closed\'"',
+      'job "or-bypass-gate" in pull_request workflow must guard against closed events with "github.event.action != \'closed\'"',
+    ]);
+
+    const missingEditedAndClosedTypes = validPrWorkflow
+      .replace('      - edited\n', '')
+      .replace('      - closed\n', '');
+    const missingTypesResult = auditWorkflowContent(
+      missingEditedAndClosedTypes,
+      '.github/workflows/ci.yml',
+    );
+    expect(missingTypesResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 4,
+        reason:
+          'pull_request.types must match [opened, synchronize, reopened, edited, closed] (missing: edited, closed)',
+      },
+    ]);
   });
 
   it('groups github-actions Dependabot updates so multi-step action suites update atomically', async () => {
@@ -1058,5 +1453,109 @@ describe('workflow SHA pin verification', () => {
     expect(dependabot).toMatch(
       /capacitor-plugins:\s*\n\s+patterns:[\s\S]*?exclude-patterns:\s*\n\s+-\s*'@capacitor\/core'\s*\n\s+-\s*'@capacitor\/cli'\s*\n\s+-\s*'@capacitor\/android'\s*\n\s+-\s*'@capacitor\/ios'/,
     );
+  });
+
+  it('preserves flowMapping trailing comments, rejects block scalars in inline-only fields, and reuses primary aliasContext for android-release.yml', async () => {
+    const flowMapCommentsYaml = [
+      'jobs:',
+      '  reusable-flow: { uses: "org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111", permissions: {} } # v1.2.0',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { persist-credentials: false } } # v7.0.1',
+      '      - { uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" }',
+    ].join('\n');
+
+    const flowResult = auditWorkflowContent(flowMapCommentsYaml, '.github/workflows/flow-map.yml');
+    expect(flowResult.checkedCount).toBe(3);
+    expect(flowResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/flow-map.yml',
+        line: 8,
+        reason:
+          'external action "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" must include a "# vX.Y.Z" version comment',
+      },
+    ]);
+
+    const blockScalarBypassYaml = [
+      'permissions: |-',
+      '  contents: read',
+      'jobs:',
+      '  bad-scalars:',
+      '    runs-on: ubuntu-latest',
+      '    permissions:',
+      '      contents: >-',
+      '        read',
+      '    container: |-',
+      '      node:22-alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      '    steps:',
+      '      - uses: |-',
+      '          actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with:',
+      '          persist-credentials: >-',
+      '            false',
+    ].join('\n');
+
+    const blockScalarResult = auditWorkflowContent(
+      blockScalarBypassYaml,
+      '.github/workflows/block-scalars.yml',
+    );
+    expect(blockScalarResult.checkedCount).toBe(3);
+    expect(blockScalarResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 1,
+        reason:
+          'workflow root permissions must be an explicit mapping (or {} for zero permissions)',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 7,
+        reason: 'permission "contents" in job "bad-scalars" must specify read, write, or none',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 9,
+        reason: 'empty or multiline container image reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 12,
+        reason: 'empty or multiline uses reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 16,
+        reason: 'actions/checkout persist-credentials must be false',
+      },
+    ]);
+
+    const validRelease = await readFile(join(workflowsDir, 'android-release.yml'), 'utf8');
+    const anchoredRelease = validRelease.replace(
+      'permissions:\n  contents: read\n',
+      'x-root-perms: &root_perms\n  contents: read\npermissions: *root_perms\n',
+    );
+    const multiDocRelease = `${anchoredRelease}\n---\npermissions:\n  contents: read\n`;
+    const multiDocResult = auditWorkflowContent(
+      multiDocRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(multiDocResult.violations).toEqual([]);
+
+    const unresolvedRelease = validRelease.replace(
+      '    permissions:\n      contents: read\n',
+      '    permissions: *missing_perms\n',
+    );
+    const unresolvedReleaseResult = auditWorkflowContent(
+      unresolvedRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(
+      unresolvedReleaseResult.violations.filter((violation) =>
+        violation.reason.includes('unresolved YAML alias "*missing_perms"'),
+      ),
+    ).toHaveLength(1);
   });
 });

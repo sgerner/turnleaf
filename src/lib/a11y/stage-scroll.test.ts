@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { forwardStageScrollKey } from './stage-scroll';
+import { forwardDialogScrollKey, forwardStageScrollKey } from './stage-scroll';
 
 describe('forwardStageScrollKey', () => {
   let stage: HTMLDivElement;
@@ -142,5 +142,91 @@ describe('forwardStageScrollKey', () => {
       expect(modified.defaultPrevented).toBe(false);
       expect(stage.scrollTop).toBe(0);
     }
+  });
+});
+
+describe('forwardDialogScrollKey', () => {
+  let body: HTMLDivElement;
+  let button: HTMLButtonElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    body = document.createElement('div');
+    body.className = 'dialog-body';
+    Object.defineProperty(body, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(body, 'scrollHeight', { value: 1040, configurable: true });
+    body.scrollTop = 0;
+
+    button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Open book';
+    body.append(button);
+    document.body.append(body);
+    button.focus();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
+  });
+
+  function sendDialogKey(
+    key: string,
+    target: EventTarget = button,
+    init: KeyboardEventInit = {},
+  ): KeyboardEvent {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    forwardDialogScrollKey(event, body);
+    return event;
+  }
+
+  it('scrolls overflowing .dialog-body for ArrowDown, ArrowUp, PageDown, PageUp, Home, and End', () => {
+    expect(sendDialogKey('ArrowDown').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(40);
+
+    expect(sendDialogKey('PageDown').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(250);
+
+    expect(sendDialogKey('End').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(800);
+
+    expect(sendDialogKey('ArrowUp').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(760);
+
+    expect(sendDialogKey('PageUp').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(550);
+
+    expect(sendDialogKey('Home').defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(0);
+  });
+
+  it('ignores non-overflowing bodies, inert subtrees, Space, and native interactive controls', () => {
+    expect(sendDialogKey(' ').defaultPrevented).toBe(false);
+
+    const input = document.createElement('input');
+    const combobox = document.createElement('input');
+    combobox.setAttribute('role', 'combobox');
+    const treeitem = document.createElement('button');
+    treeitem.setAttribute('role', 'treeitem');
+    body.append(input, combobox, treeitem);
+
+    for (const el of [input, combobox, treeitem]) {
+      expect(sendDialogKey('ArrowDown', el).defaultPrevented).toBe(false);
+      expect(sendDialogKey('PageDown', el).defaultPrevented).toBe(false);
+      expect(body.scrollTop).toBe(0);
+    }
+
+    body.inert = true;
+    expect(sendDialogKey('ArrowDown').defaultPrevented).toBe(false);
+    body.inert = false;
+
+    Object.defineProperty(body, 'scrollHeight', { value: 240, configurable: true });
+    expect(sendDialogKey('ArrowDown').defaultPrevented).toBe(false);
   });
 });
