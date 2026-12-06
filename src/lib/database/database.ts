@@ -36,7 +36,8 @@ import {
 import {
   buildRestorePreferencesUpdate,
   filterReadingNotesBackupForServer,
-  READING_NOTE_PREFERENCE_PREFIXES,
+  readingNotePreferencePrefixesForServer,
+  type BookNoteMetadata,
   type ReadingNotesBackup,
 } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -4136,17 +4137,81 @@ export async function reconcileBooksInTransaction(
     if (typeof db.query === 'function') {
       const queryDb = { query: db.query.bind(db) };
       if (books.length > 0) {
-        const existingRows =
-          (
-            await queryDb.query(
-              `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
+        const selectColumns = `id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
-                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image
+                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image`;
+        let existingRows: NonNullable<DBSQLiteValues['values']>;
+        if (!preserveMissing) {
+          existingRows =
+            (
+              await queryDb.query(
+                `SELECT ${selectColumns}
               FROM books WHERE server_id=?`,
-              [serverId],
-            )
-          ).values ?? [];
+                [serverId],
+              )
+            ).values ?? [];
+        } else {
+          const seriesIds = new Set<number>();
+          const fileIds = new Set<number>();
+          const lookupBookIds = new Set<string>();
+          for (const book of books) {
+            seriesIds.add(book.seriesId);
+            if (book.fileId != null) {
+              fileIds.add(book.fileId);
+            }
+            lookupBookIds.add(book.id);
+            lookupBookIds.add(legacyChapterBookId(serverId, book));
+          }
+          const branchChunkSize = SQLITE_PARAMETER_CHUNK_SIZE - 1;
+          const branches: Array<{ statement: string; values: unknown[] }> = [];
+          for (const chunk of chunkValues(seriesIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND series_id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          for (const chunk of chunkValues(fileIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND file_id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          for (const chunk of chunkValues(lookupBookIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          const unionQueries: Array<{ statement: string; values: unknown[] }> = [];
+          let currentStatements: string[] = [];
+          let currentValues: unknown[] = [];
+          for (const branch of branches) {
+            if (
+              currentStatements.length > 0 &&
+              currentValues.length + branch.values.length > SQLITE_PARAMETER_CHUNK_SIZE
+            ) {
+              unionQueries.push({
+                statement: currentStatements.join('\nUNION\n'),
+                values: currentValues,
+              });
+              currentStatements = [];
+              currentValues = [];
+            }
+            currentStatements.push(branch.statement);
+            currentValues.push(...branch.values);
+          }
+          if (currentStatements.length > 0) {
+            unionQueries.push({
+              statement: currentStatements.join('\nUNION\n'),
+              values: currentValues,
+            });
+          }
+          const bookQueryResults = await Promise.all(
+            unionQueries.map(({ statement, values }) => queryDb.query(statement, values)),
+          );
+          existingRows = bookQueryResults.flatMap((result) => result.values ?? []);
+        }
         for (const row of existingRows) {
           const snapshot: ExistingBookSnapshot = {
             id: String(row.id),
@@ -4270,6 +4335,38 @@ export async function reconcileBooksInTransaction(
           return prior && prior.pages > 0 && book.pages > 0 && prior.pages !== book.pages;
         });
         if (remapped.size > 0 || displacedCandidates.length > 0 || hasInPlacePageChange) {
+          const stateBookIds = new Set<string>();
+          for (const oldId of remapped.keys()) {
+            if (existingById.has(oldId)) {
+              stateBookIds.add(oldId);
+            }
+          }
+          for (const candidate of displacedCandidates) {
+            if (existingById.has(candidate.id)) {
+              stateBookIds.add(candidate.id);
+            }
+          }
+          for (const book of books) {
+            const matchedOldId = matchedOldIdByIncomingId?.get(book.id) ?? book.id;
+            if (existingById.has(matchedOldId)) {
+              stateBookIds.add(matchedOldId);
+            }
+          }
+          const stateBookIdChunks = stateBookIds.size > 0 ? chunkValues(stateBookIds) : [];
+          const readingChunks = stateBookIdChunks.map((chunk) =>
+            queryDb.query(
+              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
+              FROM reading_state WHERE book_id IN (${placeholders(chunk.length)})`,
+              chunk,
+            ),
+          );
+          const queueChunks = stateBookIdChunks.map((chunk) =>
+            queryDb.query(
+              `SELECT book_id, payload_json
+              FROM sync_queue WHERE book_id IN (${placeholders(chunk.length)})`,
+              chunk,
+            ),
+          );
           const prefChunks: Promise<DBSQLiteValues>[] = [];
           for (let offset = 0; offset < prefKeysToLoad.length; offset += 450) {
             const chunk = prefKeysToLoad.slice(offset, offset + 450);
@@ -4303,34 +4400,40 @@ export async function reconcileBooksInTransaction(
               );
             }
           }
-          const [readingRows, queueRows, ...restResults] = await Promise.all([
-            queryDb.query(
-              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
-              FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-              [serverId],
-            ),
-            queryDb.query(
-              `SELECT book_id, payload_json
-              FROM sync_queue WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-              [serverId],
-            ),
+          const queryResults = await Promise.all([
+            ...readingChunks,
+            ...queueChunks,
             ...prefChunks,
             ...studyQueries,
           ]);
-          const prefResults = restResults.slice(0, prefChunks.length);
-          const studyResults = restResults.slice(prefChunks.length);
-          for (const row of readingRows.values ?? []) {
-            readingByBookId.set(String(row.book_id), {
-              localUpdatedAt: String(row.local_updated_at),
-              localSyncedAt: row.local_synced_at
-                ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
-                : null,
-              pendingSync: Number(row.pending_sync) === 1,
-              percentage: row.percentage == null ? null : Number(row.percentage),
-            });
+          const readingResults = queryResults.slice(0, readingChunks.length);
+          const queueResults = queryResults.slice(
+            readingChunks.length,
+            readingChunks.length + queueChunks.length,
+          );
+          const prefResults = queryResults.slice(
+            readingChunks.length + queueChunks.length,
+            readingChunks.length + queueChunks.length + prefChunks.length,
+          );
+          const studyResults = queryResults.slice(
+            readingChunks.length + queueChunks.length + prefChunks.length,
+          );
+          for (const readingRows of readingResults) {
+            for (const row of readingRows.values ?? []) {
+              readingByBookId.set(String(row.book_id), {
+                localUpdatedAt: String(row.local_updated_at),
+                localSyncedAt: row.local_synced_at
+                  ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
+                  : null,
+                pendingSync: Number(row.pending_sync) === 1,
+                percentage: row.percentage == null ? null : Number(row.percentage),
+              });
+            }
           }
-          for (const row of queueRows.values ?? []) {
-            syncPayloadByBookId.set(String(row.book_id), String(row.payload_json));
+          for (const queueRows of queueResults) {
+            for (const row of queueRows.values ?? []) {
+              syncPayloadByBookId.set(String(row.book_id), String(row.payload_json));
+            }
           }
           for (const prefRows of prefResults) {
             for (const row of prefRows.values ?? []) {
@@ -5022,6 +5125,42 @@ export async function getBooks(
     [serverId],
   );
   return (result.values ?? []).map((row) => parseBookRow(row));
+}
+
+export async function getBookNoteMetadata(
+  serverId: string,
+  ids: Iterable<string>,
+): Promise<BookNoteMetadata[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return [];
+  if (!Capacitor.isNativePlatform()) {
+    const idSet = new Set(uniqueIds);
+    const state = readBrowserState();
+    return state.books
+      .filter((book) => book.serverId === serverId && idSet.has(book.id))
+      .map((book) => ({
+        id: book.id,
+        title: book.title,
+        author: book.author ?? null,
+        series: book.series ?? null,
+      }));
+  }
+  const db = await openDatabase();
+  const rows: Record<string, unknown>[] = [];
+  for (const chunk of chunkValues(uniqueIds)) {
+    const result = await executeNativeQuery(
+      db,
+      `SELECT id, title, author, series FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
+      [serverId, ...chunk],
+    );
+    if (result.values) rows.push(...result.values);
+  }
+  return rows.map((row) => ({
+    id: String(row.id),
+    title: String(row.title),
+    author: row.author ? String(row.author) : null,
+    series: row.series ? String(row.series) : null,
+  }));
 }
 
 export async function getBookById(
@@ -5732,36 +5871,37 @@ export interface SyncStatus {
   lastUpdatedAt: string | null;
 }
 
-export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
-  if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
-    return getBrowserSyncRows(state, serverId)
-      .sort(
-        (a, b) =>
-          a.row.updatedAt.localeCompare(b.row.updatedAt) || a.bookId.localeCompare(b.bookId),
-      )
-      .map(({ bookId, row, book }) => {
-        const formatted = formatBrowserBook(state, book, false);
-        return {
-          bookId,
-          payload: updatePendingProgressRouting(row.payloadJson, {
-            libraryId: formatted.libraryId,
-            seriesId: formatted.seriesId,
-            volumeId: formatted.volumeId,
-            chapterId: formatted.chapterId,
-            pages: formatted.pages,
-            pagesRead: formatted.pagesRead,
-            downloadedPages: formatted.downloadedPages,
-            downloadPath: formatted.downloadPath,
-            downloadStatus: formatted.downloadStatus,
-            percentage: state.readingState[bookId]?.percentage ?? null,
-          }),
-          updatedAt: row.updatedAt,
-          revision: row.revision,
-        };
-      });
-  }
+function formatBrowserPendingSyncItem(
+  state: BrowserDatabaseState,
+  { bookId, row, book }: { bookId: string; row: BrowserSyncQueueRow; book: BookRecord },
+): PendingSyncItem {
+  const formatted = formatBrowserBook(state, book, false);
+  return {
+    bookId,
+    payload: updatePendingProgressRouting(row.payloadJson, {
+      libraryId: formatted.libraryId,
+      seriesId: formatted.seriesId,
+      volumeId: formatted.volumeId,
+      chapterId: formatted.chapterId,
+      pages: formatted.pages,
+      pagesRead: formatted.pagesRead,
+      downloadedPages: formatted.downloadedPages,
+      downloadPath: formatted.downloadPath,
+      downloadStatus: formatted.downloadStatus,
+      percentage: state.readingState[bookId]?.percentage ?? null,
+    }),
+    updatedAt: row.updatedAt,
+    revision: row.revision,
+  };
+}
+
+async function queryNativePendingSyncItems(
+  whereClause: string,
+  values: unknown[],
+  orderByClause = '',
+): Promise<PendingSyncItem[]> {
   const db = await openDatabase();
+  const suffix = orderByClause ? `\n      ${orderByClause}` : '';
   let result: DBSQLiteValues;
   try {
     result = await executeNativeQuery(
@@ -5772,9 +5912,8 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
         reading_state.percentage
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
       LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
-      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
-      ORDER BY sync_queue.updated_at, sync_queue.book_id`,
-      [serverId],
+      WHERE ${whereClause}${suffix}`,
+      values,
     );
   } catch (error) {
     if (!(error instanceof Error) || !/no such column/i.test(error.message)) throw error;
@@ -5783,9 +5922,8 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
       `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
         books.library_id,books.series_id,books.volume_id,books.chapter_id
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
-      ORDER BY sync_queue.updated_at, sync_queue.book_id`,
-      [serverId],
+      WHERE ${whereClause}${suffix}`,
+      values,
     );
     return (fallback.values ?? []).map((row) => ({
       bookId: String(row.book_id),
@@ -5800,7 +5938,6 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     }));
   }
   return (result.values ?? []).map((row) => {
-    const bookId = String(row.book_id);
     const pages = Number(row.pages ?? 0);
     const downloadPath = row.download_path ? String(row.download_path) : null;
     const downloadStatus = String(row.download_status ?? 'none');
@@ -5809,7 +5946,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     const downloadedPages =
       rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
     return {
-      bookId,
+      bookId: String(row.book_id),
       payload: updatePendingProgressRouting(String(row.payload_json), {
         libraryId: Number(row.library_id),
         seriesId: Number(row.series_id),
@@ -5828,6 +5965,23 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
   });
 }
 
+export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
+  if (!Capacitor.isNativePlatform()) {
+    const state = readBrowserState();
+    return getBrowserSyncRows(state, serverId)
+      .sort(
+        (a, b) =>
+          a.row.updatedAt.localeCompare(b.row.updatedAt) || a.bookId.localeCompare(b.bookId),
+      )
+      .map((entry) => formatBrowserPendingSyncItem(state, entry));
+  }
+  return queryNativePendingSyncItems(
+    'books.server_id=? AND books.remote_available=1 AND books.sync_progress=1',
+    [serverId],
+    'ORDER BY sync_queue.updated_at, sync_queue.book_id',
+  );
+}
+
 export async function getActivePendingSyncItem(
   serverId: string,
   bookId: string,
@@ -5842,92 +5996,14 @@ export async function getActivePendingSyncItem(
         entry.row.revision === expectedRevision &&
         entry.row.updatedAt === expectedUpdatedAt,
     );
-    if (!match) return null;
-    const formatted = formatBrowserBook(state, match.book, false);
-    return {
-      bookId: match.bookId,
-      payload: updatePendingProgressRouting(match.row.payloadJson, {
-        libraryId: formatted.libraryId,
-        seriesId: formatted.seriesId,
-        volumeId: formatted.volumeId,
-        chapterId: formatted.chapterId,
-        pages: formatted.pages,
-        pagesRead: formatted.pagesRead,
-        downloadedPages: formatted.downloadedPages,
-        downloadPath: formatted.downloadPath,
-        downloadStatus: formatted.downloadStatus,
-        percentage: state.readingState[match.bookId]?.percentage ?? null,
-      }),
-      updatedAt: match.row.updatedAt,
-      revision: match.row.revision,
-    };
+    return match ? formatBrowserPendingSyncItem(state, match) : null;
   }
-  const db = await openDatabase();
-  let result: DBSQLiteValues;
-  try {
-    result = await executeNativeQuery(
-      db,
-      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-        books.library_id,books.series_id,books.volume_id,books.chapter_id,
-        books.pages,books.pages_read,books.downloaded_pages,books.download_path,books.download_status,
-        reading_state.percentage
-      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
-      WHERE sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
+  const [item] = await queryNativePendingSyncItems(
+    `sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
         AND books.server_id=? AND books.remote_available=1 AND books.sync_progress=1`,
-      [bookId, expectedRevision, expectedUpdatedAt, serverId],
-    );
-  } catch (error) {
-    if (!(error instanceof Error) || !/no such column/i.test(error.message)) throw error;
-    const fallback = await executeNativeQuery(
-      db,
-      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-        books.library_id,books.series_id,books.volume_id,books.chapter_id
-      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      WHERE sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
-        AND books.server_id=? AND books.remote_available=1 AND books.sync_progress=1`,
-      [bookId, expectedRevision, expectedUpdatedAt, serverId],
-    );
-    const fallbackRow = fallback.values?.[0];
-    if (!fallbackRow) return null;
-    return {
-      bookId: String(fallbackRow.book_id),
-      payload: updatePendingProgressRouting(String(fallbackRow.payload_json), {
-        libraryId: Number(fallbackRow.library_id),
-        seriesId: Number(fallbackRow.series_id),
-        volumeId: Number(fallbackRow.volume_id),
-        chapterId: Number(fallbackRow.chapter_id),
-      }),
-      updatedAt: String(fallbackRow.updated_at),
-      revision: Number(fallbackRow.revision),
-    };
-  }
-  const row = result.values?.[0];
-  if (!row) return null;
-  const pages = Number(row.pages ?? 0);
-  const downloadPath = row.download_path ? String(row.download_path) : null;
-  const downloadStatus = String(row.download_status ?? 'none');
-  const hasDownload = Boolean(downloadPath) || downloadStatus === 'available';
-  const rawDownloadedPages = parseNullableInteger(row.downloaded_pages);
-  const downloadedPages =
-    rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
-  return {
-    bookId: String(row.book_id),
-    payload: updatePendingProgressRouting(String(row.payload_json), {
-      libraryId: Number(row.library_id),
-      seriesId: Number(row.series_id),
-      volumeId: Number(row.volume_id),
-      chapterId: Number(row.chapter_id),
-      pages,
-      pagesRead: Number(row.pages_read ?? 0),
-      downloadedPages,
-      downloadPath,
-      downloadStatus,
-      percentage: row.percentage == null ? null : Number(row.percentage),
-    }),
-    updatedAt: String(row.updated_at),
-    revision: Number(row.revision),
-  };
+    [bookId, expectedRevision, expectedUpdatedAt, serverId],
+  );
+  return item ?? null;
 }
 
 function summarizeSyncRows(
@@ -6874,8 +6950,66 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
   return values;
 }
 
-function escapeSqlLikePrefix(prefix: string): string {
-  return `${prefix.replace(/[\\%_]/g, '\\$&')}%`;
+function nextPrefixUpperBound(prefix: string): string | null {
+  const codePoints = Array.from(prefix, (char) => char.codePointAt(0)!);
+  while (codePoints.length > 0) {
+    const last = codePoints.pop()!;
+    if (last >= 0x10ffff) continue;
+    const next = last === 0xd7ff ? 0xe000 : last + 1;
+    codePoints.push(next);
+    return String.fromCodePoint(...codePoints);
+  }
+  return null;
+}
+
+function normalizePrefixes(prefixes: readonly string[]): string[] {
+  const unique: string[] = [];
+  for (const prefix of prefixes) {
+    if (!unique.includes(prefix)) unique.push(prefix);
+  }
+  return unique.filter(
+    (prefix, index) =>
+      !unique.some((other, otherIndex) => otherIndex !== index && prefix.startsWith(other)),
+  );
+}
+
+function buildPrefixRangeFilter(
+  column: 'key' | 'book_id',
+  rawPrefixes: readonly string[],
+): { clause: string | null; params: string[] } {
+  const prefixes = normalizePrefixes(rawPrefixes);
+  if (prefixes.length === 0 || prefixes.includes('')) {
+    return { clause: null, params: [] };
+  }
+  const parts: string[] = [];
+  const params: string[] = [];
+  for (const prefix of prefixes) {
+    const upper = nextPrefixUpperBound(prefix);
+    if (upper === null) {
+      parts.push(`(${column} >= ?)`);
+      params.push(prefix);
+    } else {
+      parts.push(`(${column} >= ? AND ${column} < ?)`);
+      params.push(prefix, upper);
+    }
+  }
+  const clause = parts.length === 1 ? parts[0]! : `(${parts.join(' OR ')})`;
+  return { clause, params };
+}
+
+function collectStudyBookIdPrefixes(
+  target: 'readerAnnotations:' | 'readerBookmarks:',
+  prefixes: readonly string[],
+): string[] {
+  const matched: string[] = [];
+  for (const prefix of prefixes) {
+    if (target.startsWith(prefix)) {
+      matched.push('');
+    } else if (prefix.startsWith(target)) {
+      matched.push(prefix.slice(target.length));
+    }
+  }
+  return matched;
 }
 
 async function mergeStudyTableFallbackByPrefix(
@@ -6889,38 +7023,55 @@ async function mergeStudyTableFallbackByPrefix(
   } catch {
     return;
   }
-  const matchesPrefix = (target: ReaderPreferencePrefix) =>
-    prefixes.some((prefix) => target.startsWith(prefix) || prefix.startsWith(target));
   const queries: Array<{
-    prefix: ReaderPreferencePrefix;
+    prefix: 'readerAnnotations:' | 'readerBookmarks:';
     table: 'annotations' | 'bookmarks';
     statement: string;
+    params: string[];
   }> = [];
-  if (matchesPrefix('readerAnnotations:')) {
+  const annotationBookPrefixes = collectStudyBookIdPrefixes('readerAnnotations:', prefixes);
+  if (annotationBookPrefixes.length > 0) {
+    const { clause, params } = buildPrefixRangeFilter('book_id', annotationBookPrefixes);
+    const whereParts = [
+      ...(clause ? [clause] : []),
+      "sync_state != 'pending_delete'",
+      "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerAnnotations:' || annotations.book_id)",
+    ];
     queries.push({
       prefix: 'readerAnnotations:',
       table: 'annotations',
       statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at,
-        chapter_title FROM annotations WHERE sync_state != 'pending_delete' ORDER BY rowid`,
+        chapter_title FROM annotations WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
+      params,
     });
   }
-  if (matchesPrefix('readerBookmarks:')) {
+  const bookmarkBookPrefixes = collectStudyBookIdPrefixes('readerBookmarks:', prefixes);
+  if (bookmarkBookPrefixes.length > 0) {
+    const { clause, params } = buildPrefixRangeFilter('book_id', bookmarkBookPrefixes);
+    const whereParts = [
+      ...(clause ? [clause] : []),
+      "sync_state != 'pending_delete'",
+      "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerBookmarks:' || bookmarks.book_id)",
+    ];
     queries.push({
       prefix: 'readerBookmarks:',
       table: 'bookmarks',
       statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks
-        WHERE sync_state != 'pending_delete' ORDER BY rowid`,
+        WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
+      params,
     });
   }
   if (queries.length === 0) return;
 
   const results = await Promise.all(
-    queries.map(async ({ prefix, table, statement }) => {
+    queries.map(async ({ prefix, table, statement, params }) => {
       try {
-        const result = await query(statement);
+        const result = params.length > 0 ? await query(statement, params) : await query(statement);
         return { prefix, rows: (result.values ?? []) as Record<string, unknown>[] };
       } catch (error) {
-        if (isMissingTableError(error, table)) return { prefix, rows: [] };
+        if (isMissingTableError(error, table) || isMissingTableError(error, 'preferences')) {
+          return { prefix, rows: [] };
+        }
         throw error;
       }
     }),
@@ -6945,24 +7096,37 @@ async function mergeStudyTableFallbackByPrefix(
   }
 }
 
-async function queryPreferencesByPrefixOnConnection(
-  db: SQLiteDBConnection,
+export async function queryPreferencesByPrefixOnConnection(
+  db: Pick<SQLiteDBConnection, 'getVersion' | 'query'>,
   prefixes: readonly string[],
-  useQueue: boolean,
+  useQueue = false,
 ): Promise<Map<string, string>> {
+  if (prefixes.length === 0) return new Map();
   const query = (statement: string, values?: unknown[]) =>
     useQueue
-      ? executeNativeQuery(db, statement, values)
+      ? executeNativeQuery(db as SQLiteDBConnection, statement, values)
       : values === undefined
         ? db.query(statement)
         : db.query(statement, values);
-  const clauses = prefixes.map(() => "key LIKE ? ESCAPE '\\'").join(' OR ');
-  const result = await query(
-    `SELECT key, value FROM preferences WHERE ${clauses}`,
-    prefixes.map(escapeSqlLikePrefix),
-  );
-  const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
-  await mergeStudyTableFallbackByPrefix(db, values, prefixes, query);
+  const normalized = normalizePrefixes(prefixes);
+  const values = new Map<string, string>();
+  if (normalized.includes('')) {
+    const result = await query('SELECT key, value FROM preferences');
+    for (const row of result.values ?? []) {
+      values.set(String(row.key), String(row.value));
+    }
+  } else {
+    for (const chunk of chunkValues(normalized, 200)) {
+      const { clause, params } = buildPrefixRangeFilter('key', chunk);
+      const result = clause
+        ? await query(`SELECT key, value FROM preferences WHERE ${clause}`, params)
+        : await query('SELECT key, value FROM preferences');
+      for (const row of result.values ?? []) {
+        values.set(String(row.key), String(row.value));
+      }
+    }
+  }
+  await mergeStudyTableFallbackByPrefix(db, values, normalized, query);
   return values;
 }
 
@@ -7043,6 +7207,7 @@ export async function restoreReadingNotesBackup(
 ): Promise<number> {
   const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
   if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
+  const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
   if (!Capacitor.isNativePlatform()) {
     let restoredBookCount = 0;
     let activeSession = false;
@@ -7051,10 +7216,7 @@ export async function restoreReadingNotesBackup(
       activeSession = true;
       const existing = new Map<string, string>();
       for (const [key, value] of Object.entries(state.preferences)) {
-        if (
-          typeof value === 'string' &&
-          READING_NOTE_PREFERENCE_PREFIXES.some((prefix) => key.startsWith(prefix))
-        ) {
+        if (typeof value === 'string' && serverPrefixes.some((prefix) => key.startsWith(prefix))) {
           existing.set(key, value);
         }
       }
@@ -7076,17 +7238,13 @@ export async function restoreReadingNotesBackup(
       connectionGeneration === targetEpoch;
     if (!isEpochActive()) return 0;
 
-    const existing = await queryPreferencesByPrefixOnConnection(
-      db,
-      READING_NOTE_PREFERENCE_PREFIXES,
-      false,
-    );
+    const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
     if (!isEpochActive()) return 0;
 
     const previousStoredValues = new Map(existing);
     const pendingSnapshot = new Map<string, number>();
     for (const [key, entry] of pendingNativePreferences) {
-      if (!READING_NOTE_PREFERENCE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+      if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
       const matched = matchReaderPreferenceKey(key);
       const storedValue = existing.get(key);
       existing.set(

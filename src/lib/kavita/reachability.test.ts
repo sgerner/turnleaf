@@ -175,8 +175,18 @@ describe('active transport detection and reachability transitions', () => {
   it('detects network failures wrapped in EpubTransferError, FileTransfer codes, and AggregateError', () => {
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, true))).toBe(false);
+    expect(isKavitaNetworkFailure(new EpubTransferError(undefined, false, false, true))).toBe(
+      false,
+    );
+    expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, false, true))).toBe(false);
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true, true))).toBe(false);
+    expect(isKavitaNetworkFailure(new CoverTransferError(undefined, false, false, true))).toBe(
+      false,
+    );
+    expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true, false, true))).toBe(
+      false,
+    );
     expect(isKavitaNetworkFailure(new CoverTransferError(404, false))).toBe(false);
     expect(
       isKavitaNetworkFailure(new KavitaError('No network connection.', 'network', undefined, true)),
