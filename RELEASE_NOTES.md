@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: defer inactive root views and download modules
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
