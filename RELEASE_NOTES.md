@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: restore open download cancel controls and Android Back dismissal priority.
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
