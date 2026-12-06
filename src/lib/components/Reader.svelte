@@ -51,17 +51,22 @@
   import {
     MAX_READER_SEARCH_RESULTS,
     normalizeReaderSearchQuery,
+    sortChapterSearchMatches,
     type ReaderSearchCursor,
     type ReaderSearchExcerptSegment,
     type ReaderSearchResult,
   } from '../reader/search';
   import {
     MAX_ANNOTATIONS,
+    MAX_ANNOTATION_EXCERPT_CODE_POINTS,
     addAnnotation,
     annotationChapters,
     annotationsMarkdown,
+    bookmarksMarkdown,
+    exceedsAnnotationExcerptLimit,
     filterAnnotations,
     formatAnnotationPercentage,
+    markdownExportFileStem,
     parseAnnotations,
     removeAnnotation,
     serializeAnnotations,
@@ -105,7 +110,9 @@
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
+    type FocusableTarget,
   } from '../a11y/modal-focus';
+  import { distinctBookSeries } from '../a11y/book-labels';
   import { scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
@@ -115,6 +122,7 @@
     PANEL_FALLBACK_VIEWPORT_HEIGHT_PX,
     PANEL_LIST_GAP_PX,
     PANEL_OVERSCAN_ITEMS,
+    SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
     buildVirtualListSegments,
     calculateVariableHeightWindow,
     clipAnnotationAriaExcerpt,
@@ -182,6 +190,9 @@
     bookUrl,
     bookId,
     title,
+    author = null,
+    writers = undefined,
+    series = null,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
     initialXPath = null,
@@ -198,6 +209,9 @@
     bookUrl: string;
     bookId: string;
     title: string;
+    author?: string | null | undefined;
+    writers?: readonly string[] | undefined;
+    series?: string | null | undefined;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
     initialXPath?: string | null;
@@ -240,6 +254,8 @@
   let annotationsScrollContainer = $state<HTMLElement | null>(null);
   let annotationsListElement = $state<HTMLUListElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
+  let searchScrollContainer = $state<HTMLElement | null>(null);
+  let searchListElement = $state<HTMLOListElement | null>(null);
   let jumpPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
@@ -254,7 +270,7 @@
   let jumpOpener: HTMLElement | null = null;
   let syncConfirmationOpener: HTMLElement | null = null;
   let errorOpener: HTMLElement | null = null;
-  let imageViewerOpener: HTMLElement | null = null;
+  let imageViewerOpener: FocusableTarget | null = null;
   let errorRestoreReturnControl = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
@@ -287,6 +303,9 @@
   const nativeReader = Capacitor.isNativePlatform() || androidReader || platform === 'ios';
   let exportMessage = $state('');
   let exportFallback = $state('');
+  let bookmarkExportMessage = $state('');
+  let bookmarkExportFallback = $state('');
+  let includeBookmarksInExport = $state(false);
   let exporting = $state(false);
   let selectionMessage = $state('');
   let selectedText = $state<ReaderSelection | null>(null);
@@ -330,6 +349,18 @@
   const observeAnnotationCard = (node: HTMLElement, id: string) =>
     annotationSizeTracker.observe(node, id);
 
+  let searchScrollTop = $state(0);
+  let searchViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
+  let searchListOffsetTop = $state(0);
+  let searchListGapPx = $state(PANEL_LIST_GAP_PX);
+  let focusedSearchIndex = $state(-1);
+  let searchHeightsVersion = $state(0);
+  const searchHeightCache = new ItemHeightCache();
+  const searchSizeTracker = createCardSizeTracker(searchHeightCache, () => {
+    if (!destroyed) searchHeightsVersion += 1;
+  });
+  const observeSearchCard = (node: HTMLElement, id: string) => searchSizeTracker.observe(node, id);
+
   const annotationChapterOptions = $derived(annotationChapters(annotations));
   const activeAnnotationChapterFilter = $derived(
     annotationChapterFilter && annotationChapterOptions.includes(annotationChapterFilter)
@@ -348,6 +379,22 @@
       noteFilter: annotationNoteFilter,
       sortOrder: annotationSortOrder,
     }),
+  );
+  const resolvedBookAuthor = $derived.by(() => {
+    const primary = author?.replace(/\s+/g, ' ').trim();
+    if (primary) return primary;
+    const joined = (writers ?? [])
+      .map((writer) => writer.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(', ');
+    return joined || null;
+  });
+  const resolvedBookSeries = $derived(distinctBookSeries({ title, series: series ?? null }));
+  const canExportAnnotations = $derived(
+    !exporting &&
+      (annotationFiltersActive
+        ? filteredAnnotations.length > 0
+        : filteredAnnotations.length > 0 || (includeBookmarksInExport && bookmarks.length > 0)),
   );
 
   function resetAnnotationsListScroll(): void {
@@ -373,6 +420,7 @@
     return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
+  let searchedQuery = $state('');
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
@@ -422,6 +470,9 @@
   let jumpError = $state('');
   let scrubPreviewPercent = $state<number | null>(null);
   let scrubbingPointerActive = $state(false);
+  let scrubbingPointerMoved = false;
+  let scrubPointerStartPercent: number | null = null;
+  let pendingPointerReleasePercent: number | null = null;
   let lastInputCommittedPercent: number | null = null;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
@@ -464,6 +515,7 @@
   let queuedTurnGeneration = 0;
   let navigationGeneration = 0;
   let jumpOperationGeneration = 0;
+  let bookmarksPanelGeneration = 0;
   let annotationsPanelGeneration = 0;
   let hasCommittedPosition = false;
   let returningFromExcursion = false;
@@ -679,7 +731,7 @@
         if (next.axis) sessionAxis = next.axis;
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? next.direction ?? sessionDirection;
-        if (!scrubbingPointerActive) {
+        if (!scrubbingPointerActive && !(origin === 'jump' && hasFocusedProgressScrubber())) {
           scrubPreviewPercent = null;
         }
         if (annotationsVisible) {
@@ -787,17 +839,24 @@
                 t('reader.bookmarks.currentPage'),
               );
             }
-            const nextStack = pushReturnLocation(returnStack, originTarget);
-            const originKey = returnLocationKey(originTarget);
-            excursionEntryOrigins.set(originKey, origin);
-            if (origin === 'link' && returnTarget) {
-              linkReturnTargets.set(originKey, returnTarget);
+            const isSameJumpCfi = origin === 'jump' && originTarget.cfi === next.cfi;
+            if (!isSameJumpCfi) {
+              const existingReturnOrigin = returnStack.find(
+                (entry) => entry.cfi === originTarget.cfi,
+              );
+              const originKey = returnLocationKey(existingReturnOrigin ?? originTarget);
+              excursionEntryOrigins.set(originKey, origin);
+              if (origin === 'link' && returnTarget) {
+                linkReturnTargets.set(originKey, returnTarget);
+              }
+              activeExcursion =
+                origin === 'jump'
+                  ? { origin: 'jump' }
+                  : { origin: 'link', spineIndex: next.spineIndex, pageTurns: 0 };
+              if (!existingReturnOrigin) {
+                setReturnStack(pushReturnLocation(returnStack, originTarget));
+              }
             }
-            activeExcursion =
-              origin === 'jump'
-                ? { origin: 'jump' }
-                : { origin: 'link', spineIndex: next.spineIndex, pageTurns: 0 };
-            setReturnStack(nextStack);
             recordHistoryLocation(next);
           }
           if (origin === 'link') showControls();
@@ -968,6 +1027,11 @@
     const nextBookId = bookId;
     if (nextBookId === activeBookId) return;
     activeBookId = nextBookId;
+    includeBookmarksInExport = false;
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    exportMessage = '';
+    exportFallback = '';
     void syncReaderPreferencesForBook(nextBookId);
   });
 
@@ -1042,8 +1106,32 @@
   });
 
   $effect(() => {
+    searchHeightCache.prune(virtualSearchItems.map((entry) => entry.id));
+  });
+
+  $effect(() => {
+    if (!searchVisible || !searchScrollContainer) return;
+    void searchError;
+    void searching;
+    void searched;
+    void searchTruncated;
+    void searchNextCursor;
+    void searchResults.length;
+    const scrollContainer = searchScrollContainer;
+    const listElement = searchListElement;
+    void tick().then(() => syncSearchVirtualMetrics(true));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncSearchVirtualMetrics(true));
+    observer.observe(scrollContainer);
+    if (listElement) observer.observe(listElement);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
     if (!bookmarksVisible || !bookmarksScrollContainer) return;
     void bookmarkLimitMessage;
+    void bookmarkExportMessage;
+    void bookmarkExportFallback;
     void bookmarks.length;
     const scrollContainer = bookmarksScrollContainer;
     const listElement = bookmarksListElement;
@@ -1060,7 +1148,10 @@
     void selectedText;
     void visiblePassages.length;
     void annotationLimitMessage;
+    void exportMessage;
     void exportFallback;
+    void includeBookmarksInExport;
+    void bookmarks.length;
     void annotations.length;
     void filteredAnnotations.length;
     void annotationFiltersActive;
@@ -1164,8 +1255,10 @@
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     bookmarkSizeTracker.disconnect();
     annotationSizeTracker.disconnect();
+    searchSizeTracker.disconnect();
     bookmarkHeightCache.clear();
     annotationHeightCache.clear();
+    searchHeightCache.clear();
     pendingTocSelection = null;
     flushPendingPreferences();
     searchController?.abort();
@@ -1207,8 +1300,19 @@
     });
   }
 
+  function hasFocusedProgressScrubber(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.classList.contains('reader-scrubber-range')
+    );
+  }
+
   function resetScrubberInteraction(): void {
     scrubbingPointerActive = false;
+    scrubbingPointerMoved = false;
+    scrubPointerStartPercent = null;
+    pendingPointerReleasePercent = null;
     scrubPreviewPercent = null;
     lastInputCommittedPercent = null;
   }
@@ -1310,7 +1414,7 @@
 
   function openImageViewer(
     illustration: ReaderIllustration,
-    opener: HTMLElement | null = activeElement(),
+    opener: FocusableTarget | null = activeElement(),
   ): void {
     if (
       destroyed ||
@@ -1331,8 +1435,13 @@
       revokeIllustrationUrl(activeIllustration);
     }
     pauseChromeHide();
+    const openerDoc = opener?.ownerDocument ?? document;
     imageViewerOpener =
-      opener && opener !== document.body && opener !== document.documentElement
+      opener &&
+      opener !== document.body &&
+      opener !== document.documentElement &&
+      opener !== openerDoc.body &&
+      opener !== openerDoc.documentElement
         ? opener
         : (viewport?.querySelector<HTMLElement>('iframe') ?? activeElement());
     closeOpenSubpanels();
@@ -1479,6 +1588,7 @@
     settingsOpener = activeElement();
     resetTocDialogState();
     settingsVisible = true;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1514,6 +1624,7 @@
     tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1547,6 +1658,9 @@
     bookmarksOpener = activeElement();
     resetTocDialogState();
     bookmarkMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    bookmarksPanelGeneration += 1;
     bookmarksVisible = true;
     settingsVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
@@ -1566,11 +1680,14 @@
   }
 
   function closeBookmarks(): void {
+    bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     focusedBookmarkIndex = -1;
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     blurIfFocusedInside(bookmarksPanel);
@@ -1645,6 +1762,7 @@
     annotationsPanelGeneration += 1;
     annotationsVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
@@ -1704,6 +1822,7 @@
     resetTocDialogState();
     searchVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1716,11 +1835,14 @@
     jumpOpener = null;
     syncConfirmationOpener = null;
     searchError = '';
+    focusedSearchIndex = -1;
+    searchScrollTop = 0;
     focusModal(() => searchPanel);
   }
 
   function closeSearch(): void {
     searchVisible = false;
+    focusedSearchIndex = -1;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1742,11 +1864,13 @@
     jumpPanelGeneration += 1;
     jumpVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
+    focusedSearchIndex = -1;
     searchVisible = false;
     pendingSyncLocation = null;
     settingsOpener = null;
@@ -1783,11 +1907,13 @@
     blurIfFocusedInside(jumpPanel);
     settingsVisible = false;
     resetTocDialogState();
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
+    focusedSearchIndex = -1;
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
@@ -1801,6 +1927,8 @@
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
     if (!hasSelectionDraft()) {
       selectedText = null;
       annotationDraft = '';
@@ -2003,6 +2131,46 @@
     ),
   );
 
+  const virtualSearchItems = $derived(
+    searchResults.map((result, index) => ({
+      id: `${searchedQuery}:${index}:${result.cfi}`,
+      result,
+    })),
+  );
+  const searchVirtualLayout = $derived.by(() => {
+    void searchHeightsVersion;
+    return computeVariableHeightLayout(
+      virtualSearchItems,
+      searchHeightCache,
+      SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
+      searchListGapPx,
+    );
+  });
+  const searchVirtualWindow = $derived.by(() => {
+    const listScrollTop = Math.max(0, searchScrollTop - searchListOffsetTop);
+    const effectiveViewport = Math.max(
+      0,
+      Math.min(searchViewportHeight, searchScrollTop + searchViewportHeight - searchListOffsetTop),
+    );
+    return calculateVariableHeightWindow(
+      searchVirtualLayout,
+      listScrollTop,
+      effectiveViewport,
+      PANEL_OVERSCAN_ITEMS,
+    );
+  });
+  const renderedSearchIndices = $derived(
+    getRenderedPanelIndices(virtualSearchItems.length, searchVirtualWindow, [focusedSearchIndex]),
+  );
+  const searchResultSegments = $derived(
+    buildVirtualListSegments(
+      virtualSearchItems,
+      searchVirtualLayout,
+      renderedSearchIndices,
+      searchListGapPx,
+    ),
+  );
+
   const CARD_FOCUSABLE_SELECTOR = [
     'a[href]',
     'area[href]',
@@ -2070,6 +2238,16 @@
         annotationsListElement,
       );
       if (includeGap) annotationsListGapPx = readListGapPx(annotationsListElement);
+    }
+  }
+
+  function syncSearchVirtualMetrics(includeGap = false): void {
+    if (destroyed || !searchVisible || !searchScrollContainer) return;
+    searchScrollTop = searchScrollContainer.scrollTop;
+    searchViewportHeight = panelViewportHeight(searchScrollContainer);
+    if (searchListElement) {
+      searchListOffsetTop = getPanelListOffsetTop(searchScrollContainer, searchListElement);
+      if (includeGap) searchListGapPx = readListGapPx(searchListElement);
     }
   }
 
@@ -2145,6 +2323,39 @@
     if (settledScrollTop !== annotationsScrollContainer.scrollTop) {
       annotationsScrollContainer.scrollTop = settledScrollTop;
       annotationsScrollTop = settledScrollTop;
+    }
+  }
+
+  async function scrollSearchIndexIntoView(index: number): Promise<void> {
+    if (destroyed || !searchScrollContainer || index < 0 || index >= searchResults.length) {
+      return;
+    }
+    syncSearchVirtualMetrics(false);
+    const nextScrollTop = targetScrollTopForPanelItem(
+      searchVirtualLayout,
+      index,
+      searchListOffsetTop,
+      searchScrollContainer.scrollTop,
+      searchViewportHeight,
+    );
+    if (nextScrollTop !== searchScrollContainer.scrollTop) {
+      searchScrollContainer.scrollTop = nextScrollTop;
+    }
+    searchScrollTop = searchScrollContainer.scrollTop;
+    focusedSearchIndex = index;
+    await tick();
+    if (destroyed || !searchScrollContainer) return;
+    syncSearchVirtualMetrics(false);
+    const settledScrollTop = targetScrollTopForPanelItem(
+      searchVirtualLayout,
+      index,
+      searchListOffsetTop,
+      searchScrollContainer.scrollTop,
+      searchViewportHeight,
+    );
+    if (settledScrollTop !== searchScrollContainer.scrollTop) {
+      searchScrollContainer.scrollTop = settledScrollTop;
+      searchScrollTop = settledScrollTop;
     }
   }
 
@@ -2317,6 +2528,102 @@
     await scrollAnnotationIndexIntoView(nextIndex);
     const nextCard = annotationsListElement?.querySelector<HTMLElement>(
       `[data-annotation-index="${nextIndex}"]`,
+    );
+    if (!nextCard) return;
+    const nextFocusables = getCardFocusableElements(nextCard);
+    const nextTarget = event.shiftKey
+      ? nextFocusables[nextFocusables.length - 1]
+      : nextFocusables[0];
+    nextTarget?.focus();
+  }
+
+  function handleSearchPanelFocusIn(event: FocusEvent): void {
+    if (!searchScrollContainer) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const card = target.closest<HTMLElement>('[data-search-result-index]');
+    if (card) {
+      const index = Number(card.dataset.searchResultIndex);
+      if (Number.isInteger(index) && index >= 0 && index < searchResults.length) {
+        focusedSearchIndex = index;
+        syncSearchVirtualMetrics(false);
+        const nextScrollTop = targetScrollTopForPanelItem(
+          searchVirtualLayout,
+          index,
+          searchListOffsetTop,
+          searchScrollContainer.scrollTop,
+          searchViewportHeight,
+        );
+        if (nextScrollTop !== searchScrollContainer.scrollTop) {
+          searchScrollContainer.scrollTop = nextScrollTop;
+          searchScrollTop = nextScrollTop;
+        }
+      }
+      return;
+    }
+    focusedSearchIndex = -1;
+    if (
+      searchScrollContainer.scrollTop > 0 &&
+      target !== searchScrollContainer &&
+      searchScrollContainer.contains(target)
+    ) {
+      const targetTop = getPanelListOffsetTop(searchScrollContainer, target);
+      const viewport = panelViewportHeight(searchScrollContainer);
+      if (targetTop < searchScrollContainer.scrollTop) {
+        searchScrollContainer.scrollTop = Math.max(0, targetTop - 12);
+        searchScrollTop = searchScrollContainer.scrollTop;
+      } else if (
+        targetTop + (target.offsetHeight || 0) >
+        searchScrollContainer.scrollTop + viewport
+      ) {
+        searchScrollContainer.scrollTop = Math.max(
+          0,
+          targetTop + (target.offsetHeight || 0) - viewport + 12,
+        );
+        searchScrollTop = searchScrollContainer.scrollTop;
+      }
+    }
+  }
+
+  function handleSearchFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (!next || !searchListElement?.contains(next)) {
+      focusedSearchIndex = -1;
+    }
+  }
+
+  async function continueSearchTabbing(event: KeyboardEvent): Promise<void> {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !searchPanel ||
+      !searchScrollContainer ||
+      !searchListElement
+    ) {
+      return;
+    }
+    const card = (event.target as Element | null)?.closest<HTMLElement>(
+      '[data-search-result-index]',
+    );
+    if (!card || !searchListElement.contains(card)) return;
+    const index = Number(card.dataset.searchResultIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= searchResults.length) return;
+    const focusables = getCardFocusableElements(card);
+    if (focusables.length === 0) return;
+    const boundaryControl = event.shiftKey ? focusables[0] : focusables[focusables.length - 1];
+    if (document.activeElement !== boundaryControl) return;
+
+    const nextIndex = index + (event.shiftKey ? -1 : 1);
+    if (nextIndex < 0 || nextIndex >= searchResults.length) return;
+    if (searchListElement.querySelector(`[data-search-result-index="${nextIndex}"]`)) return;
+
+    event.preventDefault();
+    await scrollSearchIndexIntoView(nextIndex);
+    const nextCard = searchListElement?.querySelector<HTMLElement>(
+      `[data-search-result-index="${nextIndex}"]`,
     );
     if (!nextCard) return;
     const nextFocusables = getCardFocusableElements(nextCard);
@@ -3341,6 +3648,7 @@
     const trimmedExcerpt = target.text.trim();
     if (!trimmedCfi || !trimmedExcerpt) return null;
     const hadNote = Boolean(annotationDraft.trim());
+    const wasTruncated = exceedsAnnotationExcerptLimit(trimmedExcerpt);
     const next = addAnnotation(
       annotations,
       target.cfi,
@@ -3369,9 +3677,16 @@
       refreshVisiblePassages();
     }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
-    annotationMessage = hadNote
-      ? t('reader.annotations.highlightAndNoteSaved')
-      : t('reader.annotations.highlightSaved');
+    const formattedExcerptCap = new Intl.NumberFormat(getResolvedLocale()).format(
+      MAX_ANNOTATION_EXCERPT_CODE_POINTS,
+    );
+    annotationMessage = wasTruncated
+      ? hadNote
+        ? t('reader.annotations.highlightAndNoteSavedTruncated', { max: formattedExcerptCap })
+        : t('reader.annotations.highlightSavedTruncated', { max: formattedExcerptCap })
+      : hadNote
+        ? t('reader.annotations.highlightAndNoteSaved')
+        : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
@@ -3393,20 +3708,25 @@
       selectedTextGroup.contains(document.activeElement),
     );
     if (saveAnnotation(selectedText, true)) {
-      selectionMessage = t('reader.annotations.highlightSaved');
+      selectionMessage = annotationMessage;
       if (restoreFrameFocus) restoreViewportFrameFocus();
     }
   }
 
   function startSelectionNote(): void {
+    const wasTruncated = Boolean(selectedText && exceedsAnnotationExcerptLimit(selectedText.text));
     const saved = saveAnnotation(selectedText, true);
     if (!saved) return;
-    selectionMessage = t('reader.annotations.highlightSaved');
+    const savedAnnouncement = annotationMessage;
+    selectionMessage = savedAnnouncement;
     editingAnnotationId = saved.id;
     if (!annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
     }
     openAnnotations(saved.id);
+    if (wasTruncated) {
+      annotationMessage = savedAnnouncement;
+    }
   }
 
   function editAnnotation(annotation: StoredAnnotation): void {
@@ -3572,70 +3892,183 @@
     }
   }
 
-  async function exportAnnotations(copy = false): Promise<void> {
-    if (!annotations.length || exporting) return;
-    exportMessage = '';
-    exportFallback = '';
-    exporting = true;
-    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
-    const markdown = annotationsMarkdown(title, annotations, {
-      locale: getResolvedLocale(),
-      defaultChapter: t('reader.annotations.savedTitle'),
-      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
-    });
-    const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
+  function resolveBookmarkChapterForExport(bookmark: StoredReaderLocation): string | undefined {
+    const resolved =
+      session && typeof session.resolveAnnotationLocation === 'function'
+        ? session.resolveAnnotationLocation(bookmark.cfi, bookmark.href)
+        : null;
+    const href = bookmark.href.trim() || resolved?.href || '';
+    if (resolved) {
+      const label = sectionLabelForHref(
+        tocIndex.labels,
+        href || resolved.href,
+        resolved.spineIndex,
+        spineHrefs,
+        () => '',
+      ).trim();
+      if (label) return label;
+    }
+    if (href) {
+      const direct =
+        tocIndex.labels.get(href) ?? tocIndex.labels.get(canonicalSectionHref(href)) ?? '';
+      if (direct.trim()) return direct.trim();
+    }
+    return undefined;
+  }
+
+  async function deliverMarkdownExport(
+    markdown: string,
+    suffix: 'notes' | 'bookmarks',
+    copy: boolean,
+    isStillCurrent: () => boolean,
+    setStatus: (message: string, fallback?: string) => void,
+  ): Promise<void> {
+    const name = markdownExportFileStem(title);
     try {
       if (copy) {
         await navigator.clipboard.writeText(markdown);
-        exportMessage = t('reader.annotations.markdownCopied');
+        if (!isStillCurrent()) return;
+        setStatus(t('reader.annotations.markdownCopied'));
       } else if (Capacitor.isNativePlatform() && androidReader) {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         const result = await AppPrivateTransfer.exportMarkdown({
           fileName: filename,
           content: markdown,
         });
+        if (!isStillCurrent()) return;
         if (result.exported) {
-          exportMessage = t('reader.annotations.savedMarkdown', {
-            filename: result.fileName || filename,
-          });
+          setStatus(
+            t('reader.annotations.savedMarkdown', {
+              filename: result.fileName || filename,
+            }),
+          );
         }
       } else if (Capacitor.getPlatform() === 'ios') {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         const result = await IOSNoteExport.exportMarkdown({ filename, markdown });
+        if (!isStillCurrent()) return;
         if (result.exported) {
-          exportMessage = t('reader.annotations.savedMarkdown', {
-            filename: result.fileName || filename,
-          });
+          setStatus(
+            t('reader.annotations.savedMarkdown', {
+              filename: result.fileName || filename,
+            }),
+          );
         } else {
-          exportFallback = markdown;
-          exportMessage = t('reader.annotations.copyFallback');
+          setStatus(t('reader.annotations.copyFallback'), markdown);
         }
       } else if (Capacitor.isNativePlatform()) {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         await Filesystem.writeFile({
           path: filename,
           data: markdown,
           directory: Directory.Documents,
           encoding: Encoding.UTF8,
         });
-        exportMessage = t('reader.annotations.savedToDocuments', { filename });
+        if (!isStillCurrent()) return;
+        setStatus(t('reader.annotations.savedToDocuments', { filename }));
       } else {
+        const webFilename = `${name}-${suffix}.md`;
         const blob = new Blob([markdown], { type: 'text/markdown' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `${name}-notes.md`;
+        link.download = webFilename;
         document.body.append(link);
         link.click();
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        if (isStillCurrent()) {
+          setStatus(t('reader.annotations.savedMarkdown', { filename: webFilename }));
+        }
       }
     } catch {
-      exportFallback = markdown;
-      exportMessage = t('reader.annotations.copyFallback');
+      if (!isStillCurrent()) return;
+      setStatus(t('reader.annotations.copyFallback'), markdown);
     } finally {
       exporting = false;
     }
+  }
+
+  async function exportAnnotations(copy = false): Promise<void> {
+    if (!canExportAnnotations) return;
+    exportMessage = '';
+    exportFallback = '';
+    exporting = true;
+    const panelGeneration = annotationsPanelGeneration;
+    const targetBookId = bookId;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
+    const exportBookmarksList =
+      includeBookmarksInExport && bookmarks.length > 0 ? bookmarks : undefined;
+    const markdown = annotationsMarkdown(title, filteredAnnotations, {
+      locale: getResolvedLocale(),
+      defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
+      author: resolvedBookAuthor,
+      series: resolvedBookSeries,
+      authorLine: resolvedBookAuthor
+        ? t('reader.annotations.markdownAuthor', { author: resolvedBookAuthor })
+        : undefined,
+      seriesLine: resolvedBookSeries
+        ? t('reader.annotations.markdownSeries', { series: resolvedBookSeries })
+        : undefined,
+      sortOrder: annotationSortOrder,
+      bookmarks: exportBookmarksList,
+      bookmarksHeading: t('reader.bookmarks.listTitle'),
+      highlightsHeading: t('reader.annotations.savedTitle'),
+      resolveBookmarkChapter: resolveBookmarkChapterForExport,
+    });
+    await deliverMarkdownExport(
+      markdown,
+      'notes',
+      copy,
+      () =>
+        !destroyed &&
+        bookId === targetBookId &&
+        annotationsVisible &&
+        annotationsPanelGeneration === panelGeneration,
+      (message, fallback = '') => {
+        exportMessage = message;
+        exportFallback = fallback;
+      },
+    );
+  }
+
+  async function exportBookmarks(copy = false): Promise<void> {
+    if (!bookmarks.length || exporting) return;
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    exporting = true;
+    const panelGeneration = bookmarksPanelGeneration;
+    const targetBookId = bookId;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
+    const markdown = bookmarksMarkdown(title, bookmarks, {
+      locale: getResolvedLocale(),
+      heading: t('reader.bookmarks.markdownHeading', { title: cleanExportTitle }),
+      author: resolvedBookAuthor,
+      series: resolvedBookSeries,
+      authorLine: resolvedBookAuthor
+        ? t('reader.annotations.markdownAuthor', { author: resolvedBookAuthor })
+        : undefined,
+      seriesLine: resolvedBookSeries
+        ? t('reader.annotations.markdownSeries', { series: resolvedBookSeries })
+        : undefined,
+      bookmarksHeading: t('reader.bookmarks.listTitle'),
+      resolveBookmarkChapter: resolveBookmarkChapterForExport,
+    });
+    await deliverMarkdownExport(
+      markdown,
+      'bookmarks',
+      copy,
+      () =>
+        !destroyed &&
+        bookId === targetBookId &&
+        bookmarksVisible &&
+        bookmarksPanelGeneration === panelGeneration,
+      (message, fallback = '') => {
+        bookmarkExportMessage = message;
+        bookmarkExportFallback = fallback;
+      },
+    );
   }
 
   function resultExcerptSegments(result: ReaderSearchResult): ReaderSearchExcerptSegment[] {
@@ -3801,6 +4234,7 @@
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
+      searchedQuery = '';
       searchResults = [];
       searchTruncated = false;
       searchError = trimmed ? t('reader.search.stillOpening') : '';
@@ -3839,6 +4273,7 @@
 
       if (!outcome.match) {
         searched = true;
+        searchedQuery = '';
         searchResults = [];
         searchTruncated = false;
         searchScannedChapters = outcome.scannedChapters;
@@ -3919,6 +4354,7 @@
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
+      searchedQuery = '';
       searchResults = [];
       searchTruncated = false;
       searchNextCursor = null;
@@ -3936,7 +4372,11 @@
     searching = true;
     searchStepping = false;
     searched = false;
+    searchedQuery = trimmed;
     if (!cursor) {
+      focusedSearchIndex = -1;
+      searchScrollTop = 0;
+      if (searchScrollContainer) searchScrollContainer.scrollTop = 0;
       searchResults = [];
       searchTruncated = false;
       searchNextCursor = null;
@@ -4115,11 +4555,52 @@
     void runFullBookSearch();
   }
 
+  function isSameSearchSection(left: ReaderSearchResult, right: ReaderSearchResult): boolean {
+    if (left.spineIndex !== right.spineIndex) return false;
+    if (!left.href || !right.href) return true;
+    return canonicalSectionHref(left.href) === canonicalSectionHref(right.href);
+  }
+
+  function resolveChapterStepFromResults(
+    targetResult: ReaderSearchResult,
+    results: readonly ReaderSearchResult[],
+  ): ReaderSearchStepOutcome | null {
+    const sameChapter = results.filter((candidate) => isSameSearchSection(candidate, targetResult));
+    const ordered = sortChapterSearchMatches(
+      sameChapter.some((candidate) => candidate.cfi === targetResult.cfi)
+        ? sameChapter
+        : [...sameChapter, targetResult],
+    );
+    const chapterMatchIndex = ordered.findIndex((candidate) => candidate.cfi === targetResult.cfi);
+    if (chapterMatchIndex < 0 || ordered.length === 0) return null;
+    return {
+      match: targetResult,
+      wrapped: false,
+      chapterMatchIndex,
+      chapterMatchCount: ordered.length,
+      scannedChapters: Math.max(1, searchScannedChapters),
+      totalChapters: Math.max(1, searchTotalChapters || spineHrefs.length),
+    };
+  }
+
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     const reader = session;
     if (!reader) return;
+    const resolvedQuery = (searchedQuery || searchQuery.trim() || activeSearchQuery).trim();
+    const resultsSnapshot = searchResults;
+    const lastLoadedResult = resultsSnapshot[resultsSnapshot.length - 1];
+    const chapterMayBeIncomplete =
+      Boolean(resolvedQuery) &&
+      (!searched ||
+        normalizeReaderSearchQuery(searchedQuery) !== normalizeReaderSearchQuery(resolvedQuery) ||
+        (searchTruncated &&
+          (searchNextCursor === null ||
+            (searchNextCursor.sectionCursor !== null &&
+              lastLoadedResult !== undefined &&
+              isSameSearchSection(lastLoadedResult, result)))));
     searchController?.abort();
-    searchController = null;
+    const controller = new AbortController();
+    searchController = controller;
     searching = false;
     searchStepping = false;
     flushPendingAppearance();
@@ -4138,7 +4619,13 @@
           pendingSearchOrigin = null;
         }
       }
-      if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
+      if (
+        searchController !== controller ||
+        !isCurrentNavigationAttempt(reader, attempt) ||
+        !searchVisible
+      ) {
+        return;
+      }
       if (!displayed) {
         if (!reader.wasLastDisplayAborted?.()) {
           searchError = t('reader.search.resultUnavailable');
@@ -4150,13 +4637,54 @@
         searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
         navigationCommittedDuringSearch = false;
       }
+
+      let resolvedStep = resolveChapterStepFromResults(result, resultsSnapshot);
+      if (chapterMayBeIncomplete) {
+        try {
+          const stepOutcome = await performSessionStepSearch(resolvedQuery, {
+            pivotCfi: result.cfi,
+            direction: 'next',
+            inclusive: true,
+            signal: controller.signal,
+          });
+          if (
+            searchController !== controller ||
+            !isCurrentNavigationAttempt(reader, attempt) ||
+            !searchVisible
+          ) {
+            return;
+          }
+          if (
+            stepOutcome.match &&
+            stepOutcome.chapterMatchCount > 0 &&
+            stepOutcome.chapterMatchIndex >= 0 &&
+            isSameSearchSection(stepOutcome.match, result)
+          ) {
+            resolvedStep = {
+              ...stepOutcome,
+              match: result,
+              wrapped: false,
+            };
+          }
+        } catch {
+          if (
+            controller.signal.aborted ||
+            searchController !== controller ||
+            !isCurrentNavigationAttempt(reader, attempt) ||
+            !searchVisible
+          ) {
+            return;
+          }
+        }
+      }
+
       applySearchHighlight(result.cfi);
-      activeSearchQuery = searchQuery.trim() || activeSearchQuery;
+      activeSearchQuery = searchQuery.trim() || resolvedQuery;
       activeSearchMatch = result;
-      activeSearchStep = null;
+      activeSearchStep = resolvedStep;
       activeSearchLocationCfi = location?.cfi ?? result.cfi;
       searchMatchBarVisible = true;
-      searchStatusAnnouncement = formatActiveSearchSummary(result, null);
+      searchStatusAnnouncement = formatActiveSearchSummary(result, resolvedStep);
       searchVisible = false;
       searchOpener = null;
       resumeChromeHide();
@@ -4164,6 +4692,10 @@
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt) || reader.wasLastDisplayAborted?.()) return;
       searchError = t('reader.search.resultUnavailable');
+    } finally {
+      if (searchController === controller) {
+        searchController = null;
+      }
     }
   }
 
@@ -4571,8 +5103,13 @@
     if (closePanels) {
       if (context?.kind === 'jump') closeJump();
       else if (context?.kind === 'toc') closeToc();
+      showControls();
+    } else if (hasOpenReaderPanel()) {
+      controlsVisible = true;
+      pauseChromeHide();
+    } else {
+      showControls();
     }
-    showControls();
   }
 
   async function submitPageJump(): Promise<void> {
@@ -5816,33 +6353,107 @@
             percent: displayedProgressPercent(),
           })}
           disabled={!location}
-          onpointerdown={() => {
+          onpointerdown={(event) => {
             scrubbingPointerActive = true;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = Number(event.currentTarget.value);
+            pendingPointerReleasePercent = null;
             lastInputCommittedPercent = null;
             if (!closePanels) pauseChromeHide();
           }}
+          onpointerup={(event) => {
+            if (!scrubbingPointerActive) return;
+            const nextPercent = Number(event.currentTarget.value);
+            const hadPointerInput =
+              scrubbingPointerMoved ||
+              (scrubPointerStartPercent !== null && nextPercent !== scrubPointerStartPercent);
+            scrubbingPointerActive = false;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
+            if (hadPointerInput) {
+              scrubPreviewPercent = null;
+              pendingPointerReleasePercent = nextPercent;
+              lastInputCommittedPercent = nextPercent;
+              if (!closePanels) resumeChromeHide();
+              void jumpToBookPercentage(nextPercent, closePanels);
+            } else if (!closePanels) {
+              resumeChromeHide();
+            }
+          }}
           onpointercancel={() => {
             scrubbingPointerActive = false;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
+            pendingPointerReleasePercent = null;
             scrubPreviewPercent = null;
             if (!closePanels) resumeChromeHide();
           }}
+          onblur={() => {
+            if (!scrubbingPointerActive) {
+              scrubPreviewPercent = null;
+            }
+          }}
+          onkeydown={(event) => {
+            pendingPointerReleasePercent = null;
+            if (
+              closePanels &&
+              event.key === 'Enter' &&
+              !event.defaultPrevented &&
+              !event.isComposing &&
+              !event.altKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.shiftKey
+            ) {
+              event.preventDefault();
+              percentJumpDraft = event.currentTarget.value;
+              void submitPercentageJump();
+            }
+          }}
           oninput={(event) => {
             const nextPercent = Number(event.currentTarget.value);
+            if (!scrubbingPointerActive && pendingPointerReleasePercent === nextPercent) {
+              return;
+            }
+            pendingPointerReleasePercent = null;
             scrubPreviewPercent = nextPercent;
             percentJumpDraft = String(nextPercent);
-            if (!scrubbingPointerActive) {
+            if (scrubbingPointerActive) {
+              scrubbingPointerMoved = true;
+            } else {
               lastInputCommittedPercent = nextPercent;
-              void jumpToBookPercentage(nextPercent, closePanels);
+              void jumpToBookPercentage(nextPercent, false);
             }
           }}
           onchange={(event) => {
             const nextPercent = Number(event.currentTarget.value);
+            if (!scrubbingPointerActive && pendingPointerReleasePercent === nextPercent) {
+              pendingPointerReleasePercent = null;
+              scrubPreviewPercent = null;
+              lastInputCommittedPercent = null;
+              return;
+            }
+            pendingPointerReleasePercent = null;
+            const pointerCommit =
+              scrubbingPointerActive &&
+              (scrubbingPointerMoved ||
+                (scrubPointerStartPercent !== null && nextPercent !== scrubPointerStartPercent));
             const shouldCommit =
-              scrubbingPointerActive || lastInputCommittedPercent !== nextPercent;
+              pointerCommit ||
+              (!scrubbingPointerActive && lastInputCommittedPercent !== nextPercent);
             scrubbingPointerActive = false;
-            scrubPreviewPercent = null;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
             lastInputCommittedPercent = null;
-            if (shouldCommit) void jumpToBookPercentage(nextPercent, closePanels);
+            if (pointerCommit || !hasFocusedProgressScrubber()) {
+              scrubPreviewPercent = null;
+            } else if (shouldCommit) {
+              scrubPreviewPercent = nextPercent;
+              percentJumpDraft = String(nextPercent);
+            }
+            if (shouldCommit) {
+              void jumpToBookPercentage(nextPercent, pointerCommit ? closePanels : false);
+            }
           }}
         />
       {/snippet}
@@ -6445,8 +7056,12 @@
           id="reader-search"
           variant="reader-sheet"
           bind:dialogElement={searchPanel}
+          bind:bodyElement={searchScrollContainer}
           labelledBy="reader-search-title"
           onClose={closeSearch}
+          onBodyScroll={() => syncSearchVirtualMetrics(false)}
+          onDialogFocusIn={handleSearchPanelFocusIn}
+          onDialogKeydown={(event) => void continueSearchTabbing(event)}
           onOutroEnd={syncInteractiveReaderFocus}
         >
           {#snippet header()}
@@ -6552,31 +7167,49 @@
           {/if}
           {#if searchResults.length > 0}
             <ol
-              class="mt-4 grid min-w-0 grid-cols-1 gap-2"
+              bind:this={searchListElement}
+              class="mt-4 grid min-w-0 grid-cols-1 list-none gap-2 p-0"
               aria-label={t('reader.search.resultsAriaLabel')}
+              onfocusout={handleSearchFocusOut}
             >
-              {#each searchResults as result, index (result.cfi)}
-                <li class="min-w-0">
-                  <button
-                    class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
-                    type="button"
-                    onclick={() => void openSearchResult(result)}
+              {#each searchResultSegments as segment (segment.key)}
+                {#if segment.kind === 'spacer'}
+                  <li
+                    aria-hidden="true"
+                    data-virtual-spacer="search"
+                    style:height={`${segment.height}px`}
+                  ></li>
+                {:else}
+                  {@const result = segment.item.result}
+                  {@const index = segment.index}
+                  <li
+                    use:observeSearchCard={segment.item.id}
+                    class="min-w-0"
+                    aria-setsize={searchResults.length}
+                    aria-posinset={index + 1}
+                    data-search-result-index={index}
                   >
-                    <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
-                    <span class="min-w-0 flex-1">
-                      <span class="mb-1 block break-words text-xs">
-                        {searchResultSectionLabel(result)}
+                    <button
+                      class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
+                      type="button"
+                      onclick={() => void openSearchResult(result)}
+                    >
+                      <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
+                      <span class="min-w-0 flex-1">
+                        <span class="mb-1 block break-words text-xs">
+                          {searchResultSectionLabel(result)}
+                        </span>
+                        <span class="line-clamp-3 whitespace-normal break-words">
+                          {#each resultExcerptSegments(result) as excerptSegment, segIndex (segIndex)}{#if excerptSegment.match}<mark
+                                class="reader-search-mark"
+                              >
+                                {excerptSegment.text}
+                              </mark>{:else}{excerptSegment.text}{/if}{/each}
+                        </span>
                       </span>
-                      <span class="line-clamp-3 whitespace-normal break-words">
-                        {#each resultExcerptSegments(result) as segment, segIndex (segIndex)}{#if segment.match}<mark
-                              class="reader-search-mark"
-                            >
-                              {segment.text}
-                            </mark>{:else}{segment.text}{/if}{/each}
-                      </span>
-                    </span>
-                  </button>
-                </li>
+                    </button>
+                  </li>
+                {/if}
               {/each}
             </ol>
           {/if}
@@ -6630,12 +7263,38 @@
           <p class="sr-only" role="status">{bookmarkMessage}</p>
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
-            <h3
-              id="reader-bookmark-list-title"
-              class="text-sm font-semibold uppercase tracking-wide"
-            >
-              {t('reader.bookmarks.listTitle')}
-            </h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3
+                id="reader-bookmark-list-title"
+                class="text-sm font-semibold uppercase tracking-wide"
+              >
+                {t('reader.bookmarks.listTitle')}
+              </h3>
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                onclick={() => void exportBookmarks()}
+                disabled={bookmarks.length === 0 || exporting}
+              >
+                {t('reader.annotations.exportMarkdown')}
+              </button>
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                onclick={() => void exportBookmarks(true)}
+                disabled={bookmarks.length === 0 || exporting}
+              >
+                {t('reader.annotations.copyMarkdown')}
+              </button>
+            </div>
+            <p class="break-words text-sm" role="status">{bookmarkExportMessage}</p>
+            {#if bookmarkExportFallback}
+              <label class="label mt-2">
+                <span class="label-text">{t('reader.annotations.exportedMarkdown')}</span>
+                <textarea class="textarea min-h-24" readonly value={bookmarkExportFallback}
+                ></textarea>
+              </label>
+            {/if}
             {#if bookmarks.length === 0}
               <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
@@ -6796,7 +7455,7 @@
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
-                  selectionMessage = t('reader.annotations.highlightSaved');
+                  selectionMessage = annotationMessage;
                 }
               }}
             >
@@ -6897,18 +7556,38 @@
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations()}
-              disabled={annotations.length === 0 || exporting}
+              disabled={!canExportAnnotations}
             >
-              {t('reader.annotations.exportMarkdown')}
+              {annotationFiltersActive
+                ? t('reader.annotations.exportFilteredMarkdown', {
+                    count: filteredAnnotations.length,
+                  })
+                : t('reader.annotations.exportMarkdown')}
             </button>
             <button
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations(true)}
-              disabled={annotations.length === 0 || exporting}
+              disabled={!canExportAnnotations}
             >
-              {t('reader.annotations.copyMarkdown')}
+              {annotationFiltersActive
+                ? t('reader.annotations.copyFilteredMarkdown', {
+                    count: filteredAnnotations.length,
+                  })
+                : t('reader.annotations.copyMarkdown')}
             </button>
+            {#if bookmarks.length > 0}
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                aria-pressed={includeBookmarksInExport}
+                onclick={() => {
+                  includeBookmarksInExport = !includeBookmarksInExport;
+                }}
+              >
+                {t('reader.annotations.includeBookmarks', { count: bookmarks.length })}
+              </button>
+            {/if}
           </div>
           <p class="break-words text-sm" role="status">{exportMessage}</p>
           {#if exportFallback}

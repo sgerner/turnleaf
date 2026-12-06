@@ -6381,7 +6381,322 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Landing.cfi })]);
 
+    // 7. Same-CFI jump does not create an excursion, and jumping from an already-queued return origin
+    //    keeps returnStack deduplicated while switching activeExcursion to jump for 1st-turn commit
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch2Landing, 'jump');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+
+    sessionHooks.onLocation?.(ch1Loc, 'link');
+    await settle();
+    sessionHooks.onLocation?.(ch2Landing, 'link');
+    await settle();
+    expect(
+      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+    ).not.toBeNull();
+
+    sessionHooks.onLocation?.(notesLanding, 'jump');
+    await settle();
+    expect(
+      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+    ).not.toBeNull();
+
+    sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/4)', pageIndex: 1 }, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/4)' })]);
+
     await unmount(reader);
     target.remove();
+  });
+
+  it('resolves chapter match index and total in openSearchResult for both complete and mid-chapter truncated batches', async () => {
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] },
+      { label: 'Chapter 2', href: 'chapter-2.xhtml', children: [] },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:search-counter',
+        bookId: 'book-search-counter',
+        title: 'Search Counter Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    currentHandlers()!.onRelocated(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter-1.xhtml', spineIndex: 0 }),
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const chapter1Matches: ReaderSearchResult[] = [
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'First lantern in Chapter 1',
+        segments: [{ text: 'lantern', match: true }],
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+      },
+      {
+        cfi: 'epubcfi(/6/2!/4/4/1:0)',
+        excerpt: 'Second lantern in Chapter 1',
+        segments: [{ text: 'lantern', match: true }],
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+      },
+      {
+        cfi: 'epubcfi(/6/2!/4/6/1:0)',
+        excerpt: 'Third lantern in Chapter 1',
+        segments: [{ text: 'lantern', match: true }],
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+      },
+    ];
+
+    streamSearchMock.mockResolvedValueOnce({
+      results: chapter1Matches,
+      scannedChapters: 2,
+      totalChapters: 2,
+      truncated: false,
+      limit: 1000,
+      nextCursor: null,
+    });
+
+    const searchDialog = target.querySelector<HTMLElement>('#reader-search')!;
+    const queryInput = searchDialog.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'lantern';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    searchDialog.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
+    await settle();
+
+    stepSearchMock.mockClear();
+    const resultButtons = searchDialog.querySelectorAll<HTMLButtonElement>('ol button');
+    expect(resultButtons).toHaveLength(3);
+    resultButtons[1]!.click();
+    await settle();
+
+    expect(stepSearchMock).not.toHaveBeenCalled();
+    const matchBar = target.querySelector<HTMLElement>('#reader-search-match-bar')!;
+    expect(matchBar).not.toBeNull();
+    expect(matchBar.querySelector('.reader-search-bar-meta')?.textContent?.trim()).toBe(
+      'Chapter 1 · 2 of 3',
+    );
+    expect(matchBar.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'Chapter 1 · 2 of 3',
+    );
+
+    // Mid-chapter truncated batch resolves true chapter total via stepSearch
+    streamSearchMock.mockResolvedValueOnce({
+      results: chapter1Matches.slice(0, 2),
+      scannedChapters: 1,
+      totalChapters: 2,
+      truncated: true,
+      limit: 1000,
+      nextCursor: {
+        query: 'lantern',
+        sectionIndex: 0,
+        sectionCursor: { query: 'lantern', lowerOffset: 42, segmentIndex: 2 },
+      },
+    });
+    matchBar.querySelector<HTMLButtonElement>('[aria-label="Show all search results"]')!.click();
+    await settle();
+
+    stepSearchMock.mockResolvedValueOnce({
+      match: chapter1Matches[1]!,
+      wrapped: false,
+      chapterMatchIndex: 1,
+      chapterMatchCount: 5,
+      scannedChapters: 1,
+      totalChapters: 2,
+    });
+    target.querySelectorAll<HTMLButtonElement>('#reader-search ol button')[1]!.click();
+    await settle();
+
+    expect(stepSearchMock).toHaveBeenCalledOnce();
+    const updatedBar = target.querySelector<HTMLElement>('#reader-search-match-bar')!;
+    expect(updatedBar.querySelector('.reader-search-bar-meta')?.textContent?.trim()).toBe(
+      'Chapter 1 · 2 of 5',
+    );
+    expect(updatedBar.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+      'Chapter 1 · 2 of 5',
+    );
+  });
+
+  it('virtualizes 3,000 accumulated search results across three Continue results batches while preserving ARIA set counts and Tab focus bridging', async () => {
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1', href: 'chapter-1.xhtml', children: [] },
+      { label: 'Chapter 2', href: 'chapter-2.xhtml', children: [] },
+      { label: 'Chapter 3', href: 'chapter-3.xhtml', children: [] },
+    ]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:search-virtual-3000',
+        bookId: 'book-search-virtual-3000',
+        title: 'Virtualized Search Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    currentHandlers()!.onRelocated(
+      makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'chapter-1.xhtml', spineIndex: 0 }),
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const makeBatchResults = (batchIndex: number): ReaderSearchResult[] =>
+      Array.from({ length: 1000 }, (_, offset) => {
+        const globalIndex = batchIndex * 1000 + offset;
+        return {
+          cfi: `epubcfi(/6/${(batchIndex + 1) * 2}!/4/${(offset + 1) * 2}/1:0)`,
+          excerpt: `Virtualized match #${globalIndex + 1} in chapter ${batchIndex + 1}`,
+          segments: [
+            { text: 'Virtualized ', match: false },
+            { text: 'match', match: true },
+            { text: ` #${globalIndex + 1} in chapter ${batchIndex + 1}`, match: false },
+          ],
+          href: `chapter-${batchIndex + 1}.xhtml`,
+          spineIndex: batchIndex,
+        };
+      });
+
+    const cursor1 = { query: 'match', sectionIndex: 1, sectionCursor: null };
+    const cursor2 = { query: 'match', sectionIndex: 2, sectionCursor: null };
+
+    streamSearchMock
+      .mockResolvedValueOnce({
+        results: makeBatchResults(0),
+        scannedChapters: 1,
+        totalChapters: 3,
+        truncated: true,
+        limit: 1000,
+        nextCursor: cursor1,
+      })
+      .mockResolvedValueOnce({
+        results: makeBatchResults(1),
+        scannedChapters: 1,
+        totalChapters: 3,
+        truncated: true,
+        limit: 1000,
+        nextCursor: cursor2,
+      })
+      .mockResolvedValueOnce({
+        results: makeBatchResults(2),
+        scannedChapters: 1,
+        totalChapters: 3,
+        truncated: false,
+        limit: 1000,
+        nextCursor: null,
+      });
+
+    const searchPanel = target.querySelector<HTMLElement>('#reader-search')!;
+    const searchBody = searchPanel.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(searchBody, 'clientHeight', { configurable: true, value: 360 });
+
+    const queryInput = searchPanel.querySelector<HTMLInputElement>('#reader-search-query')!;
+    queryInput.value = 'match';
+    queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    searchPanel.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
+    await settle();
+
+    const clickContinue = () => {
+      const continueBtn = [...searchPanel.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.includes('Continue results'),
+      );
+      expect(continueBtn).toBeDefined();
+      continueBtn!.click();
+    };
+
+    clickContinue();
+    await settle();
+    clickContinue();
+    await settle();
+
+    expect(searchPanel.textContent).toContain('3000 matches shown.');
+
+    const list = searchPanel.querySelector<HTMLOListElement>('ol')!;
+    Object.defineProperty(list, 'offsetTop', { configurable: true, value: 140 });
+    searchBody.scrollTop = 0;
+    searchBody.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    const initialMountedRows = [
+      ...list.querySelectorAll<HTMLElement>('[data-search-result-index]'),
+    ];
+    expect(initialMountedRows.length).toBeLessThan(20);
+    expect(list.querySelectorAll('[data-virtual-spacer="search"]')).toHaveLength(1);
+    expect(initialMountedRows[0]?.getAttribute('aria-setsize')).toBe('3000');
+    expect(initialMountedRows[0]?.getAttribute('aria-posinset')).toBe('1');
+    expect(initialMountedRows.at(-1)?.getAttribute('aria-setsize')).toBe('3000');
+    expect(initialMountedRows.at(-1)?.getAttribute('aria-posinset')).toBe('3000');
+
+    // Scroll into the middle of the 3,000-match list (~item 1,500)
+    searchBody.scrollTop = 140 + 1500 * 96;
+    searchBody.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    const midRows = [...list.querySelectorAll<HTMLElement>('[data-search-result-index]')];
+    const midIndices = midRows.map((el) => Number(el.dataset.searchResultIndex));
+    expect(midRows.length).toBeLessThan(20);
+    expect(midIndices[0]).toBe(0);
+    expect(midIndices.at(-1)).toBe(2999);
+    expect(midIndices.some((idx) => idx >= 1498 && idx <= 1503)).toBe(true);
+    expect(list.querySelectorAll('[data-virtual-spacer="search"]')).toHaveLength(2);
+
+    // Reset to top and verify Tab bridging across the virtual spacer
+    searchBody.scrollTop = 0;
+    searchBody.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    const topIndices = [...list.querySelectorAll<HTMLElement>('[data-search-result-index]')].map(
+      (el) => Number(el.dataset.searchResultIndex),
+    );
+    const edgeIndex = topIndices.filter((idx) => idx < 2999).at(-1)!;
+    expect(topIndices).not.toContain(edgeIndex + 1);
+
+    const edgeBtn = list
+      .querySelector<HTMLElement>(`[data-search-result-index="${edgeIndex}"]`)!
+      .querySelector<HTMLButtonElement>('button')!;
+    edgeBtn.focus();
+
+    const forwardTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    edgeBtn.dispatchEvent(forwardTab);
+    expect(forwardTab.defaultPrevented).toBe(true);
+    await settle();
+
+    const bridgedCard = list.querySelector<HTMLElement>(
+      `[data-search-result-index="${edgeIndex + 1}"]`,
+    );
+    expect(bridgedCard).not.toBeNull();
+    expect(document.activeElement).toBe(bridgedCard!.querySelector('button'));
   });
 });
