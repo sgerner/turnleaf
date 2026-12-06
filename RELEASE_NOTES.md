@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: overlap shelf fetches and diff SQLite shelf writes
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, onDestroy, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
@@ -91,11 +91,7 @@ vi.mock('./Reader.svelte', () => ({
     button.textContent = 'Close reader';
     button.addEventListener('click', () => props.onBack());
     anchor.before(button);
-    return {
-      $destroy() {
-        button.remove();
-      },
-    };
+    onDestroy(() => button.remove());
   },
 }));
 
