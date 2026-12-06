@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: scope library continuation to chapter parts, immediate volumes, and reading lists
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

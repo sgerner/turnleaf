@@ -1,7 +1,7 @@
 <script lang="ts">
   import FilterCombobox from './FilterCombobox.svelte';
   import { sanitizeSynopsisToPlainText } from './book-synopsis';
-  import { selectContinueBook } from '../library/continue-reading';
+  import { resolveContinueReading } from '../library/continue-reading';
   import { normalizeLibrarySearch } from './library-search';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
@@ -987,7 +987,13 @@
   const MAX_RECONNECT_SETTLE_CHECKS = 84;
   let reachability = $state<ReachabilityState>(initialReachability);
   const offline = $derived(reachability.offline);
-  const continueBook = $derived(selectContinueBook(displayableBooks, offline));
+  const continueSelection = $derived(
+    resolveContinueReading(shelfBooks, offline, {
+      locale: getResolvedLocale(),
+      readingListMembership,
+    }),
+  );
+  const continueBook = $derived(continueSelection?.book ?? null);
   let bannerCause: BannerCause = null;
   let pendingSettledCoverReload = false;
   let initialRefreshPending = false;
@@ -10108,13 +10114,53 @@
         </div>
       </header>
 
-      {#if continueBook}
+      {#if !loading && displayableBooks.length > 0}
+        <div
+          class="mt-5 flex flex-wrap gap-2"
+          role="group"
+          aria-label={t('library.shelvesAriaLabel')}
+        >
+          {#each shelfOptions as shelf (shelf.key)}
+            <button
+              class="btn btn-sm btn-multiline min-h-11 max-w-full px-3 py-2 text-left text-xs sm:text-sm {activeShelf ===
+              shelf.key
+                ? 'preset-filled-primary-700-300'
+                : 'preset-tonal-surface'}"
+              type="button"
+              aria-pressed={activeShelf === shelf.key}
+              onclick={() => selectShelf(shelf.key)}
+            >
+              {shelf.label}
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if continueBook && continueSelection}
         {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
         {@const continueSeries = distinctBookSeries(continueBook)}
+        {@const continueUnavailableOffline =
+          !continueBook.downloadPath && (offline || serverTransferBlocked)}
+        {@const continueOpenDisabled =
+          downloadingBookId === continueBook.id ||
+          continueUnavailableOffline ||
+          (!continueBook.downloadPath && continueBook.remoteAvailable === false)}
+        {@const continueEyebrowKey =
+          continueSelection.source === 'reading-list'
+            ? 'library.continueReadingNextInList'
+            : continueSelection.source === 'next-part' && continueBook.pagesRead === 0
+              ? 'library.continueReadingNextPart'
+              : continueSelection.source === 'next-volume' && continueBook.pagesRead === 0
+                ? 'library.continueReadingNextVolume'
+                : 'library.continueReading'}
         <button
-          class="card preset-tonal-surface mt-6 flex w-full cursor-pointer flex-wrap items-center gap-4 p-3 text-left sm:gap-5 sm:p-4"
+          class="card preset-tonal-surface mt-4 flex min-h-11 w-full flex-wrap items-center gap-4 p-3 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5 sm:p-4"
           type="button"
-          onclick={() => void open(continueBook!)}
+          data-continue-reading
+          disabled={continueOpenDisabled}
+          onclick={() => {
+            if (!continueOpenDisabled) void open(continueBook);
+          }}
           transition:fade
         >
           {#if continueCover}
@@ -10132,14 +10178,18 @@
             ></div>
           {/if}
           <div class="min-w-[min(100%,10rem)] flex-1">
-            <p class="text-xs uppercase tracking-wider text-surface-700-300">
-              {t(
-                continueBook.pagesRead === 0
-                  ? 'library.continueReadingNextVolume'
-                  : 'library.continueReading',
-              )}
-              {#if !continueBook.downloadPath}
-                {t('library.downloadToResumeSuffix')}
+            <p
+              class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
+            >
+              <span>{t(continueEyebrowKey)}</span>
+              {#if continueUnavailableOffline}
+                <span
+                  class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
+                >
+                  {t('library.unavailableOfflineSuffix')}
+                </span>
+              {:else if !continueBook.downloadPath}
+                <span>{t('library.downloadToResumeSuffix')}</span>
               {/if}
             </p>
             <h2
@@ -10174,28 +10224,6 @@
             </div>
           </div>
         </button>
-      {/if}
-
-      {#if !loading && displayableBooks.length > 0}
-        <div
-          class="mt-5 flex flex-wrap gap-2"
-          role="group"
-          aria-label={t('library.shelvesAriaLabel')}
-        >
-          {#each shelfOptions as shelf (shelf.key)}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 max-w-full px-3 py-2 text-left text-xs sm:text-sm {activeShelf ===
-              shelf.key
-                ? 'preset-filled-primary-700-300'
-                : 'preset-tonal-surface'}"
-              type="button"
-              aria-pressed={activeShelf === shelf.key}
-              onclick={() => selectShelf(shelf.key)}
-            >
-              {shelf.label}
-            </button>
-          {/each}
-        </div>
       {/if}
 
       <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
