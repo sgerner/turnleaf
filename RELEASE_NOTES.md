@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
 - fix: verify release digests and enforce publish guards
 - ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
 - feat: add continuity recovery banner and reset guardrails

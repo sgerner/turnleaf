@@ -584,7 +584,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
         expect(body.querySelector('[data-toc-index="119"]')).toBeNull();
 
         // Focus chapter 3 (index 2), scroll far down via .dialog-body so chapter 4 (index 3) unmounts
-        // while chapter 3 stays pinned, then press Tab to verify continueTocTabbing scrolls & focuses index 3.
+        // while chapter 3 stays pinned, then press ArrowDown to scroll & focus index 3 and Tab to wrap to Close.
         const focusedButton = body.querySelector<HTMLButtonElement>('[data-toc-index="2"]')!;
         focusedButton.focus();
         await settle();
@@ -598,19 +598,28 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
         expect(body.querySelector('[data-toc-index="50"]')).not.toBeNull();
         expect(body.querySelector('[data-toc-index="3"]')).toBeNull();
 
-        const tabNext = new KeyboardEvent('keydown', {
-          key: 'Tab',
+        const arrowNext = new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
           bubbles: true,
           cancelable: true,
         });
-        focusedButton.dispatchEvent(tabNext);
+        focusedButton.dispatchEvent(arrowNext);
         await settle();
 
-        expect(tabNext.defaultPrevented).toBe(true);
+        expect(arrowNext.defaultPrevented).toBe(true);
         const nextRowButton = body.querySelector<HTMLButtonElement>('[data-toc-index="3"]');
         expect(nextRowButton).not.toBeNull();
         expect(document.activeElement).toBe(nextRowButton);
         expect(body.scrollTop).toBeLessThan(2400);
+
+        const tabToClose = new KeyboardEvent('keydown', {
+          key: 'Tab',
+          bubbles: true,
+          cancelable: true,
+        });
+        nextRowButton!.dispatchEvent(tabToClose);
+        expect(tabToClose.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(closeButton);
       }
 
       closeButton.click();

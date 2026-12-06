@@ -391,6 +391,14 @@ describe('TOC path resolution and indexing', () => {
     ]);
     const firstItem: FlatTocItem | undefined = indexed.items[0];
     expect(firstItem?.sectionHref).toBe(malformedPercent);
+    expect(firstItem?.parentIndex).toBe(-1);
+    expect(firstItem?.firstChildIndex).toBe(-1);
+    expect(indexed.items[2]?.parentIndex).toBe(-1);
+    expect(indexed.items[2]?.firstChildIndex).toBe(3);
+    expect(indexed.items[3]?.parentIndex).toBe(2);
+    expect(indexed.items[3]?.firstChildIndex).toBe(-1);
+    expect(indexed.tree[2]?.firstChildIndex).toBe(3);
+    expect(indexed.tree[2]?.children[0]?.parentIndex).toBe(2);
     expect(sectionLabelForHref(indexed.labels, `${malformedPercent}#other`, 0)).toBe('Organic');
     expect(sectionLabelForHref(indexed.labels, `${loneSurrogate}#other`, 1)).toBe('Surrogate');
     expect(sectionLabelForHref(indexed.labels, 'Text/Ch%203.xhtml#sec-2', 2)).toBe(
