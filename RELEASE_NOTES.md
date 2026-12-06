@@ -3,6 +3,7 @@
 ## Unreleased
 
 - refactor: consolidate server rotation handlers in Library
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
