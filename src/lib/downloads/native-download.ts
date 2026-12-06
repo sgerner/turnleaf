@@ -315,6 +315,7 @@ export interface DownloadedBookFile {
   size: number;
   transferredSize?: number;
   spineCount?: number | null;
+  linearSpineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
@@ -815,7 +816,7 @@ export async function downloadEpub(
               { includeMetadata: true },
             );
             throwIfAborted(signal);
-            let { spineCount } = prepared;
+            let { spineCount, linearSpineCount } = prepared;
             if (prepared.bytes) {
               await writePreparedEpub(path, prepared.bytes, signal);
               throwIfAborted(signal);
@@ -827,6 +828,7 @@ export async function downloadEpub(
                 includeMetadata: true,
               });
               spineCount = verified.spineCount ?? spineCount;
+              linearSpineCount = verified.linearSpineCount ?? linearSpineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
@@ -836,6 +838,7 @@ export async function downloadEpub(
               size: prepared.bytes?.length ?? stat.size,
               transferredSize: prepared.transferredSize,
               spineCount,
+              linearSpineCount,
             };
           },
           publish: async (path, verified) => {
@@ -889,6 +892,7 @@ export async function verifyDownloadedEpub(
       webViewUrl,
       size: stat.size,
       spineCount: validated.spineCount,
+      linearSpineCount: validated.linearSpineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;

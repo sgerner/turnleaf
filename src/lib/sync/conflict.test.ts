@@ -324,4 +324,73 @@ describe('Kavita page updates', () => {
     expect(toKavitaPageNumber(0.5, 25, 4, 10)).toBe(13);
     expect(toKavitaPageNumber(0.5, 10, 4, 10)).toBe(5);
   });
+
+  it('keeps intermediate pages in the final chapter at totalPages - 1 and returns totalPages only when completed = true on compatible spines', () => {
+    expect(toKavitaPageNumber(0.95, 16, 15, 16, false)).toBe(15);
+    expect(toKavitaPageNumber(1, 16, 15, 16, false)).toBe(15);
+    expect(toKavitaPageNumber(1, 16, 15, 16, true)).toBe(16);
+    expect(toKavitaPageNumber(1, 16, undefined, undefined, true)).toBe(16);
+    expect(toKavitaPageNumber(1, 1, 0, 1, true)).toBe(1);
+    // Outdated local copy does not mark newly added server chapters read
+    expect(toKavitaPageNumber(1, 25, 9, 10, true)).toBe(24);
+  });
+
+  it('treats percentage >= 1 and pageNum >= totalPages with non-null xpath as completed without false conflicts', () => {
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/32!/4/2/10:0)',
+          percentage: 1,
+          pendingSync: true,
+          xpath: '//body/DocFragment[16]/body/p[10]',
+          serverPageNum: 8,
+          serverXpath: '//body/DocFragment[8]/body/p[1]',
+        },
+        {
+          pageNum: 16,
+          bookScrollId: '//body/DocFragment[16]/body/p[10]',
+        },
+        16,
+        false,
+        16,
+      ),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/32!/4/2/10:0)',
+          percentage: 1,
+          pendingSync: false,
+          xpath: '//body/DocFragment[16]/body/p[10]',
+          serverPageNum: null,
+          serverXpath: null,
+        },
+        {
+          pageNum: 16,
+          bookScrollId: '//body/DocFragment[16]/body/p[10]',
+        },
+        16,
+        true,
+        16,
+      ),
+    ).toBe('local');
+    // Incompatible spines still surface a conflict when pendingSync has non-null XPath
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/20!/4/2/10:0)',
+          percentage: 1,
+          pendingSync: true,
+          xpath: '//body/DocFragment[10]/body/p[10]',
+        },
+        {
+          pageNum: 25,
+          bookScrollId: '//body/DocFragment[25]/body/p[1]',
+        },
+        25,
+        false,
+        10,
+      ),
+    ).toBe('conflict');
+  });
 });

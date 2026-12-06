@@ -18,7 +18,9 @@ import {
 } from './android-smoke.mjs';
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
-const title = 'Turnleaf CI EPUB';
+export const title = 'Turnleaf CI EPUB';
+export const volumeTwoTitle = `${title} Volume 2`;
+const seriesTitle = `${title} Series`;
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -455,7 +457,11 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
       response.writeHead(503).end();
       return;
     }
-    const pagesRead = uploads.at(-1)?.pageNum ?? 0;
+    const latestChapterUpload = (targetChapterId) =>
+      [...uploads].reverse().find((item) => item.chapterId === targetChapterId);
+    const volumeOnePagesRead = latestChapterUpload(1)?.pageNum ?? 0;
+    const volumeTwoPagesRead = latestChapterUpload(2)?.pageNum ?? 0;
+    const pagesRead = volumeOnePagesRead + volumeTwoPagesRead;
     let body;
     switch (path) {
       case '/api/Health':
@@ -473,23 +479,46 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         body = [];
         break;
       case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
+        body = [{ id: 1, libraryId: 1, name: seriesTitle, format: 3, pages: 4, pagesRead }];
         break;
       case '/api/Series/series-detail':
         body = {
           volumes: [
             {
               id: 1,
+              number: 1,
+              minNumber: 1,
               chapters: [
                 {
                   id: 1,
                   volumeId: 1,
+                  minNumber: 1,
+                  sortOrder: 1,
                   title,
                   titleName,
                   pages: 2,
-                  pagesRead,
+                  pagesRead: volumeOnePagesRead,
                   format: 3,
                   files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                },
+              ],
+            },
+            {
+              id: 2,
+              number: 2,
+              minNumber: 2,
+              chapters: [
+                {
+                  id: 2,
+                  volumeId: 2,
+                  minNumber: 2,
+                  sortOrder: 2,
+                  title: volumeTwoTitle,
+                  titleName: volumeTwoTitle,
+                  pages: 2,
+                  pagesRead: volumeTwoPagesRead,
+                  format: 3,
+                  files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
                 },
               ],
             },
@@ -534,9 +563,22 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           })
           .end(epub);
         return;
-      case '/api/Reader/get-progress':
-        body = uploads.at(-1) ?? emptyProgress;
+      case '/api/Reader/get-progress': {
+        const requestedChapterId = Number.parseInt(
+          requestUrl.searchParams.get('chapterId') ?? '',
+          10,
+        );
+        if (Number.isFinite(requestedChapterId) && requestedChapterId > 0) {
+          body = latestChapterUpload(requestedChapterId) ?? {
+            ...emptyProgress,
+            volumeId: requestedChapterId,
+            chapterId: requestedChapterId,
+          };
+        } else {
+          body = uploads.at(-1) ?? emptyProgress;
+        }
         break;
+      }
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
@@ -737,6 +779,29 @@ export async function waitForStablePassageUpload(uploads, startIndex, expectedPa
   });
 }
 
+export async function waitForStableCompletionUpload(uploads, startIndex, totalPages = 2) {
+  let previousPayload = null;
+  let consecutiveSamples = 0;
+  return waitFor('stable final-page completion upload', () => {
+    const progress = uploads.slice(startIndex).at(-1);
+    if (
+      !progress ||
+      progress.chapterId !== 1 ||
+      progress.pageNum !== totalPages ||
+      typeof progress.bookScrollId !== 'string' ||
+      !progress.bookScrollId.startsWith('//body/DocFragment[')
+    ) {
+      previousPayload = null;
+      consecutiveSamples = 0;
+      return false;
+    }
+    const payload = JSON.stringify(progress);
+    consecutiveSamples = payload === previousPayload ? consecutiveSamples + 1 : 1;
+    previousPayload = payload;
+    return consecutiveSamples >= 4 ? progress : false;
+  });
+}
+
 export const chapterIsolated = (number) => `(() => {
   const frame = Array.from(document.querySelectorAll('iframe')).find(
     candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
@@ -884,9 +949,56 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
   throw new Error(`Could not reach a later page in chapter ${number} after 20 page turns.`);
 }
 
+export async function turnUntilBookEnd(web) {
+  const progressExpression =
+    "Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'))";
+  for (let turn = 0; turn < 30; turn += 1) {
+    const currentProgress = await web.evaluate(progressExpression);
+    if (currentProgress === 100) return 100;
+    if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
+      throw new Error('The next-page control is unavailable.');
+    }
+    await waitFor('forward progress toward the final page', async () => {
+      const nextProgress = await web.evaluate(progressExpression);
+      return (
+        nextProgress === 100 ||
+        (Number.isFinite(currentProgress) &&
+          Number.isFinite(nextProgress) &&
+          nextProgress > currentProgress)
+      );
+    });
+  }
+  const finalProgress = await web.evaluate(progressExpression);
+  if (finalProgress === 100) return 100;
+  throw new Error(`Could not reach 100% progress after 30 page turns (at ${finalProgress}%).`);
+}
+
+export const continueReadingNextVolume = (
+  expectedNextTitle = volumeTwoTitle,
+  completedTitle = title,
+) => `(() => {
+  const completedCardVisible = Array.from(document.querySelectorAll('[data-book-open]')).some(
+    (button) => (button.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(`Open ${completedTitle},`)})
+  );
+  if (completedCardVisible) return false;
+  return Array.from(document.querySelectorAll('main button')).some((button) => {
+    const heading = button.querySelector('h2')?.textContent?.trim();
+    const text = button.textContent ?? '';
+    return heading === ${JSON.stringify(expectedNextTitle)} && text.includes('Next volume');
+  });
+})()`;
+
 const renderedCover = `(() => {
   const image = document.querySelector('[data-book-open]')?.parentElement?.querySelector('img');
   return Boolean(image && image.complete && image.naturalWidth > 0);
+})()`;
+
+const allRenderedCovers = `(() => {
+  const cards = Array.from(document.querySelectorAll('[data-book-open]'));
+  return cards.length === 2 && cards.every((card) => {
+    const image = card.parentElement?.querySelector('img');
+    return Boolean(image && image.complete && image.naturalWidth > 0);
+  });
 })()`;
 
 const retryDownloadReady = `Array.from(document.querySelectorAll('button')).some(
@@ -991,8 +1103,10 @@ async function run() {
     await waitFor('refresh library for online cover', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
-    await waitFor('rendered online cover', () => web.evaluate(renderedCover));
-    if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+    await waitFor('rendered online covers', () => web.evaluate(allRenderedCovers));
+    if (fixture.covers !== 2) {
+      throw new Error(`Expected two cached cover transfers, received ${fixture.covers}.`);
+    }
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
@@ -1063,9 +1177,9 @@ async function run() {
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
-    await waitFor('saved offline progress', () =>
+    await waitFor('saved offline mid-chapter 50% progress', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
+        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
       ),
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
@@ -1154,22 +1268,32 @@ async function run() {
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
     const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
-    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
+    const midChapterUpload = await waitForStablePassageUpload(
+      fixture.uploads,
+      uploadCount,
+      expectedPassagePath,
+    );
+    if (midChapterUpload.pageNum !== 1) {
+      throw new Error(
+        `Expected mid-chapter sync to keep pageNum at 1 of 2, received ${midChapterUpload.pageNum}.`,
+      );
+    }
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(
         `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
       );
     }
-    await waitFor('return to library after reconnect', async () => {
+    const completionUploadStart = fixture.uploads.length;
+    await turnUntilBookEnd(web);
+    await waitForStableCompletionUpload(fixture.uploads, completionUploadStart, 2);
+    await waitFor('return to library after finishing volume 1', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
-    await waitFor('saved passage after reconnect', () =>
-      web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
-      ),
+    await waitFor('finished volume 1 hidden and volume 2 selected for continuation', () =>
+      web.evaluate(continueReadingNextVolume(volumeTwoTitle, title)),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
     assertNoHostileRequests(fixture, 'completing reconnect sync');

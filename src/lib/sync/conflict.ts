@@ -38,14 +38,21 @@ export function toKavitaPageNumber(
   totalPages: number,
   spineIndex?: number,
   downloadedPages?: number | null,
+  completed?: boolean,
 ): number {
   if (!Number.isFinite(percentage) || totalPages <= 0) return 0;
+  const incompatibleSpine = Boolean(
+    downloadedPages && downloadedPages > 0 && downloadedPages !== totalPages,
+  );
+  if (completed === true && !incompatibleSpine) {
+    return totalPages;
+  }
   const hasSpine = Number.isInteger(spineIndex) && spineIndex !== undefined && spineIndex >= 0;
   const nearestPage = hasSpine
-    ? downloadedPages && downloadedPages > 0 && downloadedPages !== totalPages
+    ? incompatibleSpine
       ? Math.max(
           spineIndex > 0 || percentage > 0 ? 1 : 0,
-          Math.round(((spineIndex + 1) / downloadedPages) * totalPages),
+          Math.round(((spineIndex + 1) / downloadedPages!) * totalPages),
         )
       : spineIndex + 1
     : Math.round(Math.max(0, percentage) * totalPages);
@@ -114,11 +121,11 @@ export function chooseOpenProgress(
   if (local.pendingSync) {
     if (remoteUnchanged) return 'local';
     if (
-      !normalizeLocatorXPath(local.xpath) &&
       local.percentage >= 1 &&
-      !normalizeLocatorXPath(remote.bookScrollId) &&
       bookPages > 0 &&
-      remote.pageNum >= bookPages
+      remote.pageNum >= bookPages &&
+      (!incompatibleSpine ||
+        (!normalizeLocatorXPath(local.xpath) && !normalizeLocatorXPath(remote.bookScrollId)))
     ) {
       return 'local';
     }
@@ -144,6 +151,7 @@ export function chooseOpenProgress(
           bookPages,
           undefined,
           downloadedPages,
+          local.percentage >= 1,
         );
         if (localPageNum === remote.pageNum) return 'local';
         const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;

@@ -64,6 +64,7 @@ export interface ReaderLocation {
   spineIndex: number;
   pageIndex: number;
   pageCount: number;
+  atLinearEnd?: boolean | undefined;
   direction?: ReaderDirection;
   axis?: ReaderAxis;
   passedAnchors?: string[];
@@ -128,14 +129,17 @@ export interface ReaderSearchStepOutcome {
 
 export function resolveSpinePercentageTarget(
   percentage: number,
-  sectionCount: number,
+  linearSectionCount: number,
 ): { sectionIndex: number; sectionProgress: number } | null {
-  if (!Number.isFinite(percentage) || sectionCount <= 0) return null;
+  const count = Math.floor(linearSectionCount);
+  if (!Number.isFinite(percentage) || !Number.isFinite(linearSectionCount) || count <= 0) {
+    return null;
+  }
   const clamped = Math.max(0, Math.min(1, percentage));
   if (clamped >= 1) {
-    return { sectionIndex: sectionCount - 1, sectionProgress: 1 };
+    return { sectionIndex: count - 1, sectionProgress: 1 };
   }
-  const scaled = Math.max(0, Math.min(sectionCount - 1e-7, clamped * sectionCount + 1e-9));
+  const scaled = Math.max(0, Math.min(count - 1e-7, clamped * count + 1e-9));
   const sectionIndex = Math.floor(scaled);
   const sectionProgress = Math.max(0, Math.min(1, scaled - sectionIndex));
   return { sectionIndex, sectionProgress };
@@ -278,6 +282,7 @@ export function resolveReaderKeyboardAction(
 interface SpineSection {
   href: string;
   index: number;
+  linear?: boolean | undefined;
   url?: string | undefined;
   document?: Document | undefined;
   contents?: Element | undefined;
@@ -5428,7 +5433,11 @@ export class ReaderSession {
   private applyRelocation: ((location: Location, allowReflow?: boolean) => void) | null = null;
   private spine: {
     sections: SpineSection[];
+    linearSections: SpineSection[];
     indexes: Map<string, number>;
+    linearIndexes: Map<string, number>;
+    linearSectionOrder: Map<SpineSection, number>;
+    sectionPositions: Map<SpineSection, number>;
     hrefs: Map<string, string>;
     spineHrefs: string[];
   } | null = null;
@@ -6787,17 +6796,58 @@ export class ReaderSession {
   ): void {
     if (!this.onLocation) return;
     const start = location.start;
-    const { sections, indexes, hrefs } = this.getSpine();
-    const sectionCount = Math.max(1, sections.length);
+    const {
+      sections,
+      linearSections,
+      indexes,
+      linearIndexes,
+      linearSectionOrder,
+      sectionPositions,
+      hrefs,
+    } = this.getSpine();
+    const linearSectionCount = Math.max(1, linearSections.length);
     const matchedHref = indexes.has(start.href)
       ? start.href
       : (matchSpineHref(start.href, hrefs) ?? start.href);
-    const sectionIndex = indexes.get(matchedHref) ?? 0;
+    const fullSectionIndex = indexes.get(matchedHref) ?? 0;
+    const indexedSection = sections[start.index];
+    const currentSection =
+      indexedSection && this.matchesSpineHref(start.href, indexedSection.href)
+        ? indexedSection
+        : sections[fullSectionIndex];
+    const linearIndex =
+      (currentSection ? linearSectionOrder.get(currentSection) : undefined) ??
+      linearIndexes.get(matchedHref);
     const divisor = this.activeSpreadDivisor(location);
     const pageCount = Math.max(1, Math.ceil(start.displayed.total / divisor));
     const pageIndex = this.pageIndex(start.displayed.page, pageCount, divisor);
     const sectionProgress = pageIndex / pageCount;
-    const semanticPercentage = (sectionIndex + sectionProgress) / sectionCount;
+    const atSectionEnd =
+      pageIndex >= pageCount - 1 ||
+      (location.end?.index === start.index &&
+        start.displayed.total > 0 &&
+        (location.end.displayed?.page ?? 0) >= start.displayed.total);
+    const atLinearEnd =
+      linearIndex !== undefined &&
+      linearSections.length > 0 &&
+      linearIndex === linearSections.length - 1 &&
+      atSectionEnd;
+    let effectiveLinearIndex = linearIndex ?? 0;
+    if (linearIndex === undefined) {
+      const currentPosition =
+        (currentSection ? sectionPositions.get(currentSection) : undefined) ?? fullSectionIndex;
+      let precedingLinearCount = 0;
+      for (const candidate of linearSections) {
+        const candidatePosition = sectionPositions.get(candidate) ?? candidate.index;
+        if (candidatePosition < currentPosition) {
+          precedingLinearCount += 1;
+        }
+      }
+      effectiveLinearIndex = Math.min(linearSectionCount - 1, precedingLinearCount);
+    }
+    const semanticPercentage = atLinearEnd
+      ? 1
+      : (effectiveLinearIndex + sectionProgress) / linearSectionCount;
     const passedAnchors = this.resolvePassedAnchors(location, matchedHref);
     const reported: ReaderLocation = {
       ...start,
@@ -6805,6 +6855,7 @@ export class ReaderSession {
       spineIndex: start.index,
       pageIndex,
       pageCount,
+      atLinearEnd,
       xpath: this.cfiToXPath(start.cfi, start.index),
       direction: this.getDirection(),
       axis: this.getAxis(),
@@ -12447,10 +12498,10 @@ export class ReaderSession {
     jumpTarget?: ReaderLinkReturnTarget | null,
   ): Promise<boolean> {
     if (!Number.isFinite(percentage) || !this.isCurrentLocationOperation(generation)) return false;
-    const { sections } = this.getSpine();
-    const target = resolveSpinePercentageTarget(percentage, sections.length);
+    const { linearSections } = this.getSpine();
+    const target = resolveSpinePercentageTarget(percentage, linearSections.length);
     if (!target) return false;
-    const section = sections[target.sectionIndex];
+    const section = linearSections[target.sectionIndex];
     if (!section) return false;
 
     if (jumpTarget !== undefined) {
@@ -13020,6 +13071,10 @@ export class ReaderSession {
             this.enqueueNavigationDispatchMarker(operation);
           }
 
+          const beforeLocation = this.current ?? rendition.location ?? priorLocation;
+          const beforePosition = beforeLocation?.start
+            ? this.locationPagePosition(beforeLocation)
+            : null;
           const attemptRevision = this.resizeRevision;
           const turn: NonNullable<ReaderSession['activeTurn']> = { abortedSection: null };
           this.activeTurn = turn;
@@ -13084,6 +13139,82 @@ export class ReaderSession {
               return;
             }
             continue;
+          }
+
+          const afterLocation = this.current ?? rendition.location ?? beforeLocation;
+          const adjacentLinear = this.resolveAdjacentLinearTurnSection(
+            beforeLocation,
+            beforePosition,
+            afterLocation,
+            direction,
+          );
+          if (adjacentLinear) {
+            operation.dispatched = true;
+            operation.reportQueued = false;
+            operation.initialStart ??= beforeLocation?.start
+              ? { cfi: beforeLocation.start.cfi, href: beforeLocation.start.href }
+              : null;
+            if (direction === 'previous') {
+              this.pendingPreviousRetry = {
+                generation,
+                href: adjacentLinear.href,
+                index: adjacentLinear.index,
+              };
+            }
+            try {
+              const completed = await this.displayOperationAtGeneration(
+                adjacentLinear.href,
+                operation,
+              );
+              if (
+                completed &&
+                direction === 'previous' &&
+                this.pendingPreviousRetry?.generation === generation
+              ) {
+                this.pendingPreviousRetry = null;
+                const landed = await this.readRenderedLocation();
+                if (
+                  landed?.start &&
+                  this.matchesSpineHref(landed.start.href, adjacentLinear.href)
+                ) {
+                  const { pageIndex, pageCount } = this.locationPagePosition(landed);
+                  const manager = (
+                    rendition as unknown as {
+                      manager?: {
+                        layout?: { delta?: number };
+                        views?: { first?: () => { width?: () => number } | undefined };
+                        moveTo?: (offset: { left: number; top: number }, width?: number) => void;
+                      };
+                    }
+                  ).manager;
+                  const delta = manager?.layout?.delta ?? 0;
+                  if (
+                    pageCount > 1 &&
+                    pageIndex < pageCount - 1 &&
+                    delta > 0 &&
+                    typeof manager?.moveTo === 'function'
+                  ) {
+                    const viewWidth = manager.views?.first?.()?.width?.() ?? pageCount * delta;
+                    operation.reportQueued = false;
+                    if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
+                      this.pendingNavigations.unshift(operation);
+                    }
+                    manager.moveTo({ left: (pageCount - 1) * delta, top: 0 }, viewWidth);
+                    await rendition.reportLocation?.();
+                  }
+                }
+              }
+              if (completed) {
+                this.completeNavigationOperation(operation);
+              } else {
+                this.cancelNavigationOperation(generation, true);
+              }
+            } finally {
+              if (this.pendingPreviousRetry?.generation === generation) {
+                this.pendingPreviousRetry = null;
+              }
+            }
+            return;
           }
 
           this.completeNavigationOperation(operation);
@@ -14984,19 +15115,112 @@ export class ReaderSession {
     }
   }
 
+  private resolveAdjacentLinearTurnSection(
+    beforeLocation: Location | null | undefined,
+    beforePosition: { pageIndex: number; pageCount: number } | null,
+    afterLocation: Location | null | undefined,
+    direction: 'next' | 'previous',
+  ): SpineSection | null {
+    const { sections, linearSections, indexes, linearSectionOrder, sectionPositions, hrefs } =
+      this.getSpine();
+    if (linearSections.length === 0) return null;
+
+    const resolveSection = (location: Location | null | undefined): SpineSection | undefined => {
+      const start = location?.start;
+      if (!start) return undefined;
+      const byIndex = sections[start.index];
+      if (byIndex && this.matchesSpineHref(start.href, byIndex.href)) {
+        return byIndex;
+      }
+      const matchedHref = indexes.has(start.href)
+        ? start.href
+        : (matchSpineHref(start.href, hrefs) ?? start.href);
+      const foundIndex = indexes.get(matchedHref);
+      return foundIndex !== undefined ? sections[foundIndex] : undefined;
+    };
+
+    const findAdjacent = (pivotPosition: number): SpineSection | null => {
+      if (direction === 'next') {
+        for (const candidate of linearSections) {
+          const candidatePosition = sectionPositions.get(candidate) ?? candidate.index;
+          if (candidatePosition > pivotPosition) return candidate;
+        }
+        return null;
+      }
+      for (let idx = linearSections.length - 1; idx >= 0; idx -= 1) {
+        const candidate = linearSections[idx]!;
+        const candidatePosition = sectionPositions.get(candidate) ?? candidate.index;
+        if (candidatePosition < pivotPosition) return candidate;
+      }
+      return null;
+    };
+
+    const beforeSection = resolveSection(beforeLocation);
+    const afterSection = resolveSection(afterLocation);
+
+    if (afterSection && !linearSectionOrder.has(afterSection) && afterSection !== beforeSection) {
+      const pivotPosition = sectionPositions.get(afterSection) ?? afterSection.index;
+      return findAdjacent(pivotPosition);
+    }
+
+    if (beforeSection?.linear === false) {
+      const atBoundary =
+        direction === 'next'
+          ? !beforePosition || beforePosition.pageIndex >= beforePosition.pageCount - 1
+          : !beforePosition || beforePosition.pageIndex <= 0;
+      const afterPosition = afterLocation?.start ? this.locationPagePosition(afterLocation) : null;
+      const moved = Boolean(
+        beforeLocation?.start &&
+        afterLocation?.start &&
+        (afterLocation.start.index !== beforeLocation.start.index ||
+          afterLocation.start.href !== beforeLocation.start.href ||
+          afterLocation.start.cfi !== beforeLocation.start.cfi ||
+          afterPosition?.pageIndex !== beforePosition?.pageIndex),
+      );
+      if (atBoundary && !moved) {
+        const pivotPosition = sectionPositions.get(beforeSection) ?? beforeSection.index;
+        return findAdjacent(pivotPosition);
+      }
+    }
+
+    return null;
+  }
+
   private getSpine(): NonNullable<ReaderSession['spine']> {
     if (this.spine) return this.spine;
     const sections: SpineSection[] = [];
     const indexes = new Map<string, number>();
+    const sectionPositions = new Map<SpineSection, number>();
     const spineHrefs: string[] = [];
     this.book.spine.each((section: SpineSection) => {
-      if (!indexes.has(section.href)) indexes.set(section.href, sections.length);
+      const position = sections.length;
+      if (!indexes.has(section.href)) indexes.set(section.href, position);
+      sectionPositions.set(section, position);
       sections.push(section);
       spineHrefs.push(section.href);
     });
     this.guardSpineSections(this.book as unknown as EpubBookLike, sections);
+    const primaryLinear = sections.filter((section) => section.linear !== false);
+    const linearSections = primaryLinear.length > 0 ? primaryLinear : sections;
+    const linearIndexes = new Map<string, number>();
+    const linearSectionOrder = new Map<SpineSection, number>();
+    linearSections.forEach((section, linearIndex) => {
+      linearSectionOrder.set(section, linearIndex);
+      if (!linearIndexes.has(section.href)) {
+        linearIndexes.set(section.href, linearIndex);
+      }
+    });
     const hrefs = createSpineHrefLookup(spineHrefs);
-    this.spine = { sections, indexes, hrefs, spineHrefs };
+    this.spine = {
+      sections,
+      linearSections,
+      indexes,
+      linearIndexes,
+      linearSectionOrder,
+      sectionPositions,
+      hrefs,
+      spineHrefs,
+    };
     return this.spine;
   }
 
