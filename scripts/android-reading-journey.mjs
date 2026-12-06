@@ -1255,7 +1255,19 @@ async function run() {
       ),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
-    await waitFor('updated series_fingerprints row after reconnect delta refresh', async () => {
+
+    // Reconnect syncAndRefresh runs progress upload and catalog refresh concurrently, so reload once
+    // after /api/Reader/progress settles to let automatic startup delta refresh observe pagesRead=1.
+    const listBeforeProgressedDelta = fixture.seriesListRequests;
+    await web.evaluate('window.__turnleafDeltaReloadMarker = true; window.location.reload(); true');
+    await waitFor('online delta reload navigation', () =>
+      web.evaluate('window.__turnleafDeltaReloadMarker !== true'),
+    );
+    await waitFor(
+      'series list fetch on progressed delta reload',
+      () => fixture.seriesListRequests > listBeforeProgressedDelta,
+    );
+    await waitFor('updated series_fingerprints row after automatic delta refresh', async () => {
       const fingerprints = await readSqliteSeriesFingerprints(web);
       return (
         fingerprints.length === 1 &&
@@ -1263,10 +1275,43 @@ async function run() {
         Number(fingerprints[0]?.pages_read) === 1
       );
     });
+    await waitFor('settled library toolbar after progressed delta reload', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
 
-    // Mutate chapters in /api/Series/series-detail without changing SeriesDto summary fields on /api/Series/v2,
-    // then verify manual "Refresh library" bypasses series_fingerprints to add, edit, and evict chapters.
+    // Mutate chapters in /api/Series/series-detail without changing SeriesDto summary fields on /api/Series/v2:
+    // verify automatic delta refresh skips series-detail, then verify manual "Refresh library" bypasses
+    // series_fingerprints to add, edit, and evict chapters.
     fixture.setExtraChapter(true);
+    const listBeforeUnchangedDelta = fixture.seriesListRequests;
+    const detailBeforeUnchangedDelta = fixture.seriesDetailRequests;
+    await web.evaluate(
+      'window.__turnleafUnchangedDeltaReloadMarker = true; window.location.reload(); true',
+    );
+    await waitFor('unchanged delta reload navigation', () =>
+      web.evaluate('window.__turnleafUnchangedDeltaReloadMarker !== true'),
+    );
+    await waitFor(
+      'series list fetch on unchanged delta reload',
+      () => fixture.seriesListRequests > listBeforeUnchangedDelta,
+    );
+    await waitFor('settled library toolbar after unchanged delta reload', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
+    if (fixture.seriesDetailRequests !== detailBeforeUnchangedDelta) {
+      throw new Error(
+        `Expected automatic delta refresh to skip series-detail when SeriesDto is unchanged (before=${detailBeforeUnchangedDelta}, after=${fixture.seriesDetailRequests}).`,
+      );
+    }
+
     const detailBeforeAddRefresh = fixture.seriesDetailRequests;
     await waitFor('manual refresh for added chapter', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
@@ -1293,13 +1338,17 @@ async function run() {
     await waitFor('deleted unretained chapter evicted and downloaded chapter title updated', () =>
       web.evaluate(
         `!document.querySelector('[aria-label^="Open Field Notes Appendix"]') &&
-         Boolean(document.querySelector('[aria-label="Open ${revisedTitle}, downloaded for offline reading, 50% complete"]'))`,
+         Boolean(document.querySelector('[aria-label="Open ${revisedTitle}, ${title}, downloaded for offline reading, 50% complete"]'))`,
       ),
     );
     const finalFingerprints = await readSqliteSeriesFingerprints(web);
-    if (finalFingerprints.length !== 1 || Number(finalFingerprints[0]?.series_id) !== 1) {
+    if (
+      finalFingerprints.length !== 1 ||
+      Number(finalFingerprints[0]?.series_id) !== 1 ||
+      Number(finalFingerprints[0]?.pages_read) !== 1
+    ) {
       throw new Error(
-        `Expected 1 persisted series_fingerprints row after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
+        `Expected 1 persisted series_fingerprints row with pages_read=1 after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
       );
     }
     assertNoHostileRequests(fixture, 'completing reconnect sync');

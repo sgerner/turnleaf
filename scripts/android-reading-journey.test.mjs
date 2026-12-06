@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
+import { openBookLabel } from '../src/lib/a11y/book-labels';
 import { reconcileBooksInTransaction } from '../src/lib/database/database';
 import { createMemorySqliteDatabase } from '../src/lib/database/fixtures/sqlite-test-adapter';
 import { testServer } from '../src/lib/database/fixtures/test-records';
@@ -530,6 +531,13 @@ describe('Android reading journey fixture', () => {
 
       const initialDetail = await fetchSeriesDetail(1);
       const initialBooks = mapSeriesToBooks(testServer.id, initialSeries[0], initialDetail);
+      expect(
+        openBookLabel({
+          ...initialBooks[0],
+          downloadPath: 'books/field-notes.epub',
+          pagesRead: 1,
+        }),
+      ).toBe('Open Turnleaf CI EPUB, downloaded for offline reading, 50% complete');
       await reconcileBooksInTransaction(
         adapter,
         testServer.id,
@@ -623,10 +631,20 @@ describe('Android reading journey fixture', () => {
 
       const editedSeries = await fetchSeriesList();
       const editedDetail = await fetchSeriesDetail(1);
+      const editedBooks = mapSeriesToBooks(testServer.id, editedSeries[0], editedDetail);
+      expect(
+        openBookLabel({
+          ...editedBooks[0],
+          downloadPath: 'books/field-notes.epub',
+          pagesRead: 1,
+        }),
+      ).toBe(
+        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB, downloaded for offline reading, 50% complete',
+      );
       await reconcileBooksInTransaction(
         adapter,
         testServer.id,
-        mapSeriesToBooks(testServer.id, editedSeries[0], editedDetail),
+        editedBooks,
         '2026-09-04T00:00:00.000Z',
         false,
         null,
