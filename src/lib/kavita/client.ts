@@ -24,6 +24,7 @@ import {
   readHealthVersion,
 } from './validation';
 import {
+  hasKnownShelfItemCount,
   KavitaPayloadError,
   normalizeCollections,
   normalizeLibraries,
@@ -37,7 +38,7 @@ import { abortError, settleOnAbort } from './abort';
 import { parseCoverKey } from './mapper';
 import { advanceRedirect, createRedirectState, KavitaError, nativeHeader } from './redirects';
 
-export { KavitaError, settleOnAbort };
+export { hasKnownShelfItemCount, KavitaError, settleOnAbort };
 
 export interface CoverTarget {
   seriesId: number;
@@ -82,6 +83,19 @@ const WANT_TO_READ_QUERY_BODY = JSON.stringify({
   sortOptions: { sortField: 1, isAscending: true },
   limitTo: 0,
 });
+
+function buildWantToReadQueryBody(bookLibraryIds?: readonly number[]): string {
+  if (!bookLibraryIds) return WANT_TO_READ_QUERY_BODY;
+  return JSON.stringify({
+    statements: [
+      { field: 19, comparison: 5, value: bookLibraryIds.join(',') },
+      { field: 21, comparison: 5, value: '3' },
+    ],
+    combination: 1,
+    sortOptions: { sortField: 1, isAscending: true },
+    limitTo: 0,
+  });
+}
 
 interface KavitaResponse<T> {
   data: T;
@@ -221,7 +235,13 @@ export class KavitaClient {
     );
   }
 
-  async getWantToReadSeriesIds(signal?: AbortSignal): Promise<number[]> {
+  async getWantToReadSeriesIds(
+    signal?: AbortSignal,
+    bookLibraryIds?: readonly number[],
+  ): Promise<number[]> {
+    const effectiveIds = bookLibraryIds ?? this.lastBookLibraries?.map((library) => library.id);
+    if (effectiveIds && effectiveIds.length === 0) return [];
+    const allowedLibraryIds = effectiveIds ? new Set(effectiveIds) : undefined;
     // /api/want-to-read/v2 uses POST for its filter payload, not a server mutation.
     const series = await this.fetchPaginatedSeries(
       '/api/want-to-read/v2',
@@ -229,9 +249,9 @@ export class KavitaClient {
       {
         method: 'POST',
         settleOnAbort: true,
-        body: WANT_TO_READ_QUERY_BODY,
+        body: buildWantToReadQueryBody(effectiveIds),
       },
-      undefined,
+      allowedLibraryIds,
       signal,
     );
     return series.map((item) => item.id);
@@ -304,13 +324,20 @@ export class KavitaClient {
     return normalizePayload('/api/Collection', () => normalizeCollections(payload));
   }
 
-  async getCollectionSeriesIds(collectionId: number, signal?: AbortSignal): Promise<number[]> {
+  async getCollectionSeriesIds(
+    collectionId: number,
+    signal?: AbortSignal,
+    bookLibraryIds?: readonly number[],
+  ): Promise<number[]> {
+    const effectiveIds = bookLibraryIds ?? this.lastBookLibraries?.map((library) => library.id);
+    if (effectiveIds && effectiveIds.length === 0) return [];
+    const allowedLibraryIds = effectiveIds ? new Set(effectiveIds) : undefined;
     const series = await this.fetchPaginatedSeries(
       '/api/Series/series-by-collection',
       (pageNumber) =>
         `/api/Series/series-by-collection?collectionId=${collectionId}&PageNumber=${pageNumber}&PageSize=${SERIES_PAGE_SIZE}`,
       {},
-      undefined,
+      allowedLibraryIds,
       signal,
     );
     return series.map((item) => item.id);
