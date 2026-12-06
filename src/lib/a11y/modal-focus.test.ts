@@ -355,35 +355,43 @@ it('skips aria-disabled controls during initial focus, Tab wrapping, and focus r
   expect(document.activeElement).toBe(fallback);
 });
 
-it('restores modal focus across iframe boundaries to originating HTML and SVG elements', async () => {
-  const frame = document.createElement('iframe');
-  frame.tabIndex = 0;
-  document.body.append(frame);
-  const frameDoc = frame.contentDocument!;
-
-  const inlineImg = frameDoc.createElement('img');
-  inlineImg.setAttribute('tabindex', '0');
-  inlineImg.setAttribute('role', 'button');
-  const inlineSvg = frameDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  inlineSvg.setAttribute('tabindex', '0');
-  inlineSvg.setAttribute('role', 'button');
-  frameDoc.body.append(inlineImg, inlineSvg);
-
-  first.focus();
-  restoreModalFocus(inlineImg, frame);
-  await tick();
-  expect(frameDoc.activeElement).toBe(inlineImg);
-
-  first.focus();
-  restoreModalFocus(inlineSvg, frame);
-  await tick();
-  expect(frameDoc.activeElement).toBe(inlineSvg);
-
-  first.focus();
+it('restores focus across connected iframes for HTML and SVG controls and falls back when the iframe unloads or becomes inert', async () => {
   const fallback = document.createElement('button');
   document.body.append(fallback);
-  frame.inert = true;
-  restoreModalFocus(inlineSvg, fallback);
+
+  const iframe = document.createElement('iframe');
+  document.body.append(iframe);
+  const iframeDoc = iframe.contentDocument!;
+  const iframeImg = iframeDoc.createElement('img');
+  iframeImg.setAttribute('tabindex', '0');
+  iframeImg.setAttribute('role', 'button');
+  const iframeSvg = iframeDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  iframeSvg.setAttribute('tabindex', '0');
+  iframeSvg.setAttribute('role', 'button');
+  iframeDoc.body.append(iframeImg, iframeSvg);
+
+  const frameFocusSpy = vi.spyOn(iframe, 'focus');
+
+  first.focus();
+  restoreFocus(iframeImg, fallback);
+  expect(frameFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  expect(iframeDoc.activeElement).toBe(iframeImg);
+
+  first.focus();
+  restoreModalFocus(iframeSvg, () => fallback);
+  await tick();
+  expect(iframeDoc.activeElement).toBe(iframeSvg);
+
+  first.focus();
+  iframe.inert = true;
+  restoreModalFocus(iframeImg, () => fallback);
+  await tick();
+  expect(document.activeElement).toBe(fallback);
+
+  iframe.inert = false;
+  first.focus();
+  iframe.remove();
+  restoreModalFocus(iframeImg, () => fallback);
   await tick();
   expect(document.activeElement).toBe(fallback);
 });

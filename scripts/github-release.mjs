@@ -1,13 +1,44 @@
-import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runPipedCommand } from './run-command.mjs';
+
+export const GH_COMMAND_TIMEOUT_MS = 60_000;
+export const GH_UPLOAD_TIMEOUT_MS = 300_000;
 
 export const REQUIRED_RELEASE_ASSETS = [
   'app-release.apk',
   'app-release.apk.sha256',
   'app-release.apk.intoto.jsonl',
 ];
+
+const CLEAN_SEMVER_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+export function isCleanSemverTag(tagName) {
+  return CLEAN_SEMVER_TAG_PATTERN.test(String(tagName ?? '').trim());
+}
+
+function resolveTargetReleaseTag(env = {}) {
+  const explicitTag = String(env.RELEASE_TAG ?? '').trim();
+  if (explicitTag) return explicitTag;
+
+  const refType = String(env.GITHUB_REF_TYPE ?? '').trim();
+  const refName = String(env.GITHUB_REF_NAME ?? '').trim();
+  if (refType === 'tag' && refName) {
+    return refName;
+  }
+
+  const githubRef = String(env.GITHUB_REF ?? '').trim();
+  if (githubRef.startsWith('refs/tags/')) {
+    return githubRef.slice('refs/tags/'.length);
+  }
+
+  if (!githubRef && !refType && isCleanSemverTag(refName)) {
+    return refName;
+  }
+
+  return '';
+}
 
 export function normalizeReleaseNotes(body) {
   return String(body ?? '').replace(/\r\n?/g, '\n');
@@ -127,7 +158,11 @@ export function hasCompleteReleaseAssets(release, expectedSizes = null) {
   });
 }
 
-export function findPublishedReleaseForRevision(releases, testedRevision) {
+export function findPublishedReleaseForRevision(
+  releases,
+  testedRevision,
+  { releaseTag = '', requireCleanSemver = isCleanSemverTag(releaseTag) } = {},
+) {
   if (!Array.isArray(releases)) return null;
 
   return (
@@ -137,6 +172,7 @@ export function findPublishedReleaseForRevision(releases, testedRevision) {
         typeof release === 'object' &&
         release.draft === false &&
         release.prerelease === false &&
+        (!requireCleanSemver || isCleanSemverTag(release.tag_name)) &&
         matchesTestedRevision(release.body, testedRevision) &&
         hasCompleteReleaseAssets(release),
     ) ?? null
@@ -145,43 +181,20 @@ export function findPublishedReleaseForRevision(releases, testedRevision) {
 
 export function runGh(
   args,
-  { label = `gh ${args[0] ?? ''}`.trim(), env = process.env, spawnImpl = spawn } = {},
+  {
+    label = `gh ${args[0] ?? ''}`.trim(),
+    env = process.env,
+    spawnImpl,
+    timeoutMs = GH_COMMAND_TIMEOUT_MS,
+    killGraceMs,
+  } = {},
 ) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawnImpl('gh', args, {
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    const stdoutChunks = [];
-    const stderrChunks = [];
-
-    child.stdout?.on('data', (chunk) => {
-      stdoutChunks.push(Buffer.from(chunk));
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderrChunks.push(Buffer.from(chunk));
-    });
-
-    child.once('error', rejectPromise);
-    child.once('close', (code, signal) => {
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const stderr = Buffer.concat(stderrChunks).toString('utf8');
-
-      if (code === 0) {
-        resolvePromise({ stdout, stderr });
-        return;
-      }
-
-      const detail = stderr.trim();
-      const baseMessage = signal
-        ? `${label} terminated by ${signal}`
-        : `${label} exited with code ${code}`;
-      const error = new Error(detail ? `${baseMessage}: ${detail}` : baseMessage);
-      error.exitCode = code ?? 1;
-      error.stderr = stderr;
-      rejectPromise(error);
-    });
+  return runPipedCommand('gh', args, {
+    label,
+    env,
+    timeoutMs,
+    ...(spawnImpl ? { spawnImpl } : {}),
+    ...(killGraceMs !== undefined ? { killGraceMs } : {}),
   });
 }
 
@@ -193,23 +206,39 @@ function requireEnvValue(env, name) {
   return value;
 }
 
-export async function fetchAllReleases({ repository, env = process.env, spawnImpl = spawn }) {
+export async function fetchAllReleases({
+  repository,
+  env = process.env,
+  spawnImpl,
+  timeoutMs = GH_COMMAND_TIMEOUT_MS,
+  killGraceMs,
+}) {
   const { stdout } = await runGh(
     ['api', '--paginate', `repos/${repository}/releases?per_page=100`],
     {
       label: 'gh api releases',
       env,
       spawnImpl,
+      timeoutMs,
+      killGraceMs,
     },
   );
   return parsePaginatedReleases(stdout);
 }
 
-export async function fetchMasterRevision({ repository, env = process.env, spawnImpl = spawn }) {
+export async function fetchMasterRevision({
+  repository,
+  env = process.env,
+  spawnImpl,
+  timeoutMs = GH_COMMAND_TIMEOUT_MS,
+  killGraceMs,
+}) {
   const { stdout } = await runGh(['api', `repos/${repository}/git/ref/heads/master`], {
     label: 'gh api master ref',
     env,
     spawnImpl,
+    timeoutMs,
+    killGraceMs,
   });
   const payload = JSON.parse(stdout);
   const sha = payload?.object?.sha;
@@ -221,13 +250,24 @@ export async function fetchMasterRevision({ repository, env = process.env, spawn
 
 export async function runPreflight({
   env = process.env,
-  spawnImpl = spawn,
+  spawnImpl,
+  timeoutMs = GH_COMMAND_TIMEOUT_MS,
+  killGraceMs,
   log = console.log,
 } = {}) {
   const repository = requireEnvValue(env, 'GITHUB_REPOSITORY');
   const testedRevision = requireEnvValue(env, 'TESTED_REVISION');
-  const releases = await fetchAllReleases({ repository, env, spawnImpl });
-  const existingRelease = findPublishedReleaseForRevision(releases, testedRevision);
+  const releaseTag = resolveTargetReleaseTag(env);
+  const releases = await fetchAllReleases({
+    repository,
+    env,
+    spawnImpl,
+    timeoutMs,
+    killGraceMs,
+  });
+  const existingRelease = findPublishedReleaseForRevision(releases, testedRevision, {
+    releaseTag,
+  });
   const alreadyReleased = existingRelease !== null;
 
   if (env.GITHUB_OUTPUT) {
@@ -283,7 +323,10 @@ function validateLocalPayload(payloadDir, testedRevision) {
 export async function runPublish({
   env = process.env,
   payloadDir = 'release-payload',
-  spawnImpl = spawn,
+  spawnImpl,
+  timeoutMs = GH_COMMAND_TIMEOUT_MS,
+  uploadTimeoutMs = GH_UPLOAD_TIMEOUT_MS,
+  killGraceMs,
   log = console.log,
 } = {}) {
   const repository = requireEnvValue(env, 'GITHUB_REPOSITORY');
@@ -294,8 +337,16 @@ export async function runPublish({
 
   const { notesPath, assetPaths, expectedSizes } = validateLocalPayload(payloadDir, testedRevision);
 
-  const releases = await fetchAllReleases({ repository, env, spawnImpl });
-  const existingComplete = findPublishedReleaseForRevision(releases, testedRevision);
+  const releases = await fetchAllReleases({
+    repository,
+    env,
+    spawnImpl,
+    timeoutMs,
+    killGraceMs,
+  });
+  const existingComplete = findPublishedReleaseForRevision(releases, testedRevision, {
+    releaseTag,
+  });
   if (existingComplete) {
     log(
       `Complete release ${existingComplete.tag_name} already exists for tested revision ${testedRevision}.`,
@@ -323,7 +374,7 @@ export async function runPublish({
         '--target',
         testedRevision,
       ],
-      { label: 'gh release create', env, spawnImpl },
+      { label: 'gh release create', env, spawnImpl, timeoutMs, killGraceMs },
     );
   } else if (existingTagRelease.draft === true) {
     await runGh(
@@ -341,7 +392,7 @@ export async function runPublish({
         '--repo',
         repository,
       ],
-      { label: 'gh release edit draft', env, spawnImpl },
+      { label: 'gh release edit draft', env, spawnImpl, timeoutMs, killGraceMs },
     );
   } else if (
     existingTagRelease.prerelease !== false ||
@@ -356,9 +407,17 @@ export async function runPublish({
     label: 'gh release upload',
     env,
     spawnImpl,
+    timeoutMs: uploadTimeoutMs,
+    killGraceMs,
   });
 
-  const updatedReleases = await fetchAllReleases({ repository, env, spawnImpl });
+  const updatedReleases = await fetchAllReleases({
+    repository,
+    env,
+    spawnImpl,
+    timeoutMs,
+    killGraceMs,
+  });
   const stagedRelease = updatedReleases.find(
     (release) => release && typeof release === 'object' && release.tag_name === releaseTag,
   );
@@ -379,17 +438,26 @@ export async function runPublish({
     );
   }
 
-  const currentMaster = await fetchMasterRevision({ repository, env, spawnImpl });
+  const currentMaster = await fetchMasterRevision({
+    repository,
+    env,
+    spawnImpl,
+    timeoutMs,
+    killGraceMs,
+  });
   if (currentMaster !== testedRevision) {
     throw new Error(
       'Master moved before release promotion; keeping staged draft release unpublished.',
     );
   }
 
-  await runGh(['release', 'edit', releaseTag, '--draft=false', '--latest', '--repo', repository], {
+  const latestFlag = isCleanSemverTag(releaseTag) ? '--latest' : '--latest=false';
+  await runGh(['release', 'edit', releaseTag, '--draft=false', latestFlag, '--repo', repository], {
     label: 'gh release edit promote',
     env,
     spawnImpl,
+    timeoutMs,
+    killGraceMs,
   });
 
   log(`Published verified GitHub release ${releaseTag} for tested revision ${testedRevision}.`);
@@ -398,7 +466,7 @@ export async function runPublish({
 
 export async function main(
   argv = process.argv.slice(2),
-  { env = process.env, spawnImpl = spawn, payloadDir = 'release-payload', log = console.log } = {},
+  { env = process.env, spawnImpl, payloadDir = 'release-payload', log = console.log } = {},
 ) {
   const [subcommand] = argv;
   if (subcommand === 'preflight') {

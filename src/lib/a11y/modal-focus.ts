@@ -12,18 +12,10 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-export type FocusRestoreTarget = HTMLElement | SVGElement;
+export type FocusableTarget = HTMLElement | SVGElement;
 
 function isAriaDisabled(element: Element): boolean {
   return element.getAttribute('aria-disabled')?.trim().toLowerCase() === 'true';
-}
-
-function isElementConnectedToDocument(element: Element): boolean {
-  if (!element.isConnected) return false;
-  const ownerDoc = element.ownerDocument;
-  if (!ownerDoc || typeof document === 'undefined' || ownerDoc === document) return true;
-  const frame = ownerDoc.defaultView?.frameElement as Element | null | undefined;
-  return Boolean(frame && frame.isConnected);
 }
 
 function isHiddenOrInert(element: Element): boolean {
@@ -43,6 +35,14 @@ function isHiddenOrInert(element: Element): boolean {
   return false;
 }
 
+function resolveHostFrameElement(element: Element): HTMLElement | null {
+  if (typeof document === 'undefined' || element.ownerDocument === document) return null;
+  const frame = element.ownerDocument?.defaultView?.frameElement ?? null;
+  return frame && typeof (frame as HTMLElement).focus === 'function'
+    ? (frame as HTMLElement)
+    : null;
+}
+
 export function isFocusableElement(element: HTMLElement): boolean {
   return (
     element.tabIndex >= 0 &&
@@ -52,22 +52,32 @@ export function isFocusableElement(element: HTMLElement): boolean {
   );
 }
 
-function canRestoreFocusTarget(
-  element: FocusRestoreTarget | null | undefined,
-): element is FocusRestoreTarget {
-  if (!element || typeof element.focus !== 'function') return false;
+function canRestoreFocusTarget<T extends FocusableTarget>(
+  element: T | null | undefined,
+): element is T {
+  if (!element || typeof element.focus !== 'function' || !element.isConnected) return false;
   const ownerDoc = element.ownerDocument;
-  return Boolean(
-    isElementConnectedToDocument(element) &&
-    element !== document.body &&
-    element !== document.documentElement &&
-    element !== ownerDoc?.body &&
-    element !== ownerDoc?.documentElement &&
-    !element.hasAttribute('disabled') &&
-    !element.matches(':disabled') &&
-    !isAriaDisabled(element) &&
-    !isHiddenOrInert(element),
-  );
+  if (
+    (typeof document !== 'undefined' &&
+      (element === document.body || element === document.documentElement)) ||
+    element === ownerDoc?.body ||
+    element === ownerDoc?.documentElement
+  ) {
+    return false;
+  }
+  if (
+    element.hasAttribute('disabled') ||
+    element.matches(':disabled') ||
+    isAriaDisabled(element) ||
+    isHiddenOrInert(element)
+  ) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && ownerDoc !== document) {
+    const frameElement = resolveHostFrameElement(element);
+    if (!frameElement || !canRestoreFocusTarget(frameElement)) return false;
+  }
+  return true;
 }
 
 function findFirstFocusableElement(
@@ -140,22 +150,15 @@ export function focusModal(
   });
 }
 
-export function restoreFocus(
-  element: FocusRestoreTarget | null,
-  fallback?: HTMLElement | null,
-): void {
+export function restoreFocus(element: FocusableTarget | null, fallback?: HTMLElement | null): void {
   if (canRestoreFocusTarget(element)) {
-    const ownerDoc = element.ownerDocument;
-    const hostFrame =
-      ownerDoc && typeof document !== 'undefined' && ownerDoc !== document
-        ? (ownerDoc.defaultView?.frameElement as HTMLElement | null | undefined)
-        : null;
-    if (hostFrame?.isConnected) {
-      hostFrame.focus({ preventScroll: true });
+    const frameElement = resolveHostFrameElement(element);
+    if (frameElement) {
+      frameElement.focus({ preventScroll: true });
       element.focus({ preventScroll: true });
-      return;
+    } else {
+      element.focus();
     }
-    element.focus();
     return;
   }
   if (!canRestoreFocusTarget(fallback)) return;
@@ -167,7 +170,7 @@ export function restoreFocus(
 }
 
 export function restoreModalFocus(
-  element: FocusRestoreTarget | null,
+  element: FocusableTarget | null,
   fallback?: HTMLElement | null | (() => HTMLElement | null),
 ): void {
   void tick().then(() =>

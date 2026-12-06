@@ -10,8 +10,8 @@ Tracked release notes: [RELEASE_NOTES.md](RELEASE_NOTES.md)
 
 If setup, startup, or a Kavita refresh fails, use the **Diagnostics** controls shown on
 onboarding errors and startup alerts, or open **Settings → Diagnostics** in the library.
-Copy the log, save it to Documents with **Download log**, or use **View diagnostics** to
-select the text on Android, then paste it into your GitHub issue. The log includes
+Copy the log, save a `.txt` file with **Download log**, or use **View diagnostics** to
+select the text manually, then paste or attach it in your GitHub issue. The log includes
 sanitized endpoint statuses, failure categories, and unexpected field types, but excludes
 your server address, API key, book titles, and response bodies. Up to 100 recent events
 stay in app-private storage across restarts until you clear them or reset the server.
