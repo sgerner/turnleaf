@@ -7009,6 +7009,7 @@ export class ReaderSession {
   private fontGeneration = 0;
   private readonly pendingNavigations: PendingNavigationOperation[] = [];
   private readonly displayingGenerations = new WeakMap<object, number>();
+  private lastDisplayRequestId = 0;
   private lastDisplayAborted = false;
   private nextReportId = 0;
   private readonly pendingReports: PendingReportEntry[] = [];
@@ -9343,6 +9344,12 @@ export class ReaderSession {
     return this.lastDisplayAborted;
   }
 
+  private markDisplayAborted(requestId?: number): void {
+    if (requestId !== undefined && requestId === this.lastDisplayRequestId) {
+      this.lastDisplayAborted = true;
+    }
+  }
+
   hasPendingNavigation(origin?: Exclude<ReaderLocationOrigin, 'restore'>): boolean {
     const hasPendingLink =
       this.pendingLinkOperation !== null &&
@@ -9384,6 +9391,7 @@ export class ReaderSession {
 
   async display(href: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    const displayRequestId = ++this.lastDisplayRequestId;
     this.lastDisplayAborted = false;
     const target = this.resolveDisplayTarget(href);
     const activeLocation =
@@ -9411,7 +9419,7 @@ export class ReaderSession {
           () => this.displayAtGeneration(target, restoreGeneration),
         );
         if (!completed) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
         }
         return;
       } catch (error) {
@@ -9420,15 +9428,16 @@ export class ReaderSession {
           isAbortedViewDisplayError(error) ||
           (error instanceof DOMException && error.name === 'AbortError')
         ) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
         }
         throw error;
       }
     }
-    await this.navigateToTarget(target, true, origin);
+    await this.navigateToTarget(target, true, origin, null, displayRequestId);
   }
 
   async displayCfi(cfi: string, origin: 'jump' | 'return' | 'search' = 'jump'): Promise<boolean> {
+    const displayRequestId = ++this.lastDisplayRequestId;
     if (!this.rendition) {
       this.lastDisplayAborted = true;
       return false;
@@ -9454,7 +9463,7 @@ export class ReaderSession {
           true,
           () => this.displayAtGeneration(cfi, restoreGeneration),
         );
-        if (!completed) this.lastDisplayAborted = true;
+        if (!completed) this.markDisplayAborted(displayRequestId);
         return completed;
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
@@ -9463,12 +9472,12 @@ export class ReaderSession {
           (error instanceof DOMException && error.name === 'AbortError') ||
           !this.isCurrentLocationOperation(restoreGeneration)
         ) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
         }
         return false;
       }
     }
-    return this.navigateToTarget(cfi, false, origin, cfi);
+    return this.navigateToTarget(cfi, false, origin, cfi, displayRequestId);
   }
 
   async focusLinkReturnTarget(
@@ -10056,6 +10065,7 @@ export class ReaderSession {
     this.onLocation = null;
     this.onSelection = undefined;
     this.current = null;
+    this.lastDisplayRequestId = 0;
     this.lastDisplayAborted = false;
     this.initialRestoreReportedCfi = null;
     this.suppressUserReportBindingCount = 0;
@@ -15405,6 +15415,7 @@ export class ReaderSession {
   private async displayOperationAtGeneration(
     target: string,
     operation: PendingNavigationOperation,
+    displayRequestId?: number,
   ): Promise<boolean> {
     for (
       let attempt = 0;
@@ -15432,25 +15443,25 @@ export class ReaderSession {
           }
         });
         if (!this.isOperationActive(operation)) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
           return false;
         }
         if (this.resizeRevision !== resizeRevisionBefore) {
           if (!this.isCurrentLocationOperation(operation.generation)) {
-            this.lastDisplayAborted = true;
+            this.markDisplayAborted(displayRequestId);
             return false;
           }
           continue;
         }
         if (!this.hasDisplayedManagerView(rendition)) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
           return false;
         }
         return true;
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         if (!this.isOperationActive(operation)) {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
           return false;
         }
         if (isAbortedViewDisplayError(error)) {
@@ -15460,11 +15471,11 @@ export class ReaderSession {
           ) {
             continue;
           }
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
           return false;
         }
         if (error instanceof DOMException && error.name === 'AbortError') {
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
         }
         throw error;
       } finally {
@@ -15472,7 +15483,7 @@ export class ReaderSession {
         if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
       }
     }
-    this.lastDisplayAborted = true;
+    this.markDisplayAborted(displayRequestId);
     return false;
   }
 
@@ -15481,6 +15492,7 @@ export class ReaderSession {
     rethrowErrors: boolean,
     origin: 'page' | 'jump' | 'return' | 'search' = 'jump',
     targetCfi: string | null = null,
+    displayRequestId?: number,
   ): Promise<boolean> {
     if (this.pendingLayoutSync || this.pendingManagerResize) {
       this.flushPendingViewportResize(true);
@@ -15490,12 +15502,16 @@ export class ReaderSession {
     this.activeNavigationGeneration = operation.generation;
     try {
       return await this.runTargetOperation(operation.generation, priorLocation, true, async () => {
-        const completed = await this.displayOperationAtGeneration(target, operation);
+        const completed = await this.displayOperationAtGeneration(
+          target,
+          operation,
+          displayRequestId,
+        );
         if (completed) {
           this.completeNavigationOperation(operation);
         } else {
           this.cancelNavigationOperation(operation.generation, true);
-          this.lastDisplayAborted = true;
+          this.markDisplayAborted(displayRequestId);
         }
         return completed;
       });
@@ -15505,7 +15521,7 @@ export class ReaderSession {
         (error instanceof DOMException && error.name === 'AbortError');
       this.cancelNavigationOperation(operation.generation, aborted);
       if (aborted) {
-        this.lastDisplayAborted = true;
+        this.markDisplayAborted(displayRequestId);
       }
       if (this.spineSanitizerError) throw this.spineSanitizerError;
       if (rethrowErrors) throw error;
@@ -15637,9 +15653,6 @@ export class ReaderSession {
         isAbortedViewDisplayError(error) ||
         (error instanceof DOMException && error.name === 'AbortError');
       this.cancelNavigationOperation(generation, aborted);
-      if (aborted) {
-        this.lastDisplayAborted = true;
-      }
       throw error;
     } finally {
       if (this.activeNavigationGeneration === generation) {

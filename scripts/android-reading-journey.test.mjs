@@ -7,14 +7,23 @@ import {
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
+  chapterLinkClick,
   chapterPosition,
   createJourneyEpub,
+  excursionControlsVisible,
+  followChapterLinkExcursion,
   installCspMonitor,
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  jumpViaContents,
+  returnFromExcursion,
+  setReaderFontSize,
+  settledChapter,
   startFixture,
+  stepBackToChapter,
   styledChapter,
+  triggerManualReaderSync,
   turnUntilChapter,
   turnUntilMidChapter,
   waitForStableChapterPosition,
@@ -348,6 +357,7 @@ describe('Android reading journey fixture', () => {
     expect(archiveText).toContain('/hostile/packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-bg.png');
+    expect(archiveText).toContain('id="chapter1-link" href="chapter1.xhtml"');
     expect(fixture.hostileRequests).toEqual([]);
 
     const simulatedLeak = await fetch(`http://127.0.0.1:${fixture.port}/hostile/img-src.png`);
@@ -488,8 +498,141 @@ describe('Android reading journey fixture', () => {
       return false;
     });
 
-    await turnUntilChapter({ evaluate }, 2);
+    await expect(turnUntilChapter({ evaluate }, 2)).resolves.toBeUndefined();
     expect(page).toBe(2);
+  });
+
+  it('activates chapter links, Contents jumps, reader font size, excursion probes, and manual Sync', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <button aria-label="Show reading controls"></button>
+        <button aria-label="Contents"></button>
+        <button aria-label="Text, reading appearance"></button>
+        <button data-reader-focus="sync-latest"></button>
+        <div id="reader-contents"><button>Chapter 2</button></div>
+        <div id="reader-appearance">
+          <input aria-label="Text size" value="18" />
+          <button aria-label="Close reading appearance"></button>
+        </div>
+        <div aria-label="Reading excursion controls"></div>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const frame = dom.window.document.createElement('iframe');
+    dom.window.document.body.appendChild(frame);
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 2</h1><p style="font-size: 34px"><a id="chapter1-link" href="chapter1.xhtml">Previous</a></p>';
+
+    const linkClicked = vi.fn();
+    frame.contentDocument.querySelector('#chapter1-link').addEventListener('click', (event) => {
+      event.preventDefault();
+      linkClicked();
+    });
+    const tocClicked = vi.fn();
+    dom.window.document
+      .querySelector('#reader-contents button')
+      .addEventListener('click', tocClicked);
+    const syncClicked = vi.fn();
+    dom.window.document
+      .querySelector('[data-reader-focus="sync-latest"]')
+      .addEventListener('click', syncClicked);
+
+    const web = {
+      evaluate: async (expression) => dom.window.eval(expression),
+    };
+
+    expect(await web.evaluate(excursionControlsVisible)).toBe(true);
+    expect(await web.evaluate(chapterLinkClick(2, '#chapter1-link'))).toBe(true);
+    expect(linkClicked).toHaveBeenCalledOnce();
+
+    await jumpViaContents(web, 'Chapter 2');
+    expect(tocClicked).toHaveBeenCalledOnce();
+
+    await setReaderFontSize(web, 2, 34);
+    expect(dom.window.document.querySelector('[aria-label="Text size"]').value).toBe('34');
+
+    await triggerManualReaderSync(web);
+    expect(syncClicked).toHaveBeenCalledOnce();
+
+    dom.window.document.querySelector('[aria-label="Reading excursion controls"]').remove();
+    expect(await web.evaluate(excursionControlsVisible)).toBe(false);
+    dom.window.close();
+  });
+
+  it('clicks link, Return, and Previous page triggers once and waits for settled chapter title', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><title>Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf</title></head><body>
+        <button aria-label="Previous page"></button>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const frame = dom.window.document.createElement('iframe');
+    dom.window.document.body.appendChild(frame);
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 1</h1><p><a id="internal-link" href="chapter2.xhtml">Jump</a></p>';
+
+    const web = {
+      evaluate: async (expression) => dom.window.eval(expression),
+    };
+
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+    frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+    expect(await web.evaluate(settledChapter(2))).toBe(false);
+    dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf';
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 1</h1><p><a id="internal-link" href="chapter2.xhtml">Jump</a></p>';
+
+    let linkClicks = 0;
+    frame.contentDocument.querySelector('#internal-link').addEventListener('click', (event) => {
+      event.preventDefault();
+      linkClicks += 1;
+      frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+      setTimeout(() => {
+        const bar = dom.window.document.createElement('div');
+        bar.setAttribute('aria-label', 'Reading excursion controls');
+        const returnButton = dom.window.document.createElement('button');
+        returnButton.setAttribute('aria-label', 'Return to previous reading location');
+        returnButton.addEventListener('click', () => {
+          returnClicks += 1;
+          frame.contentDocument.body.innerHTML = '<h1>Chapter 1</h1>';
+          setTimeout(() => {
+            bar.remove();
+            dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf';
+          }, 300);
+        });
+        bar.appendChild(returnButton);
+        dom.window.document.body.appendChild(bar);
+        dom.window.document.title = 'Turnleaf CI EPUB · Chapter 2 · page 1 · Turnleaf';
+      }, 300);
+    });
+
+    let returnClicks = 0;
+    let prevClicks = 0;
+    dom.window.document
+      .querySelector('[aria-label="Previous page"]')
+      .addEventListener('click', () => {
+        prevClicks += 1;
+        frame.contentDocument.body.innerHTML = '<h1>Chapter 1</h1>';
+        setTimeout(() => {
+          dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 2 · Turnleaf';
+        }, 300);
+      });
+
+    await followChapterLinkExcursion(web, 1, '#internal-link', 2);
+    expect(linkClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(2))).toBe(true);
+
+    await returnFromExcursion(web, 1);
+    expect(returnClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+
+    frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+    dom.window.document.title = 'Turnleaf CI EPUB · Chapter 2 · page 1 · Turnleaf';
+    await stepBackToChapter(web, 1);
+    expect(prevClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+
+    dom.window.close();
   });
 
   it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {

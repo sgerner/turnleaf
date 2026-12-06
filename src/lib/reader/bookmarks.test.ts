@@ -181,6 +181,40 @@ describe('reader bookmarks and history', () => {
     ).toEqual([{ cfi: 'cfi-chapter', href: 'chapter.xhtml' }]);
   });
 
+  it('reconciles restored return stacks by spine href and CFI prefix when font reflow shifts columns', () => {
+    const stack = [
+      { cfi: 'epubcfi(/6/6[endnotes]!/4/8/1:0)', href: 'text/endnotes.xhtml#fn-2' },
+      { cfi: 'epubcfi(/6/4[chapter2]!/4/4/1:18)', href: 'text/chapter2.xhtml' },
+    ];
+
+    // Shifted character offset inside the same block element clears satisfied stack entries
+    expect(
+      reconcileRestoredReturnStack(
+        stack,
+        'epubcfi(/6/4[chapter2]!/4/4/1:0)',
+        'OEBPS/text/chapter2.xhtml',
+      ),
+    ).toEqual([]);
+
+    // 34px column reflow shifting to an adjacent paragraph in the same spine clears stale stack
+    expect(
+      reconcileRestoredReturnStack(stack, 'epubcfi(/6/4!/4/6/1:24)', 'text/chapter2.xhtml'),
+    ).toEqual([]);
+
+    // Reopening at the intermediate endnotes spine unwinds the inner entry while keeping chapter2
+    expect(
+      reconcileRestoredReturnStack(stack, 'epubcfi(/6/6!/4/10/1:12)', 'text/endnotes.xhtml'),
+    ).toEqual([{ cfi: 'epubcfi(/6/4[chapter2]!/4/4/1:18)', href: 'text/chapter2.xhtml' }]);
+
+    // Mismatched spine href or unrelated excursion spine leaves the stack intact
+    expect(
+      reconcileRestoredReturnStack(stack, 'epubcfi(/6/8!/4/2/1:0)', 'text/glossary.xhtml'),
+    ).toEqual(stack);
+    expect(
+      reconcileRestoredReturnStack(stack, 'epubcfi(/6/4!/4/6/1:24)', 'text/other-chapter.xhtml'),
+    ).toEqual(stack);
+  });
+
   it('uses optional localized currentPageLabel when href has no chapter filename', () => {
     const emptyHref = { cfi: 'epubcfi(/6/2!/4/8)', href: '', percentage: 0.25 };
     const defaultAdded = toggleBookmark([], emptyHref, '2026-01-01T00:00:00.000Z');

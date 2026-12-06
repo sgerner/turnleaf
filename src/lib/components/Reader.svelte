@@ -487,10 +487,15 @@
   let location = $state<ReaderLocation | null>(null);
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
+  type ActiveExcursion =
+    { origin: 'jump' } | { origin: 'link'; spineIndex: number; pageTurns: number };
+
   let returnStack = $state<StoredReturnLocation[]>([]);
   let excursionControls = $state<HTMLElement | null>(null);
   let linkReturnRevision = 0;
+  let activeExcursion: ActiveExcursion | null = null;
   const linkReturnTargets = new SvelteMap<string, ReaderLinkReturnTarget>();
+  const excursionEntryOrigins = new SvelteMap<string, 'jump' | 'link'>();
   let pageJumpDraft = $state<string | number | null>(1);
   let percentJumpDraft = $state<string | number | null>(0);
   let jumpError = $state('');
@@ -697,6 +702,7 @@
     nextSession.updateHighlights(annotations);
     pendingReturn = null;
     staySupersededReturn = false;
+    activeExcursion = null;
     recordSyncedLocationOnRestore = false;
     let initialRestoreSettled = false;
     let seedPendingOnRestore = false;
@@ -795,7 +801,14 @@
             if (restoredPosition) {
               recordHistoryLocation(resolvedNext);
             }
-            reconcileReturnStackWithLocation(resolvedNext.cfi);
+            reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
+            if (returnStack.length > 0 && activeExcursion === null) {
+              activeExcursion = {
+                origin: 'link',
+                spineIndex: resolvedNext.spineIndex,
+                pageTurns: 0,
+              };
+            }
           }
           return;
         }
@@ -859,15 +872,22 @@
               );
             }
             const isSameJumpCfi = origin === 'jump' && originTarget.cfi === next.cfi;
-            const hasReturnOrigin = returnStack.some((entry) => entry.cfi === originTarget.cfi);
-            if (!isSameJumpCfi && !hasReturnOrigin) {
-              const nextStack = pushReturnLocation(returnStack, originTarget);
+            if (!isSameJumpCfi) {
+              const existingReturnOrigin = returnStack.find(
+                (entry) => entry.cfi === originTarget.cfi,
+              );
+              const originKey = returnLocationKey(existingReturnOrigin ?? originTarget);
+              excursionEntryOrigins.set(originKey, origin);
               if (origin === 'link' && returnTarget) {
-                linkReturnTargets.set(returnLocationKey(originTarget), returnTarget);
+                linkReturnTargets.set(originKey, returnTarget);
               }
-              setReturnStack(nextStack);
-            } else if (origin === 'link' && returnTarget) {
-              linkReturnTargets.set(returnLocationKey(originTarget), returnTarget);
+              activeExcursion =
+                origin === 'jump'
+                  ? { origin: 'jump' }
+                  : { origin: 'link', spineIndex: next.spineIndex, pageTurns: 0 };
+              if (!existingReturnOrigin) {
+                setReturnStack(pushReturnLocation(returnStack, originTarget));
+              }
             }
             recordHistoryLocation(resolvedNext);
           }
@@ -877,6 +897,32 @@
         if (origin === 'page') {
           if (returnStack.length === 0) {
             commitLocationProgress(resolvedNext, nextSession);
+          } else if (activeExcursion?.origin === 'jump') {
+            clearExcursionReturnStack(nextSession);
+            commitLocationProgress(resolvedNext, nextSession);
+          } else {
+            const baseSpineIndex =
+              activeExcursion?.origin === 'link'
+                ? activeExcursion.spineIndex
+                : (previous?.spineIndex ?? resolvedNext.spineIndex);
+            const previousTurns =
+              activeExcursion?.origin === 'link' ? activeExcursion.pageTurns : 0;
+            const movedPage =
+              !previous ||
+              previous.cfi !== resolvedNext.cfi ||
+              previous.pageIndex !== resolvedNext.pageIndex ||
+              previous.spineIndex !== resolvedNext.spineIndex;
+            const nextTurns = movedPage ? previousTurns + 1 : previousTurns;
+            if (resolvedNext.spineIndex !== baseSpineIndex || nextTurns > 2) {
+              clearExcursionReturnStack(nextSession);
+              commitLocationProgress(resolvedNext, nextSession);
+            } else {
+              activeExcursion = {
+                origin: 'link',
+                spineIndex: baseSpineIndex,
+                pageTurns: nextTurns,
+              };
+            }
           }
           recordHistoryLocation(resolvedNext);
           return;
@@ -994,7 +1040,14 @@
           recordHistoryLocation(currentLocation);
         }
         if (!adoptedInitialRemote) {
-          reconcileReturnStackWithLocation(currentLocation.cfi);
+          reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
+          if (returnStack.length > 0 && activeExcursion === null) {
+            activeExcursion = {
+              origin: 'link',
+              spineIndex: currentLocation.spineIndex,
+              pageTurns: 0,
+            };
+          }
         }
       } else {
         seedPendingOnRestore = true;
@@ -1290,6 +1343,8 @@
     destroyed = true;
     linkReturnRevision += 1;
     linkReturnTargets.clear();
+    excursionEntryOrigins.clear();
+    activeExcursion = null;
     navigationGeneration += 1;
     jumpOperationGeneration += 1;
     annotationsPanelGeneration += 1;
@@ -4163,6 +4218,7 @@
       } else if (storedReturnStack !== undefined) {
         returnStack = parseReturnStack(storedReturnStack);
         syncLinkReturnTargets(returnStack);
+        syncActiveExcursionFromStack(returnStack, location?.spineIndex ?? 0);
       }
 
       if (mergedBookmarks !== undefined && mergedBookmarks !== storedBookmarks) {
@@ -4210,6 +4266,7 @@
   function syncLinkReturnTargets(stack: readonly StoredReturnLocation[]): void {
     if (stack.length === 0) {
       linkReturnTargets.clear();
+      excursionEntryOrigins.clear();
       return;
     }
     const activeKeys = new Set(stack.map((entry) => returnLocationKey(entry)));
@@ -4218,17 +4275,72 @@
         linkReturnTargets.delete(key);
       }
     }
+    for (const key of excursionEntryOrigins.keys()) {
+      if (!activeKeys.has(key)) {
+        excursionEntryOrigins.delete(key);
+      }
+    }
+  }
+
+  function syncActiveExcursionFromStack(
+    stack: readonly StoredReturnLocation[],
+    spineIndex: number,
+  ): void {
+    if (stack.length === 0) {
+      activeExcursion = null;
+      return;
+    }
+    const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
+    activeExcursion =
+      topOrigin === 'jump' ? { origin: 'jump' } : { origin: 'link', spineIndex, pageTurns: 0 };
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
     returnStackModified = true;
     returnStack = next;
+    if (next.length === 0) {
+      activeExcursion = null;
+    }
     syncLinkReturnTargets(next);
     queuePreference(returnStackPreferenceKey(activeBookId), JSON.stringify(next));
   }
 
-  function reconcileReturnStackWithLocation(restoredCfi: string): void {
-    const reconciled = reconcileRestoredReturnStack(returnStack, restoredCfi);
+  function clearExcursionReturnStack(activeSession: ReaderSession | null = session): void {
+    if (returnStack.length === 0) {
+      activeExcursion = null;
+      return;
+    }
+    const restoreFocusAfterClear = Boolean(
+      excursionControls &&
+      typeof document !== 'undefined' &&
+      document.activeElement &&
+      excursionControls.contains(document.activeElement),
+    );
+    if (restoreFocusAfterClear) {
+      blurIfFocusedInside(excursionControls);
+    }
+    if (!activeSession?.hasPendingNavigation?.('return')) {
+      pendingReturn = null;
+      staySupersededReturn = false;
+    }
+    setReturnStack([]);
+    if (restoreFocusAfterClear) {
+      void tick().then(() => {
+        const currentFocus = activeElement();
+        if (destroyed || hasOpenReaderPanel() || (currentFocus && currentFocus !== document.body)) {
+          return;
+        }
+        if (controlsVisible && readerToolbar) {
+          focusFirstElement(readerToolbar);
+        } else {
+          (topRevealButton ?? readerShell)?.focus({ preventScroll: true });
+        }
+      });
+    }
+  }
+
+  function reconcileReturnStackWithLocation(restoredCfi: string, restoredHref?: string): void {
+    const reconciled = reconcileRestoredReturnStack(returnStack, restoredCfi, restoredHref);
     if (reconciled.length !== returnStack.length) {
       setReturnStack(reconciled);
     }
@@ -4333,17 +4445,35 @@
     if (searchReturnTarget || pendingSearchOrigin) {
       navigationCommittedDuringSearch = true;
     }
-    if (returnStack.length === 0) {
-      hasCommittedPosition = true;
-      onRelocated(committed);
+    if (returnStack.length > 0) {
+      clearExcursionReturnStack();
     }
+    hasCommittedPosition = true;
+    onRelocated(committed);
     recordHistoryLocation(committed);
+  }
+
+  function commitPendingJumpExcursion(): void {
+    if (
+      activeExcursion?.origin !== 'jump' ||
+      returnStack.length === 0 ||
+      !location ||
+      pendingReturn !== null ||
+      Boolean(session?.hasPendingNavigation?.('return'))
+    ) {
+      return;
+    }
+    const committed = location;
+    localNavigationRevision += 1;
+    clearExcursionReturnStack();
+    commitLocationProgress(committed);
   }
 
   function flushPendingReaderState(): void {
     if (destroyed) return;
     session?.flushPendingNavigation?.();
     commitPendingSearchLocation();
+    commitPendingJumpExcursion();
     flushPendingAppearance();
     flushPendingPreferences();
   }
@@ -5761,6 +5891,7 @@
       blurIfFocusedInside(excursionControls);
     }
     setReturnStack(settlingReturn.remaining);
+    syncActiveExcursionFromStack(settlingReturn.remaining, location?.spineIndex ?? 0);
     const stackAfterReturn = returnStack;
     showControls();
     const { session: returnSession, attempt, revision, linkTarget } = settlingReturn;
@@ -6293,6 +6424,7 @@
     if (showFeedback) {
       session.flushPendingNavigation?.();
       commitPendingSearchLocation();
+      commitPendingJumpExcursion();
     }
     const reader = session;
     const opener = showFeedback ? activeElement() : null;
@@ -9083,7 +9215,10 @@
           <button
             class="btn btn-multiline min-h-11 preset-tonal-surface"
             type="button"
-            onclick={() => closeSyncConfirmation()}
+            onclick={() => {
+              if (returnStack.length > 0) stayAtCurrentLocation();
+              closeSyncConfirmation();
+            }}
           >
             {t('reader.sync.stayHere')}
           </button>
