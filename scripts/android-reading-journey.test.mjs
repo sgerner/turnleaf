@@ -276,6 +276,52 @@ describe('Android reading journey fixture', () => {
     });
     expect(fixture.foreignRequests).toEqual(['/probe', '/probe-auth']);
     expect(fixture.foreignAuthHeaders).toBe(1);
+
+    fixture.setCrossOriginRedirects(false);
+    const sameOriginCoverRedirect = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Image/series-cover?seriesId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        redirect: 'manual',
+      },
+    );
+    expect(sameOriginCoverRedirect.status).toBe(302);
+    expect(sameOriginCoverRedirect.headers.get('location')).toBe(
+      '/cdn/Cover%20[Vol.1].png?edition={abc-123}',
+    );
+    const followedCover = await fetch(
+      `http://127.0.0.1:${fixture.port}${sameOriginCoverRedirect.headers.get('location')}`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    expect(followedCover.status).toBe(200);
+    expect(followedCover.headers.get('content-type')).toBe('image/png');
+
+    const sameOriginDownloadRedirect = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        redirect: 'manual',
+      },
+    );
+    expect(sameOriginDownloadRedirect.status).toBe(302);
+    expect(sameOriginDownloadRedirect.headers.get('location')).toBe(
+      '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+    );
+    const followedEpub = await fetch(
+      `http://127.0.0.1:${fixture.port}${sameOriginDownloadRedirect.headers.get('location')}`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    expect(followedEpub.status).toBe(200);
+    expect(followedEpub.headers.get('content-type')).toBe('application/epub+zip');
+    expect(fixture.sameOriginCoverRedirects).toBe(1);
+    expect(fixture.sameOriginDownloadRedirects).toBe(1);
+    expect(fixture.covers).toBe(1);
+    expect(fixture.downloads).toBe(1);
+    expect(fixture.notFoundPaths).toEqual([]);
   });
 
   it('builds a valid styled EPUB containing hostile subresource and escaped CSS vectors and records leaks', async () => {
@@ -455,6 +501,63 @@ describe('Android reading journey fixture', () => {
     expect(check.status).toBe(503);
     expect(fixture.offlineRequests).toEqual([]);
     expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('gates EPUB downloads until aborted or released and exposes the optional secondary catalog book', async () => {
+    const fixture = await startFixture({ gateDownloads: true });
+    fixtures.push(fixture);
+
+    fixture.setSecondaryBook(true);
+    const seriesResponse = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      headers: { 'x-api-key': 'turnleaf-ci-only' },
+    });
+    expect(await seriesResponse.json()).toEqual([
+      expect.objectContaining({ id: 1, name: 'Turnleaf CI EPUB' }),
+      expect.objectContaining({ id: 2, name: 'Zz Pending EPUB' }),
+    ]);
+
+    const abortController = new AbortController();
+    const cancelledFetch = fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=2`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        signal: abortController.signal,
+      },
+    );
+    const response = await cancelledFetch;
+    expect(response.status).toBe(200);
+    expect(fixture.gatedDownloads).toBe(1);
+    expect(fixture.downloads).toBe(0);
+    expect(fixture.inFlightRequests).toBe(1);
+
+    const bodyRead = response.arrayBuffer().catch((error) => error);
+    abortController.abort();
+    await bodyRead;
+    await vi.waitFor(() => {
+      expect(fixture.cancelledDownloads).toBe(1);
+      expect(fixture.inFlightRequests).toBe(0);
+    });
+    expect(fixture.downloads).toBe(0);
+
+    const releasedFetch = fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    const releasedResponse = await releasedFetch;
+    expect(releasedResponse.status).toBe(200);
+    expect(fixture.gatedDownloads).toBe(2);
+    const releasedBytesPromise = releasedResponse.arrayBuffer();
+    fixture.releaseDownloads();
+    const releasedBytes = new Uint8Array(await releasedBytesPromise);
+    await expect(
+      validateEpubArchive(releasedBytes.length, async (offset, length) =>
+        releasedBytes.subarray(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+    expect(fixture.downloads).toBe(1);
+    expect(fixture.cancelledDownloads).toBe(1);
   });
 });
 
