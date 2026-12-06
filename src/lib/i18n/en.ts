@@ -133,7 +133,7 @@ export const en = {
   'diagnostics.copied': 'Diagnostics copied. Review them before sharing.',
   'diagnostics.copyUnavailable':
     'Copy is unavailable here. Open the log below to select and copy it, or download it.',
-  'diagnostics.savedToDocuments': 'Saved to Documents as {filename}. Review it before sharing.',
+  'diagnostics.savedToDocuments': 'Saved as {filename}. Review it before sharing.',
   'diagnostics.downloadReviewHint':
     'Review the log before sharing. If the file did not download, select and copy it below.',
   'diagnostics.downloadUnavailable':

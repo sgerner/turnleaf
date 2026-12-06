@@ -185,8 +185,7 @@ export const ja: PartialMessages = {
   'diagnostics.copied': '診断情報をコピーしました。共有前に確認してください。',
   'diagnostics.copyUnavailable':
     'ここではコピーできません。下のログを開いて選択・コピーするか、ダウンロードしてください。',
-  'diagnostics.savedToDocuments':
-    'ドキュメントに {filename} として保存しました。共有前に確認してください。',
+  'diagnostics.savedToDocuments': '{filename} として保存しました。共有前に確認してください。',
   'diagnostics.downloadReviewHint':
     '共有前にログを確認してください。ダウンロードされない場合は下で選択してコピーしてください。',
   'diagnostics.downloadUnavailable':

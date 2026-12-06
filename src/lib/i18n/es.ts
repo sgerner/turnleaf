@@ -188,8 +188,7 @@ export const es: PartialMessages = {
   'diagnostics.copied': 'Diagnóstico copiado. Revísalo antes de compartirlo.',
   'diagnostics.copyUnavailable':
     'No se puede copiar aquí. Abre el registro de abajo para seleccionarlo y copiarlo, o descárgalo.',
-  'diagnostics.savedToDocuments':
-    'Guardado en Documentos como {filename}. Revísalo antes de compartirlo.',
+  'diagnostics.savedToDocuments': 'Guardado como {filename}. Revísalo antes de compartirlo.',
   'diagnostics.downloadReviewHint':
     'Revisa el registro antes de compartirlo. Si el archivo no se descargó, selecciónalo y cópialo abajo.',
   'diagnostics.downloadUnavailable':

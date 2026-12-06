@@ -190,7 +190,7 @@ export const de: PartialMessages = {
   'diagnostics.copied': 'Diagnose kopiert. Vor dem Teilen prüfen.',
   'diagnostics.copyUnavailable':
     'Kopieren ist hier nicht verfügbar. Öffne das Protokoll unten zum Markieren und Kopieren oder lade es herunter.',
-  'diagnostics.savedToDocuments': 'In Dokumente als {filename} gespeichert. Vor dem Teilen prüfen.',
+  'diagnostics.savedToDocuments': 'Als {filename} gespeichert. Vor dem Teilen prüfen.',
   'diagnostics.downloadReviewHint':
     'Prüfe das Protokoll vor dem Teilen. Falls die Datei nicht heruntergeladen wurde, wähle sie unten aus und kopiere sie.',
   'diagnostics.downloadUnavailable':

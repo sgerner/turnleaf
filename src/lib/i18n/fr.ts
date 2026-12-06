@@ -190,8 +190,7 @@ export const fr: PartialMessages = {
   'diagnostics.copied': 'Diagnostics copiés. Vérifiez-les avant de les partager.',
   'diagnostics.copyUnavailable':
     'La copie n’est pas disponible ici. Ouvrez le journal ci-dessous pour le sélectionner et le copier, ou téléchargez-le.',
-  'diagnostics.savedToDocuments':
-    'Enregistré dans Documents sous {filename}. Vérifiez-le avant de le partager.',
+  'diagnostics.savedToDocuments': 'Enregistré sous {filename}. Vérifiez-le avant de le partager.',
   'diagnostics.downloadReviewHint':
     'Vérifiez le journal avant de le partager. Si le fichier ne s’est pas téléchargé, sélectionnez-le et copiez-le ci-dessous.',
   'diagnostics.downloadUnavailable':

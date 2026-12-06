@@ -317,6 +317,8 @@ public class AppPrivateTransferPlugin extends Plugin {
         ),
         MARKDOWN_REQUIRED(CODE_INVALID_PARAMETERS, "Markdown content is required."),
         MARKDOWN_TOO_LARGE(CODE_INVALID_PARAMETERS, "Markdown export exceeds maximum size."),
+        TEXT_REQUIRED(CODE_INVALID_PARAMETERS, "Text content is required."),
+        TEXT_TOO_LARGE(CODE_INVALID_PARAMETERS, "Text export exceeds maximum size."),
         TARGET_MUST_BE_PRIVATE(
             CODE_PERMISSION_DENIED,
             "Target path must use app-private storage."
@@ -352,6 +354,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         PICKER_FAILED(CODE_GENERIC_ERROR, "Document picker failed."),
         OPEN_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not open selected document."),
         WRITE_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not write Markdown document."),
+        WRITE_TEXT_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not write text document."),
         RESOLVE_PRIVATE_STORAGE_FAILED(
             CODE_GENERIC_ERROR,
             "Could not resolve app-private storage."
@@ -724,13 +727,43 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     @PluginMethod
     public void exportMarkdown(PluginCall call) {
+        startDocumentExport(
+            call,
+            "text/markdown",
+            "Markdown content is required.",
+            "Markdown export exceeds maximum size.",
+            sanitizeMarkdownFileName(call.getString("fileName")),
+            "handleExportMarkdownResult"
+        );
+    }
+
+    @PluginMethod
+    public void exportText(PluginCall call) {
+        startDocumentExport(
+            call,
+            "text/plain",
+            "Text content is required.",
+            "Text export exceeds maximum size.",
+            sanitizeTextFileName(call.getString("fileName")),
+            "handleExportTextResult"
+        );
+    }
+
+    private void startDocumentExport(
+        PluginCall call,
+        String mimeType,
+        String requiredMessage,
+        String maxSizeMessage,
+        String safeFileName,
+        String callbackMethodName
+    ) {
         String content = call.getString("content");
         if (content == null) {
-            call.reject("Markdown content is required.", CODE_INVALID_PARAMETERS);
+            call.reject(requiredMessage, CODE_INVALID_PARAMETERS);
             return;
         }
         if (content.getBytes(StandardCharsets.UTF_8).length > MAX_MARKDOWN_BYTES) {
-            call.reject("Markdown export exceeds maximum size.", CODE_INVALID_PARAMETERS);
+            call.reject(maxSizeMessage, CODE_INVALID_PARAMETERS);
             return;
         }
         Activity activity = getActivity();
@@ -739,16 +772,13 @@ public class AppPrivateTransferPlugin extends Plugin {
             return;
         }
 
-        String requestedName = call.getString("fileName");
-        String safeFileName = sanitizeMarkdownFileName(requestedName);
-
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("text/markdown");
+        intent.setType(mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, safeFileName);
 
         try {
-            startActivityForResult(call, intent, "handleExportMarkdownResult");
+            startActivityForResult(call, intent, callbackMethodName);
         } catch (ActivityNotFoundException error) {
             releaseSavedCall(call);
             call.reject("No document picker is available on this device.", "UNAVAILABLE");
@@ -760,6 +790,19 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     @ActivityCallback
     private void handleExportMarkdownResult(PluginCall call, ActivityResult result) {
+        handleDocumentExportResult(call, result, true);
+    }
+
+    @ActivityCallback
+    private void handleExportTextResult(PluginCall call, ActivityResult result) {
+        handleDocumentExportResult(call, result, false);
+    }
+
+    private void handleDocumentExportResult(
+        PluginCall call,
+        ActivityResult result,
+        boolean markdownExport
+    ) {
         if (call == null) {
             return;
         }
@@ -786,24 +829,21 @@ public class AppPrivateTransferPlugin extends Plugin {
         ContentResolver resolver = context.getContentResolver();
         ioExecutor.execute(() -> {
             try {
-                ExportOutcome outcome = completeMarkdownExport(
-                    resultCode,
-                    scheme,
-                    requestedName,
-                    content,
-                    () -> {
-                        if (uri == null) {
-                            return null;
-                        }
-                        try {
-                            return resolver.openOutputStream(uri, "wt");
-                        } catch (
-                            IllegalArgumentException | UnsupportedOperationException fallback
-                        ) {
-                            return resolver.openOutputStream(uri);
-                        }
+                StreamSupplier opener = () -> {
+                    if (uri == null) {
+                        return null;
                     }
-                );
+                    try {
+                        return resolver.openOutputStream(uri, "wt");
+                    } catch (
+                        IllegalArgumentException | UnsupportedOperationException fallback
+                    ) {
+                        return resolver.openOutputStream(uri);
+                    }
+                };
+                ExportOutcome outcome = markdownExport
+                    ? completeMarkdownExport(resultCode, scheme, requestedName, content, opener)
+                    : completeTextExport(resultCode, scheme, requestedName, content, opener);
                 JSObject resolved = new JSObject();
                 resolved.put("exported", outcome.exported);
                 if (outcome.exported) {
@@ -811,7 +851,9 @@ public class AppPrivateTransferPlugin extends Plugin {
                     resolved.put(
                         "fileName",
                         displayName != null && !displayName.trim().isEmpty()
-                            ? sanitizeMarkdownFileName(displayName)
+                            ? (markdownExport
+                                ? sanitizeMarkdownFileName(displayName)
+                                : sanitizeTextFileName(displayName))
                             : outcome.fileName
                     );
                 }
@@ -819,7 +861,12 @@ public class AppPrivateTransferPlugin extends Plugin {
             } catch (TransferException error) {
                 call.reject(error.userMessage(), error.code);
             } catch (RuntimeException error) {
-                call.reject("Could not export Markdown notes.", CODE_GENERIC_ERROR);
+                call.reject(
+                    markdownExport
+                        ? "Could not export Markdown notes."
+                        : "Could not export text file.",
+                    CODE_GENERIC_ERROR
+                );
             }
         });
     }
@@ -890,6 +937,29 @@ public class AppPrivateTransferPlugin extends Plugin {
     }
 
     static String sanitizeMarkdownFileName(String rawFileName) {
+        return sanitizeExportFileName(
+            rawFileName,
+            new String[] { ".markdown", ".md" },
+            ".md",
+            "notes"
+        );
+    }
+
+    static String sanitizeTextFileName(String rawFileName) {
+        return sanitizeExportFileName(
+            rawFileName,
+            new String[] { ".text", ".txt" },
+            ".txt",
+            "diagnostics"
+        );
+    }
+
+    private static String sanitizeExportFileName(
+        String rawFileName,
+        String[] recognizedExtensions,
+        String canonicalExtension,
+        String fallbackStem
+    ) {
         String cleaned = rawFileName == null ? "" : rawFileName.trim();
         StringBuilder builder = new StringBuilder(cleaned.length());
         for (int index = 0; index < cleaned.length(); index += 1) {
@@ -908,16 +978,20 @@ public class AppPrivateTransferPlugin extends Plugin {
             candidate = candidate.substring(0, candidate.length() - 1).trim();
         }
         String lower = candidate.toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".markdown")) {
-            candidate = candidate.substring(0, candidate.length() - ".markdown".length());
-        } else if (lower.endsWith(".md")) {
-            candidate = candidate.substring(0, candidate.length() - ".md".length());
+        for (String ext : recognizedExtensions) {
+            if (lower.endsWith(ext)) {
+                candidate = candidate.substring(0, candidate.length() - ext.length());
+                break;
+            }
         }
         candidate = trimFileNameDotsAndSpaces(candidate);
-        candidate = truncateCodePointsSafe(candidate, MAX_MARKDOWN_FILENAME_CODE_POINTS - 3);
+        candidate = truncateCodePointsSafe(
+            candidate,
+            MAX_MARKDOWN_FILENAME_CODE_POINTS - canonicalExtension.length()
+        );
         candidate = trimFileNameDotsAndSpaces(candidate);
-        if (candidate.isEmpty()) candidate = "notes";
-        return candidate + ".md";
+        if (candidate.isEmpty()) candidate = fallbackStem;
+        return candidate + canonicalExtension;
     }
 
     private static String trimFileNameDotsAndSpaces(String value) {
@@ -944,6 +1018,47 @@ public class AppPrivateTransferPlugin extends Plugin {
         String content,
         StreamSupplier outputOpener
     ) throws TransferException {
+        return completeDocumentExport(
+            resultCode,
+            uriScheme,
+            content,
+            outputOpener,
+            TransferFailure.MARKDOWN_REQUIRED,
+            TransferFailure.MARKDOWN_TOO_LARGE,
+            TransferFailure.WRITE_DOCUMENT_FAILED,
+            sanitizeMarkdownFileName(requestedFileName)
+        );
+    }
+
+    static ExportOutcome completeTextExport(
+        int resultCode,
+        String uriScheme,
+        String requestedFileName,
+        String content,
+        StreamSupplier outputOpener
+    ) throws TransferException {
+        return completeDocumentExport(
+            resultCode,
+            uriScheme,
+            content,
+            outputOpener,
+            TransferFailure.TEXT_REQUIRED,
+            TransferFailure.TEXT_TOO_LARGE,
+            TransferFailure.WRITE_TEXT_DOCUMENT_FAILED,
+            sanitizeTextFileName(requestedFileName)
+        );
+    }
+
+    private static ExportOutcome completeDocumentExport(
+        int resultCode,
+        String uriScheme,
+        String content,
+        StreamSupplier outputOpener,
+        TransferFailure requiredFailure,
+        TransferFailure tooLargeFailure,
+        TransferFailure writeFailure,
+        String sanitizedFileName
+    ) throws TransferException {
         if (resultCode == Activity.RESULT_CANCELED) {
             return new ExportOutcome(false, null);
         }
@@ -954,11 +1069,11 @@ public class AppPrivateTransferPlugin extends Plugin {
             throw new TransferException(TransferFailure.NON_CONTENT_URI);
         }
         if (content == null) {
-            throw new TransferException(TransferFailure.MARKDOWN_REQUIRED);
+            throw new TransferException(requiredFailure);
         }
         byte[] utf8 = content.getBytes(StandardCharsets.UTF_8);
         if (utf8.length > MAX_MARKDOWN_BYTES) {
-            throw new TransferException(TransferFailure.MARKDOWN_TOO_LARGE);
+            throw new TransferException(tooLargeFailure);
         }
         if (outputOpener == null) {
             throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
@@ -973,9 +1088,9 @@ public class AppPrivateTransferPlugin extends Plugin {
             }
             stream.flush();
         } catch (IOException error) {
-            throw new TransferException(TransferFailure.WRITE_DOCUMENT_FAILED);
+            throw new TransferException(writeFailure);
         }
-        return new ExportOutcome(true, sanitizeMarkdownFileName(requestedFileName));
+        return new ExportOutcome(true, sanitizedFileName);
     }
 
     static Map<String, String> validateHeaders(Map<String, String> rawHeaders)

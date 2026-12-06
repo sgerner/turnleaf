@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: export diagnostics through system pickers and preserve v0.5.0 tokens
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
