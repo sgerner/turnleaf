@@ -136,6 +136,7 @@ const ALLOWED = new Set([
   'database-open-failed',
   'database-reset-failed',
   'download-connection',
+  'download-invalid-url',
   'download-retry',
   'download-status-unconfirmed',
   'download-storage',

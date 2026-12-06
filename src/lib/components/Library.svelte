@@ -5925,11 +5925,17 @@
 
       if (error instanceof EpubTransferError) {
         status = error.status;
-        detail = error.connectionFailed ? 'download-connection' : 'download-transfer';
+        detail = error.invalidUrl
+          ? 'download-invalid-url'
+          : error.connectionFailed
+            ? 'download-connection'
+            : 'download-transfer';
         if (disconnectRevision === downloadDisconnectRevision && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
-        if (status === 401) {
+        if (error.invalidUrl) {
+          message = t('library.msg.downloadInvalidUrl');
+        } else if (status === 401) {
           message = t('library.msg.downloadAuthRejected');
         } else if (status === 403) {
           message = t('library.msg.downloadDenied');

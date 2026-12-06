@@ -5,7 +5,8 @@ import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { KavitaClient, settleOnAbort } from './client';
 import { mapSeriesToBooks } from './mapper';
-import { redirectTarget } from './redirects';
+import { assertSafeTransferTarget, redirectTarget } from './redirects';
+import { ServerUrlError } from './url';
 import { readHealthVersion } from './validation';
 import {
   getBooks,
@@ -1106,6 +1107,34 @@ it('rejects malformed redirect base or destination URLs and protocol changes in 
         'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
     }),
   );
+
+  expect(() => assertSafeTransferTarget('not-a-url', 'https://books.example.com')).toThrow(
+    ServerUrlError,
+  );
+  expect(() =>
+    assertSafeTransferTarget('ftp://books.example.com/book.epub', 'https://books.example.com'),
+  ).toThrow(ServerUrlError);
+
+  expect(
+    assertSafeTransferTarget(
+      'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}#part-1',
+      'http://kavita_server:5000',
+    ),
+  ).toEqual({
+    url: 'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}#part-1',
+    normalizedUrl: 'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+    serverOrigin: 'http://kavita_server:5000',
+  });
+
+  expect(
+    redirectTarget(
+      302,
+      '/cdn/[Author]%20Title.epub?edition={abc-123}&tag=a|b^c#frag',
+      'http://my_nas.local:5000/api/Download/chapter?chapterId=1',
+      'http://my_nas.local:5000',
+      'GET',
+    ),
+  ).toBe('http://my_nas.local:5000/cdn/[Author]%20Title.epub?edition={abc-123}&tag=a|b^c');
 });
 
 it('aborts native requests before dispatch and across Network and CapacitorHttp awaits', async () => {
