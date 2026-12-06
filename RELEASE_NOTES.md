@@ -24,6 +24,7 @@
 - feat(reader): export untruncated passages and view-synced Markdown
 - feat(reader): add keyboard illustration triggers and drag-free viewer panning
 - fix(reader): cache light-mode publisher surface state per chapter document
+- fix(kavita): reuse active auth key across origins and guard catalog continuity
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0

@@ -99,9 +99,9 @@
     createEmptyPendingCleanupJournal,
     createLibraryFingerprint,
     createRotatedServerId,
+    doesCatalogMatchSavedServer,
     evaluateServerContinuity,
     formatAccountIdentityKey,
-    hasConflictingSavedChapters,
     hasIncompatibleLibraries,
     hasPendingCleanupWork,
     normalizePendingCleanupJournal,
@@ -112,12 +112,14 @@
     PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
     probeKavitaAccountIdentity,
+    remapBookIdForServer,
     rotateServerConnection,
     savePendingCleanupJournal,
     saveStaleCredentialRefs,
     serializePendingCleanupJournal,
     serializeServerIdentityBinding,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    serverUrlErrorMessageKey,
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     verifyKavitaConnection,
     type ContinuityReason,
@@ -155,12 +157,7 @@
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
   import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
-  import {
-    extractPastedOpdsUrl,
-    hasSameServerOrigin,
-    normalizeServerUrl,
-    ServerUrlError,
-  } from '../kavita/url';
+  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { returnStackPreferenceKey } from '../reader/bookmarks';
   import type { ReaderLocation } from '../reader/session';
   import {
@@ -203,6 +200,7 @@
   import type ReaderComponent from './Reader.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import ContinuitySummary from './ContinuitySummary.svelte';
   import {
     prepareBookOpen,
     type DownloadedBookResult,
@@ -288,7 +286,7 @@
 
   function formatSyncError(cause: unknown): string {
     if (cause instanceof ServerUrlError) {
-      return t('onboarding.error.invalidServerUrl');
+      return t(serverUrlErrorMessageKey(cause));
     }
     if (cause instanceof KavitaError) {
       return formatKavitaError(cause);
@@ -310,7 +308,7 @@
       return t(cause.message);
     }
     if (cause instanceof ServerUrlError) {
-      return t('onboarding.error.invalidServerUrl');
+      return t(serverUrlErrorMessageKey(cause));
     }
     if (cause instanceof KavitaError) {
       return cause.transportDenied
@@ -331,7 +329,7 @@
       return t(cause.message);
     }
     if (cause instanceof ServerUrlError) {
-      return t('onboarding.error.invalidServerUrl');
+      return t(serverUrlErrorMessageKey(cause));
     }
     if (cause instanceof KavitaError) {
       return cause.transportDenied
@@ -502,6 +500,9 @@
         version: string | null;
         bookLibraries: KavitaLibrary[];
         nextAccountIdentity: KavitaAccountIdentity | null;
+        savedBookCount: number;
+        localDownloadCount: number;
+        pendingSyncCount: number;
         opener: HTMLElement | null;
         settingsSessionId: number;
         error?: string | undefined;
@@ -514,9 +515,14 @@
         generation: number;
         serverId: string;
         credentialRef: string;
+        baseUrl: string;
         apiKey: string;
         probedAccountKey: string | null;
+        probedAccountUsername: string | null;
         verifiedLibraries: KavitaLibrary[];
+        savedBookCount: number;
+        localDownloadCount: number;
+        pendingSyncCount: number;
         mapped: BookRecord[];
         snapshotStartedAt: string;
         opener: HTMLElement | null;
@@ -1184,6 +1190,7 @@
     staleCredentialRefs.length > 0 || hasPendingCleanupWork(pendingCleanupJournal),
   );
   let currentIdentityBinding: ServerIdentityBinding | null = null;
+  let currentPendingGate: PendingServerIdentityGate | null = null;
   let lastVerifiedLibraries: KavitaLibrary[] | null = null;
   let credentialCleanupWarning = $state(
     untrack(
@@ -2522,6 +2529,7 @@
     existingBooks: BookRecord[];
     trackedPaths: string[];
     pendingSyncCount: number;
+    localDownloadCount: number;
     hasLocalDownloads: boolean;
     previousBinding: ServerIdentityBinding | null;
     previousPendingGate: PendingServerIdentityGate | null;
@@ -2541,6 +2549,7 @@
     let existingBooks: BookRecord[] = [];
     let trackedPaths: string[] = [...new Set(inMemoryPaths)];
     let pendingSyncCount = 0;
+    let localDownloadCount: number;
     let hasLocalDownloads: boolean;
     let previousBinding: ServerIdentityBinding | null = null;
     let previousPendingGate: PendingServerIdentityGate | null = null;
@@ -2588,12 +2597,13 @@
 
     if (filesResult.status === 'fulfilled') {
       const observedFiles = filesResult.value ?? localEpubFiles;
-      hasLocalDownloads =
-        trackedPaths.length > 0 ||
-        Boolean(
-          observedFiles?.some((file) => isServerBookDownloadPath(file.relativePath, serverId)),
-        );
+      const serverFilePaths = (observedFiles ?? [])
+        .map((file) => file.relativePath)
+        .filter((path) => isServerBookDownloadPath(path, serverId));
+      localDownloadCount = new Set([...trackedPaths, ...serverFilePaths]).size;
+      hasLocalDownloads = localDownloadCount > 0;
     } else {
+      localDownloadCount = trackedPaths.length;
       hasLocalDownloads = trackedPaths.length > 0;
       localStateReadFailed = true;
     }
@@ -2603,10 +2613,11 @@
       previousBinding =
         parseServerIdentityBinding(prefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY), serverId) ??
         (currentIdentityBinding?.serverId === serverId ? currentIdentityBinding : null);
-      previousPendingGate = parsePendingServerIdentityGate(
-        prefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
-        serverId,
-      );
+      previousPendingGate =
+        parsePendingServerIdentityGate(
+          prefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+          serverId,
+        ) ?? (currentPendingGate?.serverId === serverId ? currentPendingGate : null);
       const storedJournal = parsePendingCleanupJournal(
         prefs.get(PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY),
       );
@@ -2628,6 +2639,7 @@
       existingBooks,
       trackedPaths,
       pendingSyncCount,
+      localDownloadCount,
       hasLocalDownloads,
       previousBinding,
       previousPendingGate,
@@ -2946,6 +2958,7 @@
         preferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
         mountServerId,
       );
+      currentPendingGate = persistedGate;
       if (persistedGate !== null || currentIdentityBinding?.corrupted) {
         pendingServerIdentityVerification = true;
       }
@@ -4786,14 +4799,22 @@
           return false;
         }
 
-        const storedGate = parsePendingServerIdentityGate(
-          gatePrefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
-          targetServerId,
-        );
-        const storedBinding = parseServerIdentityBinding(
-          gatePrefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
-          targetServerId,
-        );
+        const storedGate = gatePrefs.has(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY)
+          ? parsePendingServerIdentityGate(
+              gatePrefs.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
+              targetServerId,
+            )
+          : currentPendingGate?.serverId === targetServerId
+            ? currentPendingGate
+            : null;
+        const storedBinding = gatePrefs.has(SERVER_IDENTITY_BINDING_PREFERENCE_KEY)
+          ? parseServerIdentityBinding(
+              gatePrefs.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+              targetServerId,
+            )
+          : currentIdentityBinding?.serverId === targetServerId
+            ? currentIdentityBinding
+            : null;
         let verifiedLibraries: KavitaLibrary[] =
           refreshClient.getLastBookLibraries?.() ??
           lastVerifiedLibraries ??
@@ -4850,29 +4871,47 @@
                 : (storedGate.expectedAccountKey ?? storedBinding?.accountKey ?? null)
             : (storedBinding?.accountKey ?? null)
           : null;
+        const userConfirmedKeepGate =
+          storedGate?.reason === 'verify-catalog' ||
+          (storedGate === null &&
+            !preloadedStartup &&
+            !startupStateReadFailed &&
+            !gateOrBindingCorrupted);
+        const catalogMatchesSavedBooks = !gateIncomplete
+          ? doesCatalogMatchSavedServer(persistedBooks, allFetchedBooks, {
+              verifiedSameAccount: true,
+            })
+          : false;
 
         if (gateOrBindingCorrupted) {
           resolution = 'indeterminate';
           gateReason = 'corrupted-state';
-        } else if (expectedAccountKey !== null && probedAccountKey !== null) {
-          if (probedAccountKey !== expectedAccountKey) {
-            resolution = 'mismatch';
-            gateReason = 'different-account';
-          } else if (librariesIncompatible) {
-            resolution = 'mismatch';
-            gateReason = 'incompatible-libraries';
-          } else if (gateIncomplete) {
-            resolution = 'indeterminate';
-            gateReason = 'unverified-account';
-          } else {
-            resolution = 'verified';
-            verifiedAccountKey = probedAccountKey;
-          }
+        } else if (
+          expectedAccountKey !== null &&
+          probedAccountKey !== null &&
+          probedAccountKey !== expectedAccountKey
+        ) {
+          resolution = 'mismatch';
+          gateReason = 'different-account';
         } else if (librariesIncompatible) {
           resolution = 'mismatch';
           gateReason = 'incompatible-libraries';
+        } else if (
+          userConfirmedKeepGate ||
+          (expectedAccountKey !== null && probedAccountKey !== null)
+        ) {
+          if (gateIncomplete) {
+            resolution = 'indeterminate';
+            gateReason = 'unverified-account';
+          } else if (!catalogMatchesSavedBooks) {
+            resolution = 'mismatch';
+            gateReason = 'incompatible-libraries';
+          } else {
+            resolution = 'verified';
+            verifiedAccountKey = probedAccountKey ?? expectedAccountKey;
+          }
         } else if (storedGate === null && startupStateReadFailed && expectedAccountKey === null) {
-          if (!gateIncomplete && !hasConflictingSavedChapters(persistedBooks, allFetchedBooks)) {
+          if (!gateIncomplete && catalogMatchesSavedBooks) {
             resolution = 'verified';
             verifiedAccountKey = probedAccountKey;
             skipBindingPersist = probedAccountKey === null && storedBinding === null;
@@ -4881,61 +4920,78 @@
             gateReason = 'unbound-legacy';
           }
         } else {
-          resolution = 'indeterminate';
-          gateReason =
-            storedGate?.reason === 'unbound-legacy' || expectedAccountKey === null
-              ? 'unbound-legacy'
-              : 'unverified-account';
+          if (!gateIncomplete && !catalogMatchesSavedBooks) {
+            resolution = 'mismatch';
+            gateReason = 'incompatible-libraries';
+          } else {
+            resolution = 'indeterminate';
+            gateReason =
+              storedGate?.reason === 'unbound-legacy' || expectedAccountKey === null
+                ? 'unbound-legacy'
+                : 'unverified-account';
+          }
         }
 
-        if (resolution === 'indeterminate') {
-          if (gateIncomplete) {
+        if (resolution === 'indeterminate' || resolution === 'mismatch') {
+          if (resolution === 'indeterminate' && gateIncomplete) {
             initialRefreshPending = false;
             bannerCause = 'refresh-error';
             offlineState = { kind: 'incomplete-details' };
             return false;
           }
-          initialRefreshPending = false;
-          bannerCause = null;
-          offlineState = null;
-          const confirmPayload: Extract<LibraryConfirmation, { kind: 'gate-continuity' }> = {
-            id: ++libraryConfirmSequence,
-            kind: 'gate-continuity',
-            confirmation: 'keep-or-reset',
-            reason: gateReason,
-            generation: refreshGeneration,
-            serverId: targetServerId,
-            credentialRef: refreshCredentialRef,
-            apiKey: refreshApiKey,
-            probedAccountKey,
-            verifiedLibraries: [...verifiedLibraries],
-            mapped: allFetchedBooks,
-            snapshotStartedAt,
-            opener: activeElement(),
-          };
-          if (!reading && !libraryConfirm) {
-            libraryConfirm = confirmPayload;
-          } else if (!pendingGateConfirm && libraryConfirm?.kind !== 'gate-continuity') {
-            pendingGateConfirm = confirmPayload;
+          const [statusResult, filesResult] = await Promise.allSettled([
+            getSyncStatus(targetServerId),
+            listDownloadedEpubs(),
+          ]);
+          if (
+            controller.signal.aborted ||
+            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+          ) {
+            return false;
           }
-          return false;
-        }
-
-        if (resolution === 'mismatch') {
+          const trackedGatePaths = persistedBooks
+            .map((item) => item.downloadPath)
+            .filter(
+              (path): path is string =>
+                typeof path === 'string' &&
+                Boolean(path) &&
+                isServerBookDownloadPath(path, targetServerId),
+            );
+          const observedGateFiles =
+            filesResult.status === 'fulfilled'
+              ? (filesResult.value ?? localEpubFiles)
+              : localEpubFiles;
+          const gateLocalDownloadCount = new Set([
+            ...trackedGatePaths,
+            ...(observedGateFiles ?? [])
+              .map((file) => file.relativePath)
+              .filter((path) => isServerBookDownloadPath(path, targetServerId)),
+          ]).size;
+          const gatePendingSyncCount =
+            statusResult.status === 'fulfilled' &&
+            statusResult.value &&
+            typeof statusResult.value.pendingCount === 'number'
+              ? statusResult.value.pendingCount + (statusResult.value.failedCount ?? 0)
+              : 0;
           initialRefreshPending = false;
           bannerCause = null;
           offlineState = null;
           const confirmPayload: Extract<LibraryConfirmation, { kind: 'gate-continuity' }> = {
             id: ++libraryConfirmSequence,
             kind: 'gate-continuity',
-            confirmation: 'reset',
+            confirmation: resolution === 'mismatch' ? 'reset' : 'keep-or-reset',
             reason: gateReason,
             generation: refreshGeneration,
             serverId: targetServerId,
             credentialRef: refreshCredentialRef,
+            baseUrl: refreshBaseUrl,
             apiKey: refreshApiKey,
             probedAccountKey,
+            probedAccountUsername: probedAccount?.username ?? null,
             verifiedLibraries: [...verifiedLibraries],
+            savedBookCount: persistedBooks.length,
+            localDownloadCount: gateLocalDownloadCount,
+            pendingSyncCount: gatePendingSyncCount,
             mapped: allFetchedBooks,
             snapshotStartedAt,
             opener: activeElement(),
@@ -5005,6 +5061,7 @@
         } else {
           currentIdentityBinding = storedBinding;
         }
+        currentPendingGate = null;
         startupStateReadFailed = false;
         pendingServerIdentityVerification = false;
         pendingGateConfirm = null;
@@ -5063,7 +5120,9 @@
           Array.isArray(preBooks) &&
           refreshedLibraries.length > 0 &&
           !hasIncompatibleLibraries(preBooks, refreshedLibraries, baselineLibraries) &&
-          !hasConflictingSavedChapters(preBooks, effectiveCatalogBooks);
+          doesCatalogMatchSavedServer(preBooks, effectiveCatalogBooks, {
+            verifiedSameAccount: true,
+          });
       }
       if (
         controller.signal.aborted ||
@@ -7626,7 +7685,7 @@
         throw new Error(formatKavitaError(cause), { cause });
       }
       if (cause instanceof ServerUrlError) {
-        throw new Error(t('onboarding.error.invalidServerUrl'), { cause });
+        throw new Error(t(serverUrlErrorMessageKey(cause)), { cause });
       }
       throw new Error(t('kavita.error.network'), { cause });
     } finally {
@@ -8444,11 +8503,9 @@
         });
         throw new SettingsMessageError('onboarding.error.acceptHttp');
       }
-      const sameOrigin = hasSameServerOrigin(startingServer.baseUrl, normalized.baseUrl);
       const explicitKey = replacementApiKey.trim() || normalized.apiKey || '';
-      const candidateKey = explicitKey || (sameOrigin ? startingApiKey : '');
+      const candidateKey = explicitKey || startingApiKey.trim();
       if (!candidateKey) {
-        addressInvalidField = 'key';
         recordDiagnostic({
           category: 'validation',
           endpoint: 'local/setup',
@@ -8538,6 +8595,9 @@
           version: result.version,
           bookLibraries: [...result.bookLibraries],
           nextAccountIdentity,
+          savedBookCount: snapshot.existingBooks.length,
+          localDownloadCount: snapshot.localDownloadCount,
+          pendingSyncCount: snapshot.pendingSyncCount,
           opener: activeElement(),
           settingsSessionId: settingsSequence,
         };
@@ -8589,6 +8649,12 @@
       if (savedIdentityOptions.serverIdentityBinding !== undefined) {
         currentIdentityBinding = parseServerIdentityBinding(
           savedIdentityOptions.serverIdentityBinding ?? undefined,
+          updatedServer.id,
+        );
+      }
+      if (savedIdentityOptions.pendingIdentityGate !== undefined) {
+        currentPendingGate = parsePendingServerIdentityGate(
+          savedIdentityOptions.pendingIdentityGate ?? undefined,
           updatedServer.id,
         );
       }
@@ -8680,7 +8746,9 @@
         }
       }
       const classified = classifyConnectionError(cause, t('settings.error.updateAddressFailed'));
-      if (!addressInvalidField) addressInvalidField = classified.invalidField;
+      if (!addressInvalidField && classified.invalidField === 'address') {
+        addressInvalidField = 'address';
+      }
       addressErrorCause = cause;
     } finally {
       unsubscribe();
@@ -9352,6 +9420,9 @@
           version: result.version,
           bookLibraries: [...result.bookLibraries],
           nextAccountIdentity,
+          savedBookCount: snapshot.existingBooks.length,
+          localDownloadCount: snapshot.localDownloadCount,
+          pendingSyncCount: snapshot.pendingSyncCount,
           opener: activeElement(),
           settingsSessionId: settingsSequence,
         };
@@ -9402,6 +9473,12 @@
       if (savedIdentityOptions.serverIdentityBinding !== undefined) {
         currentIdentityBinding = parseServerIdentityBinding(
           savedIdentityOptions.serverIdentityBinding ?? undefined,
+          updatedServer.id,
+        );
+      }
+      if (savedIdentityOptions.pendingIdentityGate !== undefined) {
+        currentPendingGate = parsePendingServerIdentityGate(
+          savedIdentityOptions.pendingIdentityGate ?? undefined,
           updatedServer.id,
         );
       }
@@ -9599,7 +9676,14 @@
         updatedServer.id,
       );
     }
-    pendingServerIdentityVerification = false;
+    if (savedIdentityOptions.pendingIdentityGate !== undefined) {
+      currentPendingGate = parsePendingServerIdentityGate(
+        savedIdentityOptions.pendingIdentityGate ?? undefined,
+        updatedServer.id,
+      );
+    }
+    pendingServerIdentityVerification =
+      choice === 'keep' ? freshContinuity.requiresCatalogGate : false;
     connectionGeneration += 1;
     const postRotateGeneration = connectionGeneration;
     activeServer = updatedServer;
@@ -9608,7 +9692,9 @@
     if (libraryConfirm?.id === activeConfirm.id) {
       libraryConfirm = null;
     }
-    onServerIdentityVerified?.();
+    if (!pendingServerIdentityVerification) {
+      onServerIdentityVerified?.();
+    }
 
     if (updatedServer.id !== previousServerId) {
       await resetStateForRotatedServer(previousServerId, snapshot.trackedPaths);
@@ -9618,6 +9704,30 @@
         updatedServer.id,
         updatedServer.credentialRef,
       );
+    }
+    if (!pendingServerIdentityVerification) {
+      const savedLibraries = await saveServerLibraries(
+        updatedServer.id,
+        activeConfirm.bookLibraries,
+      )
+        .then(() => true)
+        .catch(() => false);
+      if (
+        !destroyed &&
+        savedLibraries &&
+        activeServer.id === updatedServer.id &&
+        !pendingServerIdentityVerification
+      ) {
+        const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
+        if (
+          nextShelves &&
+          !destroyed &&
+          activeServer.id === updatedServer.id &&
+          !pendingServerIdentityVerification
+        ) {
+          shelvesSnapshot = nextShelves;
+        }
+      }
     }
     onServerChange(updatedServer, activeConfirm.candidateKey);
     if (activeConfirm.keyChanged) onApiKeyChange(activeConfirm.candidateKey);
@@ -9731,6 +9841,7 @@
     }
 
     currentIdentityBinding = parseServerIdentityBinding(verifiedBindingRaw, targetServerId);
+    currentPendingGate = null;
     if (activeConfirm.verifiedLibraries.length > 0) {
       lastVerifiedLibraries = [...activeConfirm.verifiedLibraries];
     }
@@ -9857,12 +9968,13 @@
     startupStateReadFailed = false;
     const remappedCatalog = activeConfirm.mapped.map((item) => ({
       ...item,
-      id: `${nextServerId}:${item.seriesId}:${item.chapterId}`,
+      id: remapBookIdForServer(item, nextServerId),
       serverId: nextServerId,
     }));
     pendingCleanupJournal = nextJournal;
     onPendingCleanupJournalChange?.(nextJournal);
     currentIdentityBinding = parseServerIdentityBinding(nextBindingRaw, nextServerId);
+    currentPendingGate = null;
     if (activeConfirm.verifiedLibraries.length > 0) {
       lastVerifiedLibraries = [...activeConfirm.verifiedLibraries];
     }
@@ -11887,12 +11999,8 @@
               bind:value={replacementApiKey}
               placeholder={t('settings.replaceApiKeyPlaceholder')}
               disabled={replacingApiKey || savingServerAddress || deletingServer}
-              aria-invalid={Boolean(settingsError) || addressInvalidField === 'key' || undefined}
-              aria-describedby={settingsError
-                ? 'settings-key-error'
-                : addressInvalidField === 'key' && addressError
-                  ? 'settings-address-error'
-                  : undefined}
+              aria-invalid={Boolean(settingsError) || undefined}
+              aria-describedby={settingsError ? 'settings-key-error' : undefined}
               required
             />
             <button
@@ -12238,7 +12346,16 @@
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmSettingsContinuity(activeConfirm, 'keep')}
         onSecondary={() => confirmSettingsContinuity(activeConfirm, 'reset')}
-      />
+      >
+        <ContinuitySummary
+          baseUrl={activeConfirm.nextBaseUrl}
+          accountUsername={activeConfirm.nextAccountIdentity?.username ?? null}
+          libraries={activeConfirm.bookLibraries}
+          savedBookCount={activeConfirm.savedBookCount}
+          localDownloadCount={activeConfirm.localDownloadCount}
+          pendingSyncCount={activeConfirm.pendingSyncCount}
+        />
+      </ConfirmDialog>
     {:else}
       <ConfirmDialog
         bind:this={libraryConfirmRef}
@@ -12262,7 +12379,16 @@
         fallbackFocus={() => settingsDialog ?? settingsTriggerButton}
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmSettingsContinuity(activeConfirm, 'reset')}
-      />
+      >
+        <ContinuitySummary
+          baseUrl={activeConfirm.nextBaseUrl}
+          accountUsername={activeConfirm.nextAccountIdentity?.username ?? null}
+          libraries={activeConfirm.bookLibraries}
+          savedBookCount={activeConfirm.savedBookCount}
+          localDownloadCount={activeConfirm.localDownloadCount}
+          pendingSyncCount={activeConfirm.pendingSyncCount}
+        />
+      </ConfirmDialog>
     {/if}
   {:else if libraryConfirm.kind === 'gate-continuity'}
     {@const activeConfirm = libraryConfirm}
@@ -12286,7 +12412,16 @@
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmGateContinuityKeep(activeConfirm)}
         onSecondary={() => confirmGateContinuityReset(activeConfirm)}
-      />
+      >
+        <ContinuitySummary
+          baseUrl={activeConfirm.baseUrl}
+          accountUsername={activeConfirm.probedAccountUsername}
+          libraries={activeConfirm.verifiedLibraries}
+          savedBookCount={activeConfirm.savedBookCount}
+          localDownloadCount={activeConfirm.localDownloadCount}
+          pendingSyncCount={activeConfirm.pendingSyncCount}
+        />
+      </ConfirmDialog>
     {:else}
       <ConfirmDialog
         bind:this={libraryConfirmRef}
@@ -12311,7 +12446,16 @@
           libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton}
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmGateContinuityReset(activeConfirm)}
-      />
+      >
+        <ContinuitySummary
+          baseUrl={activeConfirm.baseUrl}
+          accountUsername={activeConfirm.probedAccountUsername}
+          libraries={activeConfirm.verifiedLibraries}
+          savedBookCount={activeConfirm.savedBookCount}
+          localDownloadCount={activeConfirm.localDownloadCount}
+          pendingSyncCount={activeConfirm.pendingSyncCount}
+        />
+      </ConfirmDialog>
     {/if}
   {:else}
     {@const activeConfirm = libraryConfirm}
