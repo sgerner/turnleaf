@@ -172,6 +172,7 @@ vi.mock('./lib/database/database', () => ({
   removeServer: removeServerMock,
   resetLocalDatabase: resetLocalDatabaseMock,
   acceptRemoteProgress: vi.fn(),
+  acknowledgeConflictBaseline: vi.fn().mockResolvedValue(true),
   isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: markDownloadedMock,
   markBookCompleted: vi.fn(),

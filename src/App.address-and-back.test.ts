@@ -124,6 +124,7 @@ vi.mock('./lib/database/database', () => ({
   })),
   getSyncStatus: mocks.getSyncStatus,
   acceptRemoteProgress: vi.fn(async () => {}),
+  acknowledgeConflictBaseline: vi.fn(async () => true),
   isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(async () => {}),
   markBookCompleted: vi.fn(async () => {}),

@@ -21,6 +21,7 @@
     getSyncStatus,
     restoreReadingNotesBackup,
     acceptRemoteProgress,
+    acknowledgeConflictBaseline,
     bootstrapReadingBaseline,
     isBookDownloadOutdated,
     markDownloaded,
@@ -7857,6 +7858,50 @@
     restoreOverlayFocusAfterTick(handoff);
   }
 
+  function continueFromLocal(): void {
+    const current = conflict;
+    const conflictGeneration = connectionGeneration;
+    const conflictServerId = activeServer.id;
+    const conflictCredentialRef = activeServer.credentialRef;
+    if (
+      !current ||
+      acceptingRemoteProgress ||
+      localAccessBlocked ||
+      current.book.serverId !== conflictServerId ||
+      !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+    ) {
+      return;
+    }
+    const baselineUpdate = trackLocalProgressWrite(async () => {
+      if (
+        destroyed ||
+        deletingServer ||
+        localAccessBlocked ||
+        cleanupInProgress ||
+        !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef) ||
+        current.book.serverId !== activeServer.id
+      ) {
+        return false;
+      }
+      return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
+    }).catch(() => false);
+    readingSessionSeq += 1;
+    reading = buildLocalReading(current.book, current.url, current.local);
+    dismissConflict({ restoreFocus: false });
+    void baselineUpdate.then(() => {
+      if (
+        destroyed ||
+        deletingServer ||
+        localAccessBlocked ||
+        cleanupInProgress ||
+        !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+      ) {
+        return;
+      }
+      void syncProgress(false);
+    });
+  }
+
   async function continueFromKavita(): Promise<void> {
     const current = conflict;
     const conflictGeneration = connectionGeneration;
@@ -11262,12 +11307,7 @@
         class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
         type="button"
         disabled={acceptingRemoteProgress}
-        onclick={() => {
-          readingSessionSeq += 1;
-          reading = buildLocalReading(conflict!.book, conflict!.url, conflict!.local);
-          dismissConflict({ restoreFocus: false });
-          void syncProgress(false);
-        }}
+        onclick={continueFromLocal}
       >
         {t('conflict.continueLocal')}
       </button>

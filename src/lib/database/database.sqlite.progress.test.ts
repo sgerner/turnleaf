@@ -5033,4 +5033,109 @@ describe('native progress transactions against SQLite', () => {
     };
     expect(versionRow.user_version).toBe(16);
   });
+
+  it('acknowledges conflict baselines in SQLite and rekeys or deletes unconfirmed uploads across chapter migrations', async () => {
+    const database = await importDatabase();
+    const unconfirmed = await import('../sync/unconfirmed-uploads');
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    await database.saveLocalProgress(book, 'epubcfi(/6/2!/4/20)', '//body/p[20]', 0.2);
+
+    const localBefore = await database.getReadingState(book.id);
+    expect(localBefore).toMatchObject({
+      pendingSync: true,
+      serverPageNum: null,
+      serverXpath: null,
+      syncRevision: 1,
+    });
+
+    // Stale revision is rejected without mutating reading_state.
+    await expect(
+      database.acknowledgeConflictBaseline(
+        book,
+        {
+          libraryId: book.libraryId,
+          seriesId: book.seriesId,
+          volumeId: book.volumeId,
+          chapterId: book.chapterId,
+          pageNum: 80,
+          bookScrollId: '//body/p[80]',
+          lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+        },
+        { ...localBefore!, syncRevision: 99 },
+      ),
+    ).resolves.toBe(false);
+
+    await expect(
+      database.acknowledgeConflictBaseline(
+        book,
+        {
+          libraryId: book.libraryId,
+          seriesId: book.seriesId,
+          volumeId: book.volumeId,
+          chapterId: book.chapterId,
+          pageNum: 80,
+          bookScrollId: '//body/p[80]',
+          lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+        },
+        localBefore!,
+      ),
+    ).resolves.toBe(true);
+
+    expect(await database.getReadingState(book.id)).toMatchObject({
+      cfi: 'epubcfi(/6/2!/4/20)',
+      xpath: '//body/p[20]',
+      serverPageNum: 80,
+      serverXpath: '//body/p[80]',
+      serverUpdatedAt: '2026-09-07T10:05:00.000Z',
+      pendingSync: true,
+    });
+    expect(await database.getPendingSync(server.id)).toHaveLength(1);
+
+    // Record an accepted upload receipt for single-file chapter book.id ('server:1:10'), then migrate to multi-file ('server:1:10:501').
+    const queued = (await database.getPendingSync(server.id))[0]!;
+    await unconfirmed.recordUnconfirmedUpload(server.id, book.id, {
+      status: 'accepted',
+      revision: queued.revision,
+      updatedAt: queued.updatedAt,
+      payload: queued.payload,
+      serverUpdatedAt: '2026-09-07T10:06:00.000Z',
+    });
+
+    const remapped = await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:1:10:501',
+        fileId: 501,
+        chapterEpubIndex: 0,
+        multiFileChapter: true,
+        syncProgress: true,
+      },
+    ]);
+    expect(remapped.get(book.id)).toBe('server:1:10:501');
+    expect(await unconfirmed.getUnconfirmedUpload(server.id, book.id)).toBeUndefined();
+    expect(await unconfirmed.getUnconfirmedUpload(server.id, 'server:1:10:501')).toMatchObject({
+      status: 'accepted',
+      revision: queued.revision,
+      updatedAt: queued.updatedAt,
+    });
+
+    // Disabling syncProgress deletes both sync_queue and the rekeyed receipt while keeping user_version at 16.
+    await database.reconcileBooks(server.id, [
+      {
+        ...book,
+        id: 'server:1:10:501',
+        fileId: 501,
+        chapterEpubIndex: 1,
+        multiFileChapter: true,
+        syncProgress: false,
+      },
+    ]);
+    expect(await unconfirmed.getUnconfirmedUpload(server.id, 'server:1:10:501')).toBeUndefined();
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(16);
+  });
 });

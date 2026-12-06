@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: harden recovery for file-backed upload receipts
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
