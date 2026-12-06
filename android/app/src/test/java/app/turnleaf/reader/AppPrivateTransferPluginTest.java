@@ -1270,6 +1270,65 @@ public class AppPrivateTransferPluginTest {
     }
 
     @Test
+    public void handlesSafPlainTextExportAndIgnoresPickerCancellation() throws Exception {
+        AtomicInteger streamOpens = new AtomicInteger(0);
+        AppPrivateTransferPlugin.ExportOutcome canceled =
+            AppPrivateTransferPlugin.completeTextExport(
+                Activity.RESULT_CANCELED,
+                null,
+                "turnleaf-diagnostics.txt",
+                "Turnleaf diagnostics\n",
+                () -> {
+                    streamOpens.incrementAndGet();
+                    return new ByteArrayOutputStream();
+                }
+            );
+        assertFalse(canceled.exported);
+        assertNull(canceled.fileName);
+        assertEquals(0, streamOpens.get());
+
+        String diagnostics =
+            "Turnleaf diagnostics\nPlatform: android\n\n2026-12-06T00:00:00.000Z startup endpoint=local/filesystem detail=namespace-file-cleanup-failed\n";
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        AppPrivateTransferPlugin.ExportOutcome exported =
+            AppPrivateTransferPlugin.completeTextExport(
+                Activity.RESULT_OK,
+                "content",
+                "../turnleaf-diagnostics",
+                diagnostics,
+                () -> written
+            );
+        assertTrue(exported.exported);
+        assertEquals("-turnleaf-diagnostics.txt", exported.fileName);
+        assertEquals(diagnostics, new String(written.toByteArray(), StandardCharsets.UTF_8));
+        assertEquals(
+            "diagnostics.txt",
+            AppPrivateTransferPlugin.sanitizeTextFileName("diagnostics.text")
+        );
+        assertEquals(
+            "diagnostics.txt",
+            AppPrivateTransferPlugin.sanitizeTextFileName("   ...   ")
+        );
+        assertEquals(
+            120,
+            AppPrivateTransferPlugin.sanitizeTextFileName("a".repeat(140) + ".txt").length()
+        );
+
+        try {
+            AppPrivateTransferPlugin.completeTextExport(
+                Activity.RESULT_OK,
+                "file",
+                "turnleaf-diagnostics.txt",
+                diagnostics,
+                () -> new ByteArrayOutputStream()
+            );
+            fail("Expected file:// URI scheme to be rejected for SAF text export");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+    }
+
+    @Test
     public void blocksAuthenticatedQueueAndDispatchWhenOfflineOrDisconnectedBeforeExecutionOrHop()
         throws Exception {
         AtomicInteger serverHits = new AtomicInteger(0);

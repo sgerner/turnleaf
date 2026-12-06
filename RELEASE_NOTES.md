@@ -12,6 +12,7 @@
 - fix: keep jump dialogs open during keyboard scrubbing
 - fix(reader): retain validated section when restoring saved CFI
 - fix: reset dark CSS surfaces and embed sanitized SVG styles
+- fix: export diagnostics through system pickers and preserve v0.5.0 tokens
 - perf: scope SQLite queries for progressive catalog batches
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries

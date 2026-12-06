@@ -178,7 +178,7 @@ export const hi: PartialMessages = {
   'diagnostics.copied': 'निदान कॉपी हो गया। साझा करने से पहले जांचें।',
   'diagnostics.copyUnavailable':
     'यहां कॉपी उपलब्ध नहीं है। चुनने और कॉपी करने के लिए नीचे लॉग खोलें, या इसे डाउनलोड करें।',
-  'diagnostics.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया। साझा करने से पहले जांचें।',
+  'diagnostics.savedToDocuments': '{filename} के रूप में सहेजा गया। साझा करने से पहले जांचें।',
   'diagnostics.downloadReviewHint':
     'साझा करने से पहले लॉग जांचें। यदि फ़ाइल डाउनलोड नहीं हुई, तो नीचे चुनें और कॉपी करें।',
   'diagnostics.downloadUnavailable':

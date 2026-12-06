@@ -191,8 +191,7 @@ export const pt: PartialMessages = {
   'diagnostics.copied': 'Diagnóstico copiado. Revise antes de compartilhar.',
   'diagnostics.copyUnavailable':
     'Não é possível copiar aqui. Abra o registro abaixo para selecionar e copiar, ou baixe-o.',
-  'diagnostics.savedToDocuments':
-    'Salvo em Documentos como {filename}. Revise antes de compartilhar.',
+  'diagnostics.savedToDocuments': 'Salvo como {filename}. Revise antes de compartilhar.',
   'diagnostics.downloadReviewHint':
     'Revise o registro antes de compartilhar. Se o arquivo não foi baixado, selecione e copie abaixo.',
   'diagnostics.downloadUnavailable':

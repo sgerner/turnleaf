@@ -183,7 +183,12 @@
     subscribeNativeNetworkTransitions,
     type NativeNetworkSnapshot,
   } from '../native/network';
-  import { clearDiagnostics, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
+  import {
+    clearDiagnostics,
+    recordDiagnostic,
+    subscribeDiagnostics,
+    type DiagnosticDetail,
+  } from '../diagnostics/log';
   import {
     checkLatestGithubRelease,
     GITHUB_RELEASES_PAGE_URL,
@@ -4410,8 +4415,7 @@
       endpoint,
       ...(cause instanceof KavitaError && cause.status ? { status: cause.status } : {}),
       actualType: cause instanceof Error ? 'object' : typeof cause,
-      detail:
-        cause instanceof KavitaError ? cause.kind.replace('_', '-') : 'library-refresh-failed',
+      detail: cause instanceof KavitaError ? cause.kind : 'library-refresh-failed',
     });
   }
 
@@ -6039,7 +6043,7 @@
         }
         return null;
       }
-      let detail = 'download-storage';
+      let detail: DiagnosticDetail = 'download-storage';
       let status: number | undefined;
       let cleanupFailed = false;
       if (downloadedFile) {

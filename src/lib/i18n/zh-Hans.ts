@@ -166,7 +166,7 @@ export const zhHans: PartialMessages = {
   'diagnostics.selectAll': '全选文本',
   'diagnostics.copied': '已复制诊断信息。分享前请先检查。',
   'diagnostics.copyUnavailable': '此处无法直接复制。请展开下方日志进行选择复制，或下载日志文件。',
-  'diagnostics.savedToDocuments': '已保存到文档目录：{filename}。分享前请先检查。',
+  'diagnostics.savedToDocuments': '已保存为 {filename}。分享前请先检查。',
   'diagnostics.downloadReviewHint': '分享前请先检查日志。如果文件未自动下载，请在下方选择并复制。',
   'diagnostics.downloadUnavailable': '此处无法下载。请全选下方文本手动复制日志。',
   'diagnostics.cleared': '已清除诊断信息。',
