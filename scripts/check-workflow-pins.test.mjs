@@ -54,8 +54,18 @@ describe('workflow SHA pin verification', () => {
     expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
       ciWorkflow.indexOf('run: npm run android:debug'),
     );
+    const codeqlAndroidCheckStep = 'run: npm run android:check -- --no-daemon';
+    const codeqlInitStep = '- name: Initialize CodeQL';
+    const codeqlCompileJavaStep = 'run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon';
+    expect(codeqlWorkflow).toContain(codeqlAndroidCheckStep);
     expect(codeqlWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
-      codeqlWorkflow.indexOf('run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon'),
+      codeqlWorkflow.indexOf(codeqlAndroidCheckStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlAndroidCheckStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlInitStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlInitStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlCompileJavaStep),
     );
     expect(releaseWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
       releaseWorkflow.indexOf('run: npm run android:debug'),
@@ -1443,5 +1453,109 @@ describe('workflow SHA pin verification', () => {
     expect(dependabot).toMatch(
       /capacitor-plugins:\s*\n\s+patterns:[\s\S]*?exclude-patterns:\s*\n\s+-\s*'@capacitor\/core'\s*\n\s+-\s*'@capacitor\/cli'\s*\n\s+-\s*'@capacitor\/android'\s*\n\s+-\s*'@capacitor\/ios'/,
     );
+  });
+
+  it('preserves flowMapping trailing comments, rejects block scalars in inline-only fields, and reuses primary aliasContext for android-release.yml', async () => {
+    const flowMapCommentsYaml = [
+      'jobs:',
+      '  reusable-flow: { uses: "org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111", permissions: {} } # v1.2.0',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { persist-credentials: false } } # v7.0.1',
+      '      - { uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" }',
+    ].join('\n');
+
+    const flowResult = auditWorkflowContent(flowMapCommentsYaml, '.github/workflows/flow-map.yml');
+    expect(flowResult.checkedCount).toBe(3);
+    expect(flowResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/flow-map.yml',
+        line: 8,
+        reason:
+          'external action "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" must include a "# vX.Y.Z" version comment',
+      },
+    ]);
+
+    const blockScalarBypassYaml = [
+      'permissions: |-',
+      '  contents: read',
+      'jobs:',
+      '  bad-scalars:',
+      '    runs-on: ubuntu-latest',
+      '    permissions:',
+      '      contents: >-',
+      '        read',
+      '    container: |-',
+      '      node:22-alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      '    steps:',
+      '      - uses: |-',
+      '          actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with:',
+      '          persist-credentials: >-',
+      '            false',
+    ].join('\n');
+
+    const blockScalarResult = auditWorkflowContent(
+      blockScalarBypassYaml,
+      '.github/workflows/block-scalars.yml',
+    );
+    expect(blockScalarResult.checkedCount).toBe(3);
+    expect(blockScalarResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 1,
+        reason:
+          'workflow root permissions must be an explicit mapping (or {} for zero permissions)',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 7,
+        reason: 'permission "contents" in job "bad-scalars" must specify read, write, or none',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 9,
+        reason: 'empty or multiline container image reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 12,
+        reason: 'empty or multiline uses reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 16,
+        reason: 'actions/checkout persist-credentials must be false',
+      },
+    ]);
+
+    const validRelease = await readFile(join(workflowsDir, 'android-release.yml'), 'utf8');
+    const anchoredRelease = validRelease.replace(
+      'permissions:\n  contents: read\n',
+      'x-root-perms: &root_perms\n  contents: read\npermissions: *root_perms\n',
+    );
+    const multiDocRelease = `${anchoredRelease}\n---\npermissions:\n  contents: read\n`;
+    const multiDocResult = auditWorkflowContent(
+      multiDocRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(multiDocResult.violations).toEqual([]);
+
+    const unresolvedRelease = validRelease.replace(
+      '    permissions:\n      contents: read\n',
+      '    permissions: *missing_perms\n',
+    );
+    const unresolvedReleaseResult = auditWorkflowContent(
+      unresolvedRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(
+      unresolvedReleaseResult.violations.filter((violation) =>
+        violation.reason.includes('unresolved YAML alias "*missing_perms"'),
+      ),
+    ).toHaveLength(1);
   });
 });

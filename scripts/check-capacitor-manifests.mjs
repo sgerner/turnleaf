@@ -10,6 +10,8 @@ import {
 } from './capacitor-plugins.mjs';
 import { readIosManifestState, validateIosManifests } from './ios-sync.mjs';
 
+export const ANDROID_GIT_CLEAN_TIMEOUT_MS = 15_000;
+
 function parseAndroidSettingsGradle(content) {
   const stripped = stripCodeComments(content);
   const includedProjects = [];
@@ -402,6 +404,7 @@ export function verifyGitCleanAndroid({
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'android'], {
     cwd,
     encoding: 'utf8',
+    timeout: ANDROID_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
 
   if (!status) {
@@ -411,6 +414,7 @@ export function verifyGitCleanAndroid({
   const diff = execFileSyncImpl('git', ['--no-pager', 'diff', '--', 'android'], {
     cwd,
     encoding: 'utf8',
+    timeout: ANDROID_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
   if (diff) {
     errorLog(diff);
