@@ -154,6 +154,7 @@ export const en = {
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
   'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.continueReadingNextInList': 'Continue reading · Next in list',
   'library.downloadToResumeSuffix': '· Download to resume',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',

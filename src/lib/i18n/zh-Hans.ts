@@ -185,6 +185,7 @@ export const zhHans: PartialMessages = {
   'library.refreshLibraryAriaLabel': '刷新书库',
   'library.refreshTitle': '刷新',
   'library.continueReadingNextVolume': '继续阅读 · 下一卷',
+  'library.continueReadingNextInList': '继续阅读 · 书单下一本',
   'library.downloadToResumeSuffix': '· 下载以续读',
   'library.continueReading': '继续阅读',
   'library.unknownAuthor': '未知作者',

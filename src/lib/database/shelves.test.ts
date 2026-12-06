@@ -12,6 +12,7 @@ import {
 } from './database';
 import {
   computeReadingListBookOrder,
+  deriveShelfCatalog,
   getServerShelves,
   saveCollectionShelves,
   saveReadingListShelves,
@@ -241,6 +242,138 @@ describe('offline shelf and co-author persistence', () => {
     expect([...orderMap.entries()]).toEqual([
       ['b2', 1],
       ['b3', 0],
+    ]);
+  });
+
+  it('matches positive chapterId items strictly without pulling unlisted EPUB volumes via series fallback', () => {
+    const books = [
+      makeBook({ id: 'b1', seriesId: 10, chapterId: 101, title: 'Dune' }),
+      makeBook({ id: 'b2', seriesId: 10, chapterId: 102, title: 'Dune Messiah' }),
+      makeBook({ id: 'b3', seriesId: 20, chapterId: 201, title: 'Foundation' }),
+    ];
+
+    const pdfOrDeletedOrderMap = computeReadingListBookOrder(
+      {
+        id: 6,
+        title: 'PDF Special Only',
+        promoted: false,
+        items: [{ order: 0, seriesId: 10, chapterId: 999 }],
+      },
+      books,
+    );
+    expect(pdfOrDeletedOrderMap.size).toBe(0);
+
+    const mixedOrderMap = computeReadingListBookOrder(
+      {
+        id: 7,
+        title: 'Mixed Series And Chapter',
+        promoted: false,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 999 },
+          { order: 1, seriesId: 20, chapterId: 0 },
+        ],
+      },
+      books,
+    );
+    expect([...mixedOrderMap.entries()]).toEqual([['b3', 1]]);
+  });
+
+  it('derives populated custom shelf counts, hides zero-EPUB custom shelves, and persists remoteItemCount', async () => {
+    const books = [
+      makeBook({ id: 'b1', libraryId: 1, seriesId: 10, chapterId: 101, title: 'Dune' }),
+      makeBook({ id: 'b2', libraryId: 1, seriesId: 10, chapterId: 102, title: 'Dune Messiah' }),
+      makeBook({ id: 'b3', libraryId: 2, seriesId: 20, chapterId: 201, title: 'Neuromancer' }),
+    ];
+
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Space Opera', type: 2 },
+      { id: 2, name: 'Cyberpunk', type: 2 },
+      { id: 3, name: 'Empty PDFs', type: 2 },
+    ]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 5,
+        title: 'Mixed List',
+        promoted: false,
+        remoteItemCount: 8,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 10, chapterId: 999 },
+        ],
+      },
+      {
+        id: 6,
+        title: 'Manga Only List',
+        promoted: true,
+        remoteItemCount: 4,
+        items: [],
+      },
+    ]);
+    await saveCollectionShelves(server.id, [
+      {
+        id: 8,
+        title: 'Cyber Classics',
+        promoted: false,
+        remoteItemCount: 3,
+        seriesIds: [20],
+      },
+      {
+        id: 9,
+        title: 'Zero EPUB Collection',
+        promoted: false,
+        remoteItemCount: 0,
+        seriesIds: [],
+      },
+    ]);
+
+    const snapshot = await getServerShelves(server.id);
+    expect(snapshot.readingLists).toEqual([
+      {
+        id: 5,
+        title: 'Mixed List',
+        promoted: false,
+        remoteItemCount: 8,
+        items: [
+          { order: 0, seriesId: 10, chapterId: 101 },
+          { order: 1, seriesId: 10, chapterId: 999 },
+        ],
+      },
+      {
+        id: 6,
+        title: 'Manga Only List',
+        promoted: true,
+        remoteItemCount: 4,
+        items: [],
+      },
+    ]);
+    expect(snapshot.collections).toEqual([
+      {
+        id: 8,
+        title: 'Cyber Classics',
+        promoted: false,
+        remoteItemCount: 3,
+        seriesIds: [20],
+      },
+      {
+        id: 9,
+        title: 'Zero EPUB Collection',
+        promoted: false,
+        remoteItemCount: 0,
+        seriesIds: [],
+      },
+    ]);
+
+    const catalog = deriveShelfCatalog(snapshot, books);
+    expect([...catalog.bookCountByLibraryId.entries()]).toEqual([
+      [1, 2],
+      [2, 1],
+    ]);
+    expect(catalog.distinctBookLibraryIds).toEqual([1, 2]);
+    expect([...(catalog.readingListMemberships.get(5)?.entries() ?? [])]).toEqual([['b1', 0]]);
+    expect(catalog.readingListMemberships.get(6)?.size).toBe(0);
+    expect([...catalog.collectionBookCounts.entries()]).toEqual([
+      [8, 1],
+      [9, 0],
     ]);
   });
 });

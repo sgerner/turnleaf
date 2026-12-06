@@ -213,6 +213,7 @@ export const es: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Actualizar biblioteca',
   'library.refreshTitle': 'Actualizar',
   'library.continueReadingNextVolume': 'Seguir leyendo · Siguiente volumen',
+  'library.continueReadingNextInList': 'Seguir leyendo · Siguiente en la lista',
   'library.downloadToResumeSuffix': '· Descargar para continuar',
   'library.continueReading': 'Seguir leyendo',
   'library.unknownAuthor': 'Autor desconocido',

@@ -199,6 +199,7 @@ export const hi: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'लाइब्रेरी रीफ़्रेश करें',
   'library.refreshTitle': 'रीफ़्रेश करें',
   'library.continueReadingNextVolume': 'पढ़ना जारी रखें · अगला खंड',
+  'library.continueReadingNextInList': 'पढ़ना जारी रखें · सूची में अगला',
   'library.downloadToResumeSuffix': '· जारी रखने के लिए डाउनलोड करें',
   'library.continueReading': 'पढ़ना जारी रखें',
   'library.unknownAuthor': 'अज्ञात लेखक',

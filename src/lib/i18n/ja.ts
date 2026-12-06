@@ -210,6 +210,7 @@ export const ja: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
   'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.continueReadingNextInList': '続きを読む · リストの次',
   'library.downloadToResumeSuffix': '· ダウンロードして再開',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',

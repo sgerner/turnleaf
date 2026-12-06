@@ -25,6 +25,7 @@ export interface StoredReadingListShelf {
   id: number;
   title: string;
   promoted: boolean;
+  remoteItemCount?: number;
   items: StoredShelfItem[];
 }
 
@@ -32,6 +33,7 @@ export interface StoredCollectionShelf {
   id: number;
   title: string;
   promoted: boolean;
+  remoteItemCount?: number;
   seriesIds: number[];
 }
 
@@ -73,19 +75,22 @@ export function computeReadingListBookOrder(
   books: readonly Pick<BookRecord, 'id' | 'seriesId' | 'chapterId'>[],
 ): ReadonlyMap<string, number> {
   if (!list) return new Map<string, number>();
-  const chapterIdsInCatalog = new Set(books.map((book) => book.chapterId));
-  const chapterOrder = new Map<number, number>();
+  const catalogSeriesChapters = new Set(books.map((book) => `${book.seriesId}:${book.chapterId}`));
+  const chapterOrder = new Map<string, number>();
   const seriesWithDirectChapterMatch = new Set<number>();
   const seriesFallbackOrder = new Map<number, number>();
 
   for (const item of list.items) {
-    if (item.chapterId > 0 && chapterIdsInCatalog.has(item.chapterId)) {
-      seriesWithDirectChapterMatch.add(item.seriesId);
-      const existing = chapterOrder.get(item.chapterId);
-      if (existing === undefined || item.order < existing) {
-        chapterOrder.set(item.chapterId, item.order);
+    if (item.chapterId > 0) {
+      const chapterKey = `${item.seriesId}:${item.chapterId}`;
+      if (catalogSeriesChapters.has(chapterKey)) {
+        seriesWithDirectChapterMatch.add(item.seriesId);
+        const existing = chapterOrder.get(chapterKey);
+        if (existing === undefined || item.order < existing) {
+          chapterOrder.set(chapterKey, item.order);
+        }
       }
-    } else {
+    } else if (item.chapterId === 0) {
       const existing = seriesFallbackOrder.get(item.seriesId);
       if (existing === undefined || item.order < existing) {
         seriesFallbackOrder.set(item.seriesId, item.order);
@@ -95,7 +100,7 @@ export function computeReadingListBookOrder(
 
   const bookOrder = new Map<string, number>();
   for (const book of books) {
-    const directOrder = chapterOrder.get(book.chapterId);
+    const directOrder = chapterOrder.get(`${book.seriesId}:${book.chapterId}`);
     if (directOrder !== undefined) {
       bookOrder.set(book.id, directOrder);
     } else if (!seriesWithDirectChapterMatch.has(book.seriesId)) {
@@ -106,6 +111,44 @@ export function computeReadingListBookOrder(
     }
   }
   return bookOrder;
+}
+
+export interface DerivedShelfCatalog {
+  readonly bookCountByLibraryId: ReadonlyMap<number, number>;
+  readonly distinctBookLibraryIds: readonly number[];
+  readonly readingListMemberships: ReadonlyMap<number, ReadonlyMap<string, number>>;
+  readonly collectionBookCounts: ReadonlyMap<number, number>;
+}
+
+export function deriveShelfCatalog(
+  shelves: ServerShelvesSnapshot,
+  books: readonly Pick<BookRecord, 'id' | 'libraryId' | 'seriesId' | 'chapterId'>[],
+): DerivedShelfCatalog {
+  const bookCountByLibraryId = new Map<number, number>();
+  const bookCountBySeriesId = new Map<number, number>();
+  for (const book of books) {
+    bookCountByLibraryId.set(book.libraryId, (bookCountByLibraryId.get(book.libraryId) ?? 0) + 1);
+    bookCountBySeriesId.set(book.seriesId, (bookCountBySeriesId.get(book.seriesId) ?? 0) + 1);
+  }
+  const distinctBookLibraryIds = [...bookCountByLibraryId.keys()].sort((a, b) => a - b);
+  const readingListMemberships = new Map<number, ReadonlyMap<string, number>>();
+  for (const list of shelves.readingLists) {
+    readingListMemberships.set(list.id, computeReadingListBookOrder(list, books));
+  }
+  const collectionBookCounts = new Map<number, number>();
+  for (const collection of shelves.collections) {
+    let count = 0;
+    for (const seriesId of new Set(collection.seriesIds)) {
+      count += bookCountBySeriesId.get(seriesId) ?? 0;
+    }
+    collectionBookCounts.set(collection.id, count);
+  }
+  return {
+    bookCountByLibraryId,
+    distinctBookLibraryIds,
+    readingListMemberships,
+    collectionBookCounts,
+  };
 }
 
 function hasDatabaseShelfSupport(): boolean {
@@ -242,6 +285,26 @@ export async function saveWantToReadShelf(
   ]);
 }
 
+const SHELF_REMOTE_COUNT_PATTERN = /#count=(\d+)$/;
+
+function encodeShelfUpdatedAt(now: string, remoteItemCount?: number): string {
+  if (
+    typeof remoteItemCount === 'number' &&
+    Number.isInteger(remoteItemCount) &&
+    remoteItemCount >= 0
+  ) {
+    return `${now}#count=${remoteItemCount}`;
+  }
+  return now;
+}
+
+function decodeShelfRemoteItemCount(updatedAt: string): number | undefined {
+  const match = SHELF_REMOTE_COUNT_PATTERN.exec(updatedAt);
+  if (!match?.[1]) return undefined;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
 export async function saveReadingListShelves(
   serverId: string,
   lists: readonly StoredReadingListShelf[],
@@ -255,7 +318,7 @@ export async function saveReadingListShelves(
     title: list.title,
     promoted: list.promoted,
     sortOrder: index,
-    updatedAt: now,
+    updatedAt: encodeShelfUpdatedAt(now, list.remoteItemCount),
     items: [...list.items].sort((a, b) => a.order - b.order),
   }));
   await replaceShelvesByKind(serverId, 'reading-list', rows);
@@ -274,7 +337,7 @@ export async function saveCollectionShelves(
     title: collection.title,
     promoted: collection.promoted,
     sortOrder: index,
-    updatedAt: now,
+    updatedAt: encodeShelfUpdatedAt(now, collection.remoteItemCount),
     items: [...new Set(collection.seriesIds)].map((seriesId, itemIndex) => ({
       order: itemIndex,
       seriesId,
@@ -302,22 +365,32 @@ function buildSnapshot(
   const readingLists: StoredReadingListShelf[] = shelves
     .filter((row) => row.kind === 'reading-list')
     .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
-    .map((row) => ({
-      id: row.remoteId,
-      title: row.title,
-      promoted: row.promoted,
-      items: [...row.items].sort((a, b) => a.order - b.order),
-    }));
+    .map((row) => {
+      const remoteItemCount = decodeShelfRemoteItemCount(row.updatedAt);
+      const entry: StoredReadingListShelf = {
+        id: row.remoteId,
+        title: row.title,
+        promoted: row.promoted,
+        items: [...row.items].sort((a, b) => a.order - b.order),
+      };
+      if (remoteItemCount !== undefined) entry.remoteItemCount = remoteItemCount;
+      return entry;
+    });
 
   const collections: StoredCollectionShelf[] = shelves
     .filter((row) => row.kind === 'collection')
     .sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title))
-    .map((row) => ({
-      id: row.remoteId,
-      title: row.title,
-      promoted: row.promoted,
-      seriesIds: [...new Set(row.items.map((item) => item.seriesId))],
-    }));
+    .map((row) => {
+      const remoteItemCount = decodeShelfRemoteItemCount(row.updatedAt);
+      const entry: StoredCollectionShelf = {
+        id: row.remoteId,
+        title: row.title,
+        promoted: row.promoted,
+        seriesIds: [...new Set(row.items.map((item) => item.seriesId))],
+      };
+      if (remoteItemCount !== undefined) entry.remoteItemCount = remoteItemCount;
+      return entry;
+    });
 
   return {
     libraries: sortedLibraries,
