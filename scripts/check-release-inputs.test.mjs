@@ -12,9 +12,11 @@ import {
   extractTestedRevision,
   formatReleaseCheckOutput,
   isBuildDevDependency,
+  isCleanSemverTag,
   isShippingPath,
   parseCliArgs,
   parseGithubRepositoryFromRemote,
+  resolveBaselineRevision,
   runReleaseCheck,
 } from './check-release-inputs.mjs';
 
@@ -671,12 +673,12 @@ describe('check-release-inputs', () => {
       gitInDir(repoDir, ['commit', '-m', 'docs: update readme']);
       const docsSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
 
-      // 1. Latest release body contains Tested revision -> uses firstSha
+      // 1. Latest clean SemVer release body contains Tested revision -> uses firstSha
       const testedRevSpawn = createFakeSpawn((command) => {
         if (command === 'gh') {
           return {
             stdout: JSON.stringify({
-              tag_name: 'v0.1.0+99',
+              tag_name: 'v0.1.0',
               draft: false,
               prerelease: false,
               body: `- Initial release\n\nTested revision: \`${firstSha}\`\n`,
@@ -824,6 +826,194 @@ describe('check-release-inputs', () => {
       expect(nonShippingTagDecision.shouldRelease).toBe(false);
       expect(nonShippingTagDecision.baseRevision).toBe(shippingSha);
       expect(nonShippingTagDecision.reason).toContain('No shipping inputs changed');
+    });
+
+    it('skips vX.Y.Z+<run> snapshot releases and tags across GitHub API pagination and git tag fallbacks', async () => {
+      expect(isCleanSemverTag('v0.5.0')).toBe(true);
+      expect(isCleanSemverTag('v0.5.0+287')).toBe(false);
+      expect(isCleanSemverTag('v0.5.0-beta.1')).toBe(false);
+      expect(isCleanSemverTag('v0.5.0.1')).toBe(false);
+
+      const repoDir = createTempRepo();
+
+      // Baseline clean SemVer release v0.5.0
+      writeRepoFile(repoDir, 'src/App.svelte', '<main>v0.5.0</main>\n');
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.5.0', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', '.']);
+      gitInDir(repoDir, ['commit', '-m', 'chore(release): v0.5.0']);
+      const v050Sha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', '-a', 'v0.5.0', '-m', 'Release v0.5.0']);
+
+      // Shipping commit on master followed by manual snapshot tag v0.5.0+287 on HEAD
+      writeRepoFile(repoDir, 'src/App.svelte', '<main>v0.5.0 shipping fix</main>\n');
+      gitInDir(repoDir, ['add', 'src/App.svelte']);
+      gitInDir(repoDir, ['commit', '-m', 'fix: preserve offline bookmark sync']);
+      const snapshotHeadSha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', 'v0.5.0+287']);
+      gitInDir(repoDir, ['tag', 'v0.5.0-rc.1']);
+      gitInDir(repoDir, ['tag', 'v0.5.0.1']);
+
+      // 1. releases/latest holds v0.5.0+287 -> queries paginated releases and resolves clean v0.5.0
+      const paginatedFallbackSpawn = createFakeSpawn((command, args) => {
+        if (command === 'gh') {
+          if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+            return {
+              stdout: JSON.stringify({
+                tag_name: 'v0.5.0+287',
+                draft: false,
+                prerelease: false,
+                body: `## 0.5.0\n\nTested revision: \`${snapshotHeadSha}\`\n`,
+              }),
+            };
+          }
+          if (
+            args[1] === '--paginate' &&
+            args[2] === 'repos/sgerner/turnleaf/releases?per_page=100'
+          ) {
+            const pageOne = [
+              {
+                tag_name: 'v0.5.0+287',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${snapshotHeadSha}\`\n`,
+              },
+              {
+                tag_name: 'v0.5.1',
+                draft: true,
+                prerelease: false,
+                body: `Tested revision: \`${snapshotHeadSha}\`\n`,
+              },
+            ];
+            const pageTwo = [
+              {
+                tag_name: 'v0.5.0',
+                draft: false,
+                prerelease: false,
+                body: `## 0.5.0\n\nTested revision: \`${v050Sha}\`\n`,
+              },
+            ];
+            return {
+              stdout: `${JSON.stringify(pageOne)}${JSON.stringify(pageTwo)}`,
+            };
+          }
+        }
+        return { delegateToGit: true };
+      });
+
+      const apiBaseline = await resolveBaselineRevision({
+        headRevision: snapshotHeadSha,
+        explicitRepo: 'sgerner/turnleaf',
+        cwd: repoDir,
+        env: {},
+        spawnImpl: paginatedFallbackSpawn.spawnImpl,
+      });
+      expect(apiBaseline).toEqual({
+        baseRevision: v050Sha,
+        source: 'latest release v0.5.0 Tested revision',
+      });
+      expect(
+        paginatedFallbackSpawn.calls
+          .filter((call) => call.command === 'gh')
+          .map((call) => call.args),
+      ).toEqual([
+        ['api', 'repos/sgerner/turnleaf/releases/latest'],
+        ['api', '--paginate', 'repos/sgerner/turnleaf/releases?per_page=100'],
+      ]);
+
+      const shippingAfterSnapshot = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: snapshotHeadSha },
+        spawnImpl: paginatedFallbackSpawn.spawnImpl,
+      });
+      expect(shippingAfterSnapshot.shouldRelease).toBe(true);
+      expect(shippingAfterSnapshot.baseRevision).toBe(v050Sha);
+      expect(shippingAfterSnapshot.reason).toContain('src/App.svelte');
+
+      // 2. Git tag fallback (when GitHub API is unavailable or has only +build releases) skips v0.5.0+287, v0.5.0-rc.1, and v0.5.0.1
+      const snapshotsOnlyApiSpawn = createFakeSpawn((command, args) => {
+        if (command === 'gh') {
+          if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+            return {
+              stdout: JSON.stringify({
+                tag_name: 'v0.5.0+287',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${snapshotHeadSha}\`\n`,
+              }),
+            };
+          }
+          return {
+            stdout: JSON.stringify([
+              {
+                tag_name: 'v0.5.0+287',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${snapshotHeadSha}\`\n`,
+              },
+            ]),
+          };
+        }
+        return { delegateToGit: true };
+      });
+
+      const gitFallbackBaseline = await resolveBaselineRevision({
+        headRevision: snapshotHeadSha,
+        explicitRepo: 'sgerner/turnleaf',
+        cwd: repoDir,
+        env: {},
+        spawnImpl: snapshotsOnlyApiSpawn.spawnImpl,
+      });
+      expect(gitFallbackBaseline).toEqual({
+        baseRevision: v050Sha,
+        source: 'nearest ancestor tag v0.5.0',
+      });
+
+      // 3. Tag CI on v0.5.1 after v0.5.0+287 skips both v0.5.1 and v0.5.0+287 and evaluates should_release=true
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.5.1', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', 'package.json']);
+      gitInDir(repoDir, ['commit', '-m', 'chore(release): v0.5.1']);
+      const v051Sha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', '-a', 'v0.5.1', '-m', 'Release v0.5.1']);
+
+      const tagCiDecision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v0.5.1',
+          TESTED_REVISION: v051Sha,
+        },
+        spawnImpl: snapshotsOnlyApiSpawn.spawnImpl,
+      });
+      expect(tagCiDecision.shouldRelease).toBe(true);
+      expect(tagCiDecision.baseRevision).toBe(v050Sha);
+      expect(tagCiDecision.reason).toContain('src/App.svelte');
+
+      // 4. Repo with only +build tags and no clean vX.Y.Z tags resolves baseRevision='' (should_release=true)
+      const snapshotOnlyRepo = createTempRepo();
+      writeRepoFile(snapshotOnlyRepo, 'src/App.svelte', '<main>snapshot only</main>\n');
+      gitInDir(snapshotOnlyRepo, ['add', '.']);
+      gitInDir(snapshotOnlyRepo, ['commit', '-m', 'feat: initial snapshot']);
+      const onlySnapshotSha = gitInDir(snapshotOnlyRepo, ['rev-parse', 'HEAD']);
+      gitInDir(snapshotOnlyRepo, ['tag', 'v0.1.0+1']);
+
+      const onlySnapshotDecision = await evaluateReleaseInputs({
+        cwd: snapshotOnlyRepo,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: onlySnapshotSha },
+        spawnImpl: snapshotsOnlyApiSpawn.spawnImpl,
+      });
+      expect(onlySnapshotDecision.shouldRelease).toBe(true);
+      expect(onlySnapshotDecision.baseRevision).toBe('');
+      expect(onlySnapshotDecision.reason).toContain('No previous release baseline');
     });
   });
 

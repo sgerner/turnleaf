@@ -37,6 +37,11 @@ const NON_SHIPPING_SRC_FILE_PATTERN = /^.+\.(?:test|spec|bench)\..+$/;
 const SRC_FIXTURES_SEGMENT_PATTERN = /^src\/(?:.+\/)?fixtures\//;
 const TESTED_REVISION_LINE_PATTERN = /^Tested revision:\s*`([0-9a-fA-F]{7,40})`\s*$/m;
 const REPOSITORY_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const CLEAN_SEMVER_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+export function isCleanSemverTag(tagName) {
+  return CLEAN_SEMVER_TAG_PATTERN.test(String(tagName ?? '').trim());
+}
 
 export function normalizeRepoPath(filePath) {
   return String(filePath ?? '')
@@ -615,49 +620,168 @@ async function resolveRepositorySlug({ explicitRepo, env, cwd, spawnImpl }) {
   }
 }
 
-async function fetchLatestGithubRelease({ repository, env, cwd, spawnImpl }) {
-  if (!repository) return null;
+function isCleanGithubRelease(release) {
+  return Boolean(
+    release &&
+    typeof release === 'object' &&
+    !Array.isArray(release) &&
+    release.draft !== true &&
+    release.prerelease !== true &&
+    isCleanSemverTag(release.tag_name),
+  );
+}
+
+export function parsePaginatedReleases(rawOutput) {
+  const source = String(rawOutput ?? '').trim();
+  if (!source) {
+    throw new Error('GitHub releases API returned an empty response.');
+  }
+
+  const releases = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      if (depth === 0) {
+        throw new Error('Unexpected JSON string at top level of GitHub releases response.');
+      }
+      inString = true;
+      continue;
+    }
+
+    if (char === '[' || char === '{') {
+      if (depth === 0) {
+        start = index;
+      }
+      depth += 1;
+      continue;
+    }
+
+    if (char === ']' || char === '}') {
+      depth -= 1;
+      if (depth < 0) {
+        throw new Error('Malformed JSON in GitHub releases response.');
+      }
+      if (depth === 0) {
+        const chunk = JSON.parse(source.slice(start, index + 1));
+        if (!Array.isArray(chunk)) {
+          throw new Error('Expected GitHub releases API page to be a JSON array.');
+        }
+        for (const entry of chunk) {
+          if (Array.isArray(entry)) {
+            releases.push(...entry);
+          } else {
+            releases.push(entry);
+          }
+        }
+        start = -1;
+      }
+      continue;
+    }
+
+    if (depth === 0 && !/\s/.test(char)) {
+      throw new Error('Unexpected token in GitHub releases response.');
+    }
+  }
+
+  if (depth !== 0 || inString) {
+    throw new Error('Unterminated JSON in GitHub releases response.');
+  }
+
+  return releases;
+}
+
+async function fetchCleanGithubReleases({ repository, env, cwd, spawnImpl }) {
+  if (!repository) return [];
+
+  let latestParsed;
   try {
     const { stdout } = await runProcess('gh', ['api', `repos/${repository}/releases/latest`], {
       cwd,
       env,
       spawnImpl,
     });
-    const parsed = JSON.parse(stdout);
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      parsed.draft === true ||
-      parsed.prerelease === true
-    ) {
-      return null;
-    }
-    return parsed;
+    latestParsed = JSON.parse(stdout);
   } catch {
-    return null;
+    return [];
+  }
+
+  if (!latestParsed || typeof latestParsed !== 'object' || Array.isArray(latestParsed)) {
+    return [];
+  }
+
+  if (isCleanGithubRelease(latestParsed)) {
+    return [latestParsed];
+  }
+
+  try {
+    const { stdout } = await runProcess(
+      'gh',
+      ['api', '--paginate', `repos/${repository}/releases?per_page=100`],
+      {
+        cwd,
+        env,
+        spawnImpl,
+      },
+    );
+    return parsePaginatedReleases(stdout).filter(isCleanGithubRelease);
+  } catch {
+    return [];
   }
 }
 
 async function findNearestVersionTagAncestor(headRevision, { env, cwd, spawnImpl }) {
-  const describeArgs = ['describe', '--tags', '--match', 'v*', '--abbrev=0'];
+  const excludedPatterns = ['*+*', '*-*'];
   const currentRefType = (env.GITHUB_REF_TYPE ?? '').trim();
   const currentRefName = (env.GITHUB_REF_NAME ?? '').trim();
   if (currentRefType === 'tag' && currentRefName) {
-    describeArgs.push('--exclude', currentRefName);
+    excludedPatterns.push(currentRefName);
   }
-  describeArgs.push(headRevision);
 
-  try {
-    const { stdout } = await runProcess('git', describeArgs, { cwd, env, spawnImpl });
-    const tagName = stdout.trim();
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const describeArgs = ['describe', '--tags', '--match', 'v[0-9]*.[0-9]*.[0-9]*'];
+    for (const pattern of excludedPatterns) {
+      describeArgs.push('--exclude', pattern);
+    }
+    describeArgs.push('--abbrev=0', headRevision);
+
+    let tagName;
+    try {
+      const { stdout } = await runProcess('git', describeArgs, { cwd, env, spawnImpl });
+      tagName = stdout.trim();
+    } catch {
+      return null;
+    }
+
     if (!tagName) return null;
+    if (!isCleanSemverTag(tagName)) {
+      excludedPatterns.push(tagName);
+      continue;
+    }
+
     const sha =
       (await tryResolveCommit(`refs/tags/${tagName}`, { cwd, env, spawnImpl })) ??
       (await tryResolveCommit(tagName, { cwd, env, spawnImpl }));
     return sha ? { sha, tagName } : null;
-  } catch {
-    return null;
   }
+
+  return null;
 }
 
 export async function resolveBaselineRevision({
@@ -680,23 +804,21 @@ export async function resolveBaselineRevision({
   }
 
   const repository = await resolveRepositorySlug({ explicitRepo, env, cwd, spawnImpl });
-  const latestRelease = await fetchLatestGithubRelease({ repository, env, cwd, spawnImpl });
+  const candidateReleases = await fetchCleanGithubReleases({ repository, env, cwd, spawnImpl });
 
-  if (latestRelease) {
-    const testedRevision = extractTestedRevision(latestRelease.body);
+  for (const release of candidateReleases) {
+    const releaseTag = String(release.tag_name ?? '').trim();
+    const testedRevision = extractTestedRevision(release.body);
     if (testedRevision) {
       const resolvedTested = await tryResolveCommit(testedRevision, { cwd, env, spawnImpl });
       if (resolvedTested) {
         return {
           baseRevision: resolvedTested,
-          source: latestRelease.tag_name
-            ? `latest release ${latestRelease.tag_name} Tested revision`
-            : 'latest release Tested revision',
+          source: `latest release ${releaseTag} Tested revision`,
         };
       }
     }
 
-    const releaseTag = String(latestRelease.tag_name ?? '').trim();
     if (releaseTag) {
       const resolvedTag =
         (await tryResolveCommit(`refs/tags/${releaseTag}`, { cwd, env, spawnImpl })) ??

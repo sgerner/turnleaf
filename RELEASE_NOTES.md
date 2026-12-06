@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci(release): isolate manual snapshot builds from SemVer releases
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
