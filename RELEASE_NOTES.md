@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: extend Vitest timeout for full-component compiler and workflow gate checks
 - fix: reconcile complete series batches atomically before saving fingerprints
 - ci: harden AST checks in workflow linters
 
