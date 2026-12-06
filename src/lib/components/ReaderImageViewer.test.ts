@@ -1302,5 +1302,4 @@ describe('ReaderImageViewer', () => {
     expect(img.hasAttribute('dir')).toBe(false);
     expect(target.querySelector('#reader-image-viewer-caption')).toBeNull();
   });
-
 });

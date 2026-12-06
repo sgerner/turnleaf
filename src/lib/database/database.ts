@@ -3556,35 +3556,35 @@ export async function reconcileBooks(
       for (const id of disabledSyncIds) {
         remappedSnapshotJournalCleanupIds.push(id);
       }
-    sameChapterRekeys.clear();
-    staleJournalIds.clear();
-    for (const id of [
-      ...plan.evictedIds,
-      ...displacedEvictedIds,
-      ...displacedRetainedMoves.keys(),
-    ]) {
-      staleJournalIds.add(id);
-    }
-    for (const [oldId, newId] of remapped) {
-      const oldBook = existingById.get(oldId);
-      const newBook = incoming.get(newId);
-      if (
-        oldBook &&
-        newBook &&
-        oldBook.syncProgress !== false &&
-        newBook.syncProgress !== false &&
-        oldBook.chapterId === newBook.chapterId
-      ) {
-        sameChapterRekeys.set(oldId, newId);
-      } else {
-        staleJournalIds.add(oldId);
-        if (newBook?.syncProgress === false) staleJournalIds.add(newId);
+      sameChapterRekeys.clear();
+      staleJournalIds.clear();
+      for (const id of [
+        ...plan.evictedIds,
+        ...displacedEvictedIds,
+        ...displacedRetainedMoves.keys(),
+      ]) {
+        staleJournalIds.add(id);
       }
-    }
-    for (const book of incomingList) {
-      if (book.syncProgress === false) staleJournalIds.add(book.id);
-    }
-    for (const id of remappedSnapshotJournalCleanupIds) staleJournalIds.add(id);
+      for (const [oldId, newId] of remapped) {
+        const oldBook = existingById.get(oldId);
+        const newBook = incoming.get(newId);
+        if (
+          oldBook &&
+          newBook &&
+          oldBook.syncProgress !== false &&
+          newBook.syncProgress !== false &&
+          oldBook.chapterId === newBook.chapterId
+        ) {
+          sameChapterRekeys.set(oldId, newId);
+        } else {
+          staleJournalIds.add(oldId);
+          if (newBook?.syncProgress === false) staleJournalIds.add(newId);
+        }
+      }
+      for (const book of incomingList) {
+        if (book.syncProgress === false) staleJournalIds.add(book.id);
+      }
+      for (const id of remappedSnapshotJournalCleanupIds) staleJournalIds.add(id);
     });
     const postState = readBrowserState();
     for (const book of postState.books) {
