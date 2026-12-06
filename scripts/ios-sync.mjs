@@ -9,9 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  extractNodeModulesPackageChain,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
   parseXmlPlist,
   resolveInstalledCapacitorPlugins,
   stripCodeComments,
@@ -28,6 +31,12 @@ export const LOCKSTEP_CAPACITOR_PACKAGES = [
   '@capacitor/android',
   '@capacitor/ios',
 ];
+export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
+export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
+export const IOS_SPM_RESOLVE_TIMEOUT_MS = 180_000;
+export const IOS_GIT_LS_REMOTE_TIMEOUT_MS = 30_000;
+export const IOS_XCODE_VERSION_TIMEOUT_MS = 15_000;
+export const IOS_GIT_CLEAN_TIMEOUT_MS = 15_000;
 
 const LOWERCASE_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SEMVER_PATTERN =
@@ -721,6 +730,7 @@ export function resolvePackageResolvedPins({
 
     const lsRemoteOutput = execFileSyncImpl('git', ['ls-remote', '--tags', requiredPkg.location], {
       encoding: 'utf8',
+      timeout: IOS_GIT_LS_REMOTE_TIMEOUT_MS,
     });
     const matchingTags = parseGitLsRemoteTags(lsRemoteOutput).filter((tag) =>
       requiredPkg.requirements.every((requirement) =>
@@ -1578,6 +1588,7 @@ function syncPackageResolved({
           env,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: IOS_SPM_RESOLVE_TIMEOUT_MS,
         },
       );
       const afterXcodeState = readIosManifestState(rootDir);
@@ -1616,30 +1627,18 @@ function sha256Hex(payload) {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
-  const keys = new Set();
-  const pattern = /\bpath:\s*"([^"]+)"/g;
-  for (const match of normalizeLineEndings(packageSwiftContent).matchAll(pattern)) {
-    const normalized = posix.normalize(match[1].replaceAll('\\', '/'));
-    const nodeModulesIndex = normalized.indexOf('node_modules/');
-    if (nodeModulesIndex !== -1) {
-      keys.add(normalized.slice(nodeModulesIndex));
-    }
-  }
-  return keys;
-}
-
 function isIosLockfilePackageKey(packageKey, localSpmPackageKeys) {
-  if (!packageKey || !packageKey.startsWith('node_modules/')) {
+  const chain = extractNodeModulesPackageChain(packageKey);
+  if (chain.length === 0) {
     return false;
   }
+  const normalizedKey = normalizeRepoPath(packageKey);
   for (const spmKey of localSpmPackageKeys) {
-    if (packageKey === spmKey || packageKey.startsWith(`${spmKey}/node_modules/`)) {
+    if (normalizedKey === spmKey || normalizedKey.startsWith(`${spmKey}/node_modules/`)) {
       return true;
     }
   }
-  const topSegment = packageKey.slice('node_modules/'.length).split('/node_modules/')[0];
-  return IOS_NPM_PACKAGE_NAME_PATTERN.test(topSegment);
+  return IOS_NPM_PACKAGE_NAME_PATTERN.test(chain[0]);
 }
 
 export function extractIosLockfileEntries(packageLockInput, packageSwiftContent = '') {
@@ -1651,12 +1650,12 @@ export function extractIosLockfileEntries(packageLockInput, packageSwiftContent 
   const matchedRootNames = new Set();
 
   for (const key of Object.keys(packages).sort()) {
-    if (!isIosLockfilePackageKey(key, localSpmPackageKeys)) {
+    const chain = extractNodeModulesPackageChain(key);
+    if (chain.length === 0 || !isIosLockfilePackageKey(key, localSpmPackageKeys)) {
       continue;
     }
     const entry = packages[key] ?? {};
-    const topName = key.slice('node_modules/'.length).split('/node_modules/')[0];
-    matchedRootNames.add(topName);
+    matchedRootNames.add(chain[0]);
     entries.push({
       key,
       version: entry.version ?? null,
@@ -1734,7 +1733,10 @@ function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
 }
 
 function readXcodeVersion(execFileSyncImpl = execFileSync) {
-  return execFileSyncImpl('xcodebuild', ['-version'], { encoding: 'utf8' }).trim();
+  return execFileSyncImpl('xcodebuild', ['-version'], {
+    encoding: 'utf8',
+    timeout: IOS_XCODE_VERSION_TIMEOUT_MS,
+  }).trim();
 }
 
 export function computeIosIntermediatesCacheKeys({
@@ -1837,6 +1839,7 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
+    timeout: IOS_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
 
   if (!status) {
@@ -1846,6 +1849,7 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
   const diff = execFileSyncImpl('git', ['--no-pager', 'diff', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
+    timeout: IOS_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
   if (diff) {
     console.error(diff);
@@ -1854,9 +1858,6 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
     `iOS project files have uncommitted or out-of-sync changes:\n${status}\nRun \`npm run ios:sync\` and commit the updated files in ios/.`,
   );
 }
-
-export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
-export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
 
 export async function syncIosProject({
   check = false,

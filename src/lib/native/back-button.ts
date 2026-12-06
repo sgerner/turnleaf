@@ -96,10 +96,6 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     actions.closeReader();
     return true;
   }
-  if (state.resolvingOpenProgress) {
-    actions.cancelOpenProgress?.();
-    return true;
-  }
   if (state.settingsVisible && state.editingServerAddress) {
     if (!state.savingServerAddress) actions.cancelServerAddressEdit?.();
     return true;
@@ -123,6 +119,10 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
   }
   if (state.filtersVisible) {
     actions.hideFilters();
+    return true;
+  }
+  if (state.resolvingOpenProgress) {
+    actions.cancelOpenProgress?.();
     return true;
   }
   return false;

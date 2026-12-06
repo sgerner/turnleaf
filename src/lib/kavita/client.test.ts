@@ -3,9 +3,10 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { CapacitorHttp } from '@capacitor/core';
 import { Network } from '@capacitor/network';
-import { KavitaClient, settleOnAbort } from './client';
+import { hasKnownShelfItemCount, KavitaClient, settleOnAbort } from './client';
 import { mapSeriesToBooks } from './mapper';
-import { redirectTarget } from './redirects';
+import { assertSafeTransferTarget, redirectTarget } from './redirects';
+import { ServerUrlError } from './url';
 import { readHealthVersion } from './validation';
 import {
   getBooks,
@@ -1106,6 +1107,34 @@ it('rejects malformed redirect base or destination URLs and protocol changes in 
         'Kavita redirected from HTTP to HTTPS. Update the saved address to its final HTTPS address.',
     }),
   );
+
+  expect(() => assertSafeTransferTarget('not-a-url', 'https://books.example.com')).toThrow(
+    ServerUrlError,
+  );
+  expect(() =>
+    assertSafeTransferTarget('ftp://books.example.com/book.epub', 'https://books.example.com'),
+  ).toThrow(ServerUrlError);
+
+  expect(
+    assertSafeTransferTarget(
+      'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}#part-1',
+      'http://kavita_server:5000',
+    ),
+  ).toEqual({
+    url: 'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}#part-1',
+    normalizedUrl: 'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+    serverOrigin: 'http://kavita_server:5000',
+  });
+
+  expect(
+    redirectTarget(
+      302,
+      '/cdn/[Author]%20Title.epub?edition={abc-123}&tag=a|b^c#frag',
+      'http://my_nas.local:5000/api/Download/chapter?chapterId=1',
+      'http://my_nas.local:5000',
+      'GET',
+    ),
+  ).toBe('http://my_nas.local:5000/cdn/[Author]%20Title.epub?edition={abc-123}&tag=a|b^c');
 });
 
 it('aborts native requests before dispatch and across Network and CapacitorHttp awaits', async () => {
@@ -2278,6 +2307,136 @@ it('fetches Want to Read, Reading Lists, and Collections for offline shelf synci
   expect(fetchMock.mock.calls[4]?.[0]).toBe(
     'https://books.example.com/api/Series/series-by-collection?collectionId=8&PageNumber=1&PageSize=500',
   );
+});
+
+it('scopes Want to Read and Collection series fetches to bookLibraryIds and skips network calls when empty', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 9, format: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 9, format: 3 },
+      ],
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getWantToReadSeriesIds(undefined, [])).resolves.toEqual([]);
+  await expect(client.getCollectionSeriesIds(8, undefined, [])).resolves.toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  await expect(client.getWantToReadSeriesIds(undefined, [2])).resolves.toEqual([11]);
+  await expect(client.getCollectionSeriesIds(8, undefined, [4])).resolves.toEqual([13]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('fetches multi-page reading lists with a 4-worker pool using Pagination headers and deterministic order', async () => {
+  const totalPages = 6;
+  let active = 0;
+  let maxActive = 0;
+  const resolvers = new Map<number, () => void>();
+
+  const makeReadingListPage = (pageNumber: number, length: number) =>
+    Array.from({ length }, (_, index) => {
+      const id = (pageNumber - 1) * 500 + index + 1;
+      return { id, title: `List ${id}`, promoted: false, itemCount: id % 2 };
+    });
+
+  const fetchMock = vi.fn((input: string | URL | Request) => {
+    const url = new URL(String(input));
+    const pageNumber = Number(url.searchParams.get('PageNumber'));
+    if (pageNumber === 1) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: paginationHeaders(totalPages, 1, 2600),
+        json: async () => makeReadingListPage(1, 500),
+      });
+    }
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    const length = pageNumber === totalPages ? 100 : 500;
+    return new Promise((resolve) => {
+      resolvers.set(pageNumber, () => {
+        active -= 1;
+        resolve({
+          ok: true,
+          status: 200,
+          headers: paginationHeaders(totalPages, pageNumber, 2600),
+          json: async () => makeReadingListPage(pageNumber, length),
+        });
+      });
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const promise = client.getReadingLists();
+
+  await vi.waitFor(() => {
+    expect(resolvers.size).toBe(4);
+  });
+  expect(maxActive).toBe(4);
+  // Page 1 + 4 concurrent workers = 5 requests started; page 6 waits for a free worker
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+
+  resolvers.get(5)?.();
+  await vi.waitFor(() => {
+    expect(resolvers.has(6)).toBe(true);
+  });
+  expect(maxActive).toBe(4);
+
+  for (const pageNumber of [6, 4, 3, 2]) {
+    resolvers.get(pageNumber)?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  const lists = await promise;
+  expect(fetchMock).toHaveBeenCalledTimes(totalPages);
+  expect(lists).toHaveLength(2600);
+  expect(lists.map((item) => item.id)).toEqual(
+    Array.from({ length: 2600 }, (_, index) => index + 1),
+  );
+  expect(lists[1]).toEqual({
+    id: 2,
+    title: 'List 2',
+    promoted: false,
+    itemCount: 0,
+  });
+  expect(hasKnownShelfItemCount(lists[1]!)).toBe(true);
+});
+
+it('stops getReadingLists after page 1 without a trailing probe when Pagination reports totalPages=1', async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: paginationHeaders(1, 1, 500),
+    json: async () =>
+      Array.from({ length: 500 }, (_, index) => ({
+        id: index + 1,
+        title: `List ${index + 1}`,
+        itemCount: 0,
+      })),
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const lists = await new KavitaClient('https://books.example.com', 'abc123').getReadingLists();
+  expect(lists).toHaveLength(500);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it('filters non-book libraries across out-of-order concurrent Pagination pages', async () => {

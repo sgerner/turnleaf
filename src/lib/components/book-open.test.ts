@@ -135,6 +135,7 @@ vi.mock('../downloads/native-download', () => ({
       readonly status: number | undefined,
       readonly connectionFailed: boolean,
       readonly transportDenied = false,
+      readonly invalidUrl = false,
     ) {
       super('The EPUB transfer failed.');
     }

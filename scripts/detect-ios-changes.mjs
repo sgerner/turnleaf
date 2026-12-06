@@ -1,12 +1,30 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { dirname, posix, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+} from './capacitor-plugins.mjs';
+
+export {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+};
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const projectRoot = dirname(scriptDirectory);
 
 const GIT_MAX_BUFFER = 32 * 1024 * 1024;
+export const GIT_COMMAND_TIMEOUT_MS = 30_000;
 const GITHUB_API_TIMEOUT_MS = 10_000;
 const DEFAULT_PUSH_WORKFLOW_FILE = 'ci.yml';
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/i;
@@ -20,13 +38,6 @@ const DEPENDENCY_SECTIONS = [
   'optionalDependencies',
   'peerDependencies',
 ];
-
-export function normalizeRepoPath(rawPath) {
-  return String(rawPath ?? '')
-    .trim()
-    .replaceAll('\\', '/')
-    .replace(/^\.\//, '');
-}
 
 function isAndroidOnlyPackageName(packageName) {
   const normalized = String(packageName ?? '')
@@ -74,49 +85,6 @@ export function isIosRelatedPackageName(packageName, extraIosPackageNames = null
   return false;
 }
 
-export function extractNodeModulesPackageChain(lockfileKey) {
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized || !normalized.startsWith('node_modules/')) {
-    return [];
-  }
-  return normalized
-    .slice('node_modules/'.length)
-    .split('/node_modules/')
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-}
-
-export function extractNodeModulesPackageName(lockfileKey) {
-  const chain = extractNodeModulesPackageChain(lockfileKey);
-  if (chain.length > 0) {
-    return chain[chain.length - 1];
-  }
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized) {
-    return '';
-  }
-  const marker = 'node_modules/';
-  const lastIndex = normalized.lastIndexOf(marker);
-  if (lastIndex === -1) {
-    return '';
-  }
-  return normalized.slice(lastIndex + marker.length);
-}
-
-function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
-  const keys = new Set();
-  const normalizedSource = String(packageSwiftContent ?? '').replace(/\r\n?/g, '\n');
-  const pattern = /\bpath:\s*"([^"]+)"/g;
-  for (const match of normalizedSource.matchAll(pattern)) {
-    const normalized = posix.normalize(match[1].replaceAll('\\', '/'));
-    const nodeModulesIndex = normalized.indexOf('node_modules/');
-    if (nodeModulesIndex !== -1) {
-      keys.add(normalized.slice(nodeModulesIndex));
-    }
-  }
-  return keys;
-}
-
 function extractExtraIosPackageNames(packageSwiftContent) {
   const names = new Set();
   for (const key of extractPackageSwiftNodeModuleKeys(packageSwiftContent)) {
@@ -126,19 +94,6 @@ function extractExtraIosPackageNames(packageSwiftContent) {
     }
   }
   return names;
-}
-
-function extractOverridePackageName(rawSpec) {
-  const trimmed = String(rawSpec ?? '').trim();
-  if (!trimmed || trimmed === '.') {
-    return '';
-  }
-  if (trimmed.startsWith('@')) {
-    const versionAtIndex = trimmed.indexOf('@', 1);
-    return versionAtIndex === -1 ? trimmed : trimmed.slice(0, versionAtIndex);
-  }
-  const versionAtIndex = trimmed.indexOf('@');
-  return versionAtIndex === -1 ? trimmed : trimmed.slice(0, versionAtIndex);
 }
 
 export function classifyChangedPath(rawPath) {
@@ -253,23 +208,6 @@ export function extractPackageJsonIosSnapshot(packageJson, { packageSwiftContent
   };
 }
 
-function resolveLockPackagePath(packages, fromDir, dependencyName) {
-  let current = fromDir;
-  while (true) {
-    const candidate = current
-      ? `${current}/node_modules/${dependencyName}`
-      : `node_modules/${dependencyName}`;
-    if (Object.hasOwn(packages, candidate)) {
-      return candidate;
-    }
-    if (!current) {
-      return null;
-    }
-    const nestedIndex = current.lastIndexOf('/node_modules/');
-    current = nestedIndex === -1 ? '' : current.slice(0, nestedIndex);
-  }
-}
-
 function hasIosPluginMetadata(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
     return false;
@@ -317,6 +255,10 @@ function collectTransitiveIosLockfileKeys(packages, localSpmPackageKeys, extraIo
     if (!lockKey || trackedKeys.has(lockKey) || !Object.hasOwn(packages, lockKey)) {
       return;
     }
+    const chain = extractNodeModulesPackageChain(lockKey);
+    if (chain.some(isAndroidOnlyPackageName)) {
+      return;
+    }
     const leafName = extractNodeModulesPackageName(lockKey);
     if (isAndroidOnlyPackageName(leafName)) {
       return;
@@ -354,56 +296,56 @@ function collectTransitiveIosLockfileKeys(packages, localSpmPackageKeys, extraIo
     }
   }
 
-  while (queue.length > 0) {
-    const currentKey = queue.shift();
-    const entry = packages[currentKey];
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      continue;
-    }
-
-    if (typeof entry.resolved === 'string' && entry.link === true) {
-      const linkedKey = normalizeRepoPath(entry.resolved);
-      if (linkedKey) {
-        enqueue(linkedKey);
-      }
-    }
-
-    const dependencyNames = new Set([
-      ...Object.keys(entry.dependencies ?? {}),
-      ...Object.keys(entry.optionalDependencies ?? {}),
-    ]);
-
-    if (entry.peerDependencies && typeof entry.peerDependencies === 'object') {
-      for (const peerName of Object.keys(entry.peerDependencies)) {
-        if (entry.peerDependenciesMeta?.[peerName]?.optional === true) {
-          continue;
-        }
-        dependencyNames.add(peerName);
-      }
-    }
-
-    for (const depName of dependencyNames) {
-      if (isAndroidOnlyPackageName(depName)) {
+  do {
+    while (queue.length > 0) {
+      const currentKey = queue.shift();
+      const entry = packages[currentKey];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
         continue;
       }
-      const resolvedKey = resolveLockPackagePath(packages, currentKey, depName);
-      if (resolvedKey) {
-        enqueue(resolvedKey);
-      }
-    }
-  }
 
-  if (trackedKeys.size > 0) {
-    const seedPrefixes = [...trackedKeys].map((key) => `${key}/node_modules/`);
-    for (const key of Object.keys(packages)) {
-      if (!key || trackedKeys.has(key)) continue;
-      const leafName = extractNodeModulesPackageName(key);
-      if (isAndroidOnlyPackageName(leafName)) continue;
-      if (seedPrefixes.some((prefix) => key.startsWith(prefix))) {
-        trackedKeys.add(key);
+      if (typeof entry.resolved === 'string' && entry.link === true) {
+        const linkedKey = normalizeRepoPath(entry.resolved);
+        if (linkedKey) {
+          enqueue(linkedKey);
+        }
+      }
+
+      const dependencyNames = new Set([
+        ...Object.keys(entry.dependencies ?? {}),
+        ...Object.keys(entry.optionalDependencies ?? {}),
+      ]);
+
+      if (entry.peerDependencies && typeof entry.peerDependencies === 'object') {
+        for (const peerName of Object.keys(entry.peerDependencies)) {
+          if (entry.peerDependenciesMeta?.[peerName]?.optional === true) {
+            continue;
+          }
+          dependencyNames.add(peerName);
+        }
+      }
+
+      for (const depName of dependencyNames) {
+        if (isAndroidOnlyPackageName(depName)) {
+          continue;
+        }
+        const resolvedKey = resolveLockPackagePath(packages, currentKey, depName);
+        if (resolvedKey) {
+          enqueue(resolvedKey);
+        }
       }
     }
-  }
+
+    if (trackedKeys.size > 0) {
+      const seedPrefixes = [...trackedKeys].map((key) => `${key}/node_modules/`);
+      for (const key of Object.keys(packages)) {
+        if (!key || trackedKeys.has(key)) continue;
+        if (seedPrefixes.some((prefix) => key.startsWith(prefix))) {
+          enqueue(key);
+        }
+      }
+    }
+  } while (queue.length > 0);
 
   return trackedKeys;
 }
@@ -552,12 +494,16 @@ export function compareManifestIosSnapshots(
   }
 }
 
-function runGit(args, { cwd = projectRoot, execFileSyncImpl = execFileSync } = {}) {
+function runGit(
+  args,
+  { cwd = projectRoot, execFileSyncImpl = execFileSync, timeout = GIT_COMMAND_TIMEOUT_MS } = {},
+) {
   return execFileSyncImpl('git', args, {
     cwd,
     encoding: 'utf8',
     maxBuffer: GIT_MAX_BUFFER,
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   });
 }
 
