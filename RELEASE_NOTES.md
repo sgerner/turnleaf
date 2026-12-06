@@ -16,6 +16,7 @@
 - feat: add portable v3 reading notes backup and native file export
 - feat(reader): commit excursions on page turns and flushes
 - fix(reader): scope display abort state and stabilize android journey
+- fix: harden recovery for file-backed upload receipts
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0

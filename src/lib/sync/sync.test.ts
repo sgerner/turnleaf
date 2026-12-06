@@ -723,6 +723,8 @@ it('stops flushing at a transport denial without counting skipped items as uploa
 });
 
 it('does not confirm an interrupted intent from differing clock-skewed or newer remote progress', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
   const payloadJson = JSON.stringify({
     libraryId: 1,
     seriesId: 1,
@@ -731,10 +733,22 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     pageNum: 20,
     bookScrollId: '//body/p[20]',
   });
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify(pendingState('2026-09-07T10:00:00.000Z', payloadJson)),
-  );
+  const seeded = pendingState('2026-09-07T10:00:00.000Z', payloadJson);
+  seeded.serverConfig = {
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  } as never;
+  Object.assign(seeded.readingState['book-1'], {
+    serverPageNum: 5,
+    serverXpath: '//body/p[5]',
+    serverUpdatedAt: '2026-09-07T09:00:00.000Z',
+    syncRevision: 1,
+  });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
 
   // Persist an interrupted intent from a failed upload attempt at 10:00Z.
   const initialSave = vi.fn().mockRejectedValueOnce(new Error('network timeout'));
@@ -743,7 +757,7 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
   );
   expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
 
-  // Case 1: Clock skew where an older remote location carries a future timestamp.
+  // Case 1: Clock skew where Kavita still matches the reading_state baseline retries the upload.
   const getSkewedRemote = vi.fn().mockResolvedValue({
     libraryId: 1,
     seriesId: 1,
@@ -758,9 +772,10 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     flushProgress({ getProgress: getSkewedRemote, saveProgress: saveBlocked } as never, 'server'),
   ).rejects.toThrow('1 reading progress item failed to sync.');
   expect(saveBlocked).toHaveBeenCalledOnce();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
 
-  // Case 2: Genuine newer remote update from another device must also leave pendingSync intact until resolved.
-  const getNewerRemote = vi.fn().mockResolvedValue({
+  // Case 2: Genuine newer remote update from another device clears the stale intent, skips POST, and keeps pendingSync intact.
+  const newerRemote = {
     libraryId: 1,
     seriesId: 1,
     volumeId: 1,
@@ -768,15 +783,17 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     pageNum: 80,
     bookScrollId: '//body/p[80]',
     lastModifiedUtc: '2026-09-07T10:05:00.000Z',
-  });
-  const saveBlockedAgain = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  };
+  const getNewerRemote = vi.fn().mockResolvedValue(newerRemote);
+  const saveShouldNotRun = vi.fn().mockResolvedValue(undefined);
   await expect(
     flushProgress(
-      { getProgress: getNewerRemote, saveProgress: saveBlockedAgain } as never,
+      { getProgress: getNewerRemote, saveProgress: saveShouldNotRun } as never,
       'server',
     ),
-  ).rejects.toThrow('1 reading progress item failed to sync.');
-  expect(saveBlockedAgain).toHaveBeenCalledOnce();
+  ).resolves.toBeUndefined();
+  expect(saveShouldNotRun).not.toHaveBeenCalled();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
   const stillPending = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
     typeof pendingState
@@ -784,11 +801,26 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
   expect(stillPending.syncQueue['book-1']).toBeDefined();
   expect(stillPending.readingState['book-1']?.pendingSync).toBe(true);
 
-  // When an outbound flush later succeeds (e.g. choosing local), the local payload uploads cleanly.
+  // Repeated flushes before conflict resolution still send zero POST requests.
+  await expect(
+    flushProgress(
+      { getProgress: getNewerRemote, saveProgress: saveShouldNotRun } as never,
+      'server',
+    ),
+  ).resolves.toBeUndefined();
+  expect(saveShouldNotRun).not.toHaveBeenCalled();
+
+  // Choosing the local position updates the saved server baseline first and uploads on the next flush.
+  const currentLocal = await database.getReadingState('book-1');
+  await expect(
+    database.acknowledgeConflictBaseline(book, newerRemote, currentLocal!),
+  ).resolves.toBe(true);
+
   const saveConfirmed = vi.fn().mockResolvedValueOnce(undefined);
   await expect(
     flushProgress({ getProgress: getNewerRemote, saveProgress: saveConfirmed } as never, 'server'),
   ).resolves.toBeUndefined();
+  expect(saveConfirmed).toHaveBeenCalledOnce();
   expect(saveConfirmed).toHaveBeenCalledWith(
     expect.objectContaining({ pageNum: 20, bookScrollId: '//body/p[20]' }),
     expect.any(AbortSignal),
@@ -938,4 +970,112 @@ it('re-verifies the active sync_queue revision before client.saveProgress and sk
     serverXpath: '//body/DocFragment[4]/body/p[9]',
     pendingSync: false,
   });
+});
+
+it('matches accepted receipts across routing rewrites and same-chapter rekeys while recording the receipt baseline', async () => {
+  await database.saveServer({
+    id: 'primary',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'primary_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  const singleFileBook = {
+    ...book,
+    id: 'primary:1:10',
+    serverId: 'primary',
+    chapterId: 10,
+    downloadPath: 'books/primary-1-10.epub',
+    downloadStatus: 'available',
+    fileSize: 4096,
+    remoteFileSize: 4096,
+    downloadedBytes: 4096,
+    downloadedPages: 100,
+  };
+  await database.reconcileBooks('primary', [singleFileBook]);
+  await database.saveLocalProgress(
+    singleFileBook,
+    'epubcfi(/6/6!/4/4)',
+    '//body/DocFragment[3]/body/p[4]',
+    0.25,
+    2,
+  );
+
+  const realConfirm = database.confirmSync;
+  vi.spyOn(database, 'confirmSync')
+    .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'))
+    .mockImplementation(realConfirm);
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+
+  await expect(flushProgress({ saveProgress } as never, 'primary')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+
+  // Refresh metadata: volumeId changes, remote pages change (flipping incompatibleSpine), and single-file chapter migrates to multi-file ID.
+  const multiFileBook = {
+    ...singleFileBook,
+    id: 'primary:1:10:501',
+    volumeId: 99,
+    pages: 160,
+    fileSize: 8192,
+    remoteFileSize: 8192,
+    fileId: 501,
+    chapterEpubIndex: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+  };
+  const remapped = await database.reconcileBooks('primary', [multiFileBook]);
+  expect(remapped.get('primary:1:10')).toBe('primary:1:10:501');
+
+  await expect(flushProgress({ saveProgress } as never, 'primary')).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+  await expect(database.getReadingState('primary:1:10:501')).resolves.toMatchObject({
+    serverPageNum: 3,
+    serverXpath: '//body/DocFragment[3]/body/p[4]',
+    pendingSync: false,
+  });
+});
+
+it('fences rekeyUnconfirmedUploads behind SyncStorageEpoch and supports cycle-safe swaps', async () => {
+  const epoch = unconfirmedUploads.getSyncStorageEpoch('primary');
+  await unconfirmedUploads.recordUnconfirmedUpload('primary', 'primary:1:10:501', {
+    status: 'accepted',
+    revision: 1,
+    updatedAt: '2026-09-07T01:00:00.000Z',
+    payload: '{"chapterId":10,"pageNum":12}',
+    serverUpdatedAt: '2026-09-07T01:00:01.000Z',
+  });
+  await unconfirmedUploads.recordUnconfirmedUpload('primary', 'primary:1:10:502', {
+    status: 'accepted',
+    revision: 2,
+    updatedAt: '2026-09-07T01:05:00.000Z',
+    payload: '{"chapterId":11,"pageNum":24}',
+    serverUpdatedAt: '2026-09-07T01:05:01.000Z',
+  });
+
+  await unconfirmedUploads.rekeyUnconfirmedUploads(
+    'primary',
+    new Map([
+      ['primary:1:10:501', 'primary:1:10:502'],
+      ['primary:1:10:502', 'primary:1:10:501'],
+    ]),
+    { expectedEpoch: epoch },
+  );
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:501')).toMatchObject({
+    revision: 2,
+  });
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:502')).toMatchObject({
+    revision: 1,
+  });
+
+  await unconfirmedUploads.clearUnconfirmedUploads('primary');
+  await unconfirmedUploads.rekeyUnconfirmedUploads(
+    'primary',
+    new Map([['primary:1:10:501', 'primary:1:10:503']]),
+    { expectedEpoch: epoch },
+  );
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:503')).toBeUndefined();
 });

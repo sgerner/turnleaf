@@ -26,6 +26,7 @@ const {
   getSeriesSyncStateMock,
   getSyncStatusMock,
   acceptRemoteProgressMock,
+  acknowledgeConflictBaselineMock,
   markDownloadedMock,
   markBookCompletedMock,
   removeDownloadMock,
@@ -70,6 +71,7 @@ const {
   getSeriesSyncStateMock: vi.fn(),
   getSyncStatusMock: vi.fn(),
   acceptRemoteProgressMock: vi.fn(),
+  acknowledgeConflictBaselineMock: vi.fn(),
   markDownloadedMock: vi.fn<(bookId: string, path: string, size: number) => Promise<void>>(),
   markBookCompletedMock: vi.fn(),
   removeDownloadMock: vi.fn(),
@@ -134,6 +136,7 @@ vi.mock('../database/database', () => ({
   getSeriesSyncState: getSeriesSyncStateMock,
   getSyncStatus: getSyncStatusMock,
   acceptRemoteProgress: acceptRemoteProgressMock,
+  acknowledgeConflictBaseline: acknowledgeConflictBaselineMock,
   isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: markDownloadedMock,
   markBookCompleted: markBookCompletedMock,
@@ -301,6 +304,7 @@ function resetAllMocks(): void {
     getSeriesSyncStateMock,
     getSyncStatusMock,
     acceptRemoteProgressMock,
+    acknowledgeConflictBaselineMock,
     markDownloadedMock,
     markBookCompletedMock,
     removeDownloadMock,
@@ -1397,6 +1401,7 @@ describe('Library reading progress helpers and reconciliation flows', () => {
     reconcileBooksMock.mockResolvedValue(undefined);
     saveRemoteProgressMock.mockResolvedValue(true);
     acceptRemoteProgressMock.mockResolvedValue(true);
+    acknowledgeConflictBaselineMock.mockResolvedValue(true);
     markBookCompletedMock.mockResolvedValue(undefined);
     saveLocalProgressMock.mockResolvedValue(undefined);
     flushProgressMock.mockResolvedValue(undefined);
@@ -1803,6 +1808,18 @@ describe('Library reading progress helpers and reconciliation flows', () => {
       });
       flushSync();
 
+      let resolveBaseline!: (value: boolean) => void;
+      const callOrder: string[] = [];
+      acknowledgeConflictBaselineMock.mockImplementationOnce(() => {
+        callOrder.push('acknowledgeConflictBaseline');
+        return new Promise<boolean>((resolve) => {
+          resolveBaseline = resolve;
+        });
+      });
+      flushProgressMock.mockImplementationOnce(async () => {
+        callOrder.push('flushProgress');
+      });
+
       const continueLocalButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
         (btn) => btn.textContent?.trim() === 'Continue from this device',
       );
@@ -1813,7 +1830,14 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         expect(openSessionMock).toHaveBeenCalledTimes(1);
       });
       expectLastReaderOpen(null, '//body/div[1]/p[1]', 0);
-      expect(flushProgressMock).toHaveBeenCalledTimes(1);
+      expect(acknowledgeConflictBaselineMock).toHaveBeenCalledTimes(1);
+      expect(flushProgressMock).not.toHaveBeenCalled();
+
+      resolveBaseline(true);
+      await vi.waitFor(() => {
+        expect(flushProgressMock).toHaveBeenCalledTimes(1);
+      });
+      expect(callOrder).toEqual(['acknowledgeConflictBaseline', 'flushProgress']);
     });
 
     it('reuses updateRemoteBookProgress and remote reading builder in continueFromKavita with syncRevision: 1', async () => {

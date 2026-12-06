@@ -5711,4 +5711,147 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pendingSync: false,
     });
   });
+
+  it('preserves newer Kavita progress across startup intent recovery, prompts for conflict on open, and uploads after Continue from this device', async () => {
+    const { recordUnconfirmedUpload } = await import('../sync/unconfirmed-uploads');
+
+    const singleFileBook: BookRecord = { ...seededBook, fileId: 501 };
+    await reconcileBooks(server.id, [singleFileBook]);
+    await saveLocalProgress(singleFileBook, 'epubcfi(/6/2!/4/20)', '//body/p[20]', 0.2);
+
+    const pendingBeforeBoot = (await getPendingSync(server.id))[0]!;
+    await recordUnconfirmedUpload(server.id, singleFileBook.id, {
+      status: 'intent',
+      revision: pendingBeforeBoot.revision,
+      updatedAt: pendingBeforeBoot.updatedAt,
+      payload: pendingBeforeBoot.payload,
+      intentRecordedAt: '2020-01-01T00:00:00.000Z',
+    });
+
+    let remoteProgress = {
+      libraryId: seededBook.libraryId,
+      seriesId: seededBook.seriesId,
+      volumeId: seededBook.volumeId,
+      chapterId: seededBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]' as string | null,
+      lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+    };
+    const saveCalls: Array<{ pageNum: number; bookScrollId: string | null }> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse(remoteProgress);
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          pageNum?: number;
+          bookScrollId?: string | null;
+        };
+        const call = {
+          pageNum: body.pageNum ?? 0,
+          bookScrollId: body.bookScrollId ?? null,
+        };
+        saveCalls.push(call);
+        remoteProgress = {
+          ...remoteProgress,
+          pageNum: call.pageNum,
+          bookScrollId: call.bookScrollId,
+          lastModifiedUtc: '2026-09-07T10:10:00.000Z',
+        };
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(remoteProgress.pageNum)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 10,
+                  volumeId: 1,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  pages: 100,
+                  pagesRead: remoteProgress.pageNum,
+                  format: 3,
+                  hasMultipleFiles: true,
+                  files: [
+                    {
+                      id: 501,
+                      fileName: '/library/part-1.epub',
+                      format: 3,
+                      extension: '.epub',
+                      bytes: 2048,
+                      pages: 100,
+                    },
+                    {
+                      id: 502,
+                      fileName: '/library/part-2.epub',
+                      format: 3,
+                      extension: '.epub',
+                      bytes: 4096,
+                      pages: 100,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const rekeyedBookId = 'server-1:1:10:501';
+    const { target } = await mountLibrary();
+    await waitForCondition(() =>
+      Boolean(target.querySelector(`[data-book-id="${rekeyedBookId}"] [data-book-open]`)),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // Startup sync + single-file->multi-file rekey preserved newer remote progress without sending POST.
+    expect(saveCalls).toEqual([]);
+    expect(remoteProgress.pageNum).toBe(80);
+    expect(await getReadingState(rekeyedBookId)).toMatchObject({
+      xpath: '//body/p[20]',
+      pendingSync: true,
+    });
+
+    // Opening the rekeyed book surfaces the conflict dialog.
+    target
+      .querySelector<HTMLButtonElement>(`[data-book-id="${rekeyedBookId}"] [data-book-open]`)!
+      .click();
+    await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
+    flushSync();
+
+    // Choosing Continue from this device updates the baseline first and uploads local progress on the next flush.
+    const continueLocalBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Continue from this device',
+    );
+    expect(continueLocalBtn).toBeDefined();
+    continueLocalBtn!.click();
+
+    await waitForCondition(() => saveCalls.length === 1);
+    expect(saveCalls).toEqual([{ pageNum: 20, bookScrollId: '//body/p[20]' }]);
+    await waitForCondition(async () => {
+      const state = await getReadingState(rekeyedBookId);
+      return state?.pendingSync === false;
+    });
+    expect(await getReadingState(rekeyedBookId)).toMatchObject({
+      serverPageNum: 20,
+      serverXpath: '//body/p[20]',
+      pendingSync: false,
+    });
+  });
 });
