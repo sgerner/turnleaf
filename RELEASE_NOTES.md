@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: restore catalog-matched backups with native JSON export.
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
