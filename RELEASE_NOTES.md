@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- fix: scope library continuation to chapter parts, immediate volumes, and reading lists
+- fix: scope library shelves and reading list continuation to EPUB books
+- refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
+- fix: scope library continuation to chapter parts, immediate volumes, and reading lists
 
 ## 0.5.0
 

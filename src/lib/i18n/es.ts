@@ -249,9 +249,7 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
-  'library.activeAuthorChip': 'Autor: {author}',
   'library.clearAuthorChipAriaLabel': 'Autor: {author}, borrar filtro',
-  'library.activeSeriesChip': 'Serie: {series}',
   'library.clearSeriesChipAriaLabel': 'Serie: {series}, borrar filtro',
   'library.clearFilterValue': 'Borrar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
@@ -266,9 +264,7 @@ export const es: PartialMessages = {
   'library.chipSort': 'Orden: {sort}',
   'library.removeSortFilter': 'Quitar orden: {sort}',
   'library.chipAuthor': 'Autor: {author}',
-  'library.removeAuthorFilter': 'Quitar filtro de autor: {author}',
   'library.chipSeries': 'Serie: {series}',
-  'library.removeSeriesFilter': 'Quitar filtro de serie: {series}',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -394,9 +390,6 @@ export const es: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La posición de lectura guardada cambió. Sincroniza de nuevo para reintentar.',
   'library.msg.markedAsRead': '{title} marcado como leído.',
-  'library.msg.removedBook': '{title} eliminado de este dispositivo.',
-  'library.msg.removeAllConfirmOne': '¿Eliminar {count} libro descargado de este dispositivo?',
-  'library.msg.removeAllConfirmOther': '¿Eliminar {count} libros descargados de este dispositivo?',
   'library.msg.removedAllOne': 'Se eliminó {count} libro descargado. Kavita no se modificó.',
   'library.msg.removedAllOther': 'Se eliminaron {count} libros descargados. Kavita no se modificó.',
   'library.msg.removedPartialOne':
@@ -599,10 +592,6 @@ export const es: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'Volver ({count}) a la ubicación de lectura anterior',
   'reader.excursionStay': 'Quedarse',
   'reader.excursionStayAriaLabel': 'Quedarse en esta página y guardar la posición de lectura',
-  'reader.returnToLinkAriaLabel': 'Volver al enlace de origen',
-  'reader.returnToLink': 'Volver al enlace',
-  'reader.returnToPreviousAriaLabel': 'Volver a la posición de lectura anterior',
-  'reader.returnToPreviousPage': 'Volver a la página anterior',
   'reader.pageOfProgress': 'Página {page} de {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Deslizar el progreso de lectura del libro',
   'reader.bookProgressAriaLabel': 'Progreso de lectura del libro',
@@ -811,8 +800,6 @@ export const es: PartialMessages = {
   'reader.error.retryDownload': 'Reintentar descarga',
   'reader.error.savedLocationUnavailable':
     'Esta ubicación guardada ya no está disponible en el EPUB actual.',
-  'reader.error.linkLocationUnavailable':
-    'La ubicación anterior a este enlace ya no está disponible en el EPUB actual.',
   'reader.error.previousLocationUnavailable':
     'La ubicación de lectura anterior ya no está disponible en el EPUB actual.',
   'reader.error.pageDisplayFailed':

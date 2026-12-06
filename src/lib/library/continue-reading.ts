@@ -1,4 +1,5 @@
 import type { BookRecord } from '../database/database';
+import { usableSequenceNumber } from '../kavita/normalization';
 import { compareBooksInSeries, sortLibraryBooks } from './series-metadata';
 
 export type ContinueReadingSource = 'in-progress' | 'next-part' | 'next-volume' | 'reading-list';
@@ -8,10 +9,15 @@ export interface ContinueReadingOptions {
   readingListMembership?: ReadonlyMap<string, number> | null | undefined;
 }
 
+export interface ResolvedContinueReading {
+  readonly book: BookRecord;
+  readonly source: ContinueReadingSource;
+  readonly available: boolean;
+}
+
 export interface ContinueReadingSelection {
-  book: BookRecord;
-  source: ContinueReadingSource;
-  available: boolean;
+  readonly book: BookRecord;
+  readonly nextInList: boolean;
 }
 
 function isAvailable(book: BookRecord, offline: boolean): boolean {
@@ -30,14 +36,23 @@ function isMembershipMap(
 
 function normalizeOptions(
   options?: ContinueReadingOptions | ReadonlyMap<string, number> | null,
+  locale?: string,
 ): ContinueReadingOptions {
-  if (!options) return {};
-  if (isMembershipMap(options)) return { readingListMembership: options };
-  return options;
+  if (!options) return locale !== undefined ? { locale } : {};
+  if (isMembershipMap(options)) {
+    return locale !== undefined
+      ? { readingListMembership: options, locale }
+      : { readingListMembership: options };
+  }
+  return locale !== undefined && options.locale === undefined ? { ...options, locale } : options;
 }
 
 function chapterSlotKey(book: Pick<BookRecord, 'serverId' | 'seriesId' | 'chapterId'>): string {
   return `${book.serverId}:${book.seriesId}:${book.chapterId}`;
+}
+
+function chapterSequenceOf(book: BookRecord): number | null {
+  return usableSequenceNumber(book.sortOrder) ?? usableSequenceNumber(book.minNumber);
 }
 
 function isSameMultiFileNextPart(completed: BookRecord, candidate: BookRecord): boolean {
@@ -49,6 +64,26 @@ function isSameMultiFileNextPart(completed: BookRecord, candidate: BookRecord): 
     Boolean(candidate.multiFileChapter) &&
     (candidate.chapterEpubIndex ?? 0) > (completed.chapterEpubIndex ?? 0)
   );
+}
+
+function isSameSeriesDuplicateVolumeEdition(completed: BookRecord, candidate: BookRecord): boolean {
+  if (candidate.serverId !== completed.serverId || candidate.seriesId !== completed.seriesId) {
+    return false;
+  }
+  if (
+    candidate.volumeNumber == null ||
+    completed.volumeNumber == null ||
+    candidate.volumeNumber <= 0 ||
+    candidate.volumeNumber !== completed.volumeNumber
+  ) {
+    return false;
+  }
+  const completedSeq = chapterSequenceOf(completed);
+  const candidateSeq = chapterSequenceOf(candidate);
+  if (completedSeq !== null && candidateSeq !== null && candidateSeq > completedSeq) {
+    return false;
+  }
+  return true;
 }
 
 function isValidSuccessor(
@@ -66,66 +101,71 @@ function isValidSuccessor(
   if (!candidate.multiFileChapter && completedSingleFileChapters.has(chapterSlotKey(candidate))) {
     return false;
   }
+  if (isSameSeriesDuplicateVolumeEdition(completed, candidate)) {
+    return false;
+  }
   return true;
 }
 
-function sortContinuationPeers(
+function sortReadingListPeers(
   books: readonly BookRecord[],
-  completed: BookRecord,
+  readingListMembership: ReadonlyMap<string, number>,
   locale?: string,
-  readingListMembership?: ReadonlyMap<string, number> | null,
 ): BookRecord[] {
-  if (readingListMembership) {
-    const baseline = sortLibraryBooks(
-      books.filter((book) => book.serverId === completed.serverId),
-      'sequence',
-      locale,
-      readingListMembership,
-    );
-    const baselineIndex = new Map(baseline.map((book, index) => [book.id, index]));
-    return [...baseline].sort((a, b) => {
-      const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
-      const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
-      if (orderA !== orderB) return orderA - orderB;
-      if (a.serverId === b.serverId && a.seriesId === b.seriesId) {
-        return compareBooksInSeries(a, b, locale);
-      }
-      return (baselineIndex.get(a.id) ?? 0) - (baselineIndex.get(b.id) ?? 0);
-    });
-  }
-
-  return books
-    .filter((book) => book.serverId === completed.serverId && book.seriesId === completed.seriesId)
-    .sort((a, b) => compareBooksInSeries(a, b, locale));
+  const baseline = sortLibraryBooks(
+    books.filter((book) => readingListMembership.has(book.id)),
+    'sequence',
+    locale,
+    readingListMembership,
+  );
+  const baselineIndex = new Map(baseline.map((book, index) => [book.id, index]));
+  return [...baseline].sort((a, b) => {
+    const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+    const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+    if (orderA !== orderB) return orderA - orderB;
+    if (a.serverId === b.serverId && a.seriesId === b.seriesId) {
+      return compareBooksInSeries(a, b, locale);
+    }
+    return (baselineIndex.get(a.id) ?? 0) - (baselineIndex.get(b.id) ?? 0);
+  });
 }
 
 export function resolveContinueReading(
   books: readonly BookRecord[],
   offline: boolean,
   options?: ContinueReadingOptions | ReadonlyMap<string, number> | null,
-): ContinueReadingSelection | null {
-  const { locale, readingListMembership } = normalizeOptions(options);
-  const scopedBooks = readingListMembership
-    ? books.filter((book) => readingListMembership.has(book.id))
+  localeArg?: string,
+): ResolvedContinueReading | null {
+  const { locale, readingListMembership } = normalizeOptions(options, localeArg);
+  const orderedInputs = readingListMembership
+    ? sortReadingListPeers(books, readingListMembership, locale)
     : books;
 
   let latest: BookRecord | null = null;
   let inProgress: BookRecord | null = null;
   let fallbackCompleted: BookRecord | null = null;
 
-  for (const book of scopedBooks) {
+  for (const book of orderedInputs) {
     if (book.pages <= 0 || book.pagesRead <= 0) continue;
     if (book.pagesRead < book.pages) {
       if (isAvailable(book, offline)) {
-        if (!inProgress || (book.lastReadAt ?? '') > (inProgress.lastReadAt ?? '')) {
+        const tieBreak = readingListMembership
+          ? (book.lastReadAt ?? '') >= (inProgress?.lastReadAt ?? '')
+          : (book.lastReadAt ?? '') > (inProgress?.lastReadAt ?? '');
+        if (!inProgress || tieBreak) {
           inProgress = book;
         }
       }
     } else if (!book.lastReadAt) {
       fallbackCompleted = book;
     }
-    if (book.lastReadAt && (!latest || book.lastReadAt > (latest.lastReadAt ?? ''))) {
-      latest = book;
+    if (book.lastReadAt) {
+      const latestTieBreak = readingListMembership
+        ? book.lastReadAt >= (latest?.lastReadAt ?? '')
+        : book.lastReadAt > (latest?.lastReadAt ?? '');
+      if (!latest || latestTieBreak) {
+        latest = book;
+      }
     }
   }
 
@@ -134,7 +174,16 @@ export function resolveContinueReading(
     return inProgress ? { book: inProgress, source: 'in-progress', available: true } : null;
   }
 
-  const peers = sortContinuationPeers(scopedBooks, effectiveLatest, locale, readingListMembership);
+  const peers = readingListMembership
+    ? orderedInputs.filter((book) => book.serverId === effectiveLatest.serverId)
+    : orderedInputs
+        .filter(
+          (book) =>
+            book.serverId === effectiveLatest.serverId &&
+            book.seriesId === effectiveLatest.seriesId,
+        )
+        .sort((a, b) => compareBooksInSeries(a, b, locale));
+
   let completed = effectiveLatest;
   if (!latest && fallbackCompleted) {
     for (const peer of peers) {
@@ -168,10 +217,10 @@ export function resolveContinueReading(
     return inProgress ? { book: inProgress, source: 'in-progress', available: true } : null;
   }
 
-  const source: ContinueReadingSource = readingListMembership
-    ? 'reading-list'
-    : isSameMultiFileNextPart(completed, immediateSuccessor)
-      ? 'next-part'
+  const source: ContinueReadingSource = isSameMultiFileNextPart(completed, immediateSuccessor)
+    ? 'next-part'
+    : readingListMembership
+      ? 'reading-list'
       : 'next-volume';
 
   return {
@@ -181,10 +230,25 @@ export function resolveContinueReading(
   };
 }
 
+export function selectContinueReading(
+  books: readonly BookRecord[],
+  offline: boolean,
+  readingListMembership?: ReadonlyMap<string, number> | null,
+  locale?: string,
+): ContinueReadingSelection | null {
+  const resolved = resolveContinueReading(books, offline, readingListMembership, locale);
+  if (!resolved) return null;
+  return {
+    book: resolved.book,
+    nextInList: resolved.source === 'reading-list',
+  };
+}
+
 export function selectContinueBook(
   books: readonly BookRecord[],
   offline: boolean,
   options?: ContinueReadingOptions | ReadonlyMap<string, number> | null,
+  locale?: string,
 ): BookRecord | null {
-  return resolveContinueReading(books, offline, options)?.book ?? null;
+  return resolveContinueReading(books, offline, options, locale)?.book ?? null;
 }
