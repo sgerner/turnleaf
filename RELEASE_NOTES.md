@@ -17,6 +17,7 @@
 - build: enforce strict Android Gradle dependency locks
 - perf: scope SQLite queries for progressive catalog batches
 - fix: diff study preferences and guard SQLite study upserts
+- ci: align PR triggers with per-workflow polling gates
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries
 - refactor: share YAML AST resolvers across workflow scripts
