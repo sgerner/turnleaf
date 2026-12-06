@@ -12,28 +12,53 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-function isHiddenOrInert(element: HTMLElement): boolean {
+export type FocusableTarget = HTMLElement | SVGElement;
+
+function isHiddenOrInert(element: Element): boolean {
   if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
-  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-    if (current.inert) return true;
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if ((current as HTMLElement).inert) return true;
   }
   return false;
+}
+
+function resolveHostFrameElement(element: Element): HTMLElement | null {
+  if (typeof document === 'undefined' || element.ownerDocument === document) return null;
+  const frame = element.ownerDocument?.defaultView?.frameElement ?? null;
+  return frame && typeof (frame as HTMLElement).focus === 'function'
+    ? (frame as HTMLElement)
+    : null;
 }
 
 export function isFocusableElement(element: HTMLElement): boolean {
   return element.tabIndex >= 0 && !element.matches(':disabled') && !isHiddenOrInert(element);
 }
 
-function canRestoreFocusTarget(element: HTMLElement | null | undefined): element is HTMLElement {
-  return Boolean(
-    element &&
-    element.isConnected &&
-    element !== document.body &&
-    element !== document.documentElement &&
-    !element.hasAttribute('disabled') &&
-    !element.matches(':disabled') &&
-    !isHiddenOrInert(element),
-  );
+function canRestoreFocusTarget<T extends FocusableTarget>(
+  element: T | null | undefined,
+): element is T {
+  if (!element || typeof element.focus !== 'function' || !element.isConnected) return false;
+  const ownerDoc = element.ownerDocument;
+  if (
+    (typeof document !== 'undefined' &&
+      (element === document.body || element === document.documentElement)) ||
+    element === ownerDoc?.body ||
+    element === ownerDoc?.documentElement
+  ) {
+    return false;
+  }
+  if (
+    element.hasAttribute('disabled') ||
+    element.matches(':disabled') ||
+    isHiddenOrInert(element)
+  ) {
+    return false;
+  }
+  if (typeof document !== 'undefined' && ownerDoc !== document) {
+    const frameElement = resolveHostFrameElement(element);
+    if (!frameElement || !canRestoreFocusTarget(frameElement)) return false;
+  }
+  return true;
 }
 
 function findFirstFocusableElement(
@@ -106,9 +131,15 @@ export function focusModal(
   });
 }
 
-export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement | null): void {
+export function restoreFocus(element: FocusableTarget | null, fallback?: HTMLElement | null): void {
   if (canRestoreFocusTarget(element)) {
-    element.focus();
+    const frameElement = resolveHostFrameElement(element);
+    if (frameElement) {
+      frameElement.focus({ preventScroll: true });
+      element.focus({ preventScroll: true });
+    } else {
+      element.focus();
+    }
     return;
   }
   if (!canRestoreFocusTarget(fallback)) return;
@@ -120,7 +151,7 @@ export function restoreFocus(element: HTMLElement | null, fallback?: HTMLElement
 }
 
 export function restoreModalFocus(
-  element: HTMLElement | null,
+  element: FocusableTarget | null,
   fallback?: HTMLElement | null | (() => HTMLElement | null),
 ): void {
   void tick().then(() =>

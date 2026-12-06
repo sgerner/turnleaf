@@ -762,9 +762,13 @@ export const en = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Pan left',
+  'reader.imageViewer.panUp': 'Pan up',
+  'reader.imageViewer.panDown': 'Pan down',
+  'reader.imageViewer.panRight': 'Pan right',
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels

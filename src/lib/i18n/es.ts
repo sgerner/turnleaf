@@ -823,9 +823,13 @@ export const es: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustración al 100 % de su tamaño real',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Desplazar a la izquierda',
+  'reader.imageViewer.panUp': 'Desplazar hacia arriba',
+  'reader.imageViewer.panDown': 'Desplazar hacia abajo',
+  'reader.imageViewer.panRight': 'Desplazar a la derecha',
   'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
   'reader.imageViewer.keyboardHelp':
-    'Usa más y menos o los botones para acercar o alejar, las flechas o arrastrar para desplazar y Escape para cerrar.',
+    'Usa más y menos o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
   'reader.imageViewer.illustrationAlt': 'Ilustración del libro',
 
   // Book accessibility labels

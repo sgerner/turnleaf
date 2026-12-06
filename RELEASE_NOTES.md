@@ -22,6 +22,7 @@
 - test: replace deprecated toThrowError calls in Vitest tests
 - perf: index chapter search matches and materialize step CFIs lazily
 - feat(reader): export untruncated passages and view-synced Markdown
+- feat(reader): add keyboard illustration triggers and drag-free viewer panning
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0

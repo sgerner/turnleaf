@@ -7535,6 +7535,381 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('filters decorative media so clicks turn pages, stamps non-decorative illustrations as column-scoped buttons, and extracts alt fallback and SVG text', async () => {
+    const onLocation = vi.fn();
+    const onTap = vi.fn();
+    const onIllustration = vi.fn();
+    const createdBlobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlobs.push(obj as Blob);
+      return `blob:turnleaf-a11y-svg-${createdBlobs.length}`;
+    });
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    viewport.className = 'epub-container';
+    Object.defineProperty(viewport, 'clientWidth', { value: 390, configurable: true });
+    Object.defineProperty(viewport, 'clientHeight', { value: 844, configurable: true });
+    let scrollLeft = 0;
+    Object.defineProperty(viewport, 'scrollLeft', {
+      get: () => scrollLeft,
+      set: (next: number) => {
+        scrollLeft = next;
+      },
+      configurable: true,
+    });
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(-scrollLeft, 0, 780, 844),
+    );
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      undefined,
+      undefined,
+      onIllustration,
+    );
+
+    const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as
+      ((contents: Contents) => Promise<void>) | undefined;
+    const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as
+      ((view: { contents?: Contents }) => void) | undefined;
+    expect(typeof prepare).toBe('function');
+    expect(typeof unloaded).toBe('function');
+
+    const relocated = getRenditionListener('relocated');
+    const click = getRenditionListener('click');
+
+    const doc = frame.contentDocument!;
+    Object.defineProperty(doc, 'baseURI', {
+      value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+      configurable: true,
+    });
+    doc.body.innerHTML = `
+      <img id="decorative-empty-alt" src="images/flourish.png" alt="" width="240" height="40" />
+      <img id="decorative-presentation" src="images/divider.png" alt="Divider" role="presentation" width="240" height="40" />
+      <svg id="decorative-none" role="none" viewBox="0 0 120 20"><rect id="decorative-none-rect" width="120" height="20" /></svg>
+      <svg id="decorative-hidden" aria-hidden="true" viewBox="0 0 120 20"><title>Ignored</title><rect width="120" height="20" /></svg>
+      <p id="diagram-label" hidden>Orbital transfer trajectory</p>
+      <img id="alt-empty-aria-label" src="images/orbit.png" alt="" aria-label="Lunar transfer orbit" width="1200" height="900" />
+      <img id="alt-empty-labelledby" src="images/trajectory.png" alt="" aria-labelledby="diagram-label" width="1200" height="900" />
+      <img id="unnamed-img" src="images/plate.png" width="1000" height="800" />
+      <svg id="diagram-svg" viewBox="0 0 1200 800">
+        <defs><text>Defs template label</text></defs>
+        <symbol id="sym"><text>Symbol label</text></symbol>
+        <g aria-hidden="true"><text>Decorative grid tick</text></g>
+        <text hidden>Hidden note</text>
+        <text>Phase I <tspan>Valve</tspan>   <tspan>Pressure</tspan></text>
+        <text>42 kPa</text>
+      </svg>
+      <a id="linked-wrap" href="chapter.xhtml#note-1">
+        <img id="linked-img" src="images/note.png" alt="Note icon" width="48" height="48" />
+      </a>
+    `;
+
+    const emptyAlt = doc.getElementById('decorative-empty-alt')!;
+    const presentationImg = doc.getElementById('decorative-presentation')!;
+    const noneSvg = doc.getElementById('decorative-none')!;
+    const noneSvgRect = doc.getElementById('decorative-none-rect')!;
+    const hiddenSvg = doc.getElementById('decorative-hidden')!;
+    const ariaLabelImg = doc.getElementById('alt-empty-aria-label') as HTMLImageElement;
+    const labelledByImg = doc.getElementById('alt-empty-labelledby') as HTMLImageElement;
+    const unnamedImg = doc.getElementById('unnamed-img') as HTMLImageElement;
+    const diagramSvg = doc.getElementById('diagram-svg')!;
+    const linkedImg = doc.getElementById('linked-img')!;
+    const linkedWrap = doc.getElementById('linked-wrap')!;
+
+    // Place ariaLabelImg & labelledByImg in column 1 (0..390) and unnamedImg & diagramSvg in column 2 (390..780)
+    for (const el of [ariaLabelImg, labelledByImg, linkedWrap]) {
+      vi.spyOn(el, 'getClientRects').mockReturnValue([
+        new DOMRect(20, 40, 200, 120),
+      ] as unknown as DOMRectList);
+    }
+    for (const el of [unnamedImg, diagramSvg]) {
+      vi.spyOn(el, 'getClientRects').mockReturnValue([
+        new DOMRect(420, 40, 200, 120),
+      ] as unknown as DOMRectList);
+    }
+
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: doc.defaultView!,
+    } as unknown as Contents;
+
+    await prepare!(contents);
+    relocated(location('epubcfi(/6/2!/4/2/1:0)', 'chapter1.xhtml', 0, 1));
+
+    // Theme CSS scopes zoom-in cursor strictly to [data-turnleaf-illustration]
+    const injectedCss = doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+    expect(injectedCss).toContain('[data-turnleaf-illustration] { cursor: zoom-in; }');
+    expect(injectedCss).not.toContain(
+      'img { width: auto; height: auto !important; cursor: zoom-in; }',
+    );
+    expect(injectedCss).not.toContain('svg { cursor: zoom-in; }');
+
+    // Decorative media and linked images are NOT stamped as illustration buttons
+    for (const decorative of [emptyAlt, presentationImg, noneSvg, hiddenSvg, linkedImg]) {
+      expect(decorative.hasAttribute('data-turnleaf-illustration')).toBe(false);
+      expect(decorative.getAttribute('role')).not.toBe('button');
+      expect(decorative.hasAttribute('tabindex')).toBe(false);
+    }
+
+    // Non-decorative standalone media ARE stamped as accessible buttons
+    for (const interactive of [ariaLabelImg, labelledByImg, unnamedImg, diagramSvg]) {
+      expect(interactive.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(interactive.getAttribute('role')).toBe('button');
+      expect(interactive.getAttribute('aria-haspopup')).toBe('dialog');
+    }
+    expect(unnamedImg.getAttribute('aria-label')).toBe('Book illustration');
+
+    // Column-scoped Tab sync: column 1 controls have tabindex="0"; offscreen column 2 controls have tabindex="-1"
+    expect(ariaLabelImg.getAttribute('tabindex')).toBe('0');
+    expect(labelledByImg.getAttribute('tabindex')).toBe('0');
+    expect(unnamedImg.getAttribute('tabindex')).toBe('-1');
+    expect(unnamedImg.getAttribute('data-turnleaf-tabindex')).toBe('0');
+    expect(diagramSvg.getAttribute('tabindex')).toBe('-1');
+    expect(diagramSvg.getAttribute('data-turnleaf-tabindex')).toBe('0');
+
+    // Clicking decorative media in right/left/center zones falls through to emitTapAtClientPoint and ignores extractIllustration
+    click({ target: emptyAlt, clientX: 350, clientY: 200 }, contents);
+    click({ target: presentationImg, clientX: 30, clientY: 200 }, contents);
+    click({ target: noneSvgRect, clientX: 195, clientY: 200 }, contents);
+    await Promise.resolve();
+    expect(onIllustration).not.toHaveBeenCalled();
+    expect(onTap.mock.calls.map(([zone]) => zone)).toEqual(['next', 'previous', 'center']);
+    onTap.mockClear();
+
+    // Advance to column 2 and verify offscreen/visible tabindex swap
+    scrollLeft = 390;
+    relocated(location('epubcfi(/6/2!/4/2/8:0)', 'chapter1.xhtml', 0, 2));
+    expect(ariaLabelImg.getAttribute('tabindex')).toBe('-1');
+    expect(unnamedImg.getAttribute('tabindex')).toBe('0');
+    expect(diagramSvg.getAttribute('tabindex')).toBe('0');
+
+    // alt="" with aria-label and aria-labelledby falls back to the ARIA text alternative
+    click({ target: ariaLabelImg, clientX: 195, clientY: 200 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(1);
+    });
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ alt: 'Lunar transfer orbit' }),
+      ariaLabelImg,
+    );
+
+    click({ target: labelledByImg, clientX: 195, clientY: 200 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(2);
+    });
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ alt: 'Orbital transfer trajectory' }),
+      labelledByImg,
+    );
+
+    // Unnamed standalone image gets spoken aria-label on trigger without fabricating a caption alt
+    click({ target: unnamedImg, clientX: 195, clientY: 200 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(3);
+    });
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ alt: '', caption: '' }),
+      unnamedImg,
+    );
+
+    // Inline SVG without title/desc/aria-label collects rendered <text>/<tspan> in reading order while skipping defs/symbol/hidden/aria-hidden
+    click({ target: diagramSvg, clientX: 195, clientY: 200 }, contents);
+    await vi.waitFor(() => {
+      expect(onIllustration).toHaveBeenCalledTimes(4);
+    });
+    expect(onIllustration).toHaveBeenLastCalledWith(
+      expect.objectContaining({ alt: 'Phase I Valve Pressure 42 kPa' }),
+      diagramSvg,
+    );
+    const serializedSvg = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createdBlobs[0]!);
+    });
+    expect(serializedSvg).not.toContain('role="button"');
+    expect(serializedSvg).not.toContain('aria-haspopup');
+    expect(serializedSvg).not.toContain('tabindex');
+
+    // Unloading chapter restores saved tabindex attributes cleanly
+    unloaded!({ contents });
+    expect(ariaLabelImg.getAttribute('tabindex')).toBe('0');
+    expect(ariaLabelImg.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+
+    session.destroy();
+    viewport.remove();
+  });
+
+  it('activates [data-turnleaf-illustration] on Enter and Space without turning pages and restores focus across iframes or falls back after unload', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:turnleaf-kbd-svg');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'kbd-illustration-book',
+        title: 'Keyboard Illustration Test',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+
+    try {
+      await vi.waitFor(() => {
+        expect(mockBook.renderTo).toHaveBeenCalledOnce();
+        expect(mockRendition.on.mock.calls.some(([name]) => name === 'click')).toBe(true);
+      });
+      await tick();
+      flushSync();
+
+      const viewport = host.querySelector<HTMLElement>('.reader-viewport')!;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+      const frame = document.createElement('iframe');
+      viewport.appendChild(frame);
+      vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as (
+        contents: Contents,
+      ) => Promise<void>;
+      const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as (view: {
+        contents?: Contents;
+      }) => void;
+      const relocated = getRenditionListener('relocated');
+
+      const doc = frame.contentDocument!;
+      Object.defineProperty(doc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+      doc.body.innerHTML = `
+        <figure>
+          <img id="kbd-img" src="images/star-map.png" alt="Celestial navigation chart" width="1400" height="1000" />
+        </figure>
+        <figure>
+          <svg id="kbd-svg" viewBox="0 0 1000 800">
+            <text> Astrolabe   Scale </text>
+          </svg>
+        </figure>
+      `;
+
+      const kbdImg = doc.getElementById('kbd-img') as HTMLImageElement;
+      const kbdSvg = doc.getElementById('kbd-svg') as unknown as SVGSVGElement;
+      for (const el of [kbdImg, kbdSvg]) {
+        vi.spyOn(el, 'getClientRects').mockReturnValue([
+          new DOMRect(20, 40, 240, 180),
+        ] as unknown as DOMRectList);
+      }
+
+      const contents = {
+        document: doc,
+        content: doc.body,
+        window: doc.defaultView!,
+      } as unknown as Contents;
+
+      await prepare(contents);
+      relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+      mockRendition.next.mockClear();
+      mockRendition.prev.mockClear();
+
+      // resolveReaderKeyboardAction suppresses page-turn Space shortcut on [data-turnleaf-illustration]
+      const probeSpace = new doc.defaultView!.KeyboardEvent('keydown', { key: ' ' });
+      Object.defineProperty(probeSpace, 'target', { value: kbdImg });
+      expect(resolveReaderKeyboardAction(probeSpace, { direction: 'ltr' })).toBeNull();
+
+      // 1. Activate <img> with Enter + synthesized detail===0 click, then close and verify iframe focus returns to kbdImg
+      frame.focus();
+      kbdImg.focus();
+      expect(doc.activeElement).toBe(kbdImg);
+
+      const enterEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      kbdImg.dispatchEvent(enterEvent);
+      kbdImg.dispatchEvent(
+        new doc.defaultView!.MouseEvent('click', {
+          bubbles: true,
+          cancelable: true,
+          detail: 0,
+        }),
+      );
+      expect(enterEvent.defaultPrevented).toBe(true);
+      expect(mockRendition.next).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => {
+        expect(host.querySelector('#reader-image-viewer')).not.toBeNull();
+      });
+      await tick();
+      flushSync();
+
+      host.querySelector<HTMLButtonElement>('[aria-label="Close illustration viewer"]')!.click();
+      await tick();
+      flushSync();
+      await vi.waitFor(() => {
+        expect(host.querySelector('#reader-image-viewer')).toBeNull();
+        expect(doc.activeElement).toBe(kbdImg);
+      });
+
+      // 2. Activate <svg> with Space, verify no page turn, then unload chapter before closing and verify toolbar fallback focus
+      frame.focus();
+      kbdSvg.focus();
+      const spaceEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        cancelable: true,
+      });
+      kbdSvg.dispatchEvent(spaceEvent);
+      expect(spaceEvent.defaultPrevented).toBe(true);
+      expect(mockRendition.next).not.toHaveBeenCalled();
+      expect(mockRendition.prev).not.toHaveBeenCalled();
+
+      await vi.waitFor(() => {
+        expect(host.querySelector('#reader-image-viewer')).not.toBeNull();
+      });
+      await tick();
+      flushSync();
+      expect(host.querySelector('#reader-image-viewer-caption')?.textContent).toContain(
+        'Astrolabe Scale',
+      );
+
+      // Simulate chapter unload while modal is open
+      unloaded({ contents });
+      frame.remove();
+
+      host.querySelector<HTMLButtonElement>('[aria-label="Close illustration viewer"]')!.click();
+      await tick();
+      flushSync();
+      await vi.waitFor(() => {
+        expect(host.querySelector('#reader-image-viewer')).toBeNull();
+      });
+      await tick();
+      const revealBtn = host.querySelector<HTMLElement>(
+        '.reader-top-reveal[aria-label="Show reading controls"]',
+      );
+      expect(document.activeElement).toBe(revealBtn);
+    } finally {
+      unmount(mounted);
+      host.remove();
+    }
+  });
+
   it('classifies restore, sequential page turn, explicit jump, internal link, and return origins', async () => {
     mockBook.spine.sections = [
       { href: 'chapter.xhtml', index: 0 },
