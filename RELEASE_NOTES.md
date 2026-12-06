@@ -3,6 +3,9 @@
 ## Unreleased
 
 - perf: index cover slots and cache cover directory entries
+
+## 0.6.0
+
 - refactor: unify bounded copy loops in Android transfers
 - fix: validate Android transfers with hardened java.net.URL parsing
 - fix: enforce subprocess timeouts across CLI scripts
