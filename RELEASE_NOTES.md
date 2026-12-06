@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): dock search match bar and align vertical/RTL direction
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
