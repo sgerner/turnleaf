@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: scope library shelves and reading list continuation to EPUB books
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
