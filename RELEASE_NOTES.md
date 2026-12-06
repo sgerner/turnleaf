@@ -20,6 +20,7 @@
 - refactor: share helpers across pending sync queries
 - refactor: share YAML AST resolvers across workflow scripts
 - test: replace deprecated toThrowError calls in Vitest tests
+- perf: index chapter search matches and materialize step CFIs lazily
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
