@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- build: enforce strict Android Gradle dependency locks
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
