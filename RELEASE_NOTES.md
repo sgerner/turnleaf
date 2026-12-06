@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: normalize EPUB language tags before spine serialization
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
