@@ -29,6 +29,19 @@ export const DEFAULT_RELEASE_APK_RELATIVE_PATH = join(
 export const EXPECTED_RELEASE_CERT_SHA256 =
   '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
 export const EXPECTED_PACKAGE_NAME = 'app.turnleaf.reader';
+export const ALLOWED_APK_STATIC_PERMISSIONS = Object.freeze([
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.USE_BIOMETRIC',
+  'android.permission.USE_FINGERPRINT',
+]);
+
+export function allowedApkPermissions(expectedPackageName = EXPECTED_PACKAGE_NAME) {
+  return new Set([
+    ...ALLOWED_APK_STATIC_PERMISSIONS,
+    `${expectedPackageName}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
+  ]);
+}
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 const COLON_SHA256_PATTERN = /^[0-9a-f]{2}(?::[0-9a-f]{2}){31}$/i;
@@ -451,13 +464,43 @@ export function parseApkBadging(badgingOutput) {
   const rawVersionCode = /\bversionCode='([^']*)'/.exec(packageLine)?.[1] ?? '';
   const versionName = /\bversionName='([^']*)'/.exec(packageLine)?.[1] ?? '';
   const debuggable = lines.some((line) => line.trim() === 'application-debuggable');
+  const permissions = [];
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!/^uses-permission(?:-sdk-23)?:\s+/.test(trimmed)) {
+      continue;
+    }
+    const permName = /\bname='([^']*)'/.exec(trimmed)?.[1] ?? '';
+    permissions.push(permName);
+  }
 
   return {
     packageName,
     rawVersionCode,
     versionName,
     debuggable,
+    permissions,
   };
+}
+
+function assertAllowedApkPermissions(permissions, expectedPackageName, apkPath) {
+  const allowed = allowedApkPermissions(expectedPackageName);
+  const unexpected = [];
+  for (const perm of permissions) {
+    const normalized = String(perm ?? '').trim();
+    if (!normalized) {
+      unexpected.push('<unnamed>');
+    } else if (!allowed.has(normalized)) {
+      unexpected.push(normalized);
+    }
+  }
+  if (unexpected.length > 0) {
+    const unique = Array.from(new Set(unexpected));
+    throw new Error(
+      `Release APK declares unexpected permission(s) for ${apkPath}: ${unique.join(', ')}.`,
+    );
+  }
 }
 
 export function verifyApkBadging(
@@ -493,6 +536,8 @@ export function verifyApkBadging(
     );
   }
 
+  assertAllowedApkPermissions(badging.permissions, expectedPackageName, apkPath);
+
   const versionCode = parseReleaseVersionCode(badging.rawVersionCode, 'APK manifest versionCode');
   if (resolvedExpectedVersionCode !== undefined && versionCode !== resolvedExpectedVersionCode) {
     throw new Error(
@@ -526,6 +571,168 @@ export function verifyApkBadging(
     packageName: badging.packageName,
     versionCode,
     versionName: parsedVersionName.versionName,
+  };
+}
+
+function parseXmlTreeAttributeValue(rawValue) {
+  const trimmed = rawValue.trim();
+  if (trimmed.startsWith('"')) {
+    let index = 1;
+    let unescaped = '';
+    while (index < trimmed.length) {
+      const ch = trimmed[index];
+      if (ch === '\\' && index + 1 < trimmed.length) {
+        unescaped += trimmed[index + 1];
+        index += 2;
+        continue;
+      }
+      if (ch === '"') {
+        return unescaped;
+      }
+      unescaped += ch;
+      index += 1;
+    }
+    return unescaped;
+  }
+  if (trimmed === 'true' || /^\(type 0x12\)0x0*[1-9a-fA-F][0-9a-fA-F]*$/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed === 'false' || /^\(type 0x12\)0x0+$/.test(trimmed)) {
+    return false;
+  }
+  return trimmed;
+}
+
+export function parseApkManifestXmlTree(xmlTreeOutput) {
+  const lines = String(xmlTreeOutput ?? '').split(/\r?\n/);
+  const stack = [];
+  const roots = [];
+
+  for (const line of lines) {
+    const elementMatch = /^(\s*)E:\s+([^\s(]+)/.exec(line);
+    if (elementMatch) {
+      const indent = elementMatch[1].length;
+      const node = {
+        tagName: elementMatch[2],
+        attributes: {},
+        children: [],
+      };
+      while (stack.length > 0 && stack[stack.length - 1].indent >= indent) {
+        stack.pop();
+      }
+      if (stack.length > 0) {
+        stack[stack.length - 1].node.children.push(node);
+      } else {
+        roots.push(node);
+      }
+      stack.push({ indent, node });
+      continue;
+    }
+
+    const attrMatch = /^(\s*)A:\s+([^=\s]+)=(.*)$/.exec(line);
+    if (attrMatch && stack.length > 0) {
+      const rawKey = attrMatch[2].replace(/\(0x[0-9a-fA-F]+\)$/, '');
+      const normalizedKey = rawKey.startsWith('http://schemas.android.com/apk/res/android:')
+        ? `android:${rawKey.slice('http://schemas.android.com/apk/res/android:'.length)}`
+        : rawKey;
+      stack[stack.length - 1].node.attributes[normalizedKey] = parseXmlTreeAttributeValue(
+        attrMatch[3],
+      );
+    }
+  }
+
+  const manifestRoot = roots.find((node) => node.tagName === 'manifest') ?? null;
+  if (!manifestRoot) {
+    throw new Error('Could not parse <manifest> element from aapt2 dump xmltree output.');
+  }
+  return manifestRoot;
+}
+
+export function verifyApkManifestXmlTree(
+  xmlTreeOutput,
+  { apkPath = 'APK', expectedPackageName = EXPECTED_PACKAGE_NAME } = {},
+) {
+  const manifest = parseApkManifestXmlTree(xmlTreeOutput);
+  const packageName = String(manifest.attributes.package ?? '').trim();
+  if (packageName && packageName !== expectedPackageName) {
+    throw new Error(
+      `APK package name mismatch in AndroidManifest.xml for ${apkPath}: expected ${expectedPackageName}, got ${packageName}.`,
+    );
+  }
+
+  const permissions = [];
+  for (const child of manifest.children) {
+    if (
+      child.tagName === 'uses-permission' ||
+      child.tagName === 'uses-permission-sdk-23' ||
+      child.tagName === 'permission'
+    ) {
+      permissions.push(String(child.attributes['android:name'] ?? '').trim());
+    } else if (child.tagName === 'permission-tree' || child.tagName === 'permission-group') {
+      throw new Error(
+        `Release APK declares unexpected <${child.tagName}> element in AndroidManifest.xml for ${apkPath}.`,
+      );
+    }
+  }
+  assertAllowedApkPermissions(permissions, expectedPackageName, apkPath);
+
+  const applications = manifest.children.filter((child) => child.tagName === 'application');
+  if (applications.length !== 1) {
+    throw new Error(
+      `Expected exactly one <application> element in AndroidManifest.xml for ${apkPath}, found ${applications.length}.`,
+    );
+  }
+
+  const application = applications[0];
+  if (application.attributes['android:debuggable'] === true) {
+    throw new Error(
+      `Release APK must not be debuggable (found android:debuggable="true" in AndroidManifest.xml for ${apkPath}).`,
+    );
+  }
+
+  const allowBackup = application.attributes['android:allowBackup'];
+  if (allowBackup !== false) {
+    const described =
+      allowBackup === undefined ? 'omitted (defaults to true)' : String(allowBackup);
+    throw new Error(
+      `Release APK must disable Android backup (expected android:allowBackup="false" in AndroidManifest.xml for ${apkPath}, got ${described}).`,
+    );
+  }
+
+  const providers = application.children.filter((child) => child.tagName === 'provider');
+  for (const provider of providers) {
+    const providerName = String(provider.attributes['android:name'] ?? '').trim() || '<unnamed>';
+    const exported = provider.attributes['android:exported'];
+    const hasIntentFilter = provider.children.some((child) => child.tagName === 'intent-filter');
+    if (exported !== false || hasIntentFilter) {
+      const described = exported === undefined ? 'omitted' : String(exported);
+      throw new Error(
+        `Release APK must not export content providers (provider ${providerName} has android:exported=${described}${hasIntentFilter ? ' with <intent-filter>' : ''} in ${apkPath}).`,
+      );
+    }
+
+    if (providerName === 'androidx.core.content.FileProvider') {
+      const expectedAuthority = `${expectedPackageName}.fileprovider`;
+      const actualAuthority = String(provider.attributes['android:authorities'] ?? '').trim();
+      if (actualAuthority !== expectedAuthority) {
+        throw new Error(
+          `Release APK FileProvider authorities mismatch for ${apkPath}: expected ${expectedAuthority}, got ${actualAuthority || '<empty>'}.`,
+        );
+      }
+      if (provider.attributes['android:grantUriPermissions'] !== true) {
+        throw new Error(
+          `Release APK FileProvider must set android:grantUriPermissions="true" for ${apkPath}.`,
+        );
+      }
+    }
+  }
+
+  return {
+    allowBackup: false,
+    permissions,
+    providers: providers.map((provider) =>
+      String(provider.attributes['android:name'] ?? '').trim(),
+    ),
   };
 }
 
@@ -761,6 +968,32 @@ export function verifyReleaseApk({
     expectedVersionCode,
     expectedVersionName,
     packageJsonPath,
+  });
+
+  const xmlTreeResult = run(
+    aapt2.aapt2Path,
+    ['dump', 'xmltree', targetApkPath, '--file', 'AndroidManifest.xml'],
+    {
+      encoding: 'utf8',
+      env: childEnvironment(aapt2.sdk.path, env, { includeSigningSecrets: false }),
+    },
+  );
+
+  if (xmlTreeResult.error || xmlTreeResult.status !== 0) {
+    const details = [xmlTreeResult.stdout, xmlTreeResult.stderr, xmlTreeResult.error?.message]
+      .map((part) => part?.trim())
+      .filter(Boolean)
+      .join('\n');
+    throw new Error(
+      details
+        ? `APK manifest xmltree inspection failed for ${targetApkPath}:\n${details}`
+        : `APK manifest xmltree inspection failed for ${targetApkPath}.`,
+    );
+  }
+
+  verifyApkManifestXmlTree(xmlTreeResult.stdout ?? '', {
+    apkPath: targetApkPath,
+    expectedPackageName: manifest.packageName,
   });
 
   return {

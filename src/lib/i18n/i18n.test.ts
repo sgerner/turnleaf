@@ -171,6 +171,28 @@ describe('i18n locale resolution and fallback', () => {
     }
   });
 
+  it('keeps android/app/src/main/res/xml/locales_config.xml in exact parity with SUPPORTED_LOCALES', () => {
+    const xmlSource = readFileSync(
+      join(process.cwd(), 'android/app/src/main/res/xml/locales_config.xml'),
+      'utf8',
+    );
+    const parsed = new DOMParser().parseFromString(xmlSource, 'application/xml');
+    expect(parsed.getElementsByTagName('parsererror').length).toBe(0);
+
+    const root = parsed.documentElement;
+    expect(root.tagName).toBe('locale-config');
+    expect(root.getAttribute('xmlns:android')).toBe('http://schemas.android.com/apk/res/android');
+
+    const children = Array.from(root.children);
+    for (const child of children) {
+      expect(child.tagName).toBe('locale');
+      expect(child.children.length).toBe(0);
+    }
+
+    const xmlLocales = children.map((child) => child.getAttribute('android:name'));
+    expect(xmlLocales).toEqual(SUPPORTED_LOCALES.map((entry) => entry.code));
+  });
+
   it('deduplicates concurrent in-flight loadLocale requests and retries cleanly after failure', async () => {
     await expect(loadLocale('en')).resolves.toBe(true);
     await expect(loadLocale('ko')).resolves.toBe(false);

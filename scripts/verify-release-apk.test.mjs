@@ -14,13 +14,16 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  ALLOWED_APK_STATIC_PERMISSIONS,
   EXPECTED_PACKAGE_NAME,
   EXPECTED_RELEASE_CERT_SHA256,
+  allowedApkPermissions,
   compareBuildToolsVersions,
   computeFileSha256,
   formatAapt2Failure,
   formatApksignerFailure,
   normalizeCertSha256,
+  parseApkManifestXmlTree,
   parseCliArgs,
   parseMinSdkVersion,
   parseSha256Checksum,
@@ -30,6 +33,7 @@ import {
   verifyApkBadging,
   verifyApkCertificates,
   verifyApkDigest,
+  verifyApkManifestXmlTree,
   verifyReleaseApk,
 } from './verify-release-apk.mjs';
 
@@ -48,7 +52,37 @@ const VALID_BADGING_STDOUT = [
   `package: name='${EXPECTED_PACKAGE_NAME}' versionCode='285' versionName='0.4.0+285' compileSdkVersion='36'`,
   "minSdkVersion:'24'",
   "targetSdkVersion:'36'",
+  "uses-permission: name='android.permission.INTERNET'",
+  "uses-permission: name='android.permission.ACCESS_NETWORK_STATE'",
+  "uses-permission: name='android.permission.USE_BIOMETRIC'",
+  "uses-permission: name='android.permission.USE_FINGERPRINT'",
+  `uses-permission: name='${EXPECTED_PACKAGE_NAME}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'`,
   "application: label='Turnleaf' icon='res/mipmap-anydpi-v26/ic_launcher.xml'",
+].join('\n');
+
+const VALID_XMLTREE_STDOUT = [
+  'N: android=http://schemas.android.com/apk/res/android (line=2)',
+  '  E: manifest (line=2)',
+  '    A: http://schemas.android.com/apk/res/android:versionCode(0x0101021b)=285',
+  '    A: http://schemas.android.com/apk/res/android:versionName(0x0101021c)="0.4.0+285" (Raw: "0.4.0+285")',
+  `    A: package="${EXPECTED_PACKAGE_NAME}" (Raw: "${EXPECTED_PACKAGE_NAME}")`,
+  '      E: uses-permission (line=7)',
+  '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")',
+  '      E: uses-permission (line=8)',
+  '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="android.permission.ACCESS_NETWORK_STATE" (Raw: "android.permission.ACCESS_NETWORK_STATE")',
+  '      E: permission (line=9)',
+  `        A: http://schemas.android.com/apk/res/android:name(0x01010003)="${EXPECTED_PACKAGE_NAME}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"`,
+  '      E: application (line=12)',
+  '        A: http://schemas.android.com/apk/res/android:allowBackup(0x01010280)=false',
+  '          E: provider (line=20)',
+  '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.core.content.FileProvider" (Raw: "androidx.core.content.FileProvider")',
+  '            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false',
+  `            A: http://schemas.android.com/apk/res/android:authorities(0x01010018)="${EXPECTED_PACKAGE_NAME}.fileprovider" (Raw: "${EXPECTED_PACKAGE_NAME}.fileprovider")`,
+  '            A: http://schemas.android.com/apk/res/android:grantUriPermissions(0x0101001b)=true',
+  '          E: provider (line=26)',
+  '            A: http://schemas.android.com/apk/res/android:name(0x01010003)="androidx.startup.InitializationProvider" (Raw: "androidx.startup.InitializationProvider")',
+  '            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false',
+  `            A: http://schemas.android.com/apk/res/android:authorities(0x01010018)="${EXPECTED_PACKAGE_NAME}.androidx-startup"`,
 ].join('\n');
 
 function createTempDirectory() {
@@ -509,6 +543,86 @@ describe('Android release APK verification', () => {
     expect(() =>
       verifyApkBadging(VALID_BADGING_STDOUT, { expectedVersionName: '0.4.0+286' }),
     ).toThrow('APK versionName mismatch for APK: expected 0.4.0+286, got 0.4.0+285');
+
+    expect(allowedApkPermissions(EXPECTED_PACKAGE_NAME)).toEqual(
+      new Set([
+        ...ALLOWED_APK_STATIC_PERMISSIONS,
+        `${EXPECTED_PACKAGE_NAME}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
+      ]),
+    );
+    expect(() =>
+      verifyApkBadging(
+        `${VALID_BADGING_STDOUT}\nuses-permission: name='android.permission.READ_EXTERNAL_STORAGE'`,
+      ),
+    ).toThrow(
+      'Release APK declares unexpected permission(s) for APK: android.permission.READ_EXTERNAL_STORAGE.',
+    );
+    expect(() =>
+      verifyApkBadging(
+        `${VALID_BADGING_STDOUT}\nuses-permission-sdk-23: name='android.permission.CAMERA'`,
+      ),
+    ).toThrow('Release APK declares unexpected permission(s) for APK: android.permission.CAMERA.');
+
+    expect(parseApkManifestXmlTree(VALID_XMLTREE_STDOUT).tagName).toBe('manifest');
+    expect(verifyApkManifestXmlTree(VALID_XMLTREE_STDOUT)).toEqual({
+      allowBackup: false,
+      permissions: [
+        'android.permission.INTERNET',
+        'android.permission.ACCESS_NETWORK_STATE',
+        `${EXPECTED_PACKAGE_NAME}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`,
+      ],
+      providers: ['androidx.core.content.FileProvider', 'androidx.startup.InitializationProvider'],
+    });
+
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace(
+          'allowBackup(0x01010280)=false',
+          'allowBackup(0x01010280)=true',
+        ),
+      ),
+    ).toThrow('Release APK must disable Android backup');
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace(
+          'allowBackup(0x01010280)=false',
+          'allowBackup(0x01010280)=(type 0x12)0xffffffff',
+        ),
+      ),
+    ).toThrow('Release APK must disable Android backup');
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace(
+          '        A: http://schemas.android.com/apk/res/android:allowBackup(0x01010280)=false\n',
+          '',
+        ),
+      ),
+    ).toThrow('omitted (defaults to true)');
+
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace('exported(0x01010010)=false', 'exported(0x01010010)=true'),
+      ),
+    ).toThrow('Release APK must not export content providers');
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace(
+          '            A: http://schemas.android.com/apk/res/android:exported(0x01010010)=false\n',
+          '',
+        ),
+      ),
+    ).toThrow('Release APK must not export content providers');
+
+    expect(() =>
+      verifyApkManifestXmlTree(
+        VALID_XMLTREE_STDOUT.replace(
+          '      E: application (line=12)',
+          '      E: uses-permission (line=10)\n        A: http://schemas.android.com/apk/res/android:name(0x01010003)="android.permission.WRITE_EXTERNAL_STORAGE"\n      E: application (line=12)',
+        ),
+      ),
+    ).toThrow(
+      'Release APK declares unexpected permission(s) for APK: android.permission.WRITE_EXTERNAL_STORAGE.',
+    );
   });
 
   it('invokes apksigner verify and aapt2 dump badging with sanitized environments and rejects unsigned, wrong-cert, or invalid-manifest APKs', () => {
@@ -555,6 +669,13 @@ describe('Android release APK verification', () => {
             stderr: '',
           };
         }
+        if (args?.[1] === 'xmltree') {
+          return {
+            status: 0,
+            stdout: VALID_XMLTREE_STDOUT,
+            stderr: '',
+          };
+        }
         return {
           status: 0,
           stdout: VALID_BADGING_STDOUT,
@@ -577,6 +698,10 @@ describe('Android release APK verification', () => {
     expect(calls[2][1]).toEqual(['dump', 'badging', apkPath]);
     expect(calls[2][2]?.TURNLEAF_STORE_PASSWORD).toBeUndefined();
     expect(calls[2][2]?.TURNLEAF_KEY_PASSWORD).toBeUndefined();
+    expect(calls[3][0]).toBe('/sdk/build-tools/36.0.0/aapt2');
+    expect(calls[3][1]).toEqual(['dump', 'xmltree', apkPath, '--file', 'AndroidManifest.xml']);
+    expect(calls[3][2]?.TURNLEAF_STORE_PASSWORD).toBeUndefined();
+    expect(calls[3][2]?.TURNLEAF_KEY_PASSWORD).toBeUndefined();
 
     expect(() =>
       verifyReleaseApk({
@@ -648,6 +773,9 @@ describe('Android release APK verification', () => {
           versionCode = '282',
           versionName = '0.4.0+282',
           debuggable = false,
+          allowBackup = false,
+          permissions = ['android.permission.INTERNET'],
+          providerXml = `<provider android:name="androidx.core.content.FileProvider" android:authorities="${packageName}.fileprovider" android:exported="false" android:grantUriPermissions="true" />`,
           sign = true,
         } = {},
       ) {
@@ -655,12 +783,27 @@ describe('Android release APK verification', () => {
         const unsignedPath = join(dir, `${name}-unsigned.apk`);
         const signedPath = join(dir, `${name}.apk`);
 
+        const appAttrs = [];
+        if (allowBackup !== null && allowBackup !== undefined) {
+          appAttrs.push(`android:allowBackup="${allowBackup ? 'true' : 'false'}"`);
+        }
+        if (debuggable) {
+          appAttrs.push('android:debuggable="true"');
+        }
+        const appAttrSuffix = appAttrs.length > 0 ? ` ${appAttrs.join(' ')}` : '';
+        const permissionLines = permissions.map(
+          (perm) => `  <uses-permission android:name="${perm}" />`,
+        );
+
         writeFileSync(
           manifestPath,
           [
             `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${packageName}" android:versionCode="${versionCode}" android:versionName="${versionName}">`,
             '  <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />',
-            debuggable ? '  <application android:debuggable="true" />' : '  <application />',
+            ...permissionLines,
+            providerXml
+              ? `  <application${appAttrSuffix}>${providerXml}</application>`
+              : `  <application${appAttrSuffix} />`,
             '</manifest>',
           ].join('\n'),
         );
@@ -817,6 +960,50 @@ describe('Android release APK verification', () => {
           variablesPath: variablesGradlePath,
         }),
       ).toThrow('greater than 1');
+
+      const extraPermissionApkPath = buildAndSignApk('extra-perm', {
+        permissions: ['android.permission.INTERNET', 'android.permission.READ_EXTERNAL_STORAGE'],
+      });
+      expect(() =>
+        verifyReleaseApk({
+          apkPath: extraPermissionApkPath,
+          allowAnyCert: true,
+          variablesPath: variablesGradlePath,
+        }),
+      ).toThrow('Release APK declares unexpected permission(s)');
+
+      const backupEnabledApkPath = buildAndSignApk('backup-enabled', {
+        allowBackup: true,
+      });
+      expect(() =>
+        verifyReleaseApk({
+          apkPath: backupEnabledApkPath,
+          allowAnyCert: true,
+          variablesPath: variablesGradlePath,
+        }),
+      ).toThrow('Release APK must disable Android backup');
+
+      const backupOmittedApkPath = buildAndSignApk('backup-omitted', {
+        allowBackup: null,
+      });
+      expect(() =>
+        verifyReleaseApk({
+          apkPath: backupOmittedApkPath,
+          allowAnyCert: true,
+          variablesPath: variablesGradlePath,
+        }),
+      ).toThrow('Release APK must disable Android backup');
+
+      const exportedProviderApkPath = buildAndSignApk('exported-provider', {
+        providerXml: `<provider android:name="androidx.core.content.FileProvider" android:authorities="${EXPECTED_PACKAGE_NAME}.fileprovider" android:exported="true" android:grantUriPermissions="true" />`,
+      });
+      expect(() =>
+        verifyReleaseApk({
+          apkPath: exportedProviderApkPath,
+          allowAnyCert: true,
+          variablesPath: variablesGradlePath,
+        }),
+      ).toThrow('Release APK must not export content providers');
 
       const tamperedApkPath = join(dir, 'tampered.apk');
       const mutatedBytes = Buffer.from(readFileSync(signedApkPath));

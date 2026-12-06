@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedReader;
@@ -203,12 +204,35 @@ public class AppPrivateTransferPluginTest {
         }
     }
 
-    private static String readUtf8(File file) throws IOException {
-        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    @SuppressLint("NewApi")
+    private static byte[] readBytes(File file) throws IOException {
+        return Files.readAllBytes(file.toPath());
     }
 
+    private static String readUtf8(File file) throws IOException {
+        return new String(readBytes(file), StandardCharsets.UTF_8);
+    }
+
+    @SuppressLint("NewApi")
     private static void writeUtf8(File file, String content) throws IOException {
         Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @SuppressLint("NewApi")
+    private static boolean isSymlink(File file) {
+        return Files.isSymbolicLink(file.toPath());
+    }
+
+    @SuppressLint("NewApi")
+    private static void deleteNoFollowIfExists(File file) throws IOException {
+        if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            Files.delete(file.toPath());
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private static void createSymlink(File link, File target) throws IOException {
+        Files.createSymbolicLink(link.toPath(), target.toPath());
     }
 
     @Test
@@ -304,7 +328,7 @@ public class AppPrivateTransferPluginTest {
 
         assertEquals("secret-token", receivedApiKey.get());
         assertTrue(saved.isFile());
-        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertArrayEquals(payload, readBytes(saved));
         assertFalse(reportedBytes.isEmpty());
         assertEquals(Long.valueOf(payload.length), reportedBytes.get(reportedBytes.size() - 1));
         assertTrue(computableFlags.get(computableFlags.size() - 1));
@@ -539,7 +563,7 @@ public class AppPrivateTransferPluginTest {
 
             @Override
             public boolean isSymbolicLink(String path) {
-                return Files.isSymbolicLink(new File(path).toPath());
+                return isSymlink(new File(path));
             }
 
             @Override
@@ -547,15 +571,13 @@ public class AppPrivateTransferPluginTest {
                 throws AppPrivateTransferPlugin.TransferException {
                 assertEquals(AppPrivateTransferPlugin.PRIVATE_FILE_MODE, mode);
                 File target = new File(path);
-                if (Files.isSymbolicLink(target.toPath())) {
+                if (isSymlink(target)) {
                     throw new AppPrivateTransferPlugin.TransferException(
                         AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
                     );
                 }
                 try {
-                    if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                        Files.delete(target.toPath());
-                    }
+                    deleteNoFollowIfExists(target);
                     RandomAccessFile raf = new RandomAccessFile(target, "rw");
                     FileDescriptor fd = new FileDescriptor();
                     openFiles.put(fd, raf);
@@ -628,13 +650,13 @@ public class AppPrivateTransferPluginTest {
         assertEquals(1, posixOps.closeCount.get());
         assertTrue(posixOps.openFiles.isEmpty());
         assertTrue(posixOps.writeCalls.get() > 4);
-        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertArrayEquals(payload, readBytes(saved));
 
         // Symlink inside parent chain or leaf is rejected via PosixFileOps.isSymbolicLink.
         File outside = new File(temporaryFolder.newFolder("outside-posix"), "target.bin");
         writeUtf8(outside, "outside");
         File symlinkLeaf = new File(filesDir, "covers/primary/symlink.img.partial");
-        Files.createSymbolicLink(symlinkLeaf.toPath(), outside.toPath());
+        createSymlink(symlinkLeaf, outside);
         try {
             AppPrivateTransferPlugin.downloadToPrivateFile(
                 filesDir,
@@ -746,7 +768,7 @@ public class AppPrivateTransferPluginTest {
         File booksDir = new File(filesDir, "books");
         assertTrue(booksDir.mkdirs());
         File symlinkPath = new File(booksDir, "symlink.epub.partial");
-        Files.createSymbolicLink(symlinkPath.toPath(), outsideFile.toPath());
+        createSymlink(symlinkPath, outsideFile);
 
         try {
             AppPrivateTransferPlugin.resolvePrivateTargetFile(
@@ -1194,7 +1216,7 @@ public class AppPrivateTransferPluginTest {
 
                     @Override
                     public boolean isSymbolicLink(String path) {
-                        return Files.isSymbolicLink(new File(path).toPath());
+                        return isSymlink(new File(path));
                     }
 
                     @Override

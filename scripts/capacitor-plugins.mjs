@@ -253,6 +253,70 @@ function parsePlistElement(element, label) {
   }
 }
 
+function serializeXmlElement(element) {
+  const attributes = {};
+  for (const attr of Array.from(element.attributes)) {
+    attributes[attr.name] = attr.value;
+  }
+  const children = Array.from(element.children).map((child) => serializeXmlElement(child));
+  return {
+    tagName: element.tagName,
+    attributes,
+    children,
+    textContent: element.textContent ?? '',
+  };
+}
+
+/**
+ * Parses an arbitrary XML document using JSDOM's strict W3C XML parser loaded lazily
+ * via `getJsdomConstructor()` so callers without `node_modules` can still import this module.
+ */
+export function parseXmlDocument(xmlContent, label = 'xml') {
+  if (typeof xmlContent !== 'string' || xmlContent.trim() === '') {
+    return {
+      ok: false,
+      error: `${label} is empty or not valid XML.`,
+    };
+  }
+  if (/<!ENTITY\b/i.test(xmlContent)) {
+    return {
+      ok: false,
+      error: `${label} must not declare XML entities.`,
+    };
+  }
+
+  let dom;
+  try {
+    const JSDOM = getJsdomConstructor();
+    dom = new JSDOM(xmlContent, { contentType: 'application/xml' });
+    const { document } = dom.window;
+    const root = document.documentElement;
+
+    if (
+      !root ||
+      root.tagName === 'parsererror' ||
+      document.getElementsByTagName('parsererror').length > 0
+    ) {
+      return {
+        ok: false,
+        error: `${label} contains malformed XML.`,
+      };
+    }
+
+    return {
+      ok: true,
+      root: serializeXmlElement(root),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: `${label} contains malformed XML: ${error.message}`,
+    };
+  } finally {
+    dom?.window?.close();
+  }
+}
+
 /**
  * Parses an Apple XML PropertyList (`.plist` or `.xcprivacy`) using JSDOM's strict W3C XML parser.
  */
