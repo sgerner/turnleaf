@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: bound inline shelves, comboboxes, and book dialogs
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
