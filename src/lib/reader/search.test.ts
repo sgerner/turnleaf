@@ -780,4 +780,239 @@ describe('reader search helpers', () => {
       session.destroy();
     }
   });
+
+  it('matches all 15 EPUB typography benchmark cases with exact EpubCFI ranges and clean excerpts', () => {
+    const benchmarkCases: Array<{
+      name: string;
+      html: string;
+      query: string;
+      expectedRaw: string;
+      expectedHighlight: string;
+    }> = [
+      {
+        name: 'curly right single apostrophe (U+2019)',
+        html: '<p>She whispered \u201cdon\u2019t\u201d in the hall.</p>',
+        query: "don't",
+        expectedRaw: 'don\u2019t',
+        expectedHighlight: 'don\u2019t',
+      },
+      {
+        name: 'modifier letter apostrophe (U+02BC)',
+        html: '<p>The philosopher\u02BCs stone gleamed.</p>',
+        query: "philosopher's",
+        expectedRaw: 'philosopher\u02BCs',
+        expectedHighlight: 'philosopher\u02BCs',
+      },
+      {
+        name: 'curly single quotation marks (U+2018/U+2019)',
+        html: '<p>Watch for \u2018signal\u2019 at dusk.</p>',
+        query: "'signal'",
+        expectedRaw: '\u2018signal\u2019',
+        expectedHighlight: '\u2018signal\u2019',
+      },
+      {
+        name: 'high-reversed-9 and prime single quotes (U+201B/U+2032)',
+        html: '<p>Backup \u201Bsignal\u2032 confirmed.</p>',
+        query: "'signal'",
+        expectedRaw: '\u201Bsignal\u2032',
+        expectedHighlight: '\u201Bsignal\u2032',
+      },
+      {
+        name: 'curly double quotation marks (U+201C/U+201D)',
+        html: '<p>He cited \u201Cquote\u201D verbatim.</p>',
+        query: '"quote"',
+        expectedRaw: '\u201Cquote\u201D',
+        expectedHighlight: '\u201Cquote\u201D',
+      },
+      {
+        name: 'soft hyphens (U+00AD)',
+        html: '<p>An ex\u00ADtra\u00ADor\u00ADdi\u00ADnary discovery.</p>',
+        query: 'extraordinary',
+        expectedRaw: 'ex\u00ADtra\u00ADor\u00ADdi\u00ADnary',
+        expectedHighlight: 'extraordinary',
+      },
+      {
+        name: 'zero-width space and directional format controls (U+200B..U+200F)',
+        html: '<p>See the foot\u200B\u200C\u200D\u200E\u200Fnote below.</p>',
+        query: 'footnote',
+        expectedRaw: 'foot\u200B\u200C\u200D\u200E\u200Fnote',
+        expectedHighlight: 'footnote',
+      },
+      {
+        name: 'word joiner and byte-order mark controls (U+2060/U+FEFF)',
+        html: '<p>Read the foot\u2060\uFEFFnote carefully.</p>',
+        query: 'footnote',
+        expectedRaw: 'foot\u2060\uFEFFnote',
+        expectedHighlight: 'footnote',
+      },
+      {
+        name: 'Unicode hyphen and non-breaking hyphen (U+2010/U+2011)',
+        html: '<p>Teams co\u2010operate and<span> </span><em>co\u2011operate</em> daily.</p>',
+        query: 'co-operate',
+        expectedRaw: 'co\u2010operate',
+        expectedHighlight: 'co\u2010operate',
+      },
+      {
+        name: 'typographic dashes and minus sign (U+2012..U+2015, U+2212)',
+        html: '<p>A well\u2013known theorem.</p>',
+        query: 'well-known',
+        expectedRaw: 'well\u2013known',
+        expectedHighlight: 'well\u2013known',
+      },
+      {
+        name: 'NFD decomposed Latin accent matched by precomposed query',
+        html: '<p>Meet at the cafe\u0301 terrace.</p>',
+        query: 'caf\u00E9',
+        expectedRaw: 'cafe\u0301',
+        expectedHighlight: 'cafe\u0301',
+      },
+      {
+        name: 'NFKC three-letter ffi ligature (U+FB03)',
+        html: '<p>Quiet light inside the o\uFB03ce.</p>',
+        query: 'office',
+        expectedRaw: 'o\uFB03ce',
+        expectedHighlight: 'o\uFB03ce',
+      },
+      {
+        name: 'NFKC two-letter fi ligature (U+FB01)',
+        html: '<p>Sparks rose from the camp\uFB01re.</p>',
+        query: 'campfire',
+        expectedRaw: 'camp\uFB01re',
+        expectedHighlight: 'camp\uFB01re',
+      },
+      {
+        name: 'uppercase Latin acute accent matched by ASCII query',
+        html: '<p>\u00C9owyn rode toward the field.</p>',
+        query: 'Eowyn',
+        expectedRaw: '\u00C9owyn',
+        expectedHighlight: '\u00C9owyn',
+      },
+      {
+        name: 'Latin diaeresis matched by ASCII query',
+        html: '<p>That was a na\u00EFve plan.</p>',
+        query: 'naive',
+        expectedRaw: 'na\u00EFve',
+        expectedHighlight: 'na\u00EFve',
+      },
+    ];
+
+    expect(benchmarkCases).toHaveLength(15);
+
+    for (const testCase of benchmarkCases) {
+      const doc = parseXhtml(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>${testCase.html}</body></html>`,
+      );
+      const build = cfiBuilder('/6/2[bench]');
+      const batch = searchSectionMatches(doc, testCase.query, build, { includeSegments: true });
+
+      expect(batch.matches.length, testCase.name).toBeGreaterThanOrEqual(1);
+      const firstMatch = batch.matches[0]!;
+      expect(firstMatch.cfi, testCase.name).toMatch(/^epubcfi\(\/6\/2\[bench\]!/);
+
+      const resolvedRange = new EpubCFI(firstMatch.cfi).toRange(doc);
+      expect(resolvedRange, testCase.name).not.toBeNull();
+      expect(resolvedRange?.toString(), testCase.name).toBe(testCase.expectedRaw);
+
+      const highlighted = firstMatch.segments
+        ?.filter((segment) => segment.match)
+        .map((segment) => segment.text)
+        .join('');
+      expect(highlighted, testCase.name).toBe(testCase.expectedHighlight);
+      expect(firstMatch.excerpt, testCase.name).not.toMatch(/[\u00AD\u200B-\u200F\u2060\uFEFF]/);
+    }
+
+    // Also verify remaining dash code points (U+2012, U+2014, U+2015, U+2212) and low/double-prime quotes
+    const extendedDoc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p>well\u2012known well\u2014known well\u2015known well\u2212known</p>
+        <p>\u201Equote\u201F and \u2033quote\u2033</p>
+      </body></html>`,
+    );
+    expect(searchSectionMatches(extendedDoc, 'well-known', cfiBuilder()).matches).toHaveLength(4);
+    expect(searchSectionMatches(extendedDoc, '"quote"', cfiBuilder()).matches).toHaveLength(2);
+  });
+
+  it('clamps partial matches inside multi-letter NFKC ligatures to valid UTF-16 code-unit boundaries', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>o\uFB03ce and camp\uFB01re</p></body></html>`,
+    );
+    const build = cfiBuilder('/6/2[lig]');
+
+    for (const partialQuery of ['off', 'ffi', 'ice', 'f', 'fi', 'mpf', 'fir']) {
+      const batch = searchSectionMatches(doc, partialQuery, build, { includeSegments: true });
+      expect(batch.matches.length, partialQuery).toBeGreaterThanOrEqual(1);
+      for (const match of batch.matches) {
+        const range = new EpubCFI(match.cfi).toRange(doc);
+        expect(range, partialQuery).not.toBeNull();
+        expect(range!.toString().length, partialQuery).toBeGreaterThan(0);
+      }
+    }
+
+    const offRange = new EpubCFI(searchSectionMatches(doc, 'off', build).matches[0]!.cfi).toRange(
+      doc,
+    );
+    expect(offRange?.toString()).toBe('o\uFB03');
+
+    const iceRange = new EpubCFI(searchSectionMatches(doc, 'ice', build).matches[0]!.cfi).toRange(
+      doc,
+    );
+    expect(iceRange?.toString()).toBe('\uFB03ce');
+  });
+
+  it('preserves Indic vowel signs and Japanese dakuten or handakuten marks during in-book search', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p id="hi-1">किताब और कहानियाँ</p>
+        <p id="hi-2">कुतुब और कहानिया</p>
+        <p id="ja-1">ぎんこう と き\u3099んこう と ぱん</p>
+        <p id="ja-2">きんこう と はん</p>
+      </body></html>`,
+    );
+    const build = cfiBuilder('/6/2[i18n]');
+
+    const kitabHits = searchSectionMatches(doc, 'किताब', build).matches;
+    expect(kitabHits).toHaveLength(1);
+    expect(kitabHits[0]?.excerpt).toBe('किताब और कहानियाँ');
+
+    const kutubHits = searchSectionMatches(doc, 'कुतुब', build).matches;
+    expect(kutubHits).toHaveLength(1);
+    expect(kutubHits[0]?.excerpt).toBe('कुतुब और कहानिया');
+
+    const chandrabinduHits = searchSectionMatches(doc, 'कहानियाँ', build).matches;
+    expect(chandrabinduHits).toHaveLength(1);
+    expect(chandrabinduHits[0]?.excerpt).toBe('किताब और कहानियाँ');
+
+    const ginkouHits = searchSectionMatches(doc, 'ぎんこう', build).matches;
+    expect(ginkouHits).toHaveLength(2);
+    expect(ginkouHits.every((hit) => hit.excerpt.includes('ぎんこう'))).toBe(true);
+
+    const kinkouHits = searchSectionMatches(doc, 'きんこう', build).matches;
+    expect(kinkouHits).toHaveLength(1);
+    expect(kinkouHits[0]?.excerpt).toBe('きんこう と はん');
+
+    const panHits = searchSectionMatches(doc, 'ぱん', build).matches;
+    expect(panHits).toHaveLength(1);
+    expect(panHits[0]?.excerpt).toContain('ぱん');
+
+    const hanHits = searchSectionMatches(doc, 'はん', build).matches;
+    expect(hanHits).toHaveLength(1);
+    expect(hanHits[0]?.excerpt).toBe('きんこう と はん');
+  });
+
+  it('strips U+00AD, U+200B, U+2060, and U+FEFF from buildBlockExcerptSegments while keeping <mark> boundaries aligned', () => {
+    const rawBlock =
+      'Pre\u00ADfix\u200B context before ex\u00ADtra\u200Bordi\u2060nary\uFEFF match and suf\u00ADfix\u2060\uFEFF words.';
+    const matchStart = rawBlock.indexOf('ex\u00ADtra');
+    const matchEnd = matchStart + 'ex\u00ADtra\u200Bordi\u2060nary\uFEFF'.length;
+
+    const built = buildBlockExcerptSegments(rawBlock, matchStart, matchEnd);
+    expect(built.excerpt).toBe('Prefix context before extraordinary match and suffix words.');
+    expect(built.excerpt).not.toMatch(/[\u00AD\u200B\u2060\uFEFF]/);
+    expect(built.segments).toEqual([
+      { text: 'Prefix context before ', match: false },
+      { text: 'extraordinary', match: true },
+      { text: ' match and suffix words.', match: false },
+    ]);
+    expect(clipReaderSearchExcerpt(rawBlock)).not.toMatch(/[\u00AD\u200B\u2060\uFEFF]/);
+  });
 });

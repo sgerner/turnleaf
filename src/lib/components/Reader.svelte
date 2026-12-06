@@ -51,6 +51,7 @@
   import {
     MAX_READER_SEARCH_RESULTS,
     normalizeReaderSearchQuery,
+    sortChapterSearchMatches,
     type ReaderSearchCursor,
     type ReaderSearchExcerptSegment,
     type ReaderSearchResult,
@@ -115,6 +116,7 @@
     PANEL_FALLBACK_VIEWPORT_HEIGHT_PX,
     PANEL_LIST_GAP_PX,
     PANEL_OVERSCAN_ITEMS,
+    SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
     buildVirtualListSegments,
     calculateVariableHeightWindow,
     clipAnnotationAriaExcerpt,
@@ -240,6 +242,8 @@
   let annotationsScrollContainer = $state<HTMLElement | null>(null);
   let annotationsListElement = $state<HTMLUListElement | null>(null);
   let searchPanel = $state<HTMLElement | null>(null);
+  let searchScrollContainer = $state<HTMLElement | null>(null);
+  let searchListElement = $state<HTMLOListElement | null>(null);
   let jumpPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
@@ -330,6 +334,18 @@
   const observeAnnotationCard = (node: HTMLElement, id: string) =>
     annotationSizeTracker.observe(node, id);
 
+  let searchScrollTop = $state(0);
+  let searchViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
+  let searchListOffsetTop = $state(0);
+  let searchListGapPx = $state(PANEL_LIST_GAP_PX);
+  let focusedSearchIndex = $state(-1);
+  let searchHeightsVersion = $state(0);
+  const searchHeightCache = new ItemHeightCache();
+  const searchSizeTracker = createCardSizeTracker(searchHeightCache, () => {
+    if (!destroyed) searchHeightsVersion += 1;
+  });
+  const observeSearchCard = (node: HTMLElement, id: string) => searchSizeTracker.observe(node, id);
+
   const annotationChapterOptions = $derived(annotationChapters(annotations));
   const activeAnnotationChapterFilter = $derived(
     annotationChapterFilter && annotationChapterOptions.includes(annotationChapterFilter)
@@ -373,6 +389,7 @@
     return Boolean((selectedText ?? selectedPassage) && annotationDraft.trim());
   }
   let searchQuery = $state('');
+  let searchedQuery = $state('');
   let searched = $state(false);
   let searchResults = $state<ReaderSearchResult[]>([]);
   let searching = $state(false);
@@ -999,6 +1016,28 @@
   });
 
   $effect(() => {
+    searchHeightCache.prune(virtualSearchItems.map((entry) => entry.id));
+  });
+
+  $effect(() => {
+    if (!searchVisible || !searchScrollContainer) return;
+    void searchError;
+    void searching;
+    void searched;
+    void searchTruncated;
+    void searchNextCursor;
+    void searchResults.length;
+    const scrollContainer = searchScrollContainer;
+    const listElement = searchListElement;
+    void tick().then(() => syncSearchVirtualMetrics(true));
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncSearchVirtualMetrics(true));
+    observer.observe(scrollContainer);
+    if (listElement) observer.observe(listElement);
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
     if (!bookmarksVisible || !bookmarksScrollContainer) return;
     void bookmarkLimitMessage;
     void bookmarks.length;
@@ -1119,8 +1158,10 @@
     if (tocVirtualizationFrame !== null) window.cancelAnimationFrame(tocVirtualizationFrame);
     bookmarkSizeTracker.disconnect();
     annotationSizeTracker.disconnect();
+    searchSizeTracker.disconnect();
     bookmarkHeightCache.clear();
     annotationHeightCache.clear();
+    searchHeightCache.clear();
     pendingTocSelection = null;
     flushPendingPreferences();
     searchController?.abort();
@@ -1682,11 +1723,14 @@
     jumpOpener = null;
     syncConfirmationOpener = null;
     searchError = '';
+    focusedSearchIndex = -1;
+    searchScrollTop = 0;
     focusModal(() => searchPanel);
   }
 
   function closeSearch(): void {
     searchVisible = false;
+    focusedSearchIndex = -1;
     searchController?.abort();
     searchController = null;
     searching = false;
@@ -1713,6 +1757,7 @@
     annotationsVisible = false;
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
+    focusedSearchIndex = -1;
     searchVisible = false;
     pendingSyncLocation = null;
     settingsOpener = null;
@@ -1754,6 +1799,7 @@
     annotationsVisible = false;
     focusedBookmarkIndex = -1;
     focusedAnnotationIndex = -1;
+    focusedSearchIndex = -1;
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
     jumpVisible = false;
@@ -1969,6 +2015,46 @@
     ),
   );
 
+  const virtualSearchItems = $derived(
+    searchResults.map((result, index) => ({
+      id: `${searchedQuery}:${index}:${result.cfi}`,
+      result,
+    })),
+  );
+  const searchVirtualLayout = $derived.by(() => {
+    void searchHeightsVersion;
+    return computeVariableHeightLayout(
+      virtualSearchItems,
+      searchHeightCache,
+      SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
+      searchListGapPx,
+    );
+  });
+  const searchVirtualWindow = $derived.by(() => {
+    const listScrollTop = Math.max(0, searchScrollTop - searchListOffsetTop);
+    const effectiveViewport = Math.max(
+      0,
+      Math.min(searchViewportHeight, searchScrollTop + searchViewportHeight - searchListOffsetTop),
+    );
+    return calculateVariableHeightWindow(
+      searchVirtualLayout,
+      listScrollTop,
+      effectiveViewport,
+      PANEL_OVERSCAN_ITEMS,
+    );
+  });
+  const renderedSearchIndices = $derived(
+    getRenderedPanelIndices(virtualSearchItems.length, searchVirtualWindow, [focusedSearchIndex]),
+  );
+  const searchResultSegments = $derived(
+    buildVirtualListSegments(
+      virtualSearchItems,
+      searchVirtualLayout,
+      renderedSearchIndices,
+      searchListGapPx,
+    ),
+  );
+
   const CARD_FOCUSABLE_SELECTOR = [
     'a[href]',
     'area[href]',
@@ -2036,6 +2122,16 @@
         annotationsListElement,
       );
       if (includeGap) annotationsListGapPx = readListGapPx(annotationsListElement);
+    }
+  }
+
+  function syncSearchVirtualMetrics(includeGap = false): void {
+    if (destroyed || !searchVisible || !searchScrollContainer) return;
+    searchScrollTop = searchScrollContainer.scrollTop;
+    searchViewportHeight = panelViewportHeight(searchScrollContainer);
+    if (searchListElement) {
+      searchListOffsetTop = getPanelListOffsetTop(searchScrollContainer, searchListElement);
+      if (includeGap) searchListGapPx = readListGapPx(searchListElement);
     }
   }
 
@@ -2111,6 +2207,39 @@
     if (settledScrollTop !== annotationsScrollContainer.scrollTop) {
       annotationsScrollContainer.scrollTop = settledScrollTop;
       annotationsScrollTop = settledScrollTop;
+    }
+  }
+
+  async function scrollSearchIndexIntoView(index: number): Promise<void> {
+    if (destroyed || !searchScrollContainer || index < 0 || index >= searchResults.length) {
+      return;
+    }
+    syncSearchVirtualMetrics(false);
+    const nextScrollTop = targetScrollTopForPanelItem(
+      searchVirtualLayout,
+      index,
+      searchListOffsetTop,
+      searchScrollContainer.scrollTop,
+      searchViewportHeight,
+    );
+    if (nextScrollTop !== searchScrollContainer.scrollTop) {
+      searchScrollContainer.scrollTop = nextScrollTop;
+    }
+    searchScrollTop = searchScrollContainer.scrollTop;
+    focusedSearchIndex = index;
+    await tick();
+    if (destroyed || !searchScrollContainer) return;
+    syncSearchVirtualMetrics(false);
+    const settledScrollTop = targetScrollTopForPanelItem(
+      searchVirtualLayout,
+      index,
+      searchListOffsetTop,
+      searchScrollContainer.scrollTop,
+      searchViewportHeight,
+    );
+    if (settledScrollTop !== searchScrollContainer.scrollTop) {
+      searchScrollContainer.scrollTop = settledScrollTop;
+      searchScrollTop = settledScrollTop;
     }
   }
 
@@ -2283,6 +2412,102 @@
     await scrollAnnotationIndexIntoView(nextIndex);
     const nextCard = annotationsListElement?.querySelector<HTMLElement>(
       `[data-annotation-index="${nextIndex}"]`,
+    );
+    if (!nextCard) return;
+    const nextFocusables = getCardFocusableElements(nextCard);
+    const nextTarget = event.shiftKey
+      ? nextFocusables[nextFocusables.length - 1]
+      : nextFocusables[0];
+    nextTarget?.focus();
+  }
+
+  function handleSearchPanelFocusIn(event: FocusEvent): void {
+    if (!searchScrollContainer) return;
+    const target = event.target as HTMLElement | null;
+    if (!target) return;
+    const card = target.closest<HTMLElement>('[data-search-result-index]');
+    if (card) {
+      const index = Number(card.dataset.searchResultIndex);
+      if (Number.isInteger(index) && index >= 0 && index < searchResults.length) {
+        focusedSearchIndex = index;
+        syncSearchVirtualMetrics(false);
+        const nextScrollTop = targetScrollTopForPanelItem(
+          searchVirtualLayout,
+          index,
+          searchListOffsetTop,
+          searchScrollContainer.scrollTop,
+          searchViewportHeight,
+        );
+        if (nextScrollTop !== searchScrollContainer.scrollTop) {
+          searchScrollContainer.scrollTop = nextScrollTop;
+          searchScrollTop = nextScrollTop;
+        }
+      }
+      return;
+    }
+    focusedSearchIndex = -1;
+    if (
+      searchScrollContainer.scrollTop > 0 &&
+      target !== searchScrollContainer &&
+      searchScrollContainer.contains(target)
+    ) {
+      const targetTop = getPanelListOffsetTop(searchScrollContainer, target);
+      const viewport = panelViewportHeight(searchScrollContainer);
+      if (targetTop < searchScrollContainer.scrollTop) {
+        searchScrollContainer.scrollTop = Math.max(0, targetTop - 12);
+        searchScrollTop = searchScrollContainer.scrollTop;
+      } else if (
+        targetTop + (target.offsetHeight || 0) >
+        searchScrollContainer.scrollTop + viewport
+      ) {
+        searchScrollContainer.scrollTop = Math.max(
+          0,
+          targetTop + (target.offsetHeight || 0) - viewport + 12,
+        );
+        searchScrollTop = searchScrollContainer.scrollTop;
+      }
+    }
+  }
+
+  function handleSearchFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null;
+    if (!next || !searchListElement?.contains(next)) {
+      focusedSearchIndex = -1;
+    }
+  }
+
+  async function continueSearchTabbing(event: KeyboardEvent): Promise<void> {
+    if (
+      event.key !== 'Tab' ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !searchPanel ||
+      !searchScrollContainer ||
+      !searchListElement
+    ) {
+      return;
+    }
+    const card = (event.target as Element | null)?.closest<HTMLElement>(
+      '[data-search-result-index]',
+    );
+    if (!card || !searchListElement.contains(card)) return;
+    const index = Number(card.dataset.searchResultIndex);
+    if (!Number.isInteger(index) || index < 0 || index >= searchResults.length) return;
+    const focusables = getCardFocusableElements(card);
+    if (focusables.length === 0) return;
+    const boundaryControl = event.shiftKey ? focusables[0] : focusables[focusables.length - 1];
+    if (document.activeElement !== boundaryControl) return;
+
+    const nextIndex = index + (event.shiftKey ? -1 : 1);
+    if (nextIndex < 0 || nextIndex >= searchResults.length) return;
+    if (searchListElement.querySelector(`[data-search-result-index="${nextIndex}"]`)) return;
+
+    event.preventDefault();
+    await scrollSearchIndexIntoView(nextIndex);
+    const nextCard = searchListElement?.querySelector<HTMLElement>(
+      `[data-search-result-index="${nextIndex}"]`,
     );
     if (!nextCard) return;
     const nextFocusables = getCardFocusableElements(nextCard);
@@ -3692,6 +3917,7 @@
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
+      searchedQuery = '';
       searchResults = [];
       searchTruncated = false;
       searchError = trimmed ? t('reader.search.stillOpening') : '';
@@ -3730,6 +3956,7 @@
 
       if (!outcome.match) {
         searched = true;
+        searchedQuery = '';
         searchResults = [];
         searchTruncated = false;
         searchScannedChapters = outcome.scannedChapters;
@@ -3810,6 +4037,7 @@
     const trimmed = searchQuery.trim();
     if (!session || !trimmed) {
       searched = false;
+      searchedQuery = '';
       searchResults = [];
       searchTruncated = false;
       searchNextCursor = null;
@@ -3827,7 +4055,11 @@
     searching = true;
     searchStepping = false;
     searched = false;
+    searchedQuery = trimmed;
     if (!cursor) {
+      focusedSearchIndex = -1;
+      searchScrollTop = 0;
+      if (searchScrollContainer) searchScrollContainer.scrollTop = 0;
       searchResults = [];
       searchTruncated = false;
       searchNextCursor = null;
@@ -4006,11 +4238,52 @@
     void runFullBookSearch();
   }
 
+  function isSameSearchSection(left: ReaderSearchResult, right: ReaderSearchResult): boolean {
+    if (left.spineIndex !== right.spineIndex) return false;
+    if (!left.href || !right.href) return true;
+    return canonicalSectionHref(left.href) === canonicalSectionHref(right.href);
+  }
+
+  function resolveChapterStepFromResults(
+    targetResult: ReaderSearchResult,
+    results: readonly ReaderSearchResult[],
+  ): ReaderSearchStepOutcome | null {
+    const sameChapter = results.filter((candidate) => isSameSearchSection(candidate, targetResult));
+    const ordered = sortChapterSearchMatches(
+      sameChapter.some((candidate) => candidate.cfi === targetResult.cfi)
+        ? sameChapter
+        : [...sameChapter, targetResult],
+    );
+    const chapterMatchIndex = ordered.findIndex((candidate) => candidate.cfi === targetResult.cfi);
+    if (chapterMatchIndex < 0 || ordered.length === 0) return null;
+    return {
+      match: targetResult,
+      wrapped: false,
+      chapterMatchIndex,
+      chapterMatchCount: ordered.length,
+      scannedChapters: Math.max(1, searchScannedChapters),
+      totalChapters: Math.max(1, searchTotalChapters || spineHrefs.length),
+    };
+  }
+
   async function openSearchResult(result: ReaderSearchResult): Promise<void> {
     const reader = session;
     if (!reader) return;
+    const resolvedQuery = (searchedQuery || searchQuery.trim() || activeSearchQuery).trim();
+    const resultsSnapshot = searchResults;
+    const lastLoadedResult = resultsSnapshot[resultsSnapshot.length - 1];
+    const chapterMayBeIncomplete =
+      Boolean(resolvedQuery) &&
+      (!searched ||
+        normalizeReaderSearchQuery(searchedQuery) !== normalizeReaderSearchQuery(resolvedQuery) ||
+        (searchTruncated &&
+          (searchNextCursor === null ||
+            (searchNextCursor.sectionCursor !== null &&
+              lastLoadedResult !== undefined &&
+              isSameSearchSection(lastLoadedResult, result)))));
     searchController?.abort();
-    searchController = null;
+    const controller = new AbortController();
+    searchController = controller;
     searching = false;
     searchStepping = false;
     flushPendingAppearance();
@@ -4029,7 +4302,13 @@
           pendingSearchOrigin = null;
         }
       }
-      if (!isCurrentNavigationAttempt(reader, attempt) || !searchVisible) return;
+      if (
+        searchController !== controller ||
+        !isCurrentNavigationAttempt(reader, attempt) ||
+        !searchVisible
+      ) {
+        return;
+      }
       if (!displayed) {
         if (!reader.wasLastDisplayAborted?.()) {
           searchError = t('reader.search.resultUnavailable');
@@ -4041,13 +4320,54 @@
         searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
         navigationCommittedDuringSearch = false;
       }
+
+      let resolvedStep = resolveChapterStepFromResults(result, resultsSnapshot);
+      if (chapterMayBeIncomplete) {
+        try {
+          const stepOutcome = await performSessionStepSearch(resolvedQuery, {
+            pivotCfi: result.cfi,
+            direction: 'next',
+            inclusive: true,
+            signal: controller.signal,
+          });
+          if (
+            searchController !== controller ||
+            !isCurrentNavigationAttempt(reader, attempt) ||
+            !searchVisible
+          ) {
+            return;
+          }
+          if (
+            stepOutcome.match &&
+            stepOutcome.chapterMatchCount > 0 &&
+            stepOutcome.chapterMatchIndex >= 0 &&
+            isSameSearchSection(stepOutcome.match, result)
+          ) {
+            resolvedStep = {
+              ...stepOutcome,
+              match: result,
+              wrapped: false,
+            };
+          }
+        } catch {
+          if (
+            controller.signal.aborted ||
+            searchController !== controller ||
+            !isCurrentNavigationAttempt(reader, attempt) ||
+            !searchVisible
+          ) {
+            return;
+          }
+        }
+      }
+
       applySearchHighlight(result.cfi);
-      activeSearchQuery = searchQuery.trim() || activeSearchQuery;
+      activeSearchQuery = searchQuery.trim() || resolvedQuery;
       activeSearchMatch = result;
-      activeSearchStep = null;
+      activeSearchStep = resolvedStep;
       activeSearchLocationCfi = location?.cfi ?? result.cfi;
       searchMatchBarVisible = true;
-      searchStatusAnnouncement = formatActiveSearchSummary(result, null);
+      searchStatusAnnouncement = formatActiveSearchSummary(result, resolvedStep);
       searchVisible = false;
       searchOpener = null;
       resumeChromeHide();
@@ -4055,6 +4375,10 @@
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt) || reader.wasLastDisplayAborted?.()) return;
       searchError = t('reader.search.resultUnavailable');
+    } finally {
+      if (searchController === controller) {
+        searchController = null;
+      }
     }
   }
 
@@ -6413,8 +6737,12 @@
           id="reader-search"
           variant="reader-sheet"
           bind:dialogElement={searchPanel}
+          bind:bodyElement={searchScrollContainer}
           labelledBy="reader-search-title"
           onClose={closeSearch}
+          onBodyScroll={() => syncSearchVirtualMetrics(false)}
+          onDialogFocusIn={handleSearchPanelFocusIn}
+          onDialogKeydown={(event) => void continueSearchTabbing(event)}
           onOutroEnd={syncInteractiveReaderFocus}
         >
           {#snippet header()}
@@ -6520,31 +6848,49 @@
           {/if}
           {#if searchResults.length > 0}
             <ol
-              class="mt-4 grid min-w-0 grid-cols-1 gap-2"
+              bind:this={searchListElement}
+              class="mt-4 grid min-w-0 grid-cols-1 list-none gap-2 p-0"
               aria-label={t('reader.search.resultsAriaLabel')}
+              onfocusout={handleSearchFocusOut}
             >
-              {#each searchResults as result, index (result.cfi)}
-                <li class="min-w-0">
-                  <button
-                    class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
-                    type="button"
-                    onclick={() => void openSearchResult(result)}
+              {#each searchResultSegments as segment (segment.key)}
+                {#if segment.kind === 'spacer'}
+                  <li
+                    aria-hidden="true"
+                    data-virtual-spacer="search"
+                    style:height={`${segment.height}px`}
+                  ></li>
+                {:else}
+                  {@const result = segment.item.result}
+                  {@const index = segment.index}
+                  <li
+                    use:observeSearchCard={segment.item.id}
+                    class="min-w-0"
+                    aria-setsize={searchResults.length}
+                    aria-posinset={index + 1}
+                    data-search-result-index={index}
                   >
-                    <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
-                    <span class="min-w-0 flex-1">
-                      <span class="mb-1 block break-words text-xs">
-                        {searchResultSectionLabel(result)}
+                    <button
+                      class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
+                      type="button"
+                      onclick={() => void openSearchResult(result)}
+                    >
+                      <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
+                      <span class="min-w-0 flex-1">
+                        <span class="mb-1 block break-words text-xs">
+                          {searchResultSectionLabel(result)}
+                        </span>
+                        <span class="line-clamp-3 whitespace-normal break-words">
+                          {#each resultExcerptSegments(result) as excerptSegment, segIndex (segIndex)}{#if excerptSegment.match}<mark
+                                class="reader-search-mark"
+                              >
+                                {excerptSegment.text}
+                              </mark>{:else}{excerptSegment.text}{/if}{/each}
+                        </span>
                       </span>
-                      <span class="line-clamp-3 whitespace-normal break-words">
-                        {#each resultExcerptSegments(result) as segment, segIndex (segIndex)}{#if segment.match}<mark
-                              class="reader-search-mark"
-                            >
-                              {segment.text}
-                            </mark>{:else}{segment.text}{/if}{/each}
-                      </span>
-                    </span>
-                  </button>
-                </li>
+                    </button>
+                  </li>
+                {/if}
               {/each}
             </ol>
           {/if}

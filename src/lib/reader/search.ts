@@ -55,6 +55,17 @@ const SHOW_TEXT_NODES = 4;
 const BLOCK_SEPARATOR = '\0';
 const epubCfiComparator = new EpubCFI();
 
+const SIMPLE_ASCII_NO_DOUBLE_SPACE = /^(?!.* {2})[\x20-\x7E]*$/;
+const FORMAT_CONTROLS_REGEX = /[\u00AD\u200B-\u200F\u2060\uFEFF]/g;
+const FORMAT_CONTROLS_TEST_REGEX = /[\u00AD\u200B-\u200F\u2060\uFEFF]/;
+const SINGLE_QUOTES_REGEX = /[\u02BC\u2018\u2019\u201B\u2032]/g;
+const DOUBLE_QUOTES_REGEX = /[\u201C-\u201F\u2033]/g;
+const TYPOGRAPHIC_DASHES_REGEX = /[\u2010-\u2015\u2212]/g;
+const LATIN_WITH_MARKS_REGEX = /\p{Script=Latin}[\p{Script=Latin}\p{Mn}]*/gu;
+const NON_SPACING_MARKS_REGEX = /\p{Mn}+/gu;
+const RAW_CLUSTER_REGEX =
+  /[\u00AD\u200B-\u200F\u2060\uFEFF]|[^\S\uFEFF]|[\u1100-\u11FF]+|[^\s\u00AD\u200B-\u200F\u2060\uFEFF](?:[\u00AD\u200B-\u200F\u2060\uFEFF]*(?=\p{M})\p{M}+|\p{M}+)*/gu;
+
 const IGNORED_TAGS = new Set(['head', 'script', 'style', 'noscript', 'template']);
 const IGNORED_CLASSES = ['turnleaf-inline-note', 'turnleaf-note-trigger'] as const;
 
@@ -111,7 +122,7 @@ interface TextSegment {
   blockIndex: number;
   rawOffsetInBlock: number;
   skipLeadingSpace: boolean;
-  collapsedWhitespace: boolean;
+  identityMapping: boolean;
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -149,38 +160,75 @@ function resolveAncestorBlock(start: Element | null, root: Element): Element | n
   return block ?? root;
 }
 
+function stripLatinNonSpacingMarks(segment: string): string {
+  return segment.normalize('NFD').replace(NON_SPACING_MARKS_REGEX, '').normalize('NFC');
+}
+
+function foldClusterChars(cluster: string): string {
+  if (cluster.length === 1) {
+    const code = cluster.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) {
+      return code >= 0x41 && code <= 0x5a ? String.fromCharCode(code + 32) : cluster;
+    }
+  }
+  const stripped = FORMAT_CONTROLS_TEST_REGEX.test(cluster)
+    ? cluster.replace(FORMAT_CONTROLS_REGEX, '')
+    : cluster;
+  if (!stripped) return '';
+  return stripped
+    .replace(DOUBLE_QUOTES_REGEX, '"')
+    .normalize('NFKC')
+    .replace(SINGLE_QUOTES_REGEX, "'")
+    .replace(DOUBLE_QUOTES_REGEX, '"')
+    .replace(TYPOGRAPHIC_DASHES_REGEX, '-')
+    .toLowerCase()
+    .replace(LATIN_WITH_MARKS_REGEX, stripLatinNonSpacingMarks);
+}
+
+function stripExcerptControls(value: string): string {
+  return FORMAT_CONTROLS_TEST_REGEX.test(value) ? value.replace(FORMAT_CONTROLS_REGEX, '') : value;
+}
+
 function foldSegmentText(
   raw: string,
   skipLeadingSpace: boolean,
-): { lower: string; endsWithSpace: boolean; collapsedWhitespace: boolean } {
-  const hasLeadingSpaceAfterSpace = skipLeadingSpace && /^\s/.test(raw);
-  const hasSpecialWhitespace = /[^\S ]| {2}/.test(raw);
-  if (!hasLeadingSpaceAfterSpace && !hasSpecialWhitespace) {
+): { lower: string; endsWithSpace: boolean; identityMapping: boolean } {
+  const hasLeadingSpace = raw.length > 0 && raw.charCodeAt(0) === 0x20;
+  if (!(skipLeadingSpace && hasLeadingSpace) && SIMPLE_ASCII_NO_DOUBLE_SPACE.test(raw)) {
     const lower = raw.toLowerCase();
     return {
       lower,
       endsWithSpace: lower.endsWith(' '),
-      collapsedWhitespace: false,
+      identityMapping: true,
     };
   }
 
   let out = '';
   let inSpace = skipLeadingSpace;
-  for (const symbol of raw) {
-    if (/\s/.test(symbol)) {
-      if (!inSpace) {
-        out += ' ';
-        inSpace = true;
+  RAW_CLUSTER_REGEX.lastIndex = 0;
+  for (
+    let match = RAW_CLUSTER_REGEX.exec(raw);
+    match !== null;
+    match = RAW_CLUSTER_REGEX.exec(raw)
+  ) {
+    const folded = foldClusterChars(match[0]);
+    if (!folded) continue;
+    for (const ch of folded) {
+      if (/\s/.test(ch)) {
+        if (!inSpace) {
+          out += ' ';
+          inSpace = true;
+        }
+      } else {
+        out += ch;
+        inSpace = false;
       }
-    } else {
-      out += symbol.toLowerCase();
-      inSpace = false;
     }
   }
   return {
     lower: out,
     endsWithSpace: inSpace,
-    collapsedWhitespace: true,
+    identityMapping: false,
   };
 }
 
@@ -207,27 +255,39 @@ function findSegmentIndex(
 }
 
 function mapSegmentOffsetToRaw(segment: TextSegment, lowerOffset: number, isEnd: boolean): number {
-  const { raw, lower, skipLeadingSpace, collapsedWhitespace } = segment;
-  if (!collapsedWhitespace) {
+  const { raw, lower, skipLeadingSpace, identityMapping } = segment;
+  if (identityMapping) {
     if (lowerOffset <= 0) return 0;
     if (lowerOffset >= lower.length) return raw.length;
-    if (raw.length === lower.length) return lowerOffset;
+    return lowerOffset;
   }
+  if (isEnd && lowerOffset <= 0) return 0;
 
-  let rawIndex = 0;
   let lowerIndex = 0;
   let inSpace = skipLeadingSpace;
-  for (const symbol of raw) {
-    const nextRawIndex = rawIndex + symbol.length;
+  RAW_CLUSTER_REGEX.lastIndex = 0;
+  for (
+    let match = RAW_CLUSTER_REGEX.exec(raw);
+    match !== null;
+    match = RAW_CLUSTER_REGEX.exec(raw)
+  ) {
+    const cluster = match[0];
+    const rawIndex = match.index;
+    const nextRawIndex = rawIndex + cluster.length;
+    const folded = foldClusterChars(cluster);
     let emittedLength = 0;
-    if (collapsedWhitespace && /\s/.test(symbol)) {
-      if (!inSpace) {
-        emittedLength = 1;
-        inSpace = true;
+    if (folded) {
+      for (const ch of folded) {
+        if (/\s/.test(ch)) {
+          if (!inSpace) {
+            emittedLength += 1;
+            inSpace = true;
+          }
+        } else {
+          emittedLength += ch.length;
+          inSpace = false;
+        }
       }
-    } else {
-      emittedLength = symbol.toLowerCase().length;
-      inSpace = false;
     }
     const nextLowerIndex = lowerIndex + emittedLength;
     if (isEnd ? nextLowerIndex >= lowerOffset : nextLowerIndex > lowerOffset) {
@@ -236,7 +296,6 @@ function mapSegmentOffsetToRaw(segment: TextSegment, lowerOffset: number, isEnd:
       }
       return rawIndex;
     }
-    rawIndex = nextRawIndex;
     lowerIndex = nextLowerIndex;
   }
   return raw.length;
@@ -264,12 +323,25 @@ export function buildBlockExcerptSegments(
 ): { excerpt: string; segments: ReaderSearchExcerptSegment[] } {
   const safeStart = Math.max(0, Math.min(blockText.length, matchStart));
   const safeEnd = Math.max(safeStart, Math.min(blockText.length, matchEnd));
-  const sliceStart = Math.max(0, safeStart - limit);
-  const sliceEnd = Math.min(blockText.length, safeEnd + limit);
+  let sliceStart = Math.max(0, safeStart - limit);
+  let beforeRaw = stripExcerptControls(blockText.slice(sliceStart, safeStart));
+  while (sliceStart > 0 && beforeRaw.length < limit) {
+    const step = Math.max(limit, limit - beforeRaw.length);
+    sliceStart = Math.max(0, sliceStart - step);
+    beforeRaw = stripExcerptControls(blockText.slice(sliceStart, safeStart));
+  }
 
-  const before = blockText.slice(sliceStart, safeStart).replace(/\s+/g, ' ');
-  const matchedRaw = blockText.slice(safeStart, safeEnd).replace(/\s+/g, ' ');
-  const after = blockText.slice(safeEnd, sliceEnd).replace(/\s+/g, ' ');
+  let sliceEnd = Math.min(blockText.length, safeEnd + limit);
+  let afterRaw = stripExcerptControls(blockText.slice(safeEnd, sliceEnd));
+  while (sliceEnd < blockText.length && afterRaw.length < limit) {
+    const step = Math.max(limit, limit - afterRaw.length);
+    sliceEnd = Math.min(blockText.length, sliceEnd + step);
+    afterRaw = stripExcerptControls(blockText.slice(safeEnd, sliceEnd));
+  }
+
+  const before = beforeRaw.replace(/\s+/g, ' ');
+  const matchedRaw = stripExcerptControls(blockText.slice(safeStart, safeEnd)).replace(/\s+/g, ' ');
+  const after = afterRaw.replace(/\s+/g, ' ');
   const trimmedBefore = sliceStart === 0 ? before.trimStart() : before;
   const trimmedAfter = sliceEnd === blockText.length ? after.trimEnd() : after;
   const matchedLeading =
@@ -365,11 +437,15 @@ export function buildBlockExcerptSegments(
 }
 
 export function normalizeReaderSearchQuery(value: string): string {
-  return value.trim().replace(/\s+/g, ' ');
+  if (!value) return '';
+  if (SIMPLE_ASCII_NO_DOUBLE_SPACE.test(value)) {
+    return value.trim().toLowerCase();
+  }
+  return foldSegmentText(value, true).lower.trimEnd();
 }
 
 export function clipReaderSearchExcerpt(value: string, limit = DEFAULT_EXCERPT_LIMIT): string {
-  const excerpt = value.replace(/\s+/g, ' ').trim();
+  const excerpt = stripExcerptControls(value).replace(/\s+/g, ' ').trim();
   if (excerpt.length <= limit) return excerpt;
   const start = Math.max(0, Math.floor((excerpt.length - limit) / 2));
   return `…${excerpt.slice(start, start + Math.max(0, limit - 2))}…`;
@@ -481,7 +557,7 @@ export function searchSectionMatches(
     return { matches: [], hasMore: false, nextCursor: null };
   }
 
-  const queryLower = normalizedQuery.toLowerCase();
+  const queryLower = normalizedQuery;
   if (!queryLower) return { matches: [], hasMore: false, nextCursor: null };
 
   const segments: TextSegment[] = [];
@@ -547,7 +623,7 @@ export function searchSectionMatches(
     blocks[currentBlockIndex] = existingBlockText + raw;
 
     const skipLeadingSpace = prevEndedWithSpace;
-    const { lower, endsWithSpace, collapsedWhitespace } = foldSegmentText(raw, skipLeadingSpace);
+    const { lower, endsWithSpace, identityMapping } = foldSegmentText(raw, skipLeadingSpace);
     prevEndedWithSpace = endsWithSpace;
     if (!lower) continue;
 
@@ -565,7 +641,7 @@ export function searchSectionMatches(
       blockIndex: currentBlockIndex,
       rawOffsetInBlock,
       skipLeadingSpace,
-      collapsedWhitespace,
+      identityMapping,
     });
   }
 

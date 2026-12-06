@@ -10,6 +10,7 @@
 - fix: restore open download cancel controls and Android Back dismissal priority
 - fix: index cover slots and filter superseded cover cleanup candidates
 - fix: keep jump dialogs open during keyboard scrubbing
+- feat(reader): fold EPUB search typography and virtualize results
 - fix(reader): retain validated section when restoring saved CFI
 - fix: reset dark CSS surfaces and embed sanitized SVG styles
 - fix: export diagnostics through system pickers and preserve v0.5.0 tokens
