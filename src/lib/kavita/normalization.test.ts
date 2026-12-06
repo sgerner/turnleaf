@@ -1255,21 +1255,44 @@ describe('normalizeReadingLists, normalizeReadingListItems, and normalizeCollect
     ]);
   });
 
-  it('tracks whether reading list and collection itemCount was explicitly supplied', () => {
+  it('tracks whether reading list and collection itemCount was explicitly supplied without fallback', () => {
     const lists = normalizeReadingLists([
       { id: 1, title: 'Explicit Zero', itemCount: 0 },
-      { id: 2, title: 'Explicit Positive', itemCount: '3' },
-      { id: 3, title: 'Omitted Count' },
-      { id: 4, title: 'Null Count', itemCount: null },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: '0' },
+      { id: 3, title: 'Explicit Positive', itemCount: '3' },
+      { id: 4, title: 'Omitted Count' },
+      { id: 5, title: 'Null Count', itemCount: null },
+      { id: 6, title: 'Malformed Count', itemCount: 'unknown' },
     ]);
-    expect(lists.map((list) => hasKnownShelfItemCount(list))).toEqual([true, true, false, false]);
+    expect(lists).toEqual([
+      { id: 1, title: 'Explicit Zero', promoted: false, itemCount: 0 },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: 0 },
+      { id: 3, title: 'Explicit Positive', promoted: false, itemCount: 3 },
+      { id: 4, title: 'Omitted Count', promoted: false, itemCount: 0 },
+      { id: 5, title: 'Null Count', promoted: false, itemCount: 0 },
+      { id: 6, title: 'Malformed Count', promoted: false, itemCount: 0 },
+    ]);
+    expect(lists.map((list) => hasKnownShelfItemCount(list))).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
 
     const collections = normalizeCollections([
       { id: 1, title: 'Explicit Zero', itemCount: 0 },
-      { id: 2, title: 'Omitted Count' },
+      { id: 2, title: 'Explicit Zero String', promoted: true, itemCount: '0' },
+      { id: 3, title: 'Omitted Count' },
+      { id: 4, title: 'Null Count', itemCount: null },
+      { id: 5, title: 'Malformed Count', itemCount: 'unknown' },
     ]);
     expect(collections.map((collection) => hasKnownShelfItemCount(collection))).toEqual([
       true,
+      true,
+      false,
+      false,
       false,
     ]);
   });

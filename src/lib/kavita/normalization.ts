@@ -869,6 +869,7 @@ export function normalizeReadingLists(payload: unknown): KavitaReadingList[] {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, READING_LISTS_ENDPOINT, '$', index, 'title').trim();
+    let itemCountFallback = false;
     const itemCountOmitted = row.itemCount === undefined || row.itemCount === null;
     const normalized: KavitaReadingList = {
       id: idValue,
@@ -876,9 +877,11 @@ export function normalizeReadingLists(payload: unknown): KavitaReadingList[] {
       promoted: row.promoted === true,
       itemCount: itemCountOmitted
         ? 0
-        : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount'),
+        : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount', () => {
+            itemCountFallback = true;
+          }),
     };
-    if (itemCountOmitted) omittedItemCountShelves.add(normalized);
+    if (itemCountOmitted || itemCountFallback) omittedItemCountShelves.add(normalized);
     return normalized;
   });
 }
@@ -918,6 +921,7 @@ export function normalizeCollections(payload: unknown): KavitaCollection[] {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, COLLECTIONS_ENDPOINT, '$', index, 'title').trim();
+    let itemCountFallback = false;
     const itemCountOmitted = row.itemCount === undefined || row.itemCount === null;
     const normalized: KavitaCollection = {
       id: idValue,
@@ -925,9 +929,11 @@ export function normalizeCollections(payload: unknown): KavitaCollection[] {
       promoted: row.promoted === true,
       itemCount: itemCountOmitted
         ? 0
-        : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount'),
+        : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount', () => {
+            itemCountFallback = true;
+          }),
     };
-    if (itemCountOmitted) omittedItemCountShelves.add(normalized);
+    if (itemCountOmitted || itemCountFallback) omittedItemCountShelves.add(normalized);
     return normalized;
   });
 }

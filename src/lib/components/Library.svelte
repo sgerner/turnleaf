@@ -45,12 +45,10 @@
     deriveShelfCatalog,
     emptyServerShelves,
     getServerShelves,
-    saveCollectionShelves,
-    saveReadingListShelves,
-    saveServerLibraries,
-    saveWantToReadShelf,
+    saveServerShelves,
     writersOfBook,
     type ServerShelvesSnapshot,
+    type ServerShelvesUpdate,
     type StoredCollectionShelf,
     type StoredReadingListShelf,
   } from '../database/shelves';
@@ -673,6 +671,7 @@
   let seededBooks = $state.raw<BookRecord[]>([]);
   let shelvesSnapshot = $state<ServerShelvesSnapshot>(emptyServerShelves());
   let shelvesLoaded = $state(false);
+  let shelvesSnapshotSynced = false;
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);
   let displayableBooks = $derived(
     localAccessBlocked
@@ -1327,6 +1326,7 @@
   }
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
+  const SHELF_ITEM_CONCURRENCY = 4;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
   const OFFSCREEN_COVER_LIMIT = 48;
   let destroyed = false;
@@ -2946,6 +2946,7 @@
       savedBooks = loadedBooks;
       shelvesSnapshot = loadedShelves;
       shelvesLoaded = didLoadShelves;
+      shelvesSnapshotSynced = didLoadShelves;
       currentIdentityBinding = parseServerIdentityBinding(
         preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
         mountServerId,
@@ -3806,6 +3807,7 @@
     seededBooks = [];
     shelvesSnapshot = emptyServerShelves();
     shelvesLoaded = false;
+    shelvesSnapshotSynced = false;
     if (activeShelf !== 'all') {
       activeShelf = 'all';
       void setPreference('libraryShelf', 'all');
@@ -4460,6 +4462,32 @@
       isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef) &&
       (await refreshTransportGuard(signal));
     const refreshClient = new KavitaClient(refreshBaseUrl, refreshApiKey, ensureRefreshTransport);
+    const shelfController = new AbortController();
+    const forwardShelfAbort = () => shelfController.abort(controller.signal.reason);
+    if (controller.signal.aborted) {
+      shelfController.abort(controller.signal.reason);
+    } else {
+      controller.signal.addEventListener('abort', forwardShelfAbort, { once: true });
+    }
+    let shelfFetchPromise: Promise<ServerShelvesUpdate | null> | null = null;
+    const startOptionalShelfFetch = (unchangedCatalogFlag: boolean): void => {
+      if (
+        shelfFetchPromise !== null ||
+        shelfController.signal.aborted ||
+        pendingServerIdentityVerification ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        return;
+      }
+      shelfFetchPromise = fetchOptionalShelves(
+        shelfController.signal,
+        refreshClient,
+        refreshGeneration,
+        targetServerId,
+        refreshCredentialRef,
+        unchangedCatalogFlag,
+      );
+    };
     try {
       if (
         !(await refreshTransportGuard(controller.signal)) ||
@@ -4493,6 +4521,9 @@
             allLocalSeriesUnchanged: false,
           }
         : partitionSeriesDelta(remoteSeries, syncState);
+      if (!gateActiveAtStart && !pendingServerIdentityVerification) {
+        startOptionalShelfFetch(allLocalSeriesUnchanged && unchangedSeriesIds.size > 0);
+      }
       const preSweepBookIds = new SvelteSet(books.map((book) => book.id));
       const progressiveRemapped = new SvelteMap<string, string>();
       const allFetchedBooks: BookRecord[] = [];
@@ -5069,6 +5100,7 @@
         pendingServerIdentityVerification = false;
         pendingGateConfirm = null;
         onServerIdentityVerified?.();
+        startOptionalShelfFetch(false);
         await syncProgress({ showFeedback: false, recoveryProbe: true });
       }
       if (
@@ -5254,12 +5286,13 @@
         message = t('library.msg.incompleteDetails');
       }
       await syncOptionalShelves(
-        controller.signal,
+        shelfController.signal,
         refreshClient,
         refreshGeneration,
         targetServerId,
         refreshCredentialRef,
         unchangedCatalog,
+        shelfFetchPromise,
       );
       if (
         completeSweep &&
@@ -5311,6 +5344,12 @@
         }
       } else {
         bannerCause = 'refresh-error';
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', forwardShelfAbort);
+      shelfController.abort();
+      if (shelfFetchPromise) {
+        await shelfFetchPromise.catch(() => null);
       }
     }
     return false;
@@ -5487,25 +5526,93 @@
     });
   }
 
-  async function syncOptionalShelves(
+  async function populateShelvesWithPool<T, R>(
+    items: readonly T[],
+    signal: AbortSignal,
+    isCurrent: () => boolean,
+    resolveImmediate: (item: T) => R | undefined,
+    fetchItem: (item: T, workerSignal: AbortSignal) => Promise<R>,
+  ): Promise<R[] | undefined> {
+    if (items.length === 0) return [];
+    const populated = new Array<R>(items.length);
+    const indicesToFetch: number[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const immediate = resolveImmediate(items[index]!);
+      if (immediate !== undefined) {
+        populated[index] = immediate;
+      } else {
+        indicesToFetch.push(index);
+      }
+    }
+    if (indicesToFetch.length === 0) {
+      return isCurrent() ? populated : undefined;
+    }
+
+    const sectionController = new AbortController();
+    const forwardAbort = () => sectionController.abort(signal.reason);
+    if (signal.aborted) {
+      sectionController.abort(signal.reason);
+    } else {
+      signal.addEventListener('abort', forwardAbort, { once: true });
+    }
+
+    let nextCursor = 0;
+    let firstError: unknown;
+    let failed = false;
+    const workerCount = Math.min(SHELF_ITEM_CONCURRENCY, indicesToFetch.length);
+    try {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (!sectionController.signal.aborted && isCurrent()) {
+            const cursor = nextCursor;
+            if (cursor >= indicesToFetch.length) break;
+            nextCursor += 1;
+            const targetIndex = indicesToFetch[cursor]!;
+            try {
+              populated[targetIndex] = await fetchItem(
+                items[targetIndex]!,
+                sectionController.signal,
+              );
+            } catch (cause) {
+              if (!failed && !signal.aborted) {
+                failed = true;
+                firstError = cause;
+              }
+              sectionController.abort();
+              throw firstError ?? cause;
+            }
+          }
+        }),
+      );
+    } finally {
+      signal.removeEventListener('abort', forwardAbort);
+    }
+    if (failed) throw firstError;
+    return isCurrent() ? populated : undefined;
+  }
+
+  async function fetchOptionalShelves(
     signal: AbortSignal,
     shelfClient: KavitaClient,
     expectedGeneration: number,
     targetServerId: string,
     expectedCredentialRef: string,
     unchangedCatalog = false,
-  ): Promise<void> {
+  ): Promise<ServerShelvesUpdate | null> {
     const isCurrent = () =>
       !signal.aborted &&
+      !destroyed &&
       isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef) &&
       !pendingServerIdentityVerification;
-    if (!isCurrent() || !(await networkAvailable())) return;
-    if (!isCurrent()) return;
+    if (!isCurrent() || !(await networkAvailable({ manual: true }))) return null;
+    if (!isCurrent()) return null;
 
     const existingShelves = unchangedCatalog
-      ? await getServerShelves(targetServerId).catch(() => emptyServerShelves())
+      ? shelvesSnapshotSynced && activeServer.id === targetServerId
+        ? shelvesSnapshot
+        : await getServerShelves(targetServerId).catch(() => emptyServerShelves())
       : null;
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
     const existingReadingLists = new Map(
       (existingShelves?.readingLists ?? []).map((list) => [list.id, list]),
     );
@@ -5513,171 +5620,236 @@
       (existingShelves?.collections ?? []).map((collection) => [collection.id, collection]),
     );
 
-    let updatedShelves = false;
+    let libraries: ServerShelvesUpdate['libraries'];
     let bookLibraryIds: number[] | undefined;
     try {
       const cachedLibraries =
         typeof shelfClient.getLastBookLibraries === 'function'
           ? shelfClient.getLastBookLibraries()
           : null;
-      const libraries =
+      const resolvedLibraries =
         cachedLibraries ??
         (typeof shelfClient.getBookLibraries === 'function'
           ? await shelfClient.getBookLibraries(signal)
           : null);
-      if (libraries && isCurrent()) {
-        bookLibraryIds = libraries.map((library) => library.id);
-        await saveServerLibraries(targetServerId, libraries);
-        updatedShelves = true;
+      if (resolvedLibraries && isCurrent()) {
+        libraries = resolvedLibraries;
+        bookLibraryIds = resolvedLibraries.map((library) => library.id);
       }
     } catch (cause) {
       recordOptionalShelfFailure('/api/Library/libraries', cause, signal);
     }
-    if (!isCurrent()) return;
+    if (!isCurrent()) return null;
 
-    await Promise.all([
+    const [wantToReadSeriesIds, readingLists, collections] = await Promise.all([
       (async () => {
-        if (typeof shelfClient.getWantToReadSeriesIds !== 'function') return;
+        if (typeof shelfClient.getWantToReadSeriesIds !== 'function') return undefined;
         const seriesIds = await shelfClient.getWantToReadSeriesIds(signal, bookLibraryIds);
-        if (!isCurrent()) return;
-        await saveWantToReadShelf(targetServerId, seriesIds);
-        updatedShelves = true;
-      })().catch((cause) => recordOptionalShelfFailure('/api/want-to-read/v2', cause, signal)),
+        return isCurrent() ? seriesIds : undefined;
+      })().catch((cause) => {
+        recordOptionalShelfFailure('/api/want-to-read/v2', cause, signal);
+        return undefined;
+      }),
       (async () => {
-        if (typeof shelfClient.getReadingLists !== 'function') return;
+        if (typeof shelfClient.getReadingLists !== 'function') return undefined;
         const lists = await shelfClient.getReadingLists(signal);
-        if (!isCurrent()) return;
-        const populated: StoredReadingListShelf[] = [];
-        for (let index = 0; index < lists.length; index += SERIES_DETAIL_BATCH_SIZE) {
-          if (!isCurrent()) return;
-          const batch = lists.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
-          const batchItems = await Promise.all(
-            batch.map(async (list): Promise<StoredReadingListShelf> => {
-              const countKnown = hasKnownShelfItemCount(list);
-              if (countKnown && list.itemCount === 0) {
-                return {
-                  id: list.id,
-                  title: list.title,
-                  promoted: list.promoted,
-                  remoteItemCount: 0,
-                  items: [],
-                };
-              }
-              const existing = unchangedCatalog ? existingReadingLists.get(list.id) : undefined;
-              if (
-                existing &&
-                existing.title === list.title &&
-                existing.promoted === list.promoted &&
-                (countKnown
-                  ? (existing.remoteItemCount ?? existing.items.length) === list.itemCount
-                  : existing.remoteItemCount === undefined)
-              ) {
-                const reused: StoredReadingListShelf = {
-                  id: list.id,
-                  title: list.title,
-                  promoted: list.promoted,
-                  items: existing.items,
-                };
-                if (countKnown) reused.remoteItemCount = list.itemCount;
-                else if (existing.remoteItemCount !== undefined) {
-                  reused.remoteItemCount = existing.remoteItemCount;
-                }
-                return reused;
-              }
-              const fetchedItems = (await shelfClient.getReadingListItems(list.id, signal)).map(
-                (item) => ({
-                  order: item.order,
-                  seriesId: item.seriesId,
-                  chapterId: item.chapterId,
-                }),
-              );
-              const nextList: StoredReadingListShelf = {
+        if (!isCurrent()) return undefined;
+        return populateShelvesWithPool(
+          lists,
+          signal,
+          isCurrent,
+          (list): StoredReadingListShelf | undefined => {
+            const countKnown = hasKnownShelfItemCount(list);
+            if (countKnown && list.itemCount === 0) {
+              return {
                 id: list.id,
                 title: list.title,
                 promoted: list.promoted,
-                items: fetchedItems,
+                remoteItemCount: 0,
+                items: [],
               };
-              if (countKnown) nextList.remoteItemCount = list.itemCount;
-              return nextList;
-            }),
-          );
-          populated.push(...batchItems);
-        }
-        if (!isCurrent()) return;
-        await saveReadingListShelves(targetServerId, populated);
-        updatedShelves = true;
-      })().catch((cause) => recordOptionalShelfFailure('/api/ReadingList/lists', cause, signal)),
+            }
+            const existing = unchangedCatalog ? existingReadingLists.get(list.id) : undefined;
+            if (
+              existing &&
+              existing.title === list.title &&
+              existing.promoted === list.promoted &&
+              (countKnown
+                ? (existing.remoteItemCount ?? existing.items.length) === list.itemCount
+                : existing.remoteItemCount === undefined)
+            ) {
+              const reused: StoredReadingListShelf = {
+                id: list.id,
+                title: list.title,
+                promoted: list.promoted,
+                items: existing.items,
+              };
+              if (countKnown) reused.remoteItemCount = list.itemCount;
+              else if (existing.remoteItemCount !== undefined) {
+                reused.remoteItemCount = existing.remoteItemCount;
+              }
+              return reused;
+            }
+            return undefined;
+          },
+          async (list, workerSignal): Promise<StoredReadingListShelf> => {
+            const countKnown = hasKnownShelfItemCount(list);
+            const fetchedItems = (await shelfClient.getReadingListItems(list.id, workerSignal)).map(
+              (item) => ({
+                order: item.order,
+                seriesId: item.seriesId,
+                chapterId: item.chapterId,
+              }),
+            );
+            const nextList: StoredReadingListShelf = {
+              id: list.id,
+              title: list.title,
+              promoted: list.promoted,
+              items: fetchedItems,
+            };
+            if (countKnown) nextList.remoteItemCount = list.itemCount;
+            return nextList;
+          },
+        );
+      })().catch((cause) => {
+        recordOptionalShelfFailure('/api/ReadingList/lists', cause, signal);
+        return undefined;
+      }),
       (async () => {
-        if (typeof shelfClient.getCollections !== 'function') return;
-        const collections = await shelfClient.getCollections(signal);
-        if (!isCurrent()) return;
-        const populated: StoredCollectionShelf[] = [];
-        for (let index = 0; index < collections.length; index += SERIES_DETAIL_BATCH_SIZE) {
-          if (!isCurrent()) return;
-          const batch = collections.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
-          const batchSeries = await Promise.all(
-            batch.map(async (collection): Promise<StoredCollectionShelf> => {
-              const countKnown = hasKnownShelfItemCount(collection);
-              if (countKnown && collection.itemCount === 0) {
-                return {
-                  id: collection.id,
-                  title: collection.title,
-                  promoted: collection.promoted,
-                  remoteItemCount: 0,
-                  seriesIds: [],
-                };
-              }
-              const existing = unchangedCatalog
-                ? existingCollections.get(collection.id)
-                : undefined;
-              if (
-                existing &&
-                existing.title === collection.title &&
-                existing.promoted === collection.promoted &&
-                (countKnown
-                  ? (existing.remoteItemCount ?? existing.seriesIds.length) === collection.itemCount
-                  : existing.remoteItemCount === undefined)
-              ) {
-                const reused: StoredCollectionShelf = {
-                  id: collection.id,
-                  title: collection.title,
-                  promoted: collection.promoted,
-                  seriesIds: existing.seriesIds,
-                };
-                if (countKnown) reused.remoteItemCount = collection.itemCount;
-                else if (existing.remoteItemCount !== undefined) {
-                  reused.remoteItemCount = existing.remoteItemCount;
-                }
-                return reused;
-              }
-              const seriesIds = await shelfClient.getCollectionSeriesIds(
-                collection.id,
-                signal,
-                bookLibraryIds,
-              );
-              const nextCollection: StoredCollectionShelf = {
+        if (typeof shelfClient.getCollections !== 'function') return undefined;
+        const fetchedCollections = await shelfClient.getCollections(signal);
+        if (!isCurrent()) return undefined;
+        return populateShelvesWithPool(
+          fetchedCollections,
+          signal,
+          isCurrent,
+          (collection): StoredCollectionShelf | undefined => {
+            const countKnown = hasKnownShelfItemCount(collection);
+            if (countKnown && collection.itemCount === 0) {
+              return {
                 id: collection.id,
                 title: collection.title,
                 promoted: collection.promoted,
-                seriesIds,
+                remoteItemCount: 0,
+                seriesIds: [],
               };
-              if (countKnown) nextCollection.remoteItemCount = collection.itemCount;
-              return nextCollection;
-            }),
-          );
-          populated.push(...batchSeries);
-        }
-        if (!isCurrent()) return;
-        await saveCollectionShelves(targetServerId, populated);
-        updatedShelves = true;
-      })().catch((cause) => recordOptionalShelfFailure('/api/Collection', cause, signal)),
+            }
+            const existing = unchangedCatalog ? existingCollections.get(collection.id) : undefined;
+            if (
+              existing &&
+              existing.title === collection.title &&
+              existing.promoted === collection.promoted &&
+              (countKnown
+                ? (existing.remoteItemCount ?? existing.seriesIds.length) === collection.itemCount
+                : existing.remoteItemCount === undefined)
+            ) {
+              const reused: StoredCollectionShelf = {
+                id: collection.id,
+                title: collection.title,
+                promoted: collection.promoted,
+                seriesIds: existing.seriesIds,
+              };
+              if (countKnown) reused.remoteItemCount = collection.itemCount;
+              else if (existing.remoteItemCount !== undefined) {
+                reused.remoteItemCount = existing.remoteItemCount;
+              }
+              return reused;
+            }
+            return undefined;
+          },
+          async (collection, workerSignal): Promise<StoredCollectionShelf> => {
+            const countKnown = hasKnownShelfItemCount(collection);
+            const seriesIds = await shelfClient.getCollectionSeriesIds(
+              collection.id,
+              workerSignal,
+              bookLibraryIds,
+            );
+            const nextCollection: StoredCollectionShelf = {
+              id: collection.id,
+              title: collection.title,
+              promoted: collection.promoted,
+              seriesIds,
+            };
+            if (countKnown) nextCollection.remoteItemCount = collection.itemCount;
+            return nextCollection;
+          },
+        );
+      })().catch((cause) => {
+        recordOptionalShelfFailure('/api/Collection', cause, signal);
+        return undefined;
+      }),
     ]);
 
-    if (!updatedShelves || !isCurrent()) return;
-    const nextShelves = await getServerShelves(targetServerId).catch(() => null);
-    if (!nextShelves || !isCurrent()) return;
-    shelvesSnapshot = nextShelves;
-    shelvesLoaded = true;
+    if (!isCurrent()) return null;
+    if (
+      libraries === undefined &&
+      wantToReadSeriesIds === undefined &&
+      readingLists === undefined &&
+      collections === undefined
+    ) {
+      return null;
+    }
+    return {
+      libraries,
+      wantToReadSeriesIds,
+      readingLists,
+      collections,
+    };
+  }
+
+  async function syncOptionalShelves(
+    signal: AbortSignal,
+    shelfClient: KavitaClient,
+    expectedGeneration: number,
+    targetServerId: string,
+    expectedCredentialRef: string,
+    unchangedCatalog = false,
+    prefetched?: Promise<ServerShelvesUpdate | null> | null,
+  ): Promise<void> {
+    const isCurrent = () =>
+      !signal.aborted &&
+      !destroyed &&
+      isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef) &&
+      !pendingServerIdentityVerification;
+    const fetched = await (prefetched ??
+      fetchOptionalShelves(
+        signal,
+        shelfClient,
+        expectedGeneration,
+        targetServerId,
+        expectedCredentialRef,
+        unchangedCatalog,
+      ));
+    if (!fetched || !isCurrent()) return;
+    try {
+      const completeUpdate =
+        fetched.libraries !== undefined &&
+        fetched.wantToReadSeriesIds !== undefined &&
+        fetched.readingLists !== undefined &&
+        fetched.collections !== undefined;
+      const baseline =
+        shelvesSnapshotSynced && activeServer.id === targetServerId
+          ? shelvesSnapshot
+          : completeUpdate
+            ? null
+            : await getServerShelves(targetServerId).catch(() => null);
+      if (!isCurrent()) return;
+      const { snapshot } = await saveServerShelves(targetServerId, fetched, baseline);
+      if (!isCurrent()) return;
+      if (baseline !== null || completeUpdate) {
+        shelvesSnapshot = snapshot;
+        shelvesLoaded = true;
+        shelvesSnapshotSynced = true;
+      } else {
+        const reloaded = await getServerShelves(targetServerId).catch(() => null);
+        if (!reloaded || !isCurrent()) return;
+        shelvesSnapshot = reloaded;
+        shelvesLoaded = true;
+        shelvesSnapshotSynced = true;
+      }
+    } catch (cause) {
+      recordOptionalShelfFailure('/api/Library/libraries', cause, signal);
+    }
   }
 
   function cancelCoverLoading(): void {
@@ -8679,24 +8851,37 @@
         );
       }
       if (!pendingServerIdentityVerification) {
-        const savedLibraries = await saveServerLibraries(updatedServer.id, result.bookLibraries)
-          .then(() => true)
-          .catch(() => false);
+        const baselineShelves =
+          shelvesSnapshotSynced && activeServer.id === updatedServer.id
+            ? shelvesSnapshot
+            : await getServerShelves(updatedServer.id).catch(() => null);
+        const savedLibraries = await saveServerShelves(
+          updatedServer.id,
+          { libraries: result.bookLibraries },
+          baselineShelves,
+        ).catch(() => null);
         if (
-          !destroyed &&
           savedLibraries &&
+          !destroyed &&
           activeServer.id === updatedServer.id &&
           !pendingServerIdentityVerification
         ) {
-          const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
-          if (
-            nextShelves &&
-            !destroyed &&
-            activeServer.id === updatedServer.id &&
-            !pendingServerIdentityVerification
-          ) {
-            shelvesSnapshot = nextShelves;
+          if (baselineShelves !== null) {
+            shelvesSnapshot = savedLibraries.snapshot;
             shelvesLoaded = true;
+            shelvesSnapshotSynced = true;
+          } else {
+            const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
+            if (
+              nextShelves &&
+              !destroyed &&
+              activeServer.id === updatedServer.id &&
+              !pendingServerIdentityVerification
+            ) {
+              shelvesSnapshot = nextShelves;
+              shelvesLoaded = true;
+              shelvesSnapshotSynced = true;
+            }
           }
         }
       }
@@ -9503,24 +9688,37 @@
         );
       }
       if (!pendingServerIdentityVerification) {
-        const savedLibraries = await saveServerLibraries(updatedServer.id, result.bookLibraries)
-          .then(() => true)
-          .catch(() => false);
+        const baselineShelves =
+          shelvesSnapshotSynced && activeServer.id === updatedServer.id
+            ? shelvesSnapshot
+            : await getServerShelves(updatedServer.id).catch(() => null);
+        const savedLibraries = await saveServerShelves(
+          updatedServer.id,
+          { libraries: result.bookLibraries },
+          baselineShelves,
+        ).catch(() => null);
         if (
-          !destroyed &&
           savedLibraries &&
+          !destroyed &&
           activeServer.id === updatedServer.id &&
           !pendingServerIdentityVerification
         ) {
-          const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
-          if (
-            nextShelves &&
-            !destroyed &&
-            activeServer.id === updatedServer.id &&
-            !pendingServerIdentityVerification
-          ) {
-            shelvesSnapshot = nextShelves;
+          if (baselineShelves !== null) {
+            shelvesSnapshot = savedLibraries.snapshot;
             shelvesLoaded = true;
+            shelvesSnapshotSynced = true;
+          } else {
+            const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
+            if (
+              nextShelves &&
+              !destroyed &&
+              activeServer.id === updatedServer.id &&
+              !pendingServerIdentityVerification
+            ) {
+              shelvesSnapshot = nextShelves;
+              shelvesLoaded = true;
+              shelvesSnapshotSynced = true;
+            }
           }
         }
       }
@@ -9709,26 +9907,37 @@
       );
     }
     if (!pendingServerIdentityVerification) {
-      const savedLibraries = await saveServerLibraries(
+      const baselineShelves =
+        shelvesSnapshotSynced && activeServer.id === updatedServer.id
+          ? shelvesSnapshot
+          : await getServerShelves(updatedServer.id).catch(() => null);
+      const savedLibraries = await saveServerShelves(
         updatedServer.id,
-        activeConfirm.bookLibraries,
-      )
-        .then(() => true)
-        .catch(() => false);
+        { libraries: activeConfirm.bookLibraries },
+        baselineShelves,
+      ).catch(() => null);
       if (
         !destroyed &&
         savedLibraries &&
         activeServer.id === updatedServer.id &&
         !pendingServerIdentityVerification
       ) {
-        const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
-        if (
-          nextShelves &&
-          !destroyed &&
-          activeServer.id === updatedServer.id &&
-          !pendingServerIdentityVerification
-        ) {
-          shelvesSnapshot = nextShelves;
+        if (baselineShelves !== null) {
+          shelvesSnapshot = savedLibraries.snapshot;
+          shelvesLoaded = true;
+          shelvesSnapshotSynced = true;
+        } else {
+          const nextShelves = await getServerShelves(updatedServer.id).catch(() => null);
+          if (
+            nextShelves &&
+            !destroyed &&
+            activeServer.id === updatedServer.id &&
+            !pendingServerIdentityVerification
+          ) {
+            shelvesSnapshot = nextShelves;
+            shelvesLoaded = true;
+            shelvesSnapshotSynced = true;
+          }
         }
       }
     }

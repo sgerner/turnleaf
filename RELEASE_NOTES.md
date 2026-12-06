@@ -30,6 +30,7 @@
 - fix(kavita): reuse active auth key across origins and guard catalog continuity
 - test: replace obsolete Svelte teardown shims in Library tests
 - fix: scope library continuation to chapter parts, immediate volumes, and reading lists
+- perf: overlap shelf fetches and diff SQLite shelf writes
 
 ## 0.5.0
 

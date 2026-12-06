@@ -2,7 +2,9 @@
 
 import { flushSync, mount, onDestroy, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import * as databaseModule from '../database/database';
 import {
   getPreferences,
   reconcileBooks,
@@ -11,6 +13,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import * as shelvesModule from '../database/shelves';
 import {
   getServerShelves,
   saveCollectionShelves,
@@ -18,6 +21,12 @@ import {
   saveServerLibraries,
   saveWantToReadShelf,
 } from '../database/shelves';
+import {
+  createLibraryFingerprint,
+  formatAccountIdentityKey,
+  serializePendingServerIdentityGate,
+  serializeServerIdentityBinding,
+} from '../kavita/connection';
 import { createBackButtonStack } from '../native/back-button';
 import type * as ThemesModule from '../themes/themes';
 import Library from './Library.svelte';
@@ -1650,5 +1659,363 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     await vi.waitFor(() => {
       expect(target.querySelector('[data-reader-back]')).not.toBeNull();
     });
+  });
+
+  it('skips item requests for explicit itemCount=0 shelves, uses a 4-worker pool, and performs zero shelf writes or readbacks on unchanged refreshes', async () => {
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+    let activeListItemRequests = 0;
+    let maxActiveListItemRequests = 0;
+    let seriesScanUtc = '2026-01-01T00:00:00Z';
+    const requestedListItemIds: number[] = [];
+    const requestedCollectionIds: number[] = [];
+    let listSummaryRequests = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/Library/libraries')) {
+        return jsonResponse([{ id: 1, name: 'Space Opera', type: 2 }]);
+      }
+      if (url.includes('/api/Series/v2')) {
+        return jsonResponse([
+          {
+            id: 10,
+            libraryId: 1,
+            name: 'Dune',
+            format: 3,
+            pages: 400,
+            pagesRead: 0,
+            created: '2026-01-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00Z',
+            lastChapterAddedUtc: seriesScanUtc,
+            coverImage: '',
+          },
+        ]);
+      }
+      if (url.includes('/api/Series/series-detail?seriesId=10')) {
+        return jsonResponse({
+          chapters: [
+            {
+              id: 100,
+              volumeId: 10,
+              title: 'Dune',
+              titleName: 'Dune',
+              pages: 400,
+              pagesRead: 0,
+              format: 3,
+              writers: [{ name: 'Frank Herbert' }],
+              files: [{ id: 100, format: 3, extension: '.epub', bytes: 2048 }],
+            },
+          ],
+        });
+      }
+      if (url.includes('/api/want-to-read/v2')) {
+        return jsonResponse([{ id: 10, libraryId: 1, format: 3 }]);
+      }
+      if (url.includes('/api/ReadingList/lists')) {
+        listSummaryRequests += 1;
+        return jsonResponse([
+          { id: 1, title: 'Explicit Empty A', itemCount: 0 },
+          { id: 2, title: 'Explicit Empty B', itemCount: 0 },
+          { id: 3, title: 'Omitted Count Legacy' },
+          { id: 4, title: 'Populated 4', itemCount: 1 },
+          { id: 5, title: 'Populated 5', itemCount: 1 },
+          { id: 6, title: 'Populated 6', itemCount: 1 },
+          { id: 7, title: 'Populated 7', itemCount: 1 },
+          { id: 8, title: 'Populated 8', itemCount: 1 },
+        ]);
+      }
+      if (url.includes('/api/ReadingList/items?readingListId=')) {
+        const listId = Number(new URL(url).searchParams.get('readingListId'));
+        requestedListItemIds.push(listId);
+        activeListItemRequests += 1;
+        maxActiveListItemRequests = Math.max(maxActiveListItemRequests, activeListItemRequests);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        activeListItemRequests -= 1;
+        return jsonResponse([{ order: 0, seriesId: 10, chapterId: 100, seriesFormat: 3 }]);
+      }
+      if (url.includes('/api/Collection')) {
+        return jsonResponse([
+          { id: 21, title: 'Empty Collection', itemCount: 0 },
+          { id: 22, title: 'Omitted Collection' },
+          { id: 23, title: 'Populated Collection', itemCount: 1 },
+        ]);
+      }
+      if (url.includes('/api/Series/series-by-collection?collectionId=')) {
+        const collectionId = Number(new URL(url).searchParams.get('collectionId'));
+        requestedCollectionIds.push(collectionId);
+        return jsonResponse([{ id: 10, libraryId: 1, format: 3 }]);
+      }
+      return jsonResponse([]);
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    const getServerShelvesSpy = vi.spyOn(shelvesModule, 'getServerShelves');
+    const updateBrowserSpy = vi.spyOn(databaseModule, 'updateBrowserShelfData');
+    const nativeTxSpy = vi.spyOn(databaseModule, 'runNativeShelfTransaction');
+
+    await mountLibrary();
+
+    await vi.waitFor(() => {
+      const group = target.querySelector('[role="group"][aria-label="Library shelves"]');
+      expect(group?.textContent).toContain('List: Populated 8 (1)');
+      expect(group?.textContent).toContain('Collection: Populated Collection (1)');
+    });
+
+    // Cold-start mount called getServerShelves once; syncOptionalShelves did NOT call getServerShelves readback
+    expect(getServerShelvesSpy).toHaveBeenCalledTimes(1);
+    expect(requestedListItemIds.sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(requestedCollectionIds.sort((a, b) => a - b)).toEqual([22, 23]);
+    expect(maxActiveListItemRequests).toBeLessThanOrEqual(4);
+
+    getServerShelvesSpy.mockClear();
+    updateBrowserSpy.mockClear();
+    nativeTxSpy.mockClear();
+    requestedListItemIds.length = 0;
+    requestedCollectionIds.length = 0;
+    listSummaryRequests = 0;
+
+    // 1) Trigger an unchanged catalog refresh: reuses in-memory shelvesSnapshot with zero detail requests, zero writes, and zero readbacks
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    )!;
+    refreshBtn.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(listSummaryRequests).toBe(1);
+      expect(
+        target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+      ).toBe(false);
+    });
+
+    expect(requestedListItemIds).toEqual([]);
+    expect(requestedCollectionIds).toEqual([]);
+    expect(updateBrowserSpy).not.toHaveBeenCalled();
+    expect(nativeTxSpy).not.toHaveBeenCalled();
+    expect(getServerShelvesSpy).not.toHaveBeenCalled();
+
+    // 2) Trigger a changed-series refresh where fetched shelf items match the saved snapshot: 4-worker pool runs, skips itemCount=0, and performs zero shelf writes or readbacks
+    seriesScanUtc = '2026-01-02T00:00:00Z';
+    maxActiveListItemRequests = 0;
+    listSummaryRequests = 0;
+    refreshBtn.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(requestedListItemIds).toHaveLength(6);
+      expect(
+        target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.disabled,
+      ).toBe(false);
+    });
+
+    expect(requestedListItemIds.sort((a, b) => a - b)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(requestedCollectionIds.sort((a, b) => a - b)).toEqual([22, 23]);
+    expect(maxActiveListItemRequests).toBeLessThanOrEqual(4);
+    expect(updateBrowserSpy).not.toHaveBeenCalled();
+    expect(nativeTxSpy).not.toHaveBeenCalled();
+    expect(getServerShelvesSpy).not.toHaveBeenCalled();
+  });
+
+  it('starts shelf fetches right after getBookSeries while series-detail is in flight and aborts them on disconnect', async () => {
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+    let releaseSeriesDetail: (() => void) | null = null;
+    const shelfAbortedSignals: AbortSignal[] = [];
+    const callOrder: string[] = [];
+
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/Library/libraries')) {
+        callOrder.push('libraries');
+        return Promise.resolve(jsonResponse([{ id: 1, name: 'Books', type: 2 }]));
+      }
+      if (url.includes('/api/Series/v2')) {
+        callOrder.push('series-v2');
+        return Promise.resolve(
+          jsonResponse([{ id: 10, libraryId: 1, name: 'Dune', format: 3, pages: 400 }]),
+        );
+      }
+      if (url.includes('/api/Series/series-detail?seriesId=10')) {
+        callOrder.push('series-detail');
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+          releaseSeriesDetail = () =>
+            resolve(
+              jsonResponse({
+                chapters: [
+                  {
+                    id: 100,
+                    volumeId: 10,
+                    title: 'Dune',
+                    titleName: 'Dune',
+                    pages: 400,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 100, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              }),
+            );
+        });
+      }
+      if (
+        url.includes('/api/want-to-read/v2') ||
+        url.includes('/api/ReadingList/lists') ||
+        url.includes('/api/Collection')
+      ) {
+        callOrder.push(`shelf:${new URL(url).pathname}`);
+        if (init?.signal) shelfAbortedSignals.push(init.signal);
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      return Promise.resolve(jsonResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    await mountLibrary();
+
+    // Shelf HTTP fetches start concurrently right after /api/Series/v2 while series-detail is still pending!
+    await vi.waitFor(() => {
+      expect(releaseSeriesDetail).not.toBeNull();
+      expect(shelfAbortedSignals).toHaveLength(3);
+    });
+    expect(callOrder).toContain('shelf:/api/want-to-read/v2');
+    expect(callOrder).toContain('shelf:/api/ReadingList/lists');
+    expect(callOrder).toContain('shelf:/api/Collection');
+
+    // Simulate going offline via Capacitor Network listener -> refreshController aborts all in-flight shelf requests cleanly
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    const listenerCall = vi
+      .mocked(Network.addListener)
+      .mock.calls.find(([event]) => event === 'networkStatusChange');
+    expect(listenerCall).toBeDefined();
+    listenerCall![1]({ connected: false, connectionType: 'none' });
+
+    await vi.waitFor(() => {
+      expect(shelfAbortedSignals.every((sig) => sig.aborted)).toBe(true);
+    });
+  });
+
+  it('delays shelf HTTP fetches until pendingServerIdentityVerification succeeds', async () => {
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    const expectedAccountKey = formatAccountIdentityKey({
+      userId: 7,
+      username: 'alice',
+      oidcId: null,
+    })!;
+    const fingerprint = createLibraryFingerprint(libraries);
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: expectedAccountKey,
+        libraryFingerprint: fingerprint,
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey,
+        libraryFingerprint: fingerprint,
+        createdAt: '2026-09-01T00:00:00.000Z',
+      }),
+    });
+
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+
+    let releaseAccountIdentity: (() => void) | null = null;
+    const shelfRequests: string[] = [];
+
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/Library/libraries')) {
+        return Promise.resolve(jsonResponse(libraries));
+      }
+      if (url.includes('/api/Series/v2')) {
+        return Promise.resolve(
+          jsonResponse([{ id: 10, libraryId: 1, name: 'Dune', format: 3, pages: 400 }]),
+        );
+      }
+      if (url.includes('/api/Series/series-detail?seriesId=10')) {
+        return Promise.resolve(
+          jsonResponse({
+            chapters: [
+              {
+                id: 100,
+                volumeId: 10,
+                title: 'Dune',
+                titleName: 'Dune',
+                pages: 400,
+                pagesRead: 0,
+                format: 3,
+                files: [{ id: 100, format: 3, extension: '.epub', bytes: 2048 }],
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes('/api/Account/refresh-account')) {
+        return new Promise<Response>((resolve) => {
+          releaseAccountIdentity = () => resolve(jsonResponse({ id: 7, username: 'alice' }));
+        });
+      }
+      if (
+        url.includes('/api/want-to-read/v2') ||
+        url.includes('/api/ReadingList/lists') ||
+        url.includes('/api/ReadingList/items') ||
+        url.includes('/api/Collection')
+      ) {
+        shelfRequests.push(new URL(url).pathname + new URL(url).search);
+        if (url.includes('/api/ReadingList/lists')) {
+          return Promise.resolve(
+            jsonResponse([
+              { id: 5, title: 'Verified Shelf', itemCount: 1 },
+              { id: 6, title: 'Empty Verified', itemCount: 0 },
+            ]),
+          );
+        }
+        if (url.includes('/api/ReadingList/items?readingListId=5')) {
+          return Promise.resolve(
+            jsonResponse([{ order: 0, seriesId: 10, chapterId: 100, seriesFormat: 3 }]),
+          );
+        }
+        return Promise.resolve(jsonResponse([]));
+      }
+      return Promise.resolve(jsonResponse([]));
+    });
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+    await mountLibrary();
+
+    await vi.waitFor(() => {
+      expect(releaseAccountIdentity).not.toBeNull();
+    });
+    // Both getBookSeries and getSeriesDetail completed, but identity verification is still pending -> zero shelf requests!
+    expect(shelfRequests).toEqual([]);
+
+    releaseAccountIdentity!();
+
+    await vi.waitFor(() => {
+      const group = target.querySelector('[role="group"][aria-label="Library shelves"]');
+      expect(group?.textContent).toContain('List: Verified Shelf (1)');
+    });
+    expect(shelfRequests.some((path) => path.startsWith('/api/want-to-read/v2'))).toBe(true);
+    expect(shelfRequests.some((path) => path.startsWith('/api/ReadingList/lists'))).toBe(true);
+    expect(shelfRequests.some((path) => path.startsWith('/api/Collection'))).toBe(true);
+    expect(shelfRequests.some((path) => path.includes('readingListId=5'))).toBe(true);
+    expect(shelfRequests.some((path) => path.includes('readingListId=6'))).toBe(false);
   });
 });
