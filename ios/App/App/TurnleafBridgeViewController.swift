@@ -303,14 +303,17 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "IOSNoteExport"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportText", returnType: CAPPluginReturnPromise),
     ]
 
     private static let maxMarkdownBytes = 10 * 1_024 * 1_024
+    private static let noteStagingFolder = "turnleaf-note-export"
+    private static let textStagingFolder = "turnleaf-text-export"
     private var exportInFlight = false
     private var activeExport: IOSDocumentExportCoordinator?
 
     override public func load() {
-        Self.cleanupStagedNotes()
+        Self.cleanupStagedExports()
     }
 
     @objc func exportMarkdown(_ call: CAPPluginCall) {
@@ -326,6 +329,48 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         let filename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
+        presentDocumentExport(
+            data: data,
+            filename: filename,
+            stagingFolder: Self.noteStagingFolder,
+            unavailableMessage: "Note export is unavailable.",
+            stageFailureMessage: "Could not stage Markdown notes.",
+            call: call
+        )
+    }
+
+    @objc func exportText(_ call: CAPPluginCall) {
+        guard let content = call.getString("content") else {
+            call.reject("Text content is required.")
+            return
+        }
+
+        let data = Data(content.utf8)
+        guard data.count <= Self.maxMarkdownBytes else {
+            call.reject("Text export exceeds maximum export size.")
+            return
+        }
+
+        let requestedName = call.getString("filename") ?? call.getString("fileName") ?? "turnleaf-diagnostics.txt"
+        let filename = Self.sanitizeTextFilename(requestedName)
+        presentDocumentExport(
+            data: data,
+            filename: filename,
+            stagingFolder: Self.textStagingFolder,
+            unavailableMessage: "Text export is unavailable.",
+            stageFailureMessage: "Could not stage text file.",
+            call: call
+        )
+    }
+
+    private func presentDocumentExport(
+        data: Data,
+        filename: String,
+        stagingFolder: String,
+        unavailableMessage: String,
+        stageFailureMessage: String,
+        call: CAPPluginCall
+    ) {
         DispatchQueue.main.async { [weak self] in
             guard
                 let self,
@@ -334,13 +379,17 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 viewController.viewIfLoaded?.window != nil,
                 viewController.presentedViewController == nil
             else {
-                call.reject("Note export is unavailable.")
+                call.reject(unavailableMessage)
                 return
             }
 
             self.exportInFlight = true
             do {
-                let stagedFile = try Self.stageMarkdown(data, filename: filename)
+                let stagedFile = try Self.stageDocument(
+                    data,
+                    filename: filename,
+                    stagingFolder: stagingFolder
+                )
                 let coordinator = IOSDocumentExportCoordinator(
                     stagedFile: stagedFile,
                     filename: filename,
@@ -358,14 +407,18 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             } catch {
                 self.exportInFlight = false
-                call.reject("Could not stage Markdown notes.")
+                call.reject(stageFailureMessage)
             }
         }
     }
 
-    private static func stageMarkdown(_ data: Data, filename: String) throws -> URL {
+    private static func stageDocument(
+        _ data: Data,
+        filename: String,
+        stagingFolder: String
+    ) throws -> URL {
         let stagingRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
+            .appendingPathComponent(stagingFolder, isDirectory: true)
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
 
         let requestDirectory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -375,16 +428,30 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         return stagedFile
     }
 
-    private static func cleanupStagedNotes() {
-        let stagingRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
-        try? FileManager.default.removeItem(at: stagingRoot)
+    private static func cleanupStagedExports() {
+        for folder in [noteStagingFolder, textStagingFolder] {
+            let stagingRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent(folder, isDirectory: true)
+            try? FileManager.default.removeItem(at: stagingRoot)
+        }
     }
 
     private static func sanitizeFilename(_ raw: String) -> String {
+        sanitizeExportFilename(raw, extensionSuffix: ".md", fallbackStem: "book-notes")
+    }
+
+    private static func sanitizeTextFilename(_ raw: String) -> String {
+        sanitizeExportFilename(raw, extensionSuffix: ".txt", fallbackStem: "turnleaf-diagnostics")
+    }
+
+    private static func sanitizeExportFilename(
+        _ raw: String,
+        extensionSuffix: String,
+        fallbackStem: String
+    ) -> String {
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if stem.lowercased().hasSuffix(".md") {
-            stem.removeLast(3)
+        if stem.lowercased().hasSuffix(extensionSuffix) {
+            stem.removeLast(extensionSuffix.count)
         }
 
         var safeStem = ""
@@ -399,7 +466,7 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         safeStem = String(safeStem.trimmingCharacters(in: CharacterSet(charactersIn: "-_")).prefix(80))
-        return (safeStem.isEmpty ? "book-notes" : safeStem) + ".md"
+        return (safeStem.isEmpty ? fallbackStem : safeStem) + extensionSuffix
     }
 }
 

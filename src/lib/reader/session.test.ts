@@ -1172,6 +1172,360 @@ describe('ReaderSession XPath restoration', () => {
       else delete epubRuntime.CFI;
     }
   });
+
+  it('rejects malformed and range saved CFIs before calling section.load', async () => {
+    const installUnloadedSpine = () => {
+      const spineRecords = testState.sections.map((entry) => {
+        const record = {
+          href: entry.href,
+          index: entry.index,
+          document: undefined as Document | undefined,
+          contents: undefined as Element | undefined,
+          load: vi.fn(async () => {
+            record.document = entry.contents.document;
+            record.contents = entry.contents.document.documentElement;
+            return record.contents;
+          }),
+          cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+          unload: vi.fn(() => {
+            record.document = undefined;
+            record.contents = undefined;
+          }),
+        };
+        return record;
+      });
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const record of spineRecords) {
+          visit(record as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      return spineRecords;
+    };
+
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    try {
+      for (const badCfi of [
+        'epubcfi(/6/2[section-1]!/2/2[main]/2[opening],/1:0,/1:4)',
+        'epubcfi(/6/2[section-1]!bad)',
+        '  epubcfi(/6/2[section-1]!/2/2[main]/4[plain-p])',
+      ]) {
+        testState.activeSectionIndex = -1;
+        mockRendition.display.mockClear();
+        const spineRecords = installUnloadedSpine();
+        const session = new ReaderSession('book.epub');
+        try {
+          const restored = await session.open(
+            document.createElement('div'),
+            badCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(restored).toBe(true);
+          expect(spineRecords[0]!.load).not.toHaveBeenCalled();
+          expect(spineRecords[0]!.unload).not.toHaveBeenCalled();
+          expect(mockRendition.display.mock.calls).toEqual([['chapter-four.xhtml']]);
+          expect(testState.activeSectionIndex).toBe(3);
+        } finally {
+          session.destroy();
+        }
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
+
+  it('unloads temporarily loaded sections on invalid saved CFIs while preserving preloaded sections', async () => {
+    const paragraph = testState.sections[1]!.contents.document.querySelector('p')!;
+    const point = document.createRange();
+    point.setStart(paragraph.firstChild!, 0);
+    point.collapse(true);
+    const validChapterTwoCfi = testState.sections[1]!.contents.cfiFromRange(point);
+    const staleOffsetCfi = validChapterTwoCfi.replace(/:\d+\)$/, ':999)');
+    const missingIdCfi = 'epubcfi(/6/4[section-2]!/2/2[missing-anchor]/1:0)';
+
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    try {
+      for (const invalidCfi of [staleOffsetCfi, missingIdCfi]) {
+        testState.activeSectionIndex = -1;
+        mockRendition.display.mockClear();
+        const unloadEvents: string[] = [];
+        const spineRecords = testState.sections.map((entry) => {
+          const record = {
+            href: entry.href,
+            index: entry.index,
+            document: undefined as Document | undefined,
+            contents: undefined as Element | undefined,
+            load: vi.fn(async () => {
+              record.document = entry.contents.document;
+              record.contents = entry.contents.document.documentElement;
+              return record.contents;
+            }),
+            cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+            unload: vi.fn(() => {
+              unloadEvents.push(`unload:${entry.href}`);
+              record.document = undefined;
+              record.contents = undefined;
+            }),
+          };
+          return record;
+        });
+        mockBook.spine.each.mockImplementation((visit) => {
+          for (const record of spineRecords) {
+            visit(record as unknown as Parameters<typeof visit>[0]);
+          }
+        });
+        const baseDisplay = mockRendition.display.getMockImplementation();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          unloadEvents.push(`display:${target ?? ''}`);
+          await baseDisplay?.(target);
+        });
+
+        const session = new ReaderSession('book.epub');
+        try {
+          await session.open(
+            document.createElement('div'),
+            invalidCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(spineRecords[1]!.load).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.contents).toBeUndefined();
+          expect(spineRecords[1]!.document).toBeUndefined();
+          expect(unloadEvents).toEqual(['unload:chapter-two.xhtml', 'display:chapter-four.xhtml']);
+        } finally {
+          session.destroy();
+        }
+      }
+
+      // Preloaded section (wasLoaded = true) is not unloaded when validation fails
+      testState.activeSectionIndex = -1;
+      mockRendition.display.mockClear();
+      const preloadedUnload = vi.fn();
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const entry of testState.sections) {
+          visit({
+            href: entry.href,
+            index: entry.index,
+            document: entry.contents.document,
+            contents: entry.contents.document.documentElement,
+            load: vi.fn(async () => entry.contents.document.documentElement),
+            cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+            unload: entry.index === 1 ? preloadedUnload : vi.fn(),
+          } as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      const preloadedSession = new ReaderSession('book.epub');
+      try {
+        await preloadedSession.open(
+          document.createElement('div'),
+          staleOffsetCfi,
+          null,
+          0.85,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        expect(preloadedUnload).not.toHaveBeenCalled();
+      } finally {
+        preloadedSession.destroy();
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
+
+  it('unloads unrendered sections on superseded generations, destroyed sessions, and failed display fallbacks', async () => {
+    const validChapterTwoCfi = testState.sections[1]!.contents.cfiFromNode(
+      testState.sections[1]!.contents.document.querySelector('p')!,
+    );
+    const epubRuntime = epub as unknown as { CFI?: typeof EpubCFI };
+    const previousCfiClass = epubRuntime.CFI;
+    epubRuntime.CFI = EpubCFI;
+
+    const createSpineHarness = (onChapterTwoLoad?: () => Promise<void>) => {
+      const events: string[] = [];
+      const spineRecords = testState.sections.map((entry) => {
+        const record = {
+          href: entry.href,
+          index: entry.index,
+          document: undefined as Document | undefined,
+          contents: undefined as Element | undefined,
+          load: vi.fn(async () => {
+            if (entry.index === 1 && onChapterTwoLoad) {
+              await onChapterTwoLoad();
+            }
+            record.document = entry.contents.document;
+            record.contents = entry.contents.document.documentElement;
+            return record.contents;
+          }),
+          cfiFromRange: (range: Range) => entry.contents.cfiFromRange(range),
+          unload: vi.fn(() => {
+            events.push(`unload:${entry.href}`);
+            record.document = undefined;
+            record.contents = undefined;
+          }),
+        };
+        return record;
+      });
+      mockBook.spine.each.mockImplementation((visit) => {
+        for (const record of spineRecords) {
+          visit(record as unknown as Parameters<typeof visit>[0]);
+        }
+      });
+      return { spineRecords, events };
+    };
+
+    try {
+      // 1. Superseded generation during validateSavedCfi (another section rendered -> unloads unrendered chapter-two)
+      {
+        testState.activeSectionIndex = -1;
+        const loadGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness(() => loadGate.promise);
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() => expect(spineRecords[1]!.load).toHaveBeenCalledOnce());
+        const supersedePromise = session.displayServerPercentage(0.85);
+        await vi.waitFor(() => expect(testState.activeSectionIndex).toBe(3));
+        loadGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        await expect(supersedePromise).resolves.toBe(true);
+        expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+        expect(spineRecords[1]!.contents).toBeUndefined();
+        session.destroy();
+      }
+
+      // 2. Superseded generation where concurrent navigation already rendered chapter-two -> skips unload
+      {
+        testState.activeSectionIndex = -1;
+        const loadGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness(() => loadGate.promise);
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() => expect(spineRecords[1]!.load).toHaveBeenCalledOnce());
+        const supersedeSameChapter = session.displayServerLocation('//body/DocFragment[2]/body');
+        await vi.waitFor(() => expect(testState.activeSectionIndex).toBe(1));
+        loadGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        await expect(supersedeSameChapter).resolves.toBe(true);
+        expect(spineRecords[1]!.unload).not.toHaveBeenCalled();
+        expect(spineRecords[1]!.contents).toBeDefined();
+        session.destroy();
+      }
+
+      // 3. Destroyed session while displayAtGeneration is in flight after validateSavedCfi retained section
+      {
+        testState.activeSectionIndex = -1;
+        const displayGate = createDeferred<void>();
+        const { spineRecords } = createSpineHarness();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          if (target === validChapterTwoCfi) {
+            await displayGate.promise;
+          }
+        });
+        const session = new ReaderSession('book.epub');
+        const openPromise = session.open(
+          document.createElement('div'),
+          validChapterTwoCfi,
+          null,
+          null,
+          defaultAppearance,
+          vi.fn(),
+          vi.fn(),
+        );
+        await vi.waitFor(() =>
+          expect(mockRendition.display).toHaveBeenCalledWith(validChapterTwoCfi),
+        );
+        expect(spineRecords[1]!.contents).toBeDefined();
+        session.destroy();
+        displayGate.resolve();
+        await expect(openPromise).resolves.toBe(false);
+        expect(spineRecords[1]!.unload).toHaveBeenCalled();
+        expect(spineRecords[1]!.contents).toBeUndefined();
+        expect(spineRecords[1]!.document).toBeUndefined();
+      }
+
+      // 4. Fallback open when displayAtGeneration aborts or throws after validateSavedCfi retained section
+      for (const failureMode of ['abort', 'throw'] as const) {
+        testState.activeSectionIndex = -1;
+        const { spineRecords, events } = createSpineHarness();
+        mockRendition.display.mockImplementation(async (target?: string) => {
+          events.push(`display:${target ?? ''}`);
+          if (target === validChapterTwoCfi) {
+            if (failureMode === 'abort') {
+              const abort = new Error('EPUB view destroyed before display completed.');
+              abort.name = 'TurnleafViewDisplayAborted';
+              throw abort;
+            }
+            throw new Error('Section display failed');
+          }
+          const found = testState.sections.find((section) => section.href === target);
+          if (!found) throw new Error(`Unknown section: ${target}`);
+          testState.activeSectionIndex = found.index;
+          testState.displayedPage = 1;
+          testState.currentCfi = null;
+        });
+
+        const session = new ReaderSession('book.epub');
+        try {
+          const restored = await session.open(
+            document.createElement('div'),
+            validChapterTwoCfi,
+            null,
+            0.85,
+            defaultAppearance,
+            vi.fn(),
+            vi.fn(),
+          );
+          expect(restored).toBe(true);
+          expect(testState.activeSectionIndex).toBe(3);
+          expect(spineRecords[1]!.load).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.unload).toHaveBeenCalledOnce();
+          expect(spineRecords[1]!.contents).toBeUndefined();
+          expect(events).toEqual([
+            `display:${validChapterTwoCfi}`,
+            'unload:chapter-two.xhtml',
+            'display:chapter-four.xhtml',
+          ]);
+        } finally {
+          session.destroy();
+        }
+      }
+    } finally {
+      if (previousCfiClass) epubRuntime.CFI = previousCfiClass;
+      else delete epubRuntime.CFI;
+    }
+  });
 });
 
 describe('ReaderSession publisher formatting cascade', () => {
@@ -1494,10 +1848,15 @@ describe('ReaderSession publisher formatting cascade', () => {
       chapterDoc.open();
       chapterDoc.write(`<!doctype html><html><head><style id="author-style">
         h2 { color: #111111 !important; }
-        .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; }
+        .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; padding: 6px !important; }
         .dark-callout { background-color: #111827 !important; color: #f9fafb !important; }
         .grad-callout { background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important; }
+        blockquote { border-left: 4px solid #1f2937 !important; background-image: linear-gradient(180deg, #f9fafb, #e5e7eb) !important; }
+        pre { border: 1px solid #111827 !important; column-rule: 1px solid #111827 !important; }
+        table, td, th { border: 1px solid #222222 !important; }
         td, th { background: #efefef !important; color: #1a1a1a !important; }
+        hr { border-top: 1px solid #18181b !important; }
+        svg { color: #111111 !important; }
         a, a span { color: #002244 !important; background-color: #111827 !important; background-image: linear-gradient(90deg, #111827, #1f2937) !important; text-decoration: none; }
       </style></head><body data-turnleaf-style="color: red">
         <h2 id="chapter-heading">Chapter Heading</h2>
@@ -1508,9 +1867,10 @@ describe('ReaderSession publisher formatting cascade', () => {
         <blockquote id="quote-callout" style="background-color: #f4f4f4 !important;"><p id="quote-copy">Quote text</p></blockquote>
         <aside id="aside-callout"><p>Aside note</p></aside>
         <pre id="code-callout">const x = 1;</pre>
-        <table><thead><tr><th id="table-head">Heading</th></tr></thead><tbody><tr><td id="table-cell">Cell</td></tr></tbody></table>
+        <hr id="chapter-rule" />
+        <table id="chapter-table"><thead><tr><th id="table-head">Heading</th></tr></thead><tbody><tr><td id="table-cell">Cell</td></tr></tbody></table>
         <p><a id="chapter-link" href="#fn1"><span id="link-span" style="color: #001122 !important;">Footnote 1</span></a></p>
-        <svg id="diagram" viewBox="0 0 10 10"><rect id="diagram-rect" width="10" height="10" style="color: rgb(200, 10, 20) !important; background-color: rgb(10, 200, 30) !important;" fill="#ff0000" /></svg>
+        <svg id="diagram" viewBox="0 0 10 10"><text id="diagram-label" x="1" y="5">Axis</text><text id="diagram-accent-label" x="1" y="9" fill="#38bdf8">Unit</text><rect id="diagram-rect" width="10" height="10" style="color: rgb(200, 10, 20) !important; background-color: rgb(10, 200, 30) !important;" fill="#ff0000" /></svg>
         <img id="chapter-img" src="diagram.png" alt="Diagram" style="background-color: rgb(240, 240, 240);" />
       </body></html>`);
       chapterDoc.close();
@@ -1539,6 +1899,8 @@ describe('ReaderSession publisher formatting cascade', () => {
         document.documentElement.dataset.theme = theme;
         for (const token of [
           '--color-surface-50',
+          '--color-surface-400',
+          '--color-surface-600',
           '--color-surface-950',
           '--color-primary-300',
           '--color-primary-400',
@@ -1561,9 +1923,10 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       const authorCss = chapterDoc.getElementById('author-style')!.textContent ?? '';
       expect(authorCss).not.toMatch(
-        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?)\s*:[^;{}]*!important/i,
+        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?|border(?:-[a-z-]+)?|(?:-webkit-)?column-rule(?:-color)?)\s*:[^;{}]*!important/i,
       );
-      expect(authorCss).toContain('border-color: rgb(12, 34, 56) !important');
+      expect(authorCss).toContain('border-color: rgb(12, 34, 56)');
+      expect(authorCss).toContain('padding: 6px !important');
       expect(chapterDoc.body.hasAttribute('data-turnleaf-style')).toBe(false);
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).toContain(
         'font-weight: 700 !important',
@@ -1668,10 +2031,13 @@ describe('ReaderSession publisher formatting cascade', () => {
         contrastRatio(cssColorToHex(styleOf('callout-copy').color)!, lightBgHex),
       ).toBeGreaterThanOrEqual(4.5);
 
-      // Dark mode across all 23 themes guarantees >= 4.5:1 contrast for text, callouts, and links.
+      // Dark mode across all 23 themes guarantees >= 4.5:1 contrast for text, callouts, links, and SVG text, plus >= 3:1 borders without getComputedStyle walks.
       for (const theme of skeletonThemes) {
         applyThemeCssVars(theme);
+        const chapterGetComputedStyleSpy = vi.spyOn(frame.contentWindow!, 'getComputedStyle');
         session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+        expect(chapterGetComputedStyleSpy).not.toHaveBeenCalled();
+        chapterGetComputedStyleSpy.mockRestore();
 
         const viewportBgHex = cssColorToHex(
           viewport.style.backgroundColor || viewport.style.background,
@@ -1686,27 +2052,64 @@ describe('ReaderSession publisher formatting cascade', () => {
           parseRgba(frame.contentWindow!.getComputedStyle(chapterDoc.body).backgroundColor).alpha,
         ).toBe(0);
 
-        for (const id of ['chapter-heading', 'callout-copy', 'inline-styled', 'table-cell']) {
+        for (const id of [
+          'chapter-heading',
+          'callout-copy',
+          'grad-callout-copy',
+          'inline-styled',
+          'table-cell',
+        ]) {
           const elBg = parseRgba(styleOf(id).backgroundColor);
           expect(elBg.alpha, `${theme} ${id} background should be transparent`).toBe(0);
+          expect(styleOf(id).backgroundImage, `${theme} ${id} backgroundImage`).toBe('none');
           const fgHex = cssColorToHex(styleOf(id).color)!;
           expect(
             contrastRatio(fgHex, viewportBgHex),
             `${theme} ${id} contrast`,
           ).toBeGreaterThanOrEqual(4.5);
         }
-        expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+        for (const boxId of ['callout-box', 'dark-callout', 'grad-callout']) {
+          expect(parseRgba(styleOf(boxId).backgroundColor).alpha).toBe(0);
+          expect(styleOf(boxId).backgroundImage, `${theme} ${boxId} backgroundImage`).toBe('none');
+        }
 
+        let sampleCompositedCalloutBg = viewportBgHex;
         for (const calloutId of ['quote-callout', 'aside-callout', 'code-callout', 'table-head']) {
           const tint = parseRgba(styleOf(calloutId).backgroundColor);
           expect(tint.alpha, `${theme} ${calloutId} tint alpha`).toBeGreaterThan(0);
           expect(tint.alpha, `${theme} ${calloutId} tint stays translucent`).toBeLessThan(0.25);
+          expect(styleOf(calloutId).backgroundImage, `${theme} ${calloutId} backgroundImage`).toBe(
+            'none',
+          );
           const compositedCalloutBg = compositeHex(tint.hex, tint.alpha, viewportBgHex);
+          sampleCompositedCalloutBg = compositedCalloutBg;
           const fgHex = cssColorToHex(styleOf(calloutId).color)!;
           expect(
             contrastRatio(fgHex, compositedCalloutBg),
             `${theme} ${calloutId} text contrast`,
           ).toBeGreaterThanOrEqual(4.5);
+        }
+
+        for (const borderId of [
+          'chapter-table',
+          'table-head',
+          'table-cell',
+          'chapter-rule',
+          'quote-callout',
+          'code-callout',
+        ]) {
+          const computed = styleOf(borderId);
+          const rawBorder =
+            computed.borderLeftColor || computed.borderTopColor || computed.borderColor;
+          const borderHex = cssColorToHex(rawBorder)!;
+          expect(
+            contrastRatio(borderHex, viewportBgHex),
+            `${theme} ${borderId} border page contrast`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            contrastRatio(borderHex, sampleCompositedCalloutBg),
+            `${theme} ${borderId} border callout contrast`,
+          ).toBeGreaterThanOrEqual(3);
         }
 
         const linkHex = cssColorToHex(styleOf('chapter-link').color)!;
@@ -1720,6 +2123,19 @@ describe('ReaderSession publisher formatting cascade', () => {
             styleOf('chapter-link').textDecorationLine || styleOf('chapter-link').textDecoration,
           ).toContain('underline');
         }
+
+        // Root dark SVG color and unstyled <text> fills reach >= 4.5:1 while child SVG overrides stay intact.
+        const svgColorHex = cssColorToHex(styleOf('diagram').color)!;
+        expect(
+          contrastRatio(svgColorHex, viewportBgHex),
+          `${theme} root svg dark color contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(styleOf('diagram-label').fill.toLowerCase()).toBe('currentcolor');
+        expect(cssColorToHex(styleOf('diagram-label').color)).toBe(svgColorHex);
+        expect(styleOf('diagram-accent-label').fill.toLowerCase()).not.toBe('currentcolor');
+        expect(chapterDoc.getElementById('diagram-accent-label')!.getAttribute('fill')).toBe(
+          '#38bdf8',
+        );
 
         // Media and SVG descendants remain untouched by color resets.
         expect(cssColorToHex(styleOf('diagram-rect').color)).toBe('#c80a14');
@@ -1750,6 +2166,8 @@ describe('ReaderSession publisher formatting cascade', () => {
       testState.sections = [];
       for (const token of [
         '--color-surface-50',
+        '--color-surface-400',
+        '--color-surface-600',
         '--color-surface-950',
         '--color-primary-300',
         '--color-primary-400',
