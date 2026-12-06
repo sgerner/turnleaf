@@ -3,6 +3,7 @@
 ## Unreleased
 
 - test: replace deprecated toThrowError calls in Vitest tests
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
