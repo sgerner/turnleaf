@@ -8,6 +8,7 @@ import {
   isAndroidReleaseWorkflowPath,
 } from './check-android-release-workflow.mjs';
 import {
+  BLOCK_SCALAR_NODE_TYPES,
   INLINE_SCALAR_NODE_TYPES,
   auditDuplicateMappingKeys,
   auditJobTimeoutMinutes,
@@ -58,6 +59,118 @@ const VALID_PERMISSION_SCOPES = new Set([
   'statuses',
 ]);
 const VALID_PERMISSION_LEVELS = new Set(['read', 'write', 'none']);
+const REQUIRED_PR_ACTIVITY_TYPES = ['opened', 'synchronize', 'reopened', 'edited', 'closed'];
+const REQUIRED_PR_ACTIVITY_TYPE_SET = new Set(REQUIRED_PR_ACTIVITY_TYPES);
+const EXPECTED_PR_CONCURRENCY_GROUP =
+  "${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}";
+const EXPECTED_PR_CANCEL_IN_PROGRESS =
+  "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
+
+function readAnyScalarString(entry, aliasCtx) {
+  const rawValueNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawValueNode) return null;
+  const { node, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+  if (invalidAlias || !node || typeof node.value !== 'string') {
+    return null;
+  }
+  if (!INLINE_SCALAR_NODE_TYPES.has(node.type) && !BLOCK_SCALAR_NODE_TYPES.has(node.type)) {
+    return null;
+  }
+  const line =
+    entry.originLine ??
+    getNodeLine(
+      entry.keyWrapper,
+      getNodeLine(entry.valueWrapper, getNodeLine(entry.itemNode, getNodeLine(node))),
+    );
+  return { value: node.value, line };
+}
+
+function splitTopLevelLogicalClauses(expression, operator) {
+  const clauses = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+
+  for (let i = 0; i < expression.length; i += 1) {
+    const ch = expression[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && expression[i - 1] !== '\\') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (depth === 0 && expression.slice(i, i + operator.length) === operator) {
+      clauses.push(expression.slice(start, i).trim());
+      start = i + operator.length;
+      i += operator.length - 1;
+    }
+  }
+
+  if (depth !== 0 || inSingle || inDouble) return null;
+  clauses.push(expression.slice(start).trim());
+  return clauses.filter(Boolean);
+}
+
+function unwrapOuterExpressionParens(clause) {
+  let current = clause.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let wrapsWhole = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const ch = current[i];
+      if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '"' && !inSingle && current[i - 1] !== '\\') inDouble = !inDouble;
+      else if (!inSingle && !inDouble) {
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0 && i < current.length - 1) {
+            wrapsWhole = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!wrapsWhole) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function hasClosedEventGuard(rawIfValue) {
+  const normalized = rawIfValue
+    .replace(/^\$\{\{\s*/, '')
+    .replace(/\s*\}\}$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized) return false;
+
+  const orClauses = splitTopLevelLogicalClauses(normalized, '||');
+  if (!orClauses || orClauses.length === 0) return false;
+
+  return orClauses.every((orClause) => {
+    const unwrappedOr = unwrapOuterExpressionParens(orClause);
+    const andClauses = splitTopLevelLogicalClauses(unwrappedOr, '&&');
+    if (!andClauses || andClauses.length === 0) return false;
+    return andClauses.some((andClause) =>
+      /^github\.event\.action\s*!=\s*(?:'closed'|"closed")$/.test(
+        unwrapOuterExpressionParens(andClause),
+      ),
+    );
+  });
+}
 
 function parseUsesRemainder(rawRemainder) {
   const trimmed = rawRemainder.trim();
@@ -1631,7 +1744,237 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     const rootConcurrencyEntries = topEntries.filter((entry) => entry.keyName === 'concurrency');
     const hasRootConcurrency = rootConcurrencyEntries.length > 0;
 
-    if (!isActionManifest && !hasRootConcurrency && !hasTopJobs && !isReleaseWorkflow) {
+    const onEntry = topEntries.find((candidate) => candidate.keyName === 'on');
+    let isPullRequestWorkflow = false;
+    let prTriggerFallbackLine = 1;
+
+    if (onEntry) {
+      const onLine =
+        onEntry.originLine ??
+        getNodeLine(
+          onEntry.keyWrapper,
+          getNodeLine(onEntry.valueWrapper, getNodeLine(onEntry.itemNode)),
+        );
+      prTriggerFallbackLine = onLine;
+      const rawOnNode = onEntry.valueWrapper?.children?.[0] ?? null;
+      if (rawOnNode) {
+        const unwrappedOn = unwrapNode(rawOnNode, aliasCtx);
+        if (!unwrappedOn.invalidAlias && unwrappedOn.node) {
+          const resolvedOn = unwrappedOn.node;
+          if (
+            INLINE_SCALAR_NODE_TYPES.has(resolvedOn.type) &&
+            typeof resolvedOn.value === 'string'
+          ) {
+            if (resolvedOn.value.trim() === 'pull_request') {
+              isPullRequestWorkflow = true;
+              violations.push({
+                filePath,
+                line: onLine,
+                reason: `pull_request trigger must declare explicit activity types: ${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}`,
+              });
+            }
+          } else if (isSequenceNode(resolvedOn)) {
+            for (const seqItem of resolvedOn.children ?? []) {
+              const rawItem = seqItem.children?.[0] ?? null;
+              const unwrappedItem = unwrapNode(rawItem, aliasCtx);
+              if (
+                !unwrappedItem.invalidAlias &&
+                unwrappedItem.node &&
+                INLINE_SCALAR_NODE_TYPES.has(unwrappedItem.node.type) &&
+                typeof unwrappedItem.node.value === 'string' &&
+                unwrappedItem.node.value.trim() === 'pull_request'
+              ) {
+                isPullRequestWorkflow = true;
+                violations.push({
+                  filePath,
+                  line: getNodeLine(rawItem, onLine),
+                  reason: `pull_request trigger must declare explicit activity types: ${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}`,
+                });
+              }
+            }
+          } else if (isMappingNode(resolvedOn)) {
+            const onOriginLine = rawOnNode.type === 'alias' ? onLine : onEntry.originLine;
+            const onFields = collectMappingEntries(resolvedOn, aliasCtx, onOriginLine);
+            const prEntry = onFields.find((candidate) => candidate.keyName === 'pull_request');
+            if (prEntry) {
+              isPullRequestWorkflow = true;
+              const prLine =
+                prEntry.originLine ??
+                getNodeLine(
+                  prEntry.keyWrapper,
+                  getNodeLine(prEntry.valueWrapper, getNodeLine(prEntry.itemNode, onLine)),
+                );
+              prTriggerFallbackLine = prLine;
+              const rawPrNode = prEntry.valueWrapper?.children?.[0] ?? null;
+              if (!rawPrNode) {
+                violations.push({
+                  filePath,
+                  line: prLine,
+                  reason: `pull_request trigger must declare explicit activity types: ${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}`,
+                });
+              } else {
+                const unwrappedPr = unwrapNode(rawPrNode, aliasCtx);
+                if (!unwrappedPr.invalidAlias) {
+                  if (!isMappingNode(unwrappedPr.node)) {
+                    violations.push({
+                      filePath,
+                      line: prLine,
+                      reason: `pull_request trigger must declare explicit activity types: ${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}`,
+                    });
+                  } else {
+                    const prOriginLine = rawPrNode.type === 'alias' ? prLine : prEntry.originLine;
+                    const prFields = collectMappingEntries(
+                      unwrappedPr.node,
+                      aliasCtx,
+                      prOriginLine,
+                    );
+                    const typesEntry = prFields.find((candidate) => candidate.keyName === 'types');
+                    if (!typesEntry) {
+                      violations.push({
+                        filePath,
+                        line: prLine,
+                        reason: `pull_request trigger must declare explicit activity types: ${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}`,
+                      });
+                    } else {
+                      const typesLine =
+                        typesEntry.originLine ??
+                        getNodeLine(
+                          typesEntry.keyWrapper,
+                          getNodeLine(
+                            typesEntry.valueWrapper,
+                            getNodeLine(typesEntry.itemNode, prLine),
+                          ),
+                        );
+                      const rawTypesNode = typesEntry.valueWrapper?.children?.[0] ?? null;
+                      const unwrappedTypes = unwrapNode(rawTypesNode, aliasCtx);
+                      if (!unwrappedTypes.invalidAlias) {
+                        if (!isSequenceNode(unwrappedTypes.node)) {
+                          violations.push({
+                            filePath,
+                            line: typesLine,
+                            reason: `pull_request.types must be a sequence matching [${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}]`,
+                          });
+                        } else {
+                          const declaredTypes = [];
+                          let hasNonScalarType = false;
+                          for (const typeSeqItem of unwrappedTypes.node.children ?? []) {
+                            const rawTypeItem = typeSeqItem.children?.[0] ?? null;
+                            const unwrappedTypeItem = unwrapNode(rawTypeItem, aliasCtx);
+                            if (unwrappedTypeItem.invalidAlias) continue;
+                            if (
+                              !unwrappedTypeItem.node ||
+                              !INLINE_SCALAR_NODE_TYPES.has(unwrappedTypeItem.node.type) ||
+                              typeof unwrappedTypeItem.node.value !== 'string'
+                            ) {
+                              hasNonScalarType = true;
+                              continue;
+                            }
+                            declaredTypes.push(unwrappedTypeItem.node.value.trim());
+                          }
+                          const declaredSet = new Set(declaredTypes);
+                          const missingTypes = REQUIRED_PR_ACTIVITY_TYPES.filter(
+                            (requiredType) => !declaredSet.has(requiredType),
+                          );
+                          const unexpectedTypes = declaredTypes.filter(
+                            (declaredType) => !REQUIRED_PR_ACTIVITY_TYPE_SET.has(declaredType),
+                          );
+                          if (
+                            hasNonScalarType ||
+                            missingTypes.length > 0 ||
+                            unexpectedTypes.length > 0 ||
+                            declaredSet.size !== declaredTypes.length
+                          ) {
+                            const suffix =
+                              missingTypes.length > 0
+                                ? ` (missing: ${missingTypes.join(', ')})`
+                                : unexpectedTypes.length > 0
+                                  ? ` (unexpected: ${unexpectedTypes.join(', ')})`
+                                  : '';
+                            violations.push({
+                              filePath,
+                              line: typesLine,
+                              reason: `pull_request.types must match [${REQUIRED_PR_ACTIVITY_TYPES.join(', ')}]${suffix}`,
+                            });
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (isPullRequestWorkflow) {
+      const concurrencyEntry = topEntries.find((candidate) => candidate.keyName === 'concurrency');
+      if (!concurrencyEntry) {
+        violations.push({
+          filePath,
+          line: prTriggerFallbackLine,
+          reason: 'pull_request workflow must declare an edit-aware top-level concurrency mapping',
+        });
+      } else {
+        const concurrencyLine =
+          concurrencyEntry.originLine ??
+          getNodeLine(
+            concurrencyEntry.keyWrapper,
+            getNodeLine(concurrencyEntry.valueWrapper, getNodeLine(concurrencyEntry.itemNode)),
+          );
+        const rawConcurrencyNode = concurrencyEntry.valueWrapper?.children?.[0] ?? null;
+        const unwrappedConcurrency = unwrapNode(rawConcurrencyNode, aliasCtx);
+        if (!unwrappedConcurrency.invalidAlias) {
+          if (!isMappingNode(unwrappedConcurrency.node)) {
+            violations.push({
+              filePath,
+              line: concurrencyLine,
+              reason:
+                'pull_request workflow must declare an edit-aware top-level concurrency mapping',
+            });
+          } else {
+            const concurrencyOriginLine =
+              rawConcurrencyNode?.type === 'alias' ? concurrencyLine : concurrencyEntry.originLine;
+            const concurrencyFields = collectMappingEntries(
+              unwrappedConcurrency.node,
+              aliasCtx,
+              concurrencyOriginLine,
+            );
+            const groupEntry = concurrencyFields.find((candidate) => candidate.keyName === 'group');
+            const cancelEntry = concurrencyFields.find(
+              (candidate) => candidate.keyName === 'cancel-in-progress',
+            );
+            const groupScalar = readAnyScalarString(groupEntry, aliasCtx);
+            const normalizedGroup = groupScalar?.value.replace(/\s+/g, ' ').trim() ?? '';
+            if (normalizedGroup !== EXPECTED_PR_CONCURRENCY_GROUP) {
+              violations.push({
+                filePath,
+                line: groupScalar?.line ?? concurrencyLine,
+                reason: `pull_request workflow concurrency.group must isolate non-base edited runs to github.run_id using "${EXPECTED_PR_CONCURRENCY_GROUP}"`,
+              });
+            }
+            const cancelScalar = readAnyScalarString(cancelEntry, aliasCtx);
+            const normalizedCancel = cancelScalar?.value.replace(/\s+/g, ' ').trim() ?? '';
+            if (normalizedCancel !== EXPECTED_PR_CANCEL_IN_PROGRESS) {
+              violations.push({
+                filePath,
+                line: cancelScalar?.line ?? concurrencyLine,
+                reason: `pull_request workflow concurrency.cancel-in-progress must preserve active runs on non-base edits using "${EXPECTED_PR_CANCEL_IN_PROGRESS}"`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      !isActionManifest &&
+      !hasRootConcurrency &&
+      !hasTopJobs &&
+      !isReleaseWorkflow &&
+      !isPullRequestWorkflow
+    ) {
       violations.push({
         filePath,
         line: getNodeLine(rootMap),
@@ -1645,14 +1988,19 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       } else if (topEntry.keyName === 'concurrency' && !isActionManifest) {
         auditConcurrencyEntry(topEntry, aliasCtx, {
           isRoot: true,
-          deferStandardChecks: isReleaseWorkflow,
+          deferStandardChecks: isReleaseWorkflow || isPullRequestWorkflow,
         });
       } else if (topEntry.keyName === 'jobs') {
         const rawJobsNode = topEntry.valueWrapper?.children?.[0] ?? null;
         if (!rawJobsNode) continue;
         const unwrappedJobs = unwrapNode(rawJobsNode, aliasCtx);
         if (unwrappedJobs.invalidAlias || !isMappingNode(unwrappedJobs.node)) {
-          if (!isActionManifest && !hasRootConcurrency && !isReleaseWorkflow) {
+          if (
+            !isActionManifest &&
+            !hasRootConcurrency &&
+            !isReleaseWorkflow &&
+            !isPullRequestWorkflow
+          ) {
             violations.push({
               filePath,
               line: getEntryLine(topEntry),
@@ -1670,7 +2018,8 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
           jobEntries.length === 0 &&
           !isActionManifest &&
           !hasRootConcurrency &&
-          !isReleaseWorkflow
+          !isReleaseWorkflow &&
+          !isPullRequestWorkflow
         ) {
           violations.push({
             filePath,
@@ -1714,7 +2063,12 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
             );
             const deferJobConcurrency =
               isReleaseWorkflow && ANDROID_RELEASE_CONCURRENCY_JOBS.has(jobEntry.keyName);
-            if (jobConcurrencyFields.length === 0 && !hasRootConcurrency && !deferJobConcurrency) {
+            if (
+              jobConcurrencyFields.length === 0 &&
+              !hasRootConcurrency &&
+              !deferJobConcurrency &&
+              !isPullRequestWorkflow
+            ) {
               violations.push({
                 filePath,
                 line: jobLine,
@@ -1728,6 +2082,18 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
                   deferStandardChecks: deferJobConcurrency,
                 });
               }
+            }
+          }
+
+          if (isPullRequestWorkflow) {
+            const jobIfEntry = jobFields.find((candidate) => candidate.keyName === 'if');
+            const jobIfScalar = readAnyScalarString(jobIfEntry, aliasCtx);
+            if (!jobIfScalar || !hasClosedEventGuard(jobIfScalar.value)) {
+              violations.push({
+                filePath,
+                line: jobIfScalar?.line ?? jobLine,
+                reason: `job "${jobEntry.keyName}" in pull_request workflow must guard against closed events with "github.event.action != 'closed'"`,
+              });
             }
           }
 
