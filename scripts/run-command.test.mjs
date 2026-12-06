@@ -194,75 +194,99 @@ describe('runCommand', () => {
   });
 });
 
-describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', () => {
-  it('targets master with retarget-aware edited gating in codeql.yml', async () => {
-    const codeqlYaml = await readFile(
-      join(projectRoot, '.github', 'workflows', 'codeql.yml'),
-      'utf8',
-    );
+describe('workflow concurrency, timeout-minutes, and PR retarget/edit guards', () => {
+  it('aligns retarget-aware edited and closed PR gating across ci.yml, codeql.yml, and dependency-review.yml', async () => {
+    const [ciYaml, codeqlYaml, depReviewYaml] = await Promise.all([
+      readFile(join(projectRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
+      readFile(join(projectRoot, '.github', 'workflows', 'codeql.yml'), 'utf8'),
+      readFile(join(projectRoot, '.github', 'workflows', 'dependency-review.yml'), 'utf8'),
+    ]);
 
     expect(codeqlYaml).not.toMatch(/^\s*-\s*main\s*$/m);
     expect(codeqlYaml).toMatch(
       /push:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*pull_request:\s*\n\s*branches:\s*\n\s*-\s*master\s*\n\s*types:\s*\n\s*-\s*opened\s*\n\s*-\s*synchronize\s*\n\s*-\s*reopened\s*\n\s*-\s*edited\s*\n\s*-\s*closed/,
     );
-    expect(codeqlYaml).toContain('github.event.changes.base.ref.from');
+    expect(ciYaml).toMatch(
+      /pull_request:\s*\n\s*types:\s*\n\s*-\s*opened\s*\n\s*-\s*synchronize\s*\n\s*-\s*reopened\s*\n\s*-\s*edited\s*\n\s*-\s*closed/,
+    );
+    expect(depReviewYaml).toMatch(
+      /pull_request:\s*\n\s*types:\s*\n\s*-\s*opened\s*\n\s*-\s*synchronize\s*\n\s*-\s*reopened\s*\n\s*-\s*edited\s*\n\s*-\s*closed/,
+    );
+
+    const expectedConcurrencyGroup =
+      "group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}";
+    const expectedCancelInProgress =
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
+
+    for (const prWorkflowYaml of [ciYaml, codeqlYaml, depReviewYaml]) {
+      expect(prWorkflowYaml).toContain(expectedConcurrencyGroup);
+      expect(prWorkflowYaml).toContain(expectedCancelInProgress);
+      expect(prWorkflowYaml).toContain('github.event.changes.base.ref.from');
+    }
+
     expect(codeqlYaml).toContain('timeout-minutes: 45');
     expect(codeqlYaml).toContain('language: javascript-typescript');
     expect(codeqlYaml).toContain('language: java-kotlin');
     expect(codeqlYaml).toContain('languages: swift');
     expect(codeqlYaml).toContain('category: /language:swift');
 
-    expect(
-      evaluateCodeqlEvent({
-        eventName: 'pull_request',
-        action: 'edited',
-        prNumber: 249,
-        baseRefFrom: 'feature/parent-stack',
-      }),
-    ).toEqual({
-      group: 'CodeQL-249',
-      cancelInProgress: true,
-      shouldAnalyze: true,
-    });
-
-    expect(
-      evaluateCodeqlEvent({
-        eventName: 'pull_request',
-        action: 'edited',
-        prNumber: 249,
-        baseRefFrom: undefined,
-        runId: 7777,
-      }),
-    ).toEqual({
-      group: 'CodeQL-7777',
-      cancelInProgress: false,
-      shouldAnalyze: false,
-    });
-
-    expect(
-      evaluateCodeqlEvent({
-        eventName: 'pull_request',
-        action: 'closed',
-        prNumber: 249,
-      }),
-    ).toEqual({
-      group: 'CodeQL-249',
-      cancelInProgress: true,
-      shouldAnalyze: false,
-    });
-
-    for (const action of ['opened', 'synchronize', 'reopened']) {
+    for (const workflow of ['CodeQL', 'CI', 'Dependency Review']) {
       expect(
         evaluateCodeqlEvent({
+          workflow,
           eventName: 'pull_request',
-          action,
+          action: 'edited',
           prNumber: 249,
+          baseRefFrom: 'feature/parent-stack',
         }),
       ).toEqual({
-        group: 'CodeQL-249',
+        group: `${workflow}-249`,
         cancelInProgress: true,
         shouldAnalyze: true,
       });
+
+      expect(
+        evaluateCodeqlEvent({
+          workflow,
+          eventName: 'pull_request',
+          action: 'edited',
+          prNumber: 249,
+          baseRefFrom: undefined,
+          runId: 7777,
+        }),
+      ).toEqual({
+        group: `${workflow}-7777`,
+        cancelInProgress: false,
+        shouldAnalyze: false,
+      });
+
+      expect(
+        evaluateCodeqlEvent({
+          workflow,
+          eventName: 'pull_request',
+          action: 'closed',
+          prNumber: 249,
+        }),
+      ).toEqual({
+        group: `${workflow}-249`,
+        cancelInProgress: true,
+        shouldAnalyze: false,
+      });
+
+      for (const action of ['opened', 'synchronize', 'reopened']) {
+        expect(
+          evaluateCodeqlEvent({
+            workflow,
+            eventName: 'pull_request',
+            action,
+            prNumber: 249,
+          }),
+        ).toEqual({
+          group: `${workflow}-249`,
+          cancelInProgress: true,
+          shouldAnalyze: true,
+        });
+      }
     }
 
     for (const eventName of ['push', 'schedule', 'workflow_dispatch']) {
@@ -294,27 +318,24 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
       readFile(join(projectRoot, 'scripts', 'capacitor-open.mjs'), 'utf8'),
     ]);
 
-    expect(depReviewYaml).toContain(
-      'group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
-    );
-    expect(depReviewYaml).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-    );
+    expect(depReviewYaml).toContain('scan-dependencies:');
+    expect(depReviewYaml).toContain('dependency-review:');
     expect(depReviewYaml).toContain('timeout-minutes: 10');
+    expect(depReviewYaml).toContain('timeout-minutes: 15');
 
     expect(gradleSubmissionYaml).toContain(
       'group: ${{ github.workflow }}-${{ github.event.workflow_run.id || github.run_id }}',
     );
 
     expect(ciYaml).toMatch(
-      /web-and-android-checks:\s*\n\s*if:\s*github\.event\.action\s*!=\s*'closed'\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
+      /web-and-android-checks:\s*\n\s*if:\s*>-\s*\n\s*github\.event\.action\s*!=\s*'closed'\s*&&\s*\n\s*!\(github\.event\.action\s*==\s*'edited'\s*&&\s*!github\.event\.changes\.base\.ref\.from\)\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
     );
 
     const expectedJobTimeouts = [
-      [ciYaml, 4, [25, 25, 25, 5]],
-      [depReviewYaml, 1, [10]],
+      [ciYaml, 4, [25, 25, 25, 60]],
+      [depReviewYaml, 2, [10, 15]],
       [gradleSubmissionYaml, 1, [5]],
-      [codeqlYaml, 4, [5, 45, 45, 5]],
+      [codeqlYaml, 4, [5, 45, 45, 55]],
       [releaseYaml, 3, [35, 10, 10]],
     ];
 

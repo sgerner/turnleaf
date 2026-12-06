@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci: align PR triggers with per-workflow polling gates
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
