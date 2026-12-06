@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: focus chapter illustrations inline with compact viewer layout
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
