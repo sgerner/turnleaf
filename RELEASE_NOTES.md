@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: reset dark CSS surfaces and embed sanitized SVG styles
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
