@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  APK_TOOL_TIMEOUT_MS,
   EXPECTED_PACKAGE_NAME,
   EXPECTED_RELEASE_CERT_SHA256,
   compareBuildToolsVersions,
@@ -544,7 +545,7 @@ describe('Android release APK verification', () => {
         TURNLEAF_KEY_PASSWORD: 'secret-key-password',
       },
       run: (command, args, options) => {
-        calls.push([command, args, options?.env]);
+        calls.push([command, args, options?.env, options?.timeout]);
         if (command === 'java') {
           return { status: 0, stdout: '', stderr: 'openjdk version "21.0.4" 2026-07-16' };
         }
@@ -573,10 +574,31 @@ describe('Android release APK verification', () => {
     expect(calls[1][1]).toEqual(['verify', '--min-sdk-version', '24', '--print-certs', apkPath]);
     expect(calls[1][2]?.TURNLEAF_STORE_PASSWORD).toBeUndefined();
     expect(calls[1][2]?.TURNLEAF_KEY_PASSWORD).toBeUndefined();
+    expect(calls[1][3]).toBe(APK_TOOL_TIMEOUT_MS);
     expect(calls[2][0]).toBe('/sdk/build-tools/36.0.0/aapt2');
     expect(calls[2][1]).toEqual(['dump', 'badging', apkPath]);
     expect(calls[2][2]?.TURNLEAF_STORE_PASSWORD).toBeUndefined();
     expect(calls[2][2]?.TURNLEAF_KEY_PASSWORD).toBeUndefined();
+    expect(calls[2][3]).toBe(APK_TOOL_TIMEOUT_MS);
+
+    expect(() =>
+      verifyReleaseApk({
+        apkPath,
+        allowAnyCert: true,
+        variablesPath: variablesGradlePath,
+        candidates: [{ path: '/sdk', source: 'ANDROID_HOME' }],
+        ioOptions,
+        platform: 'linux',
+        run: (command) => {
+          if (command === 'java') {
+            return { status: 0, stdout: '', stderr: 'openjdk version "21.0.4" 2026-07-16' };
+          }
+          const timeoutError = new Error('spawnSync apksigner ETIMEDOUT');
+          timeoutError.code = 'ETIMEDOUT';
+          return { status: null, signal: 'SIGTERM', stdout: '', stderr: '', error: timeoutError };
+        },
+      }),
+    ).toThrow('spawnSync apksigner ETIMEDOUT');
 
     expect(() =>
       verifyReleaseApk({
