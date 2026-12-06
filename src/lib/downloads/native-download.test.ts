@@ -74,6 +74,7 @@ import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { Network } from '@capacitor/network';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { ServerUrlError } from '../kavita/url';
 import { beginEpubDownloadSession } from './download-session';
 import {
   CoverTransferError,
@@ -1936,7 +1937,7 @@ describe('native cover cache', () => {
           type: 'file' as const,
           size: meta.size,
           mtime: meta.mtime,
-          uri: `file://${path === directory ? `${directory}/${filePath.slice(path.length + 1)}` : filePath}`,
+          uri: `file://${filePath}`,
         }));
       if (holdReaddir) {
         holdReaddir = false;
@@ -2621,6 +2622,127 @@ describe('Android private transfer boundary and manifest permissions', () => {
       readTimeout: 5_000,
       serverOrigin: 'https://books.example.com',
     });
+  });
+
+  it('strips # fragments while preserving underscore hosts and bracketed redirect bytes, and marks OS-PLUG-FLTR-0005 as invalidUrl without retries', async () => {
+    vi.useFakeTimers();
+    native.privateDownloadFile
+      .mockRejectedValueOnce({
+        code: 'OS-PLUG-FLTR-0010',
+        data: {
+          httpStatus: 302,
+          headers: {
+            Location: '/cdn/Book%20[Vol.1].epub?edition={abc-123}&filter=a|b^c#chapter-1',
+          },
+        },
+      })
+      .mockImplementationOnce(async () => {
+        native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+        return { path: 'file://books/lan-redirect-book.epub.partial' };
+      });
+
+    await expect(
+      downloadEpub(
+        'http://kavita_server:5000/api/Download/chapter?chapterId=9#section-top',
+        'secret',
+        'lan-redirect-book',
+        undefined,
+        'http://kavita_server:5000',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/lan-redirect-book.epub' });
+
+    expect(native.privateDownloadFile).toHaveBeenCalledTimes(2);
+    expect(native.privateDownloadFile.mock.calls[0]?.[0]).toMatchObject({
+      url: 'http://kavita_server:5000/api/Download/chapter?chapterId=9',
+      serverOrigin: 'http://kavita_server:5000',
+      disableRedirects: true,
+    });
+    expect(native.privateDownloadFile.mock.calls[1]?.[0]).toMatchObject({
+      url: 'http://kavita_server:5000/cdn/Book%20[Vol.1].epub?edition={abc-123}&filter=a|b^c',
+      serverOrigin: 'http://kavita_server:5000',
+      disableRedirects: true,
+    });
+
+    // Invalid URLs before dispatch throw ServerUrlError
+    await expect(
+      downloadEpub(
+        'not-a-valid-url',
+        'secret',
+        'bad-url-book',
+        undefined,
+        'https://books.example.com',
+      ),
+    ).rejects.toBeInstanceOf(ServerUrlError);
+    await expect(
+      cacheCover(
+        'ftp://books.example.com/cover.png',
+        'secret',
+        99,
+        undefined,
+        'server-android',
+        true,
+        'https://books.example.com',
+      ),
+    ).rejects.toBeInstanceOf(ServerUrlError);
+
+    // OS-PLUG-FLTR-0005 sets invalidUrl=true without retrying on both EPUB and cover transfers
+    native.privateDownloadFile.mockClear();
+    native.deleted = [];
+    clearDiagnostics();
+    native.privateDownloadFile.mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0005',
+      message: 'Invalid download URL.',
+    });
+
+    const epubInvalid = expect(
+      downloadEpub(
+        'http://my_nas.local:5000/api/Download/chapter?chapterId=9',
+        'secret',
+        'invalid-url-book',
+        undefined,
+        'http://my_nas.local:5000',
+      ),
+    ).rejects.toEqual(new EpubTransferError(undefined, false, false, true));
+    await Promise.all([epubInvalid, vi.runAllTimersAsync()]);
+
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.deleted).toContain('books/invalid-url-book.epub.partial');
+    expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).not.toContain(
+      'detail=download-retry',
+    );
+
+    vi.mocked(Filesystem.stat).mockRejectedValue(new Error('uncached'));
+    native.privateDownloadFile.mockClear();
+    native.deleted = [];
+    native.privateDownloadFile.mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0005',
+      message: 'Invalid download URL.',
+    });
+
+    await expect(
+      cacheCover(
+        [
+          'http://kavita.5g:5000/api/Image/chapter-cover?chapterId=7#cover',
+          'http://kavita.5g:5000/api/Image/series-cover?seriesId=7',
+        ],
+        'secret',
+        7,
+        undefined,
+        'server-android',
+        true,
+        'http://kavita.5g:5000',
+      ),
+    ).rejects.toEqual(new CoverTransferError(undefined, false, false, true));
+
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.privateDownloadFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: 'http://kavita.5g:5000/api/Image/chapter-cover?chapterId=7',
+        serverOrigin: 'http://kavita.5g:5000',
+        disableRedirects: true,
+      }),
+    );
+    expect(native.deleted).toContain('covers/server-android/7.img.partial');
   });
 
   it('keeps AndroidManifest.xml Internet-only and registers permissionless AppPrivateTransferPlugin', () => {

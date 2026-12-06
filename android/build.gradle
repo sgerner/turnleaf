@@ -27,8 +27,22 @@ allprojects {
 }
 
 subprojects {
+    configurations.configureEach { cfg ->
+        if (cfg.name != 'androidApis') {
+            cfg.resolutionStrategy.activateDependencyLocking()
+        }
+        if (cfg.name.endsWith('DependenciesMetadata') &&
+            !(cfg.name =~ /(?:^debug|^release|Debug|Release)/) &&
+            !cfg.attributes.contains(com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE)) {
+            cfg.attributes.attribute(
+                com.android.build.api.attributes.BuildTypeAttr.ATTRIBUTE,
+                objects.named(com.android.build.api.attributes.BuildTypeAttr, 'release')
+            )
+        }
+    }
+
     dependencyLocking {
-        lockAllConfigurations()
+        lockMode = LockMode.STRICT
         if (project.path != ':app') {
             lockFile = rootProject.file("gradle/dependency-locks/${project.name}.lockfile")
         }
@@ -43,33 +57,78 @@ subprojects {
                 throw new GradleException("Missing dependency lockfile for ${project.path}: ${targetLockFile}")
             }
             def lockedNames = new LinkedHashSet<String>()
+            boolean hasLockEntry = false
             targetLockFile.eachLine('UTF-8') { line ->
                 def trimmed = line.trim()
                 if (!trimmed || trimmed.startsWith('#')) {
                     return
                 }
-                int eqIndex = trimmed.indexOf('=')
-                if (eqIndex > 0 && eqIndex + 1 < trimmed.length()) {
-                    trimmed.substring(eqIndex + 1).split(',').each { cfgName ->
-                        if (cfgName) {
-                            lockedNames.add(cfgName)
-                        }
-                    }
+                if (trimmed == 'empty=') {
+                    hasLockEntry = true
+                    return
                 }
+                if (trimmed.startsWith('empty=')) {
+                    def rawEmptyConfigs = trimmed.substring('empty='.length()).split(',', -1)
+                    if (rawEmptyConfigs.any { !it || it.trim() != it }) {
+                        throw new GradleException(
+                            "Invalid empty= lock entry for ${project.path} in ${targetLockFile}: ${trimmed}"
+                        )
+                    }
+                    rawEmptyConfigs.each { cfgName ->
+                        lockedNames.add(cfgName)
+                    }
+                    hasLockEntry = true
+                    return
+                }
+                int eqIndex = trimmed.indexOf('=')
+                def moduleKey = eqIndex > 0 ? trimmed.substring(0, eqIndex) : ''
+                def rawConfigs = eqIndex > 0 && eqIndex + 1 < trimmed.length()
+                    ? trimmed.substring(eqIndex + 1).split(',', -1)
+                    : ([] as String[])
+                if (!(moduleKey ==~ /^[^#=\s:]+:[^#=\s:]+:[^#=\s]+$/) ||
+                    rawConfigs.length == 0 ||
+                    rawConfigs.any { !it || it.trim() != it }) {
+                    throw new GradleException(
+                        "Invalid module lock entry for ${project.path} in ${targetLockFile}: ${trimmed}"
+                    )
+                }
+                rawConfigs.each { cfgName ->
+                    lockedNames.add(cfgName)
+                }
+                hasLockEntry = true
+            }
+            if (!hasLockEntry) {
+                throw new GradleException(
+                    "Dependency lockfile for ${project.path} contains no lock entries: ${targetLockFile}"
+                )
             }
             lockedNames.each { cfgName ->
                 def cfg = configurations.findByName(cfgName)
-                if (cfg == null || !cfg.canBeResolved) {
+                if (cfg == null || !cfg.canBeResolved || cfg.name == 'androidApis') {
                     throw new GradleException(
                         "Locked configuration ${project.path}:${cfgName} is missing or not resolvable"
                     )
                 }
+            }
+            def resolvableConfigs = configurations.findAll { cfg ->
+                cfg.canBeResolved && cfg.name != 'androidApis'
+            }
+            def unlockedConfigs = resolvableConfigs
+                .collect { it.name }
+                .findAll { !lockedNames.contains(it) }
+                .sort()
+            if (!unlockedConfigs.isEmpty()) {
+                throw new GradleException(
+                    "Unlocked resolvable configurations for ${project.path} missing from ${targetLockFile}: ${unlockedConfigs.join(', ')}"
+                )
+            }
+            resolvableConfigs.each { cfg ->
                 def failures = cfg.incoming.resolutionResult.allDependencies.findAll {
                     it instanceof org.gradle.api.artifacts.result.UnresolvedDependencyResult
                 }
                 if (!failures.isEmpty()) {
                     throw new GradleException(
-                        "Locked dependency resolution failed for ${project.path}:${cfgName}",
+                        "Locked dependency resolution failed for ${project.path}:${cfg.name}",
                         failures.first().failure
                     )
                 }

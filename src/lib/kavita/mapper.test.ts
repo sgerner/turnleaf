@@ -1639,139 +1639,7 @@ it('encodes skipped cover scopes for zero volumeId and hasCoverImage === false',
   ).toBeNull();
 });
 
-it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {
-  const series = {
-    id: 42,
-    name: 'Hainish Cycle',
-    libraryId: 1,
-    format: 3,
-    pages: 20,
-    pagesRead: 0,
-    created: '2026-09-05',
-    latestReadDate: '0001-01-01T00:00:00',
-    coverImage: null,
-  } satisfies KavitaSeries;
-  const detail = {
-    chapters: [],
-    specials: [
-      {
-        id: 100,
-        title: 'Replaced Filename v1',
-        titleName: 'The Dispossessed',
-        volumeId: 420,
-        pages: 10,
-        pagesRead: 0,
-        summary: '',
-        format: 3,
-        isbn: '978-0-06-105488-4',
-        range: 'the-dispossessed-v1.epub',
-        number: '-100000',
-        isSpecial: true,
-        files: [{ id: 100, bytes: 153600, extension: '.epub', format: 3 }],
-        writers: [{ name: 'Ursula K. Le Guin' }],
-      },
-      {
-        id: 101,
-        title: 'Book 2',
-        titleName: 'Book 2',
-        volumeId: 421,
-        pages: 12,
-        pagesRead: 0,
-        summary: '',
-        format: 3,
-        number: '2',
-        range: 'Book 2',
-        files: [{ id: 101, bytes: 160000, extension: '.epub', format: 3 }],
-        writers: [{ name: 'Ursula K. Le Guin' }],
-      },
-    ],
-    volumes: [],
-    storylineChapters: [],
-  } satisfies KavitaSeriesDetail;
-
-  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
-    {
-      id: 'primary:42:100',
-      chapterKey: 'isbn:9780061054884',
-      remoteFileSize: 153600,
-    },
-    {
-      id: 'primary:42:101',
-      chapterKey: 'number:2',
-      remoteFileSize: 160000,
-    },
-  ]);
-});
-
-it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {
-  const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
-  const detail = normalizeSeriesDetail({
-    chapters: [
-      {
-        id: 150,
-        volumeId: 15,
-        pages: 40,
-        pagesRead: 10,
-        lastReadingProgressUtc: '2026-09-04T10:00:00.9876543',
-        files: [{ id: 150, format: 3, bytes: 1000 }],
-      },
-      {
-        id: 151,
-        volumeId: 15,
-        pages: 40,
-        pagesRead: 0,
-        lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
-        files: [{ id: 151, format: 3, bytes: 1000 }],
-      },
-      {
-        id: 152,
-        volumeId: 15,
-        pages: 40,
-        pagesRead: 14,
-        lastReadingProgressUtc: '2024-02-29T16:30:00+02:00',
-        files: [{ id: 152, format: 3, bytes: 1000 }],
-      },
-      {
-        id: 153,
-        volumeId: 15,
-        pages: 40,
-        pagesRead: 20,
-        lastReadingProgressUtc: '2026-02-30T10:00:00Z',
-        files: [{ id: 153, format: 3, bytes: 1000 }],
-      },
-    ],
-  });
-
-  const books = mapSeriesToBooks('primary', series, detail);
-  expect(books).toMatchObject([
-    {
-      chapterId: 150,
-      pagesRead: 10,
-      lastReadAt: '2026-09-04T10:00:00.987Z',
-    },
-    {
-      chapterId: 151,
-      pagesRead: 0,
-      lastReadAt: null,
-    },
-    {
-      chapterId: 152,
-      pagesRead: 14,
-      lastReadAt: '2024-02-29T14:30:00.000Z',
-    },
-    {
-      chapterId: 153,
-      pagesRead: 20,
-      lastReadAt: null,
-      remoteReadDateKnown: false,
-    },
-  ]);
-  expect(books[0]?.remoteReadDateKnown).toBeUndefined();
-  expect(books[1]?.remoteReadDateKnown).toBeUndefined();
-  expect(books[2]?.remoteReadDateKnown).toBeUndefined();
-});
-
-it('indexes active cover keys by slot in a single parse pass while preserving exclusions, first-match precedence, and sub-millisecond 10,000-book lookups', () => {
+it('indexes active cover keys by slot in a single parse pass while preserving exclusions and first-match precedence', () => {
   const series = {
     id: 82,
     name: 'Monarchies',
@@ -1919,7 +1787,141 @@ it('indexes active cover keys by slot in a single parse pass while preserving ex
   expect(indexed.get('custom-slot')).toBe('custom-slot:rev2');
   expect(indexed.has('s90-v1-c900')).toBe(false);
   expect(indexed.has('s0-v0-c0')).toBe(false);
+});
 
+it('derives stable chapterKey markers while keeping composite server:series:chapter IDs', () => {
+  const series = {
+    id: 42,
+    name: 'Hainish Cycle',
+    libraryId: 1,
+    format: 3,
+    pages: 20,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: null,
+  } satisfies KavitaSeries;
+  const detail = {
+    chapters: [],
+    specials: [
+      {
+        id: 100,
+        title: 'Replaced Filename v1',
+        titleName: 'The Dispossessed',
+        volumeId: 420,
+        pages: 10,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        isbn: '978-0-06-105488-4',
+        range: 'the-dispossessed-v1.epub',
+        number: '-100000',
+        isSpecial: true,
+        files: [{ id: 100, bytes: 153600, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Ursula K. Le Guin' }],
+      },
+      {
+        id: 101,
+        title: 'Book 2',
+        titleName: 'Book 2',
+        volumeId: 421,
+        pages: 12,
+        pagesRead: 0,
+        summary: '',
+        format: 3,
+        number: '2',
+        range: 'Book 2',
+        files: [{ id: 101, bytes: 160000, extension: '.epub', format: 3 }],
+        writers: [{ name: 'Ursula K. Le Guin' }],
+      },
+    ],
+    volumes: [],
+    storylineChapters: [],
+  } satisfies KavitaSeriesDetail;
+
+  expect(mapSeriesToBooks('primary', series, detail)).toMatchObject([
+    {
+      id: 'primary:42:100',
+      chapterKey: 'isbn:9780061054884',
+      remoteFileSize: 153600,
+    },
+    {
+      id: 'primary:42:101',
+      chapterKey: 'number:2',
+      remoteFileSize: 160000,
+    },
+  ]);
+});
+
+it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical UTC while rejecting February 30 and preserving unread sentinels', () => {
+  const series = normalizeSeriesPage([{ id: 15, libraryId: 1, format: 3, pages: 40 }])[0]!;
+  const detail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 150,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 10,
+        lastReadingProgressUtc: '2026-09-04T10:00:00.9876543',
+        files: [{ id: 150, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 151,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 0,
+        lastReadingProgressUtc: '0001-01-01T00:00:00.0000000',
+        files: [{ id: 151, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 152,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 14,
+        lastReadingProgressUtc: '2024-02-29T16:30:00+02:00',
+        files: [{ id: 152, format: 3, bytes: 1000 }],
+      },
+      {
+        id: 153,
+        volumeId: 15,
+        pages: 40,
+        pagesRead: 20,
+        lastReadingProgressUtc: '2026-02-30T10:00:00Z',
+        files: [{ id: 153, format: 3, bytes: 1000 }],
+      },
+    ],
+  });
+
+  const books = mapSeriesToBooks('primary', series, detail);
+  expect(books).toMatchObject([
+    {
+      chapterId: 150,
+      pagesRead: 10,
+      lastReadAt: '2026-09-04T10:00:00.987Z',
+    },
+    {
+      chapterId: 151,
+      pagesRead: 0,
+      lastReadAt: null,
+    },
+    {
+      chapterId: 152,
+      pagesRead: 14,
+      lastReadAt: '2024-02-29T14:30:00.000Z',
+    },
+    {
+      chapterId: 153,
+      pagesRead: 20,
+      lastReadAt: null,
+      remoteReadDateKnown: false,
+    },
+  ]);
+  expect(books[0]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[1]?.remoteReadDateKnown).toBeUndefined();
+  expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('resolves 48 active cover slots in under 1ms across a 10,000-book catalog', () => {
   const tenThousandBooks = Array.from({ length: 10_000 }, (_, index) => {
     const id = index + 1;
     return {

@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { trapModalKeydown } from '../a11y/modal-focus';
+  import { forwardDialogScrollKey } from '../a11y/stage-scroll';
 
   type DialogWidth = 'sm' | 'md' | 'lg';
   type DialogVariant = 'center' | 'reader-sheet';
@@ -75,6 +76,10 @@
     onkeydown={(event) => {
       onDialogKeydown?.(event);
       trapModalKeydown(event, event.currentTarget, onClose);
+      forwardDialogScrollKey(
+        event,
+        bodyElement ?? event.currentTarget.querySelector<HTMLElement>('.dialog-body'),
+      );
     }}
     transition:fly={{ y: isReaderSheet ? 12 : 16, duration: 150 }}
     onoutroend={onOutroEnd}

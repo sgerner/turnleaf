@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const ANDROID_PLATFORM = 'android-36';
 const MIN_JAVA_MAJOR = 17;
+export const JAVA_VERSION_TIMEOUT_MS = 10_000;
 
 const BUILD_TOOLS_VERSION = /^\d+\.\d+\.\d+(?:[-.][0-9A-Za-z]+)*$/;
 
@@ -171,8 +172,11 @@ export function validateJavaCompatibility(javaMajor, minimum = MIN_JAVA_MAJOR) {
   };
 }
 
-export function detectJavaCompatibility({ run = spawnSync } = {}) {
-  const result = run('java', ['-version'], { encoding: 'utf8' });
+export function detectJavaCompatibility({
+  run = spawnSync,
+  timeout = JAVA_VERSION_TIMEOUT_MS,
+} = {}) {
+  const result = run('java', ['-version'], { encoding: 'utf8', timeout });
   const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
   const major = parseJavaMajor(output);
   return validateJavaCompatibility(major);
