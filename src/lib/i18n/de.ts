@@ -11,6 +11,8 @@ export const de: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON-Sicherung einfügen',
   'notesBackup.hidePasteRestore': 'JSON-Wiederherstellung ausblenden',
   'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
+  'notesBackup.pasteJsonHint':
+    'Füge ein von diesem Kavita-Server exportiertes Turnleaf-Sicherungs-JSON der Version 2 ein (mit serverFingerprint und books).',
   'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
   'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
   'notesBackup.selectAll': 'Alles auswählen',
@@ -156,7 +158,10 @@ export const de: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'Die Verbindung hat funktioniert, aber die lokale Einrichtung konnte nicht gespeichert und der Schlüssel nicht bereinigt werden. Versuche es erneut oder entferne den Server in den Einstellungen.',
   'onboarding.error.setupFailed': 'Turnleaf konnte die Einrichtung nicht abschließen.',
+  'onboarding.error.emptyServerUrl': 'Gib deine Kavita-Serveradresse ein.',
   'onboarding.error.invalidServerUrl': 'Gib eine gültige HTTP- oder HTTPS-Kavita-Server-URL ein.',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'Entferne Zugangsdaten und Abfrageparameter aus der Serveradresse.',
   'onboarding.error.credentialSaveFailed':
     'Turnleaf konnte den Kavita-Auth-Schlüssel nicht im sicheren Speicher ablegen.',
   'kavita.error.authRejected': 'Kavita hat diesen Auth-Schlüssel abgelehnt.',
@@ -204,7 +209,7 @@ export const de: PartialMessages = {
   'diagnostics.copied': 'Diagnose kopiert. Vor dem Teilen prüfen.',
   'diagnostics.copyUnavailable':
     'Kopieren ist hier nicht verfügbar. Öffne das Protokoll unten zum Markieren und Kopieren oder lade es herunter.',
-  'diagnostics.savedToDocuments': 'In Dokumente als {filename} gespeichert. Vor dem Teilen prüfen.',
+  'diagnostics.savedToDocuments': 'Als {filename} gespeichert. Vor dem Teilen prüfen.',
   'diagnostics.downloadReviewHint':
     'Prüfe das Protokoll vor dem Teilen. Falls die Datei nicht heruntergeladen wurde, wähle sie unten aus und kopiere sie.',
   'diagnostics.downloadUnavailable':
@@ -212,6 +217,7 @@ export const de: PartialMessages = {
   'diagnostics.cleared': 'Diagnose gelöscht.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Zur Bibliothekssuche springen',
   'library.skipToBooks': 'Zu den Büchern der Bibliothek springen',
   'library.openingReader': 'Reader wird geöffnet…',
   'library.readerLoadError':
@@ -225,7 +231,10 @@ export const de: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Bibliothek aktualisieren',
   'library.refreshTitle': 'Aktualisieren',
   'library.continueReadingNextVolume': 'Weiterlesen · Nächster Band',
+  'library.continueReadingNextPart': 'Weiterlesen · Nächster Teil',
+  'library.continueReadingNextInList': 'Weiterlesen · Nächstes in der Liste',
   'library.downloadToResumeSuffix': '· Zum Weiterlesen herunterladen',
+  'library.unavailableOfflineSuffix': '· Offline nicht verfügbar',
   'library.continueReading': 'Weiterlesen',
   'library.unknownAuthor': 'Unbekannter Autor',
   'library.complete': 'abgeschlossen',
@@ -257,17 +266,19 @@ export const de: PartialMessages = {
   'library.shelfReadingListLabel': 'Liste: {title}',
   'library.shelfCollectionLabel': 'Sammlung: {title}',
   'library.fallbackLibraryName': 'Bibliothek {id}',
+  'library.moreShelvesAriaLabel': 'Weitere Bibliotheksregale',
+  'library.moreShelvesPlaceholder': 'Weitere Regale ({count})',
   'library.author': 'Autor',
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
-  'library.activeAuthorChip': 'Autor: {author}',
   'library.clearAuthorChipAriaLabel': 'Autor: {author}, Filter zurücksetzen',
-  'library.activeSeriesChip': 'Reihe: {series}',
   'library.clearSeriesChipAriaLabel': 'Reihe: {series}, Filter zurücksetzen',
   'library.clearFilterValue': 'Filter {label} zurücksetzen',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} Optionen verfügbar.',
+  'library.filterMatchesTruncated':
+    '{shown} von {total} Optionen angezeigt. Zum Eingrenzen tippen.',
   'library.filterNoMatches': 'Keine passenden Optionen.',
   'library.activeFiltersAriaLabel': 'Aktive Filter',
   'library.activeFiltersCountNone': 'Keine aktiven Filter.',
@@ -278,9 +289,7 @@ export const de: PartialMessages = {
   'library.chipSort': 'Sortierung: {sort}',
   'library.removeSortFilter': 'Sortierung entfernen: {sort}',
   'library.chipAuthor': 'Autor: {author}',
-  'library.removeAuthorFilter': 'Autorenfilter entfernen: {author}',
   'library.chipSeries': 'Reihe: {series}',
-  'library.removeSeriesFilter': 'Reihenfilter entfernen: {series}',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -414,10 +423,6 @@ export const de: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'Die gespeicherte Leseposition hat sich geändert. Synchronisiere erneut.',
   'library.msg.markedAsRead': '{title} als gelesen markiert.',
-  'library.msg.removedBook': '{title} von diesem Gerät entfernt.',
-  'library.msg.removeAllConfirmOne': '{count} heruntergeladenes Buch von diesem Gerät entfernen?',
-  'library.msg.removeAllConfirmOther':
-    '{count} heruntergeladene Bücher von diesem Gerät entfernen?',
   'library.msg.removedAllOne':
     '{count} heruntergeladenes Buch entfernt. Kavita wurde nicht verändert.',
   'library.msg.removedAllOther':
@@ -455,6 +460,8 @@ export const de: PartialMessages = {
   'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
+  'bookActions.showMoreSynopsis': 'Vollständige Beschreibung anzeigen',
+  'bookActions.showLessSynopsis': 'Beschreibung einklappen',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '„{title}“ als gelesen markieren?',
@@ -625,10 +632,6 @@ export const de: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'Zurück ({count}) zur vorherigen Leseposition',
   'reader.excursionStay': 'Bleiben',
   'reader.excursionStayAriaLabel': 'Auf dieser Seite bleiben und Leseposition speichern',
-  'reader.returnToLinkAriaLabel': 'Zurück zum Link, Ursprungsposition',
-  'reader.returnToLink': 'Zurück zum Link',
-  'reader.returnToPreviousAriaLabel': 'Zur vorherigen Leseposition zurückkehren',
-  'reader.returnToPreviousPage': 'Zur vorherigen Seite',
   'reader.pageOfProgress': 'Seite {page} von {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Buch-Lesefortschritt verschieben',
   'reader.bookProgressAriaLabel': 'Buch-Lesefortschritt',
@@ -763,6 +766,7 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
+  'reader.bookmarks.markdownHeading': 'Lesezeichen zu {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
@@ -790,7 +794,10 @@ export const de: PartialMessages = {
   'reader.annotations.noMatches': 'Keine Markierungen entsprechen deinen Filtern.',
   'reader.annotations.clearFilters': 'Filter zurücksetzen',
   'reader.annotations.exportMarkdown': 'Markdown exportieren',
+  'reader.annotations.exportFilteredMarkdown': 'Gefiltertes Markdown exportieren ({count})',
   'reader.annotations.copyMarkdown': 'Markdown kopieren',
+  'reader.annotations.copyFilteredMarkdown': 'Gefiltertes Markdown kopieren ({count})',
+  'reader.annotations.includeBookmarks': 'Lesezeichen einschließen ({count})',
   'reader.annotations.exportedMarkdown': 'Exportiertes Markdown',
   'reader.annotations.empty': 'Noch keine Markierungen.',
   'reader.annotations.editNote': 'Notiz bearbeiten',
@@ -808,7 +815,11 @@ export const de: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Markierung gelöscht.',
   'reader.annotations.highlightAndNoteDeleted': 'Markierung und Notiz gelöscht.',
   'reader.annotations.highlightSaved': 'Markierung gespeichert.',
+  'reader.annotations.highlightSavedTruncated':
+    'Markierung gespeichert (auf {max} Zeichen gekürzt).',
   'reader.annotations.highlightAndNoteSaved': 'Markierung und Notiz gespeichert.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Markierung und Notiz gespeichert (auf {max} Zeichen gekürzt).',
   'reader.annotations.limitReached':
     'Du kannst bis zu {max} Markierungen pro Buch speichern. Lösche eine, um eine weitere hinzuzufügen.',
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
@@ -818,6 +829,8 @@ export const de: PartialMessages = {
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',
+  'reader.annotations.markdownAuthor': 'Autor: {author}',
+  'reader.annotations.markdownSeries': 'Reihe: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',
@@ -838,8 +851,6 @@ export const de: PartialMessages = {
   'reader.error.retryDownload': 'Download wiederholen',
   'reader.error.savedLocationUnavailable':
     'Diese gespeicherte Position ist im aktuellen EPUB nicht mehr verfügbar.',
-  'reader.error.linkLocationUnavailable':
-    'Die Position vor diesem Link ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.previousLocationUnavailable':
     'Die vorherige Leseposition ist im aktuellen EPUB nicht mehr verfügbar.',
   'reader.error.pageDisplayFailed':
@@ -855,9 +866,13 @@ export const de: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Nach links verschieben',
+  'reader.imageViewer.panUp': 'Nach oben verschieben',
+  'reader.imageViewer.panDown': 'Nach unten verschieben',
+  'reader.imageViewer.panRight': 'Nach rechts verschieben',
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
   'reader.imageViewer.keyboardHelp':
-    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten oder Ziehen zum Verschieben und Escape zum Schließen.',
+    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
   'reader.imageViewer.illustrationAlt': 'Buchabbildung',
 
   // Book accessibility labels
@@ -887,4 +902,15 @@ export const de: PartialMessages = {
   'continuity.keepingAction': 'Bibliothek wird behalten…',
   'continuity.resetAction': 'Lokale Daten zurücksetzen',
   'continuity.resettingAction': 'Wird zurückgesetzt…',
+  'continuity.detail.server': 'Zielserver',
+  'continuity.detail.account': 'Kavita-Konto',
+  'continuity.detail.accountUnverified': 'Nicht verifiziert',
+  'continuity.detail.libraries': 'Bibliotheken',
+  'continuity.detail.localData': 'Auf diesem Gerät',
+  'continuity.detail.booksOne': '{count} gespeichertes Buch',
+  'continuity.detail.booksOther': '{count} gespeicherte Bücher',
+  'continuity.detail.downloadsOne': '{count} heruntergeladene Datei',
+  'continuity.detail.downloadsOther': '{count} heruntergeladene Dateien',
+  'continuity.detail.pendingSyncOne': '{count} ausstehende Synchronisierung',
+  'continuity.detail.pendingSyncOther': '{count} ausstehende Synchronisierungen',
 };

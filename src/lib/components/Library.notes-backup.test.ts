@@ -58,6 +58,7 @@ vi.mock('../native/private-transfer', () => ({
     cancelTransfer: vi.fn(async () => {}),
     exportMarkdown: vi.fn(),
     exportJson: platformState.mockExportAndroidJson,
+    exportText: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -66,6 +67,7 @@ vi.mock('../native/ios-note-export', () => ({
   IOSNoteExport: {
     exportMarkdown: vi.fn(),
     exportJson: platformState.mockExportIosJson,
+    exportText: vi.fn(),
   },
 }));
 
@@ -121,6 +123,7 @@ vi.mock('../database/database', async () => {
   return {
     ...actual,
     getBookById: wrapBrowserCall(actual.getBookById),
+    getBookNoteMetadata: wrapBrowserCall(actual.getBookNoteMetadata),
     getBooks: wrapBrowserCall(actual.getBooks),
     getPreferences: wrapBrowserCall(actual.getPreferences),
     getPreferencesByPrefix: wrapBrowserCall(actual.getPreferencesByPrefix),

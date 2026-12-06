@@ -304,15 +304,19 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportJson", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportText", returnType: CAPPluginReturnPromise),
     ]
 
     private static let maxMarkdownBytes = 10 * 1_024 * 1_024
     private static let maxJsonBytes = 16 * 1_024 * 1_024
+    private static let noteStagingFolder = "turnleaf-note-export"
+    private static let jsonStagingFolder = "turnleaf-json-export"
+    private static let textStagingFolder = "turnleaf-text-export"
     private var exportInFlight = false
     private var activeExport: IOSDocumentExportCoordinator?
 
     override public func load() {
-        Self.cleanupStagedNotes()
+        Self.cleanupStagedExports()
     }
 
     @objc func exportMarkdown(_ call: CAPPluginCall) {
@@ -331,9 +335,10 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         presentDocumentExport(
             data: data,
             filename: filename,
-            call: call,
+            stagingFolder: Self.noteStagingFolder,
             unavailableMessage: "Note export is unavailable.",
-            stageErrorMessage: "Could not stage Markdown notes."
+            stageFailureMessage: "Could not stage Markdown notes.",
+            call: call
         )
     }
 
@@ -355,18 +360,44 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         presentDocumentExport(
             data: data,
             filename: filename,
-            call: call,
+            stagingFolder: Self.jsonStagingFolder,
             unavailableMessage: "JSON backup export is unavailable.",
-            stageErrorMessage: "Could not stage JSON backup."
+            stageFailureMessage: "Could not stage JSON backup.",
+            call: call
+        )
+    }
+
+    @objc func exportText(_ call: CAPPluginCall) {
+        guard let content = call.getString("content") else {
+            call.reject("Text content is required.")
+            return
+        }
+
+        let data = Data(content.utf8)
+        guard data.count <= Self.maxMarkdownBytes else {
+            call.reject("Text export exceeds maximum export size.")
+            return
+        }
+
+        let requestedName = call.getString("filename") ?? call.getString("fileName") ?? "turnleaf-diagnostics.txt"
+        let filename = Self.sanitizeTextFilename(requestedName)
+        presentDocumentExport(
+            data: data,
+            filename: filename,
+            stagingFolder: Self.textStagingFolder,
+            unavailableMessage: "Text export is unavailable.",
+            stageFailureMessage: "Could not stage text file.",
+            call: call
         )
     }
 
     private func presentDocumentExport(
         data: Data,
         filename: String,
-        call: CAPPluginCall,
+        stagingFolder: String,
         unavailableMessage: String,
-        stageErrorMessage: String
+        stageFailureMessage: String,
+        call: CAPPluginCall
     ) {
         DispatchQueue.main.async { [weak self] in
             guard
@@ -382,7 +413,11 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
 
             self.exportInFlight = true
             do {
-                let stagedFile = try Self.stageDocument(data, filename: filename)
+                let stagedFile = try Self.stageDocument(
+                    data,
+                    filename: filename,
+                    stagingFolder: stagingFolder
+                )
                 let coordinator = IOSDocumentExportCoordinator(
                     stagedFile: stagedFile,
                     filename: filename,
@@ -400,14 +435,18 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             } catch {
                 self.exportInFlight = false
-                call.reject(stageErrorMessage)
+                call.reject(stageFailureMessage)
             }
         }
     }
 
-    private static func stageDocument(_ data: Data, filename: String) throws -> URL {
+    private static func stageDocument(
+        _ data: Data,
+        filename: String,
+        stagingFolder: String
+    ) throws -> URL {
         let stagingRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
+            .appendingPathComponent(stagingFolder, isDirectory: true)
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
 
         let requestDirectory = stagingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -417,10 +456,12 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         return stagedFile
     }
 
-    private static func cleanupStagedNotes() {
-        let stagingRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("turnleaf-note-export", isDirectory: true)
-        try? FileManager.default.removeItem(at: stagingRoot)
+    private static func cleanupStagedExports() {
+        for folder in [noteStagingFolder, jsonStagingFolder, textStagingFolder] {
+            let stagingRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent(folder, isDirectory: true)
+            try? FileManager.default.removeItem(at: stagingRoot)
+        }
     }
 
     private static func sanitizeFilename(_ raw: String) -> String {
@@ -438,6 +479,15 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
             strippedSuffixes: [".json"],
             defaultStem: "turnleaf-reading-notes",
             outputExtension: ".json"
+        )
+    }
+
+    private static func sanitizeTextFilename(_ raw: String) -> String {
+        sanitizeExportFilename(
+            raw,
+            strippedSuffixes: [".text", ".txt"],
+            defaultStem: "turnleaf-diagnostics",
+            outputExtension: ".txt"
         )
     }
 

@@ -32,7 +32,7 @@ describe('development proxy target validation', () => {
   });
 
   it('rejects malformed, non-HTTP, credentialed, and non-loopback targets', () => {
-    expect(() => decodeProxyTarget('%')).toThrowError(DevProxyError);
+    expect(() => decodeProxyTarget('%')).toThrow(DevProxyError);
     expect(decodeProxyTarget(encodeURIComponent('https://localhost:5000'))).toBe(
       'https://localhost:5000',
     );
