@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add portable v3 reading notes backup and native file export
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
