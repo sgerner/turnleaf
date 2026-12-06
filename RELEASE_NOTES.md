@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: reconcile complete series batches atomically before saving fingerprints
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
