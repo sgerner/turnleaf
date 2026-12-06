@@ -1,10 +1,17 @@
 import { Capacitor } from '@capacitor/core';
 import { Network, type ConnectionStatus, type ConnectionType } from '@capacitor/network';
-import { EpubTransferError, type CoverTransferError } from '../downloads/native-download';
+import { CoverTransferError, EpubTransferError } from '../downloads/transfer-errors';
 import { KavitaError } from './client';
 
-function isCoverTransferError(error: unknown): error is CoverTransferError {
-  return error instanceof Error && error.name === 'CoverTransferError';
+function isTransferError(error: unknown): error is EpubTransferError | CoverTransferError {
+  return (
+    error instanceof EpubTransferError ||
+    error instanceof CoverTransferError ||
+    (error instanceof Error &&
+      (error.name === 'CoverTransferError' ||
+        error.name === 'EpubTransferError' ||
+        error.constructor.name === 'EpubTransferError'))
+  );
 }
 
 export interface TransportCheckOptions {
@@ -145,7 +152,7 @@ export function isKavitaNetworkFailure(error: unknown): boolean {
   if (error instanceof KavitaError) {
     return error.kind === 'network' && !error.transportDenied;
   }
-  if (error instanceof EpubTransferError || isCoverTransferError(error)) {
+  if (isTransferError(error)) {
     return Boolean(error.connectionFailed) && !error.transportDenied;
   }
   if (error instanceof AggregateError) {

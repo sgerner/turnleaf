@@ -7,7 +7,7 @@ import {
 } from '../database/database';
 import { recordDiagnostic } from '../diagnostics/log';
 import { isServerBookDownloadPath } from '../downloads/book-paths';
-import { clearCoverCache, clearDownloadedBooks } from '../downloads/native-download';
+import type * as NativeDownloadModule from '../downloads/native-download';
 import { en } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
@@ -824,8 +824,23 @@ export async function cleanupPendingNamespaceFiles(
   ).rotatedNamespaces;
   if (normalized.length === 0) return [];
 
-  const runClearCovers = runners.clearCoverCache ?? clearCoverCache;
-  const runClearBooks = runners.clearDownloadedBooks ?? clearDownloadedBooks;
+  let defaultRunners:
+    Pick<typeof NativeDownloadModule, 'clearCoverCache' | 'clearDownloadedBooks'> | undefined;
+  if (!runners.clearCoverCache || !runners.clearDownloadedBooks) {
+    try {
+      defaultRunners = await import('../downloads/native-download');
+    } catch {
+      recordDiagnostic({
+        category: 'startup',
+        endpoint: 'local/filesystem',
+        detail: 'namespace-file-cleanup-failed',
+      });
+      return [...normalized];
+    }
+  }
+
+  const runClearCovers = runners.clearCoverCache ?? defaultRunners!.clearCoverCache;
+  const runClearBooks = runners.clearDownloadedBooks ?? defaultRunners!.clearDownloadedBooks;
   const remaining: PendingNamespaceCleanupEntry[] = [];
   let failed = false;
 

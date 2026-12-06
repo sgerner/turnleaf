@@ -1,3 +1,77 @@
+<script module lang="ts">
+  import type * as DownloadSessionModule from '../downloads/download-session';
+  import type * as EpubValidationModule from '../downloads/epub-validation';
+  import type * as NotesBackupModule from '../reader/notes-backup';
+  import type * as BookOpenModule from './book-open';
+
+  let cachedDownloadSession: typeof DownloadSessionModule | null = null;
+  let cachedEpubValidation: typeof EpubValidationModule | null = null;
+  let cachedBookOpen: typeof BookOpenModule | null = null;
+  let downloadSessionPromise: Promise<typeof DownloadSessionModule> | null = null;
+  let epubValidationPromise: Promise<typeof EpubValidationModule> | null = null;
+  let bookOpenPromise: Promise<typeof BookOpenModule> | null = null;
+  let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
+
+  function preloadDownloadSession(): Promise<typeof DownloadSessionModule> {
+    if (!downloadSessionPromise) {
+      const loading = import('../downloads/download-session')
+        .then((module) => {
+          cachedDownloadSession = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (downloadSessionPromise === loading) downloadSessionPromise = null;
+          throw error;
+        });
+      downloadSessionPromise = loading;
+    }
+    return downloadSessionPromise;
+  }
+
+  function preloadEpubValidation(): Promise<typeof EpubValidationModule> {
+    if (!epubValidationPromise) {
+      const loading = import('../downloads/epub-validation')
+        .then((module) => {
+          cachedEpubValidation = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (epubValidationPromise === loading) epubValidationPromise = null;
+          throw error;
+        });
+      epubValidationPromise = loading;
+    }
+    return epubValidationPromise;
+  }
+
+  function preloadBookOpen(): Promise<typeof BookOpenModule> {
+    if (!bookOpenPromise) {
+      const loading = import('./book-open')
+        .then((module) => {
+          cachedBookOpen = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (bookOpenPromise === loading) bookOpenPromise = null;
+          throw error;
+        });
+      bookOpenPromise = loading;
+    }
+    return bookOpenPromise;
+  }
+
+  function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
+    if (!notesBackupPromise) {
+      const loading = import('../reader/notes-backup').catch((error: unknown) => {
+        if (notesBackupPromise === loading) notesBackupPromise = null;
+        throw error;
+      });
+      notesBackupPromise = loading;
+    }
+    return notesBackupPromise;
+  }
+</script>
+
 <script lang="ts">
   import FilterCombobox from './FilterCombobox.svelte';
   import { sanitizeSynopsisToPlainText } from './book-synopsis';
@@ -70,21 +144,8 @@
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
-  import {
-    beginEpubDownloadSession,
-    type EpubDownloadSession,
-  } from '../downloads/download-session';
-  import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
-  import {
-    collectLibraryReadingNotes,
-    createReadingNotesServerFingerprint,
-    copyTextWithExecFallback,
-    filterReadingNotesBackupForServer,
-    parseReadingNotesBackup,
-    READING_NOTE_PREFERENCE_PREFIXES,
-    serializeReadingNotesBackup,
-    type ReadingNotesBookBackup,
-  } from '../reader/notes-backup';
+  import type { EpubDownloadSession } from '../downloads/download-session';
+  import type { ReadingNotesBookBackup } from '../reader/notes-backup';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -197,11 +258,7 @@
   import type ReaderComponent from './Reader.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
-  import {
-    prepareBookOpen,
-    type DownloadedBookResult,
-    type OpenProgressCheckResult,
-  } from './book-open';
+  import type { DownloadedBookResult, OpenProgressCheckResult } from './book-open';
   import {
     calculateVirtualWindow,
     columnsForLibraryWidth,
@@ -396,6 +453,7 @@
   } = $props();
   type ReaderModule = { default: typeof ReaderComponent };
   let readerPromise: Promise<ReaderModule> | null = null;
+  let pendingBookOpenPreloadBookIds = $state<string[]>([]);
 
   function preloadReader(): Promise<ReaderModule> {
     if (!readerPromise) {
@@ -406,6 +464,10 @@
       readerPromise = loading;
     }
     return readerPromise;
+  }
+
+  function isEpubValidationError(error: unknown): boolean {
+    return error instanceof Error && error.name === 'EpubValidationError';
   }
 
   let activeServer = $derived(server);
@@ -1961,7 +2023,10 @@
     const openDisabled =
       currentBook?.id === downloadingBookId ||
       (!currentBook?.downloadPath &&
-        (offline || serverTransferBlocked || currentBook?.remoteAvailable === false));
+        ((currentBook ? pendingBookOpenPreloadBookIds.includes(currentBook.id) : false) ||
+          offline ||
+          serverTransferBlocked ||
+          currentBook?.remoteAvailable === false));
     const crossesCard = backwards ? control === 'open' || openDisabled : control === 'actions';
     if (!crossesCard) return;
     const nextIsVisible =
@@ -5533,7 +5598,7 @@
       !isActiveOpenDownload &&
       (openingBookStartedDownloaded ||
         Boolean(downloadingBookId) ||
-        downloadProbeBookIds.length === 0);
+        (downloadProbeBookIds.length === 0 && pendingBookOpenPreloadBookIds.length === 0));
     if (
       downloadingBookId ||
       cleanupInProgress ||
@@ -5546,10 +5611,22 @@
     }
     downloadProbeBookIds = [...downloadProbeBookIds, book.id];
     let available: boolean;
+    let downloadSessionMod = cachedDownloadSession;
+    let epubValidationMod = cachedEpubValidation;
     try {
-      available = Capacitor.isNativePlatform()
-        ? await probeDownloadTransport()
-        : webNetworkAvailable({ manual: true });
+      if (Capacitor.isNativePlatform()) {
+        if (!downloadSessionMod || !epubValidationMod) {
+          [available, downloadSessionMod, epubValidationMod] = await Promise.all([
+            probeDownloadTransport(),
+            preloadDownloadSession(),
+            preloadEpubValidation(),
+          ]);
+        } else {
+          available = await probeDownloadTransport();
+        }
+      } else {
+        available = webNetworkAvailable({ manual: true });
+      }
     } finally {
       if (connectionGeneration === downloadGeneration) {
         const probeIndex = downloadProbeBookIds.indexOf(book.id);
@@ -5653,6 +5730,18 @@
       ensureDownloadTransport,
     );
     try {
+      if (!downloadSessionMod || !epubValidationMod) {
+        [downloadSessionMod, epubValidationMod] = await Promise.all([
+          preloadDownloadSession(),
+          preloadEpubValidation(),
+        ]);
+        if (isCancelled()) {
+          clearCancelledMessage();
+          return null;
+        }
+      }
+      const { beginEpubDownloadSession } = downloadSessionMod;
+      const { buildBookArchiveTarget } = epubValidationMod;
       const session = beginEpubDownloadSession({
         downloadUrl: downloadClient.downloadUrl(book.chapterId),
         apiKey: downloadApiKey,
@@ -5970,7 +6059,7 @@
             message = t('library.msg.downloadInvalidResponse');
             break;
         }
-      } else if (error instanceof EpubValidationError) {
+      } else if (isEpubValidationError(error)) {
         detail = 'download-validation';
         message = t('library.msg.downloadValidationFailed');
       } else if (hasMessageDescriptor(error)) {
@@ -6497,21 +6586,24 @@
     const openServerId = activeServer.id;
     const openCredentialRef = activeServer.credentialRef;
     try {
-      const openWaitingOnDownloadProbe =
-        resolvingOpenProgress &&
-        !openingBookStartedDownloaded &&
-        !downloadingBookId &&
-        downloadProbeBookIds.length > 0;
-      if (
-        destroyed ||
-        reading ||
-        conflict ||
-        (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
-        deletingServer ||
-        localAccessBlocked ||
-        !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-        book.serverId !== openServerId
-      ) {
+      const canEnterOpen = () => {
+        const openWaitingOnDownloadProbe =
+          resolvingOpenProgress &&
+          !openingBookStartedDownloaded &&
+          !downloadingBookId &&
+          (downloadProbeBookIds.length > 0 || pendingBookOpenPreloadBookIds.length > 0);
+        return !(
+          destroyed ||
+          reading ||
+          conflict ||
+          (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
+          deletingServer ||
+          localAccessBlocked ||
+          !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
+          book.serverId !== openServerId
+        );
+      };
+      if (!canEnterOpen()) {
         return;
       }
       if (!book.downloadPath) {
@@ -6519,7 +6611,23 @@
           message = t('library.msg.removedNotesRetained', { title: book.title });
           return;
         }
-        if (downloadActive || cleanupInProgress) {
+        if (downloadActive || cleanupInProgress || pendingBookOpenPreloadBookIds.length > 0) {
+          if (pendingBookOpenPreloadBookIds.length > 0 && !cachedBookOpen) {
+            pendingBookOpenPreloadBookIds = [...pendingBookOpenPreloadBookIds, book.id];
+            try {
+              await preloadBookOpen().catch(() => {});
+            } finally {
+              const pendingIndex = pendingBookOpenPreloadBookIds.indexOf(book.id);
+              if (pendingIndex >= 0) {
+                pendingBookOpenPreloadBookIds = pendingBookOpenPreloadBookIds.filter(
+                  (_, index) => index !== pendingIndex,
+                );
+              }
+            }
+            if (!canEnterOpen()) {
+              return;
+            }
+          }
           const refreshed = await download(book);
           if (refreshed) {
             delegatedHandoff = true;
@@ -6550,7 +6658,28 @@
         currentOpenGeneration !== openGeneration ||
         localAccessBlocked ||
         !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
-      const prepared = await prepareBookOpen(book, {
+      let bookOpenMod = cachedBookOpen;
+      if (!bookOpenMod) {
+        if (!book.downloadPath) {
+          pendingBookOpenPreloadBookIds = [...pendingBookOpenPreloadBookIds, book.id];
+        }
+        try {
+          bookOpenMod = await preloadBookOpen();
+        } finally {
+          if (!book.downloadPath) {
+            const pendingIndex = pendingBookOpenPreloadBookIds.indexOf(book.id);
+            if (pendingIndex >= 0) {
+              pendingBookOpenPreloadBookIds = pendingBookOpenPreloadBookIds.filter(
+                (_, index) => index !== pendingIndex,
+              );
+            }
+          }
+        }
+        if (isOpenCancelled() || reading || conflict || deletingServer || cleanupInProgress) {
+          return;
+        }
+      }
+      const prepared = await bookOpenMod.prepareBookOpen(book, {
         preferFurthest: options.preferFurthest,
         signal: controller.signal,
         downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
@@ -8791,6 +8920,8 @@
       binding && (binding.accountKey || binding.libraryFingerprint.trim())
         ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
         : undefined;
+    const { createReadingNotesServerFingerprint } = await preloadNotesBackup();
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, identity);
     return isCurrentNotesBackupSettingsSession(session) ? fingerprint : null;
   }
@@ -8798,6 +8929,9 @@
   async function loadLibraryNotesBackupItems(
     session: NotesBackupSettingsSession,
   ): Promise<ReadingNotesBookBackup[] | null> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    const { collectLibraryReadingNotes, READING_NOTE_PREFERENCE_PREFIXES } =
+      await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const [preferences, books] = await Promise.all([
       getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES),
@@ -8815,6 +8949,8 @@
     notesBackupError = '';
     notesBackupFallback = '';
     try {
+      const { copyTextWithExecFallback, serializeReadingNotesBackup } = await preloadNotesBackup();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
       if (items.length === 0) {
@@ -8875,6 +9011,9 @@
     notesBackupMessage = '';
     notesBackupError = '';
     try {
+      const { filterReadingNotesBackupForServer, parseReadingNotesBackup } =
+        await preloadNotesBackup();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
       const backup = parseReadingNotesBackup(raw);
       if (backup.books.length === 0) {
         notesBackupMessage = t('notesBackup.emptyBackup');
@@ -9956,7 +10095,10 @@
         aria-label={openLabel}
         disabled={downloadingBookId === book.id ||
           (!book.downloadPath &&
-            (offline || serverTransferBlocked || book.remoteAvailable === false))}
+            (pendingBookOpenPreloadBookIds.includes(book.id) ||
+              offline ||
+              serverTransferBlocked ||
+              book.remoteAvailable === false))}
       >
         <span class="sr-only">{openLabel}</span>
       </button>

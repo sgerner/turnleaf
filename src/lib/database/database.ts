@@ -33,12 +33,8 @@ import {
   READER_PREFERENCE_PREFIXES,
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
-import {
-  buildRestorePreferencesUpdate,
-  filterReadingNotesBackupForServer,
-  READING_NOTE_PREFERENCE_PREFIXES,
-  type ReadingNotesBackup,
-} from '../reader/notes-backup';
+import type * as NotesBackupModule from '../reader/notes-backup';
+import type { ReadingNotesBackup } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import {
   BOOKS_SERVER_FILE_INDEX_NAME,
@@ -6925,11 +6921,29 @@ export async function getPreferencesByPrefix(
   return values;
 }
 
+let notesBackupModulePromise: Promise<typeof NotesBackupModule> | null = null;
+
+function loadNotesBackupModule(): Promise<typeof NotesBackupModule> {
+  if (!notesBackupModulePromise) {
+    const loading = import('../reader/notes-backup').catch((error: unknown) => {
+      if (notesBackupModulePromise === loading) notesBackupModulePromise = null;
+      throw error;
+    });
+    notesBackupModulePromise = loading;
+  }
+  return notesBackupModulePromise;
+}
+
 export async function restoreReadingNotesBackup(
   backup: ReadingNotesBackup,
   serverId: string,
   shouldCommit: () => boolean = () => true,
 ): Promise<number> {
+  const {
+    buildRestorePreferencesUpdate,
+    filterReadingNotesBackupForServer,
+    READING_NOTE_PREFERENCE_PREFIXES,
+  } = await loadNotesBackupModule();
   const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
   if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
   if (!Capacitor.isNativePlatform()) {

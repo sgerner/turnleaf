@@ -232,6 +232,11 @@ async function settle(): Promise<void> {
     await Promise.resolve();
   }
   flushSync();
+  if (target?.querySelector('[aria-label="Opening Turnleaf"]')) {
+    await vi.waitFor(() => {
+      expect(target.querySelector('[aria-label="Opening Turnleaf"]')).toBeNull();
+    });
+  }
   for (let i = 0; i < 4; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
