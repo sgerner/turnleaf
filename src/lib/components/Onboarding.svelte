@@ -56,6 +56,7 @@
     saveStaleCredentialRefs,
     serializeServerIdentityBinding,
     SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+    serverUrlErrorMessageKey,
     verifyKavitaConnection,
     type ContinuityDecision,
     type InvalidConnectionField,
@@ -67,6 +68,7 @@
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { handleOnboardingBack, type RegisterBackHandler } from '../native/back-button';
   import ConfirmDialog from './ConfirmDialog.svelte';
+  import ContinuitySummary from './ContinuitySummary.svelte';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
   import TurnleafLogo from './TurnleafLogo.svelte';
 
@@ -137,6 +139,10 @@
     continuity: ContinuityDecision;
     bookLibraries: KavitaLibrary[];
     nextAccountIdentity: KavitaAccountIdentity | null;
+    accountUsername: string | null;
+    savedBookCount: number;
+    localDownloadCount: number;
+    pendingSyncCount: number;
     loadedCleanupJournal: PendingCleanupJournal;
     trackedPaths: string[];
     opener: HTMLElement | null;
@@ -165,7 +171,7 @@
       return t(cause.message);
     }
     if (cause instanceof ServerUrlError) {
-      return t('onboarding.error.invalidServerUrl');
+      return t(serverUrlErrorMessageKey(cause));
     }
     if (cause instanceof KavitaError) {
       switch (cause.kind) {
@@ -284,7 +290,7 @@
           ? pending.continuity.buildKeepSaveOptions
           : pending.continuity.buildSaveOptions;
     const verifyServerIdentity =
-      choice === 'default' ? pending.continuity.requiresCatalogGate : false;
+      choice === 'default' || choice === 'keep' ? pending.continuity.requiresCatalogGate : false;
 
     let rotation: Awaited<ReturnType<typeof rotateServerConnection>>;
     try {
@@ -342,7 +348,7 @@
     }
     apiKey = '';
     pendingContinuityConfirm = null;
-    if (!(choice === 'default' && pending.continuity.requiresCatalogGate)) {
+    if (!verifyServerIdentity) {
       await saveServerLibraries(rotation.server.id, pending.bookLibraries).catch(() => {});
     }
     onConnected(
@@ -504,6 +510,7 @@
         let existingBooks: BookRecord[] = [];
         let trackedPaths: string[] = [];
         let pendingSyncCount = 0;
+        let localDownloadCount = 0;
         let hasLocalDownloads = false;
         let previousBinding: ServerIdentityBinding | null = null;
         let previousPendingGate: PendingServerIdentityGate | null = null;
@@ -552,14 +559,13 @@
         }
 
         if (filesResult.status === 'fulfilled') {
-          hasLocalDownloads =
-            trackedPaths.length > 0 ||
-            Boolean(
-              filesResult.value?.some((file) =>
-                isServerBookDownloadPath(file.relativePath, savedServer.id),
-              ),
-            );
+          const serverFilePaths = (filesResult.value ?? [])
+            .map((file) => file.relativePath)
+            .filter((path) => isServerBookDownloadPath(path, savedServer.id));
+          localDownloadCount = new Set([...trackedPaths, ...serverFilePaths]).size;
+          hasLocalDownloads = localDownloadCount > 0;
         } else {
+          localDownloadCount = trackedPaths.length;
           hasLocalDownloads = trackedPaths.length > 0;
           localStateReadFailed = true;
         }
@@ -619,6 +625,10 @@
           continuity,
           bookLibraries: result.bookLibraries,
           nextAccountIdentity,
+          accountUsername: nextAccountIdentity?.username ?? null,
+          savedBookCount: existingBooks.length,
+          localDownloadCount,
+          pendingSyncCount,
           loadedCleanupJournal,
           trackedPaths,
           opener: activeElement() ?? submitButton,
@@ -1027,7 +1037,16 @@
       onCancel={cancelContinuityConfirm}
       onConfirm={() => confirmReconnectChoice(activePending, 'keep')}
       onSecondary={() => promptOnboardingResetStep(activePending)}
-    />
+    >
+      <ContinuitySummary
+        baseUrl={activePending.baseUrl}
+        accountUsername={activePending.accountUsername}
+        libraries={activePending.bookLibraries}
+        savedBookCount={activePending.savedBookCount}
+        localDownloadCount={activePending.localDownloadCount}
+        pendingSyncCount={activePending.pendingSyncCount}
+      />
+    </ConfirmDialog>
   {:else}
     <ConfirmDialog
       bind:this={onboardingConfirmRef}
@@ -1050,6 +1069,15 @@
       fallbackFocus={onboardingContinuityFallbackFocus(activePending.changingServerAddress)}
       onCancel={cancelContinuityConfirm}
       onConfirm={() => promptOnboardingResetStep(activePending)}
-    />
+    >
+      <ContinuitySummary
+        baseUrl={activePending.baseUrl}
+        accountUsername={activePending.accountUsername}
+        libraries={activePending.bookLibraries}
+        savedBookCount={activePending.savedBookCount}
+        localDownloadCount={activePending.localDownloadCount}
+        pendingSyncCount={activePending.pendingSyncCount}
+      />
+    </ConfirmDialog>
   {/if}
 {/if}

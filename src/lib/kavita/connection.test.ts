@@ -11,6 +11,7 @@ import {
   evaluateServerContinuity,
   formatAccountIdentityKey,
   formatServerOrigin,
+  hasConflictingSavedChapters,
   hasIncompatibleLibraries,
   hasPendingServerIdentityGate,
   INITIAL_SETUP_MESSAGES,
@@ -19,10 +20,12 @@ import {
   parseServerIdentityBinding,
   parseStaleCredentialRefs,
   PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
+  remapBookIdForServer,
   rotateServerConnection,
   saveConnection,
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
+  serverUrlErrorMessageKey,
   STALE_CREDENTIAL_CLEANUP_WARNING,
   STALE_CREDENTIAL_PERSIST_FAILED_WARNING,
   STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
@@ -448,6 +451,114 @@ describe('connection helpers', () => {
       doesCatalogMatchSavedServer([savedBook], [{ ...savedBook, seriesId: 99, chapterId: 990 }]),
     ).toBe(false);
     expect(doesCatalogMatchSavedServer([savedBook], [])).toBe(false);
+
+    // Multi-file chapters key by fileId so sibling EPUBs do not false-positive conflict,
+    // while per-fileId or cross-server multi-file mismatches are caught.
+    const multiFilePart1 = {
+      libraryId: 1,
+      seriesId: 5,
+      chapterId: 50,
+      fileId: 501,
+      multiFileChapter: true,
+      title: 'Omnibus — Volume 1',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      chapterKey: null,
+    };
+    const multiFilePart2 = {
+      ...multiFilePart1,
+      fileId: 502,
+      title: 'Omnibus — Volume 2',
+    };
+    expect(
+      hasConflictingSavedChapters(
+        [multiFilePart1, multiFilePart2],
+        [multiFilePart1, multiFilePart2],
+      ),
+    ).toBe(false);
+    expect(
+      doesCatalogMatchSavedServer(
+        [multiFilePart1, multiFilePart2],
+        [multiFilePart1, multiFilePart2],
+        { verifiedSameAccount: true },
+      ),
+    ).toBe(true);
+
+    const conflictingPart2 = {
+      ...multiFilePart2,
+      title: 'Unrelated Foreign Omnibus',
+      author: 'Another Author',
+      series: 'Foreign Series',
+    };
+    expect(
+      hasConflictingSavedChapters(
+        [multiFilePart1, multiFilePart2],
+        [multiFilePart1, conflictingPart2],
+      ),
+    ).toBe(true);
+    expect(
+      doesCatalogMatchSavedServer(
+        [multiFilePart1, multiFilePart2],
+        [multiFilePart1, conflictingPart2],
+        { verifiedSameAccount: true },
+      ),
+    ).toBe(false);
+
+    const foreignServerMultiFiles = [
+      {
+        ...conflictingPart2,
+        fileId: 901,
+        title: 'Foreign Book A',
+      },
+      {
+        ...conflictingPart2,
+        fileId: 902,
+        title: 'Foreign Book B',
+      },
+    ];
+    expect(
+      hasConflictingSavedChapters([multiFilePart1, multiFilePart2], foreignServerMultiFiles),
+    ).toBe(true);
+    expect(
+      doesCatalogMatchSavedServer([multiFilePart1, multiFilePart2], foreignServerMultiFiles, {
+        verifiedSameAccount: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      remapBookIdForServer(
+        {
+          id: 's1:5:50:502',
+          serverId: 's1',
+          seriesId: 5,
+          chapterId: 50,
+          fileId: 502,
+          multiFileChapter: true,
+        },
+        's2',
+      ),
+    ).toBe('s2:5:50:502');
+    expect(
+      remapBookIdForServer(
+        { id: 's1:5:50:502', serverId: 's1', seriesId: 5, chapterId: 50, fileId: 502 },
+        's2',
+      ),
+    ).toBe('s2:5:50:502');
+    expect(
+      remapBookIdForServer(
+        { id: 's1:5:50', serverId: 's1', seriesId: 5, chapterId: 50, fileId: 501 },
+        's2',
+      ),
+    ).toBe('s2:5:50');
+    expect(serverUrlErrorMessageKey(new ServerUrlError('Empty', 'empty'))).toBe(
+      'onboarding.error.emptyServerUrl',
+    );
+    expect(serverUrlErrorMessageKey(new ServerUrlError('Creds', 'credentials-or-query'))).toBe(
+      'onboarding.error.serverUrlCredentialsOrQuery',
+    );
+    expect(serverUrlErrorMessageKey(new ServerUrlError('Protocol', 'protocol'))).toBe(
+      'onboarding.error.invalidServerUrl',
+    );
   });
 
   it('parses pending identity gates fail-closed and enforces account+catalog continuity across credential and endpoint changes', () => {
@@ -548,6 +659,18 @@ describe('connection helpers', () => {
     expect(formatServerOrigin('https://books.tailnet.ts.net/library')).toBe(
       'https://books.tailnet.ts.net',
     );
+    const keepCrossOrigin = crossOriginSameAccount.buildKeepSaveOptions('primary');
+    expect(keepCrossOrigin.serverIdentityBinding).toBeUndefined();
+    const parsedCrossOriginGate = parsePendingServerIdentityGate(
+      keepCrossOrigin.pendingIdentityGate ?? undefined,
+      'primary',
+    );
+    expect(parsedCrossOriginGate?.corrupted).toBeFalsy();
+    expect(parsedCrossOriginGate).toMatchObject({
+      serverId: 'primary',
+      expectedAccountKey: '1:alice',
+      reason: 'verify-catalog',
+    });
 
     // 3. Failed local read keeps old namespace durably gated and retryable without rotating or destroying data
     const failedLocalRead = evaluateServerContinuity({
@@ -622,12 +745,16 @@ describe('connection helpers', () => {
     expect(unboundLegacy.rotateIdentity).toBe(false);
     expect(unboundLegacy.requiresCatalogGate).toBe(true);
     const keepLegacy = unboundLegacy.buildKeepSaveOptions('primary');
-    expect(keepLegacy.pendingIdentityGate).toBeNull();
-    expect(
-      parseServerIdentityBinding(keepLegacy.serverIdentityBinding ?? undefined, 'primary'),
-    ).toMatchObject({
+    expect(keepLegacy.serverIdentityBinding).toBeUndefined();
+    const parsedLegacyGate = parsePendingServerIdentityGate(
+      keepLegacy.pendingIdentityGate ?? undefined,
+      'primary',
+    );
+    expect(parsedLegacyGate?.corrupted).toBeFalsy();
+    expect(parsedLegacyGate).toMatchObject({
       serverId: 'primary',
-      accountKey: '1:alice',
+      expectedAccountKey: '1:alice',
+      reason: 'verify-catalog',
     });
     const unboundSave = unboundLegacy.buildSaveOptions('primary');
     expect(unboundSave.serverIdentityBinding).toBeUndefined();

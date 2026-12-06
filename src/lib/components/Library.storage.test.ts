@@ -9,6 +9,7 @@ import type * as CapacitorCoreModule from '@capacitor/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
+import type * as ReaderSessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 
 const validEpubBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
@@ -23,6 +24,8 @@ const harness = vi.hoisted(() => {
     (status: { connected: boolean; connectionType: string }) => void
   >();
   const appStateListeners = new Set<(state: { isActive: boolean }) => void>();
+  const backListeners = new Set<() => void>();
+  const openedBookUrls: string[] = [];
   let networkConnected = true;
   let readdirError: unknown = null;
   let rmdirError: unknown = null;
@@ -42,6 +45,7 @@ const harness = vi.hoisted(() => {
     url: string;
     method?: string;
     headers?: Record<string, string>;
+    data?: unknown;
   }) => Promise<{
     status: number;
     headers: Record<string, string>;
@@ -191,6 +195,8 @@ const harness = vi.hoisted(() => {
     },
     networkListeners,
     appStateListeners,
+    backListeners,
+    openedBookUrls,
     get readdirError() {
       return readdirError;
     },
@@ -238,6 +244,8 @@ const harness = vi.hoisted(() => {
       files.clear();
       networkListeners.clear();
       appStateListeners.clear();
+      backListeners.clear();
+      openedBookUrls.length = 0;
       networkConnected = true;
       readdirError = null;
       rmdirError = null;
@@ -263,8 +271,12 @@ vi.mock('@capacitor/core', async (importOriginal) => {
     CapacitorHttp: {
       ...actual.CapacitorHttp,
       request: vi.fn(
-        (options: { url: string; method?: string; headers?: Record<string, string> }) =>
-          harness.httpHandler(options),
+        (options: {
+          url: string;
+          method?: string;
+          headers?: Record<string, string>;
+          data?: unknown;
+        }) => harness.httpHandler(options),
       ),
     },
   };
@@ -307,14 +319,29 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async (event: string, listener: (state: { isActive: boolean }) => void) => {
-      if (event === 'appStateChange') harness.appStateListeners.add(listener);
-      return {
-        remove: async () => {
-          harness.appStateListeners.delete(listener);
-        },
-      };
-    }),
+    addListener: vi.fn(
+      async (event: string, listener: ((state: { isActive: boolean }) => void) | (() => void)) => {
+        if (event === 'appStateChange') {
+          const stateListener = listener as (state: { isActive: boolean }) => void;
+          harness.appStateListeners.add(stateListener);
+          return {
+            remove: async () => {
+              harness.appStateListeners.delete(stateListener);
+            },
+          };
+        }
+        if (event === 'backButton') {
+          const backListener = listener as () => void;
+          harness.backListeners.add(backListener);
+          return {
+            remove: async () => {
+              harness.backListeners.delete(backListener);
+            },
+          };
+        }
+        return { remove: async () => {} };
+      },
+    ),
     exitApp: vi.fn(async () => {}),
   },
 }));
@@ -482,6 +509,26 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
+vi.mock('../reader/session', async (importOriginal) => {
+  const actual = await importOriginal<typeof ReaderSessionModule>();
+  return {
+    ...actual,
+    ReaderSession: class MockReaderSession {
+      constructor(bookUrl: string) {
+        harness.openedBookUrls.push(bookUrl);
+      }
+
+      open = vi.fn(async () => {});
+      tableOfContents = () => [];
+      getVisiblePassages = () => [];
+      clearTextSelection = vi.fn();
+      updateHighlights = vi.fn();
+      destroy = vi.fn();
+    },
+  };
+});
+
+import { App } from '@capacitor/app';
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { AppPrivateTransfer } from '../native/private-transfer';
@@ -507,6 +554,12 @@ import {
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
 } from '../kavita/connection';
+import {
+  bookmarksPreferenceKey,
+  createReadingNotesServerFingerprint,
+  READING_NOTES_BACKUP_PLACEHOLDER,
+  serializeReadingNotesBackup,
+} from '../reader/notes-backup';
 
 const server: ServerConfig = {
   id: 'server-1',
@@ -991,6 +1044,428 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     );
     expect(harness.files.has(partialPath)).toBe(false);
     expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+  });
+
+  it('shows card and banner cancel controls across all five open triggers, aborts transfers, deletes partial files, and resets open progress', async () => {
+    const book: BookRecord = {
+      ...createCatalogBook(1, 'The Other Wind'),
+      pagesRead: 24,
+      lastReadAt: '2026-09-02T00:00:00.000Z',
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    installCatalogHttp([book]);
+
+    let activeGate = deferred<void>();
+    let partialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      partialPath = relativePath;
+      await activeGate.promise;
+      harness.files.set(relativePath, validEpubBytes);
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-open]')).not.toBeNull());
+
+    const triggers: Array<{
+      name: string;
+      useBannerCancel: boolean;
+      start: () => void;
+    }> = [
+      {
+        name: 'grid card open',
+        useBannerCancel: false,
+        start: () => {
+          target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+          flushSync();
+        },
+      },
+      {
+        name: 'list card open',
+        useBannerCancel: true,
+        start: () => {
+          findButton(target, 'List')!.click();
+          flushSync();
+          target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+          flushSync();
+        },
+      },
+      {
+        name: 'continue reading card',
+        useBannerCancel: false,
+        start: () => {
+          findButton(target, 'Grid')!.click();
+          flushSync();
+          const continueBtn = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+            (btn) => btn.textContent?.includes('Continue reading'),
+          );
+          expect(continueBtn).toBeDefined();
+          continueBtn!.click();
+          flushSync();
+        },
+      },
+      {
+        name: 'action menu Download and open',
+        useBannerCancel: true,
+        start: () => {
+          target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+          flushSync();
+          findButton(target, 'Download and open')!.click();
+          flushSync();
+        },
+      },
+      {
+        name: 'action menu Sync furthest read',
+        useBannerCancel: false,
+        start: () => {
+          target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+          flushSync();
+          findButton(target, 'Sync furthest read')!.click();
+          flushSync();
+        },
+      },
+    ];
+
+    for (const trigger of triggers) {
+      activeGate = deferred<void>();
+      partialPath = '';
+      vi.mocked(AppPrivateTransfer.cancelTransfer).mockClear();
+      vi.mocked(Filesystem.deleteFile).mockClear();
+
+      trigger.start();
+      await vi.waitFor(() => expect(partialPath, trigger.name).toMatch(/\.epub\.partial$/));
+
+      const cardCancel = target.querySelector<HTMLButtonElement>('[data-download-cancel]');
+      const bannerCancel = target.querySelector<HTMLButtonElement>(
+        '[data-banner="active-download"] button',
+      );
+      expect(cardCancel, trigger.name).not.toBeNull();
+      expect(bannerCancel, trigger.name).not.toBeNull();
+      expect(cardCancel?.className).toContain('h-11');
+      expect(cardCancel?.className).toContain('w-11');
+      expect(bannerCancel?.className).toContain('min-h-11');
+
+      const currentPartial = partialPath;
+      if (trigger.useBannerCancel) {
+        bannerCancel!.click();
+      } else {
+        cardCancel!.click();
+      }
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(AppPrivateTransfer.cancelTransfer, trigger.name).toHaveBeenCalledOnce();
+        expect(target.textContent, trigger.name).toContain(
+          'Download cancelled for The Other Wind.',
+        );
+        expect(target.querySelector('[data-download-cancel]'), trigger.name).toBeNull();
+        expect(target.querySelector('[data-banner="active-download"]'), trigger.name).toBeNull();
+      });
+
+      activeGate.resolve();
+      await vi.waitFor(() =>
+        expect(Filesystem.deleteFile, trigger.name).toHaveBeenCalledWith(
+          expect.objectContaining({ path: currentPartial }),
+        ),
+      );
+      expect(harness.files.has(currentPartial), trigger.name).toBe(false);
+      expect((await getBooks(server.id))[0]?.downloadPath, trigger.name).toBeNull();
+    }
+
+    // Pressing Android Back after open cancellation exits cleanly instead of wedging on resolvingOpenProgress.
+    for (const listener of harness.backListeners) listener();
+    await vi.waitFor(() => expect(App.exitApp).toHaveBeenCalledOnce());
+  });
+
+  it('closes Settings, comboboxes, and More filters on Android Back before cancelling open downloads, and still cancels open during downloadCommitting', async () => {
+    const book: BookRecord = {
+      ...createCatalogBook(1, 'Tehanu'),
+      series: 'Earthsea',
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    installCatalogHttp([book]);
+
+    const pressBack = () => {
+      for (const listener of harness.backListeners) listener();
+      flushSync();
+    };
+
+    const transferGate = deferred<void>();
+    let partialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      partialPath = relativePath;
+      await transferGate.promise;
+      harness.files.set(relativePath, validEpubBytes);
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-open]')).not.toBeNull());
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await vi.waitFor(() => expect(partialPath).toMatch(/\.epub\.partial$/));
+    expect(target.querySelector('[data-download-cancel]')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="library-filter-panel"]')!.click();
+    flushSync();
+    expect(target.querySelector('#library-filter-panel')).not.toBeNull();
+
+    openSettings(target);
+    expect(target.querySelector('#library-settings-title')).not.toBeNull();
+
+    // 1st Back: closes Settings without cancelling the open download.
+    pressBack();
+    await vi.waitFor(() => expect(target.querySelector('#library-settings-title')).toBeNull());
+    expect(target.querySelector('#library-filter-panel')).not.toBeNull();
+    expect(target.querySelector('[data-download-cancel]')).not.toBeNull();
+    expect(AppPrivateTransfer.cancelTransfer).not.toHaveBeenCalled();
+    expect(App.exitApp).not.toHaveBeenCalled();
+
+    // Open Author FilterCombobox inside More filters.
+    const authorInput = target.querySelector<HTMLInputElement>('#library-author-filter');
+    expect(authorInput).not.toBeNull();
+    authorInput!.click();
+    flushSync();
+    expect(target.querySelector<HTMLElement>('#library-author-filter-listbox')?.hidden).toBe(false);
+
+    // 2nd Back: closes open FilterCombobox listbox while keeping More filters and download open.
+    pressBack();
+    expect(target.querySelector<HTMLElement>('#library-author-filter-listbox')?.hidden).toBe(true);
+    expect(target.querySelector('#library-filter-panel')).not.toBeNull();
+    expect(target.querySelector('[data-download-cancel]')).not.toBeNull();
+    expect(AppPrivateTransfer.cancelTransfer).not.toHaveBeenCalled();
+
+    // 3rd Back: hides More filters while keeping the open download active.
+    pressBack();
+    await vi.waitFor(() => expect(target.querySelector('#library-filter-panel')).toBeNull());
+    expect(target.querySelector('[data-download-cancel]')).not.toBeNull();
+    expect(AppPrivateTransfer.cancelTransfer).not.toHaveBeenCalled();
+
+    // 4th Back: cancels the active uncommitted open download.
+    pressBack();
+    await vi.waitFor(() => {
+      expect(AppPrivateTransfer.cancelTransfer).toHaveBeenCalledOnce();
+      expect(target.textContent).toContain('Download cancelled for Tehanu.');
+      expect(target.querySelector('[data-download-cancel]')).toBeNull();
+    });
+    expect(App.exitApp).not.toHaveBeenCalled();
+
+    // 5th Back: calls App.exitApp() on the bare library.
+    pressBack();
+    await vi.waitFor(() => expect(App.exitApp).toHaveBeenCalledTimes(1));
+
+    transferGate.resolve();
+    await vi.waitFor(() => expect(harness.files.has(partialPath)).toBe(false));
+
+    // Verify downloadCommitting hides cancel buttons while Android Back still cancels open progress.
+    const renameEntered = deferred<void>();
+    const renameGate = deferred<void>();
+    const baseRename = vi.mocked(Filesystem.rename).getMockImplementation()!;
+    vi.mocked(Filesystem.rename).mockImplementationOnce(async (opts) => {
+      renameEntered.resolve();
+      await renameGate.promise;
+      return baseRename(opts);
+    });
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (relativePath.startsWith('books/')) {
+        harness.files.set(relativePath, validEpubBytes);
+      }
+      return {};
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    await renameEntered.promise;
+    flushSync();
+
+    expect(target.querySelector('[data-banner="active-download"]')).not.toBeNull();
+    expect(target.querySelector('[data-download-cancel]')).toBeNull();
+    expect(target.querySelector('[data-banner="active-download"] button')).toBeNull();
+
+    // Android Back during downloadCommitting cancels active open, and the next Back exits.
+    pressBack();
+    expect(App.exitApp).not.toHaveBeenCalledTimes(2);
+    pressBack();
+    await vi.waitFor(() => expect(App.exitApp).toHaveBeenCalledTimes(2));
+
+    renameGate.resolve();
+    await vi.waitFor(() =>
+      expect(target.querySelector('[data-banner="active-download"]')).toBeNull(),
+    );
+    expect(harness.openedBookUrls).toEqual([]);
+    expect((await getBooks(server.id))[0]?.downloadPath).toBeNull();
+  });
+
+  it('preempts another book uncommitted open transfer when opening a saved offline book and preserves deferred sync conflict gating', async () => {
+    const slowBook = createCatalogBook(1, 'Always Coming Home');
+    const offlineBook = createCatalogBook(2, 'The Left Hand of Darkness');
+    const offlinePath = `books/${offlineBook.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, [slowBook, offlineBook]);
+    await markDownloaded(offlineBook.id, offlinePath, validEpubBytes.byteLength);
+    await saveLocalProgress(offlineBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.2, 1);
+    harness.files.set(offlinePath, validEpubBytes);
+
+    let uploadedProgressCount = 0;
+    let offlineServerPageNum = 0;
+    let offlineServerScrollId: string | null = null;
+    harness.httpHandler = async ({ url, data }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Reader/progress') {
+        uploadedProgressCount += 1;
+        const payload =
+          typeof data === 'string'
+            ? (JSON.parse(data) as {
+                chapterId?: number;
+                pageNum?: number;
+                bookScrollId?: string | null;
+              })
+            : ((data ?? {}) as {
+                chapterId?: number;
+                pageNum?: number;
+                bookScrollId?: string | null;
+              });
+        if (payload.chapterId === offlineBook.chapterId) {
+          offlineServerPageNum = payload.pageNum ?? offlineServerPageNum;
+          offlineServerScrollId = payload.bookScrollId ?? offlineServerScrollId;
+        }
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/Reader/get-progress') {
+        const chapterId = Number(parsed.searchParams.get('chapterId'));
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            libraryId: 1,
+            seriesId:
+              chapterId === offlineBook.chapterId ? offlineBook.seriesId : slowBook.seriesId,
+            volumeId:
+              chapterId === offlineBook.chapterId ? offlineBook.volumeId : slowBook.volumeId,
+            chapterId,
+            pageNum: chapterId === offlineBook.chapterId ? offlineServerPageNum : 0,
+            bookScrollId: chapterId === offlineBook.chapterId ? offlineServerScrollId : null,
+          },
+        };
+      }
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: [{ id: 1, name: 'Books', type: 2 }] };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [slowBook, offlineBook].map((entry) => ({
+            id: entry.seriesId,
+            libraryId: entry.libraryId,
+            name: entry.title,
+            format: 3,
+            pages: entry.pages,
+            pagesRead: entry.pagesRead,
+          })),
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(parsed.searchParams.get('seriesId'));
+        const entry = [slowBook, offlineBook].find((item) => item.seriesId === seriesId);
+        if (!entry) return { status: 404, headers: {}, data: {} };
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: entry.volumeId,
+                chapters: [
+                  {
+                    id: entry.chapterId,
+                    volumeId: entry.volumeId,
+                    title: entry.title,
+                    titleName: entry.title,
+                    pages: entry.pages,
+                    pagesRead: entry.pagesRead,
+                    format: 3,
+                    files: [{ id: entry.seriesId, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const slowTransferGate = deferred<void>();
+    let slowPartialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      slowPartialPath = relativePath;
+      await slowTransferGate.promise;
+      harness.files.set(relativePath, validEpubBytes);
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(
+        target.querySelector(`article[data-book-id="${slowBook.id}"] [data-book-open]`),
+      ).not.toBeNull();
+      expect(
+        target.querySelector(`article[data-book-id="${offlineBook.id}"] [data-book-open]`),
+      ).not.toBeNull();
+    });
+
+    // Queue pending local progress after initial mount sync so deferredSync is exercised during open.
+    uploadedProgressCount = 0;
+    await saveLocalProgress(offlineBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.35, 2);
+
+    // Start slow open transfer on slowBook.
+    target
+      .querySelector<HTMLButtonElement>(`article[data-book-id="${slowBook.id}"] [data-book-open]`)!
+      .click();
+    await vi.waitFor(() => expect(slowPartialPath).toMatch(/\.epub\.partial$/));
+
+    // Trigger deferred sync while slowBook open is active -> blocked by isOpenBlockingSync.
+    for (const listener of harness.appStateListeners) listener({ isActive: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(uploadedProgressCount).toBe(0);
+
+    // Tap offlineBook while slowBook's uncommitted open transfer is in flight.
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${offlineBook.id}"] [data-book-open]`,
+      )!
+      .click();
+    flushSync();
+
+    await vi.waitFor(
+      () => {
+        expect(AppPrivateTransfer.cancelTransfer).toHaveBeenCalledOnce();
+        expect(target.querySelector('.reader-shell')).not.toBeNull();
+      },
+      { timeout: 4_000 },
+    );
+    expect(harness.openedBookUrls).toEqual([`web://file://${offlinePath}`]);
+    await vi.waitFor(() => expect(uploadedProgressCount).toBe(1));
+
+    slowTransferGate.resolve();
+    await vi.waitFor(() =>
+      expect(Filesystem.deleteFile).toHaveBeenCalledWith(
+        expect.objectContaining({ path: slowPartialPath }),
+      ),
+    );
+    expect(harness.files.has(slowPartialPath)).toBe(false);
+    const savedBooks = await getBooks(server.id);
+    expect(savedBooks.find((item) => item.id === slowBook.id)?.downloadPath).toBeNull();
+    expect(savedBooks.find((item) => item.id === offlineBook.id)?.downloadPath).toBe(offlinePath);
   });
 
   it('displays physical Downloaded storage bytes for unmatched .epub files and clears them via Remove all downloaded books', async () => {
@@ -2808,5 +3283,150 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(rotatedShelves.readingLists.map((list) => list.title)).toEqual(['Semester Syllabus']);
       expect(rotatedShelves.collections.map((col) => col.title)).toEqual(['Core Seminar']);
     });
+  });
+
+  it('hides and labels the notes backup file input and exposes accessible paste restore disclosure and version 2 schema instructions', async () => {
+    const book = createCatalogBook(1, 'A Wizard of Earthsea');
+    installCatalogHttp([book]);
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    const libraryFingerprint = createLibraryFingerprint(libraries);
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    await reconcileBooks(server.id, [book]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('A Wizard of Earthsea');
+    });
+
+    openSettings(target);
+    const notesSection = target.querySelector<HTMLElement>(
+      'section[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    expect(notesSection).not.toBeNull();
+
+    // 1. File input is hidden (not .sr-only), has an aria-label, and opens via Restore JSON backup button
+    const fileInput = notesSection.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(fileInput).not.toBeNull();
+    expect(fileInput.hidden).toBe(true);
+    expect(fileInput.classList.contains('sr-only')).toBe(false);
+    expect(fileInput.getAttribute('aria-label')).toBe('Restore JSON backup');
+
+    const fileClickSpy = vi.spyOn(fileInput, 'click');
+    findButton(notesSection, 'Restore JSON backup')!.click();
+    expect(fileClickSpy).toHaveBeenCalledOnce();
+    fileClickSpy.mockRestore();
+
+    // 2. Paste toggle controls a mounted hidden #settings-notes-paste-panel when collapsed
+    const pasteToggle = findButton(notesSection, 'Paste JSON backup')!;
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(pasteToggle.getAttribute('aria-controls')).toBe('settings-notes-paste-panel');
+
+    const pastePanel = notesSection.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
+    expect(pastePanel).not.toBeNull();
+    expect(pastePanel.hidden).toBe(true);
+    expect(pastePanel.className).toBe('hidden');
+    expect(pastePanel.querySelector('textarea')).toBeNull();
+
+    // 3. Expanding toggle reveals labelled textarea with v2 placeholder and aria-describedby hint
+    pasteToggle.click();
+    flushSync();
+
+    expect(pasteToggle.textContent?.trim()).toBe('Hide JSON paste restore');
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(pasteToggle.getAttribute('aria-controls')).toBe('settings-notes-paste-panel');
+    expect(pastePanel.hidden).toBe(false);
+    expect(pastePanel.className).toBe('mt-3 grid gap-2');
+
+    const label = pastePanel.querySelector<HTMLLabelElement>(
+      'label[for="settings-notes-paste-input"]',
+    )!;
+    const hint = pastePanel.querySelector<HTMLElement>('#settings-notes-paste-hint')!;
+    const textarea = pastePanel.querySelector<HTMLTextAreaElement>('#settings-notes-paste-input')!;
+    expect(label?.textContent?.trim()).toBe('Paste Turnleaf reading notes JSON');
+    expect(textarea.placeholder).toBe(READING_NOTES_BACKUP_PLACEHOLDER);
+    expect(textarea.getAttribute('aria-describedby')).toBe('settings-notes-paste-hint');
+    expect(hint?.textContent).toContain('version 2');
+    expect(hint?.textContent).toContain('serverFingerprint');
+
+    // 4. Pasting READING_NOTES_BACKUP_PLACEHOLDER parses cleanly without role="alert" format rejection
+    textarea.value = READING_NOTES_BACKUP_PLACEHOLDER;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const restorePastedBtn = findButton(pastePanel, 'Restore pasted JSON')!;
+    expect(restorePastedBtn.disabled).toBe(false);
+    restorePastedBtn.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(notesSection.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+        'The backup file did not contain any bookmarks or highlights.',
+      );
+    });
+    expect(notesSection.querySelector('[role="alert"]')).toBeNull();
+
+    // 5. Restoring a valid v2 backup collapses #settings-notes-paste-panel while keeping it mounted
+    const serverFingerprint = await createReadingNotesServerFingerprint(server.baseUrl, {
+      accountKey: '1:alice',
+      libraryFingerprint,
+    });
+    const validBackupJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'epubcfi(/6/4!/4/2)|ch1.xhtml',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.25,
+              label: 'Chapter 1',
+              savedAt: '2026-09-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      serverFingerprint,
+      '2026-09-02T00:00:00.000Z',
+    );
+
+    textarea.value = validBackupJson;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    restorePastedBtn.click();
+    flushSync();
+
+    await vi.waitFor(async () => {
+      expect(notesSection.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+        'Restored bookmarks and notes for 1 book.',
+      );
+      const saved = await getPreferences([bookmarksPreferenceKey(book.id)]);
+      expect(saved.get(bookmarksPreferenceKey(book.id))).toContain('Chapter 1');
+    });
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(pastePanel.hidden).toBe(true);
+    expect(pastePanel.querySelector('textarea')).toBeNull();
+
+    // 6. Reopening and closing Settings resets expanded disclosure back to hidden
+    pasteToggle.click();
+    flushSync();
+    expect(pastePanel.hidden).toBe(false);
+    closeSettingsDialog(target);
+    openSettings(target);
+    const reopenedPanel = target.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
+    expect(reopenedPanel.hidden).toBe(true);
   });
 });

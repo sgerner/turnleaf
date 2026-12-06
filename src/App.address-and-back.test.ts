@@ -531,6 +531,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement).not.toBe(document.body);
 
     // Reopen inline edit: cross-origin change with blank replacement key reuses saved-active-key,
+    // keeps address errors scoped to #settings-address-error without invalidating #replacement-api-key,
     // shows verified cross-origin continuity copy with Keep saved library focused first, and reverts cleanly on Cancel
     restoredChangeBtn.click();
     await settle();
@@ -539,6 +540,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     const reopenedUrlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
     setInputValue(reopenedUrlInput, 'https://books.example.com/preferences#clients');
     expect(replacementKeyInput.value).toBe('');
+
+    // First simulate a 401 auth rejection on the cross-origin candidate: error stays in #settings-address-error
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      headers: { get: () => null },
+      json: async () => ({ message: 'Unauthorized' }),
+    } as unknown as Response);
 
     reopenedUrlInput
       .closest('form')!
@@ -552,18 +561,32 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
         headers: expect.objectContaining({ 'x-api-key': 'saved-active-key' }),
       }),
     );
-    const crossOriginDialog = target.querySelector('[role="alertdialog"]');
-    expect(crossOriginDialog).not.toBeNull();
-    expect(crossOriginDialog?.textContent).toContain(
-      'Keep your saved library or reset local data?',
+    expect(replacementKeyInput.getAttribute('aria-invalid')).toBeNull();
+    expect(replacementKeyInput.getAttribute('aria-describedby')).toBeNull();
+    expect(target.querySelector('#settings-address-error')?.textContent).toContain(
+      'Kavita rejected this auth key.',
     );
-    expect(crossOriginDialog?.textContent).toContain('https://192.168.1.8:5000');
-    expect(crossOriginDialog?.textContent).toContain('https://books.example.com');
-    expect(crossOriginDialog?.textContent).toContain('reader');
+
+    // Next submit succeeds and opens Continuity confirmation showing both origins, account, libraries, and counts
+    vi.mocked(fetch).mockClear();
+    reopenedUrlInput
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    const continuityDialog = target.querySelector('[role="alertdialog"]');
+    expect(continuityDialog).not.toBeNull();
+    expect(continuityDialog?.textContent).toContain('Keep your saved library or reset local data?');
+    expect(continuityDialog?.textContent).toContain('https://192.168.1.8:5000');
+    expect(continuityDialog?.textContent).toContain('https://books.example.com');
+    expect(continuityDialog?.textContent).toContain('reader');
+    expect(continuityDialog?.textContent).toContain('Books');
     expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
     expect(mocks.saveServer).not.toHaveBeenCalled();
 
-    Array.from(crossOriginDialog!.querySelectorAll<HTMLButtonElement>('button'))
+    // Cancel Continuity dialog -> reverts uncommitted inline edits and restores focus cleanly
+    Array.from(continuityDialog!.querySelectorAll<HTMLButtonElement>('button'))
       .find((btn) => btn.textContent?.trim() === 'Cancel')!
       .click();
     await settle();
@@ -802,17 +825,26 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     );
     expect(target.textContent).toContain('https://old.example.com');
 
-    // Retry succeeds and never stores OPDS token in baseUrl
+    // Retry succeeds, persists verify-catalog gate first, then clears gate after catalog verification
     keepSavedLibrary().click();
     await settle();
 
-    expect(mocks.saveServer).toHaveBeenLastCalledWith(
+    expect(mocks.saveServer).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'primary',
         baseUrl: 'https://books.example.com/kavita',
       }),
       expect.objectContaining({
         staleCredentialRefs: ['server_primary_api_key'],
+        pendingIdentityGate: expect.stringContaining('"reason":"verify-catalog"'),
+      }),
+    );
+    expect(mocks.saveServer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'primary',
+        baseUrl: 'https://books.example.com/kavita',
+      }),
+      expect.objectContaining({
         serverIdentityBinding: expect.any(String),
         pendingIdentityGate: null,
       }),
@@ -2551,5 +2583,333 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       serverId: 'primary',
       trackedPaths: ['books/primary-1-10.epub'],
     });
+  });
+
+  it('gates cross-origin Keep saved library against conflicting catalogs, blocks batch eviction and progress sync, and preserves multi-file chapter IDs on reset', async () => {
+    const savedMultiPart1 = {
+      id: 'primary:1:10:101',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 10,
+      fileId: 101,
+      multiFileChapter: true,
+      title: 'Hainish Omnibus — Part 1',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      chapterKey: null,
+      descriptionHtml: null,
+      format: 'epub' as const,
+      pages: 120,
+      pagesRead: 45,
+      createdAt: '2026-09-01T00:00:00.000Z',
+      lastReadAt: '2026-09-02T00:00:00.000Z',
+      downloadPath: 'books/primary-1-10.file-101.epub',
+      downloadStatus: 'available' as const,
+      fileSize: 4096,
+      hasLocalData: true,
+    };
+    const savedMultiPart2 = {
+      ...savedMultiPart1,
+      id: 'primary:1:10:102',
+      fileId: 102,
+      title: 'Hainish Omnibus — Part 2',
+      downloadPath: null,
+      downloadStatus: 'none' as const,
+      fileSize: null,
+    };
+
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'http://192.168.1.50:5000',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.8',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('shared-tailscale-key');
+    mocks.getBooks.mockImplementation(async (serverId: string) =>
+      serverId === 'primary' ? [savedMultiPart1, savedMultiPart2] : [],
+    );
+    mocks.getSyncStatus.mockResolvedValue({
+      pendingCount: 2,
+      failedCount: 0,
+      lastError: null,
+      lastUpdatedAt: '2026-09-02T00:00:00.000Z',
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const parsed = new URL(String(input));
+        if (parsed.pathname === '/api/Library/libraries') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (parsed.pathname === '/api/Health') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (parsed.pathname === '/api/Account/refresh-account') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id: 1, username: 'alice' }),
+          };
+        }
+        if (parsed.pathname === '/api/Series/v2') {
+          if (parsed.origin === 'http://192.168.1.50:5000') {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: async () => [
+                {
+                  id: 1,
+                  libraryId: 1,
+                  name: 'Hainish Cycle',
+                  format: 3,
+                  pages: 240,
+                  pagesRead: 45,
+                  created: '2026-09-01T00:00:00Z',
+                },
+              ],
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [
+              {
+                id: 1,
+                libraryId: 1,
+                name: 'Foreign Server Anthology',
+                format: 3,
+                pages: 300,
+                pagesRead: 0,
+                created: '2026-09-05T00:00:00Z',
+              },
+            ],
+          };
+        }
+        if (parsed.pathname === '/api/Series/series-detail') {
+          if (parsed.origin === 'http://192.168.1.50:5000') {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => null },
+              json: async () => ({
+                volumes: [
+                  {
+                    id: 1,
+                    minNumber: 1,
+                    name: '1',
+                    pages: 240,
+                    pagesRead: 45,
+                    chapters: [
+                      {
+                        id: 10,
+                        range: '1',
+                        minNumber: 1,
+                        titleName: 'Hainish Omnibus',
+                        pages: 240,
+                        pagesRead: 45,
+                        writers: [{ name: 'Ursula K. Le Guin' }],
+                        files: [
+                          {
+                            id: 101,
+                            filePath: '/books/Hainish Omnibus - Part 1.epub',
+                            pages: 120,
+                            bytes: 4096,
+                            format: 3,
+                          },
+                          {
+                            id: 102,
+                            filePath: '/books/Hainish Omnibus - Part 2.epub',
+                            pages: 120,
+                            bytes: 4096,
+                            format: 3,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                chapters: [],
+              }),
+            };
+          }
+          // Foreign server also has series 1 / chapter 10 with two multi-file EPUBs, but completely different works!
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({
+              volumes: [
+                {
+                  id: 1,
+                  minNumber: 1,
+                  name: '1',
+                  pages: 300,
+                  pagesRead: 0,
+                  chapters: [
+                    {
+                      id: 10,
+                      range: '1',
+                      minNumber: 1,
+                      titleName: 'Foreign Anthology',
+                      pages: 300,
+                      pagesRead: 0,
+                      writers: [{ name: 'Different Author' }],
+                      files: [
+                        {
+                          id: 101,
+                          filePath: '/books/Foreign Anthology - Book One.epub',
+                          pages: 150,
+                          bytes: 8192,
+                          format: 3,
+                        },
+                        {
+                          id: 102,
+                          filePath: '/books/Foreign Anthology - Book Two.epub',
+                          pages: 150,
+                          bytes: 8192,
+                          format: 3,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              chapters: [],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+
+    // Open Settings -> Change server address to HTTPS Tailscale hostname with blank replacement key
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    await settle();
+    Array.from(target.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    mocks.reconcileBooks.mockClear();
+    syncMocks.flushProgress.mockClear();
+    mocks.saveServer.mockClear();
+
+    const inlineUrlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    setInputValue(inlineUrlInput, 'https://kavita.tailnet.ts.net');
+    inlineUrlInput
+      .closest('form')!
+      .querySelector<HTMLButtonElement>('button[type="submit"]')!
+      .click();
+    await settle();
+
+    // Continuity dialog renders candidate URL, Kavita username, libraries, and local item counts
+    const settingsContinuityDialog = target.querySelector('[role="alertdialog"]')!;
+    expect(settingsContinuityDialog).not.toBeNull();
+    const summaryText =
+      settingsContinuityDialog.querySelector('[data-continuity-summary]')?.textContent ?? '';
+    expect(summaryText).toContain('https://kavita.tailnet.ts.net');
+    expect(summaryText).toContain('alice');
+    expect(summaryText).toContain('Books');
+    expect(summaryText).toContain('2 saved books');
+    expect(summaryText).toContain('1 download');
+    expect(summaryText).toContain('2 pending syncs');
+
+    // Choose "Keep saved library": verify-catalog gate stays active, catches conflicting multi-file chapters,
+    // prevents reconcileBooks eviction and flushProgress sync, and prompts Reset/Cancel
+    Array.from(settingsContinuityDialog.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Keep saved library')!
+      .click();
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledTimes(1);
+    expect(mocks.saveServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'primary',
+        baseUrl: 'https://kavita.tailnet.ts.net',
+      }),
+      expect.objectContaining({
+        pendingIdentityGate: expect.stringContaining('"reason":"verify-catalog"'),
+      }),
+    );
+    expect(mocks.reconcileBooks).not.toHaveBeenCalled();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    const gateMismatchDialog = target.querySelector('[role="alertdialog"]')!;
+    expect(gateMismatchDialog).not.toBeNull();
+    expect(gateMismatchDialog.textContent).toContain('Reset local library for this server?');
+    expect(
+      gateMismatchDialog.querySelector('[data-continuity-summary]')?.textContent ?? '',
+    ).toContain('https://kavita.tailnet.ts.net');
+
+    // Cancel gate mismatch dialog -> keeps local saved library untouched and still blocks progress sync
+    Array.from(gateMismatchDialog.querySelectorAll('button'))
+      .find((btn) => btn.textContent?.trim() === 'Cancel')!
+      .click();
+    await settle();
+    expect(mocks.reconcileBooks).not.toHaveBeenCalled();
+    expect(syncMocks.flushProgress).not.toHaveBeenCalled();
+
+    // Close Settings, refresh library -> gate mismatch reappears -> confirm Reset local data (two-step)
+    const closeSettingsBtn = Array.from(target.querySelectorAll('button')).find(
+      (btn) =>
+        btn.getAttribute('aria-label') === 'Close settings' || btn.textContent?.trim() === 'Close',
+    );
+    closeSettingsBtn?.click();
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await settle();
+
+    const resetBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Reset local data')!;
+    resetBtn.click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
+
+    expect(mocks.reconcileBooks).toHaveBeenCalledTimes(1);
+    const [rotatedServerId, reconciledCatalog] = mocks.reconcileBooks.mock.calls[0] as [
+      string,
+      Array<{ id: string; fileId?: number }>,
+    ];
+    expect(rotatedServerId).not.toBe('primary');
+    expect(reconciledCatalog.map((book) => book.id)).toEqual([
+      `${rotatedServerId}:1:10:101`,
+      `${rotatedServerId}:1:10:102`,
+    ]);
+    expect(new Set(reconciledCatalog.map((book) => book.id)).size).toBe(2);
   });
 });
