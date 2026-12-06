@@ -21,12 +21,23 @@ describe('normalizeServerUrl', () => {
     });
   });
 
-  it('rejects embedded credentials and query strings', () => {
-    expect(() => normalizeServerUrl('https://user:pass@example.com?q=secret')).toThrow(
-      ServerUrlError,
-    );
-    expect(() => normalizeServerUrl('https://books.example.com/api/opds/key?token=1')).toThrow(
-      ServerUrlError,
+  it('rejects empty, malformed, unsupported-protocol, and credential/query URLs with typed reasons', () => {
+    const captureReason = (input: string) => {
+      try {
+        normalizeServerUrl(input);
+        return null;
+      } catch (error) {
+        expect(error).toBeInstanceOf(ServerUrlError);
+        return (error as ServerUrlError).reason;
+      }
+    };
+
+    expect(captureReason('   ')).toBe('empty');
+    expect(captureReason('https://[invalid')).toBe('invalid');
+    expect(captureReason('ftp://books.example.com')).toBe('protocol');
+    expect(captureReason('https://user:pass@example.com?q=secret')).toBe('credentials-or-query');
+    expect(captureReason('https://books.example.com/api/opds/key?token=1')).toBe(
+      'credentials-or-query',
     );
   });
 
