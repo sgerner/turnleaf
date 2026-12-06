@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: diff study preferences and guard SQLite study upserts
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
