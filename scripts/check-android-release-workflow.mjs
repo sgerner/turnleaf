@@ -1288,8 +1288,287 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
+  const publishPerms = readPermissionsInfo(
+    publishJobFields.get('permissions'),
+    aliasCtx,
+    publishJobLine,
+  );
+  if (!publishPerms.present || !publishPerms.isMapping) {
+    if (!skipAliasDiagnostics) {
+      violations.push({
+        filePath,
+        line: publishPerms.line,
+        reason:
+          'publish-github-release must declare permissions with contents: write and attestations: read only',
+      });
+    }
+  } else if (
+    publishPerms.map.size !== 2 ||
+    publishPerms.map.get('contents') !== 'write' ||
+    publishPerms.map.get('attestations') !== 'read'
+  ) {
+    violations.push({
+      filePath,
+      line: publishPerms.line,
+      reason:
+        'publish-github-release must declare permissions with contents: write and attestations: read only',
+    });
+  }
+
+  const publishEnv = readStringMap(publishJobFields.get('env'), aliasCtx);
   const publishSteps = parseSteps(publishJobFields.get('steps'), aliasCtx);
   const verifySteps = publishSteps.filter((step) => step.run?.includes('gh attestation verify'));
+  const firstVerifyIndex =
+    verifySteps.length > 0 ? publishSteps.indexOf(verifySteps[0]) : publishSteps.length;
+  const lastVerifyIndex = verifySteps.length > 0 ? publishSteps.indexOf(verifySteps.at(-1)) : -1;
+
+  const checkoutSteps = publishSteps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => Boolean(step.uses && /^actions\/checkout(?:@|\/|$)/i.test(step.uses)));
+  const firstPublishScriptIndex = publishSteps.findIndex((step) =>
+    Boolean(
+      step.run &&
+      (/\b(?:node|npm|npx)\b/.test(step.run) || /(?:^|\s)(?:\.\/)?scripts\//.test(step.run)),
+    ),
+  );
+
+  if (
+    checkoutSteps.length === 0 ||
+    checkoutSteps[0].index >= firstVerifyIndex ||
+    (firstPublishScriptIndex !== -1 && checkoutSteps[0].index > firstPublishScriptIndex)
+  ) {
+    violations.push({
+      filePath,
+      line: checkoutSteps[0]?.step.line ?? publishJobLine,
+      reason:
+        'publish-github-release must run actions/checkout pinned to ref: ${{ needs.build-release-apk.outputs.tested_revision }} before repository scripts and attestation verification',
+    });
+  } else {
+    for (const { step } of checkoutSteps) {
+      const checkoutRef = step.with.get('ref') ?? '';
+      if (
+        step.ifCondition !== null ||
+        !/^\$\{\{\s*needs\.build-release-apk\.outputs\.tested_revision\s*\}\}$/.test(checkoutRef)
+      ) {
+        violations.push({
+          filePath,
+          line: step.ifLine ?? step.line,
+          reason:
+            'actions/checkout in publish-github-release must run unconditionally and pin ref to ${{ needs.build-release-apk.outputs.tested_revision }}',
+        });
+      }
+    }
+  }
+
+  const downloadSteps = publishSteps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => Boolean(step.uses?.startsWith('actions/download-artifact@')));
+  const validDownloadEntry = downloadSteps.find(
+    ({ step, index }) =>
+      index < firstVerifyIndex &&
+      step.ifCondition === null &&
+      step.with.get('name') === 'turnleaf-release' &&
+      step.with.get('path') === 'release-payload',
+  );
+  const hasInvalidDownloadStep = downloadSteps.some(
+    ({ step }) =>
+      step.with.get('name') !== 'turnleaf-release' || step.with.get('path') !== 'release-payload',
+  );
+
+  if (!validDownloadEntry || hasInvalidDownloadStep) {
+    violations.push({
+      filePath,
+      line: downloadSteps[0]?.step.line ?? publishJobLine,
+      reason:
+        'publish-github-release must download artifact turnleaf-release into release-payload before provenance verification',
+    });
+  }
+
+  const minProvenanceStepIndex = validDownloadEntry ? validDownloadEntry.index + 1 : 0;
+  const preVerifySteps = publishSteps.slice(minProvenanceStepIndex, firstVerifyIndex);
+
+  const verifiesBundleDigest = preVerifySteps.some((step) => {
+    const expectedBundleEnv =
+      step.env.get('EXPECTED_BUNDLE_SHA256') ?? publishEnv.get('EXPECTED_BUNDLE_SHA256') ?? '';
+    return (
+      step.ifCondition === null &&
+      /^\$\{\{\s*needs\.attest-release-apk\.outputs\.bundle_sha256\s*\}\}$/.test(
+        expectedBundleEnv,
+      ) &&
+      Boolean(step.run?.includes('release-payload/app-release.apk.intoto.jsonl'))
+    );
+  });
+  if (!verifiesBundleDigest) {
+    violations.push({
+      filePath,
+      line: publishJobLine,
+      reason:
+        'publish-github-release must verify EXPECTED_BUNDLE_SHA256 from needs.attest-release-apk.outputs.bundle_sha256 against release-payload/app-release.apk.intoto.jsonl before gh attestation verify',
+    });
+  }
+
+  const verifiesApkDigest = preVerifySteps.some((step) => {
+    const expectedApkEnv =
+      step.env.get('EXPECTED_APK_SHA256') ?? publishEnv.get('EXPECTED_APK_SHA256') ?? '';
+    return (
+      step.ifCondition === null &&
+      /^\$\{\{\s*needs\.build-release-apk\.outputs\.apk_sha256\s*\}\}$/.test(expectedApkEnv) &&
+      Boolean(
+        step.run?.includes('release-payload/app-release.apk') &&
+        /\bEXPECTED_APK_SHA256\b/.test(step.run),
+      )
+    );
+  });
+  const verifiesNotesDigest = preVerifySteps.some((step) => {
+    const expectedNotesEnv =
+      step.env.get('EXPECTED_NOTES_SHA256') ?? publishEnv.get('EXPECTED_NOTES_SHA256') ?? '';
+    return (
+      step.ifCondition === null &&
+      /^\$\{\{\s*needs\.build-release-apk\.outputs\.notes_sha256\s*\}\}$/.test(expectedNotesEnv) &&
+      Boolean(
+        step.run &&
+        /sha256sum\b[\s\S]*turnleaf-release-notes\.md/.test(step.run) &&
+        /\bEXPECTED_NOTES_SHA256\b/.test(step.run),
+      )
+    );
+  });
+  const expectedCertPin = '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
+  const verifiesApkCertificate = preVerifySteps.some((step) => {
+    if (step.ifCondition !== null || !step.run) return false;
+    const stepIndex = publishSteps.indexOf(step);
+    if (checkoutSteps.length > 0 && stepIndex < checkoutSteps[0].index) return false;
+    return extractShellCommands(step).some(
+      ({ command }) =>
+        /\b(?:node\s+(?:\.\/)?scripts\/verify-release-apk\.mjs|npm\s+run\s+android:verify-release)\b/.test(
+          command,
+        ) &&
+        /release-payload\/app-release\.apk\b/.test(command) &&
+        new RegExp(`--cert-sha256(?:=|\\s+)["']?${expectedCertPin}["']?(?:\\s|$)`).test(command) &&
+        !/--allow-any-cert\b/.test(command),
+    );
+  });
+
+  if (!verifiesApkDigest || !verifiesNotesDigest || !verifiesApkCertificate) {
+    violations.push({
+      filePath,
+      line: preVerifySteps[0]?.line ?? publishJobLine,
+      reason: `publish-github-release must verify EXPECTED_APK_SHA256, EXPECTED_NOTES_SHA256, and verify-release-apk.mjs --cert-sha256 ${expectedCertPin} before gh attestation verify`,
+    });
+  }
+
+  for (const step of publishSteps) {
+    if (
+      step.run &&
+      /\bgh\s+release\s+(?:create|upload|edit|delete|delete-asset)\b/.test(step.run)
+    ) {
+      violations.push({
+        filePath,
+        line: step.runLine ?? step.line,
+        reason:
+          'publish-github-release must manage GitHub releases via scripts/github-release.mjs publish rather than raw gh release commands',
+      });
+    }
+  }
+
+  const publishReleaseIndex = publishSteps.findIndex((step) =>
+    Boolean(
+      step.run && /\bnode\s+(?:\.\/)?scripts\/github-release\.mjs\s+publish\b/.test(step.run),
+    ),
+  );
+
+  if (publishReleaseIndex === -1 || publishReleaseIndex <= lastVerifyIndex) {
+    violations.push({
+      filePath,
+      line: publishReleaseIndex !== -1 ? publishSteps[publishReleaseIndex].line : publishJobLine,
+      reason:
+        'publish-github-release must run node scripts/github-release.mjs publish after gh attestation verify',
+    });
+  } else {
+    const publishReleaseStep = publishSteps[publishReleaseIndex];
+    const prePublishMasterStep = publishSteps
+      .slice(lastVerifyIndex + 1, publishReleaseIndex)
+      .find((step) => {
+        const revBinding =
+          step.env.get('TESTED_REVISION') ?? publishEnv.get('TESTED_REVISION') ?? '';
+        return (
+          step.id === 'confirm_current_before_publish' &&
+          step.ifCondition === null &&
+          isEarlyMasterRevisionCheckStep(step, publishEnv) &&
+          revBinding.includes('needs.build-release-apk.outputs.tested_revision')
+        );
+      });
+
+    if (
+      !prePublishMasterStep ||
+      !/\bis_current=false\b/.test(prePublishMasterStep.run ?? '') ||
+      !/\bis_current=true\b/.test(prePublishMasterStep.run ?? '')
+    ) {
+      violations.push({
+        filePath,
+        line: prePublishMasterStep?.line ?? publishReleaseStep.line,
+        reason:
+          'publish-github-release must run confirm_current_before_publish to verify CURRENT_MASTER matches needs.build-release-apk.outputs.tested_revision before github-release.mjs publish',
+      });
+    } else {
+      const confirmIndex = publishSteps.indexOf(prePublishMasterStep);
+      for (const gatedStep of publishSteps.slice(confirmIndex + 1)) {
+        const gatedOrClauses = gatedStep.ifCondition
+          ? splitTopLevelOrClauses(gatedStep.ifCondition)
+          : null;
+        if (
+          !gatedStep.ifCondition ||
+          !gatedOrClauses ||
+          gatedOrClauses.length !== 1 ||
+          /\balways\s*\(\s*\)/.test(gatedStep.ifCondition) ||
+          !/steps\.confirm_current_before_publish\.outputs\.is_current\s*==\s*'true'/.test(
+            gatedStep.ifCondition,
+          )
+        ) {
+          violations.push({
+            filePath,
+            line: gatedStep.ifLine ?? gatedStep.line,
+            reason:
+              "Publish GitHub release must guard execution on steps.confirm_current_before_publish.outputs.is_current == 'true'",
+          });
+        }
+      }
+    }
+
+    const publishTestedRevision =
+      publishReleaseStep.env.get('TESTED_REVISION') ?? publishEnv.get('TESTED_REVISION') ?? '';
+    const publishExpectedApk =
+      publishReleaseStep.env.get('EXPECTED_APK_SHA256') ??
+      publishEnv.get('EXPECTED_APK_SHA256') ??
+      '';
+    const publishExpectedBundle =
+      publishReleaseStep.env.get('EXPECTED_BUNDLE_SHA256') ??
+      publishEnv.get('EXPECTED_BUNDLE_SHA256') ??
+      '';
+    const publishExpectedNotes =
+      publishReleaseStep.env.get('EXPECTED_NOTES_SHA256') ??
+      publishEnv.get('EXPECTED_NOTES_SHA256') ??
+      '';
+
+    if (
+      !/^\$\{\{\s*needs\.build-release-apk\.outputs\.tested_revision\s*\}\}$/.test(
+        publishTestedRevision,
+      ) ||
+      !/^\$\{\{\s*needs\.build-release-apk\.outputs\.apk_sha256\s*\}\}$/.test(publishExpectedApk) ||
+      !/^\$\{\{\s*needs\.attest-release-apk\.outputs\.bundle_sha256\s*\}\}$/.test(
+        publishExpectedBundle,
+      ) ||
+      !/^\$\{\{\s*needs\.build-release-apk\.outputs\.notes_sha256\s*\}\}$/.test(
+        publishExpectedNotes,
+      )
+    ) {
+      violations.push({
+        filePath,
+        line: publishReleaseStep.line,
+        reason:
+          'Publish GitHub release step must pass TESTED_REVISION, EXPECTED_APK_SHA256, EXPECTED_BUNDLE_SHA256, and EXPECTED_NOTES_SHA256 from build-release-apk and attest-release-apk outputs',
+      });
+    }
+  }
 
   if (verifySteps.length === 0) {
     violations.push({
@@ -1320,23 +1599,6 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
           'Tag attestation verification must bind SOURCE_REF to refs/tags/${RELEASE_TAG} and pin SIGNER_WORKFLOW to the release workflow at that same ref',
       });
     }
-  }
-
-  const firstVerifyIndex = publishSteps.indexOf(verifySteps[0]);
-  const verifiesBundleDigest = publishSteps.slice(0, firstVerifyIndex).some((step) => {
-    const expectedBundleEnv = step.env.get('EXPECTED_BUNDLE_SHA256') ?? '';
-    return (
-      expectedBundleEnv.includes('needs.attest-release-apk.outputs.bundle_sha256') &&
-      Boolean(step.run?.includes('release-payload/app-release.apk.intoto.jsonl'))
-    );
-  });
-  if (!verifiesBundleDigest) {
-    violations.push({
-      filePath,
-      line: publishJobLine,
-      reason:
-        'publish-github-release must verify EXPECTED_BUNDLE_SHA256 from needs.attest-release-apk.outputs.bundle_sha256 against release-payload/app-release.apk.intoto.jsonl before gh attestation verify',
-    });
   }
 
   let hasOnlineVerify = false;

@@ -405,6 +405,138 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     });
   });
 
+  it('enforces publish-github-release permissions, pinned checkout, artifact extraction, APK certificate verification, master check, and publish digest guards', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+    const certPin = '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
+
+    // 1. Broadened or altered publish-github-release permissions
+    const publishBroadPerms = validRelease.replace(
+      '    permissions:\n      contents: write\n      attestations: read\n',
+      '    permissions:\n      contents: write\n      attestations: write\n',
+    );
+    expect(
+      auditWorkflowContent(publishBroadPerms, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('contents: write and attestations: read only'),
+      }),
+    ]);
+
+    // 2. Unpinned actions/checkout ref in publish-github-release
+    const publishUnpinnedCheckout = validRelease.replace(
+      '      - name: Check out release helper\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          ref: ${{ needs.build-release-apk.outputs.tested_revision }}\n',
+      '      - name: Check out release helper\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          ref: refs/heads/master\n',
+    );
+    expect(
+      auditWorkflowContent(publishUnpinnedCheckout, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('needs.build-release-apk.outputs.tested_revision'),
+      }),
+    ]);
+
+    // 3. Downloading turnleaf-release-staged instead of turnleaf-release in publish-github-release
+    const publishWrongArtifact = validRelease.replace(
+      '      - name: Download tested release artifacts\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: turnleaf-release\n          path: release-payload\n',
+      '      - name: Download tested release artifacts\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: turnleaf-release-staged\n          path: release-payload\n',
+    );
+    expect(
+      auditWorkflowContent(publishWrongArtifact, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('download artifact turnleaf-release into release-payload'),
+      }),
+    ]);
+
+    // 4. Omitting EXPECTED_APK_SHA256, EXPECTED_NOTES_SHA256, or verify-release-apk.mjs --cert-sha256 before gh attestation verify
+    const publishMissingCertPin = validRelease.replace(
+      `          node scripts/verify-release-apk.mjs \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$EXPECTED_APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --cert-sha256 ${certPin} \\\n`,
+      '          node scripts/verify-release-apk.mjs \\\n            --apk release-payload/app-release.apk \\\n            --sha256 "$EXPECTED_APK_SHA256" \\\n            --sha256-file release-payload/app-release.apk.sha256 \\\n            --min-sdk-version "$MIN_SDK_VERSION" \\\n            --allow-any-cert \\\n',
+    );
+    expect(
+      auditWorkflowContent(publishMissingCertPin, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(`verify-release-apk.mjs --cert-sha256 ${certPin}`),
+      }),
+    ]);
+
+    const publishMissingNotesDigest = validRelease.replace(
+      '      - name: Verify release provenance\n        env:\n          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}\n          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}\n          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}\n          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}\n',
+      '      - name: Verify release provenance\n        env:\n          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}\n          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}\n          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}\n',
+    );
+    expect(
+      auditWorkflowContent(publishMissingNotesDigest, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('EXPECTED_NOTES_SHA256'),
+      }),
+    ]);
+
+    // 5. Omitting confirm_current_before_publish or weakening is_current == 'true' gating
+    const publishMissingMasterConfirm = validRelease.replace(
+      '        id: confirm_current_before_publish\n',
+      '        id: skipped_publish_confirm\n',
+    );
+    expect(
+      auditWorkflowContent(publishMissingMasterConfirm, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('confirm_current_before_publish'),
+      }),
+    ]);
+
+    const publishUnguardedStep = validRelease.replace(
+      "      - name: Publish GitHub release\n        if: steps.confirm_current_before_publish.outputs.is_current == 'true'\n",
+      '      - name: Publish GitHub release\n',
+    );
+    expect(
+      auditWorkflowContent(publishUnguardedStep, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          "steps.confirm_current_before_publish.outputs.is_current == 'true'",
+        ),
+      }),
+    ]);
+
+    // 6. Omitting EXPECTED_*_SHA256 env bindings or replacing github-release.mjs publish
+    const publishMissingExpectedDigests = validRelease.replace(
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}\n          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}\n          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}\n        run: node scripts/github-release.mjs publish',
+      '        run: node scripts/github-release.mjs publish',
+    );
+    expect(
+      auditWorkflowContent(publishMissingExpectedDigests, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'EXPECTED_APK_SHA256, EXPECTED_BUNDLE_SHA256, and EXPECTED_NOTES_SHA256',
+        ),
+      }),
+    ]);
+
+    const publishRawGhRelease = validRelease.replace(
+      '        run: node scripts/github-release.mjs publish',
+      '        run: gh release create "$RELEASE_TAG" release-payload/app-release.apk',
+    );
+    expect(
+      auditWorkflowContent(publishRawGhRelease, '.github/workflows/android-release.yml').violations,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: expect.stringContaining('scripts/github-release.mjs publish'),
+        }),
+      ]),
+    );
+  });
+
   it('reuses pre-parsed Prettier YAML ASTs and handles anchors, merge keys, and quoted keys (#419)', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     const ast = parsers.yaml.parse(validRelease);
@@ -419,6 +551,8 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       "    'if': steps.release_preflight.outputs.already_released != 'true'",
       '  post-attest: &post_attest',
       "    'if': steps.confirm_current_before_attestation.outputs.is_current == 'true'",
+      '  post-publish: &post_publish',
+      "    'if': steps.confirm_current_before_publish.outputs.is_current == 'true'",
       'concurrency: { group: android-apk-release, cancel-in-progress: false }',
       'jobs:',
       '  "build-release-apk":',
@@ -481,10 +615,21 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    runs-on: ubuntu-latest',
       '    permissions: { contents: write, attestations: read }',
       '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with: { ref: "${{ needs.build-release-apk.outputs.tested_revision }}", persist-credentials: false }',
+      '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
+      '        with: { name: turnleaf-release, path: release-payload }',
       '      - name: Verify release provenance',
       '        env:',
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}',
       '          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
-      '        run: test -s release-payload/app-release.apk.intoto.jsonl',
+      '          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}',
+      '        run: |',
+      '          test -s release-payload/app-release.apk.intoto.jsonl',
+      '          sha256sum release-payload/app-release.apk release-payload/turnleaf-release-notes.md',
+      '          test "$ACTUAL_APK_SHA256" = "$EXPECTED_APK_SHA256"',
+      '          test "$ACTUAL_NOTES_SHA256" = "$EXPECTED_NOTES_SHA256"',
+      '          node scripts/verify-release-apk.mjs --apk release-payload/app-release.apk --sha256 "$EXPECTED_APK_SHA256" --cert-sha256 062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c',
       '      - name: Verify APK provenance attestation',
       '        env:',
       '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}',
@@ -493,6 +638,20 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '          SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@refs/heads/master"',
       '          gh attestation verify "release-payload/app-release.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --source-digest "$TESTED_REVISION" --deny-self-hosted-runners',
       '          gh attestation verify "release-payload/app-release.apk" --bundle "release-payload/app-release.apk.intoto.jsonl" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --source-digest "$TESTED_REVISION" --deny-self-hosted-runners',
+      '      - id: confirm_current_before_publish',
+      '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ needs.build-release-apk.outputs.tested_revision }}" }',
+      '        run: |',
+      '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+      '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then echo "is_current=false" >> "$GITHUB_OUTPUT"; exit 0; fi',
+      '          echo "is_current=true" >> "$GITHUB_OUTPUT"',
+      '      - <<: *post_publish',
+      '        name: Publish GitHub release',
+      '        env:',
+      '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}',
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}',
+      '          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
+      '          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}',
+      '        run: node scripts/github-release.mjs publish',
     ].join('\n');
 
     expect(auditAndroidReleaseWorkflow(anchoredYaml, 'android-release.yml')).toEqual([]);

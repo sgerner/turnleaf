@@ -800,4 +800,7 @@ jobs:
           RELEASE_TAG: ${{ needs.build-release-apk.outputs.release_tag }}
           VERSION_BASE: ${{ needs.build-release-apk.outputs.version_base }}
           TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}
+          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}
+          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}
+          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}
         run: node scripts/github-release.mjs publish
