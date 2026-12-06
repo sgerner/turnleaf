@@ -3,6 +3,7 @@
 ## Unreleased
 
 - refactor: unify bounded copy loops in Android transfers
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
