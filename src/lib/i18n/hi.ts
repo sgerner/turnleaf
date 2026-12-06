@@ -809,6 +809,8 @@ export const hi: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': 'चित्र को स्क्रीन के अनुसार फ़िट करें',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'चित्र को 100% वास्तविक आकार में दिखाएं',
+  'reader.imageViewer.paper': 'काग़ज़',
+  'reader.imageViewer.paperAriaLabel': 'काग़ज़ जैसी हल्की पृष्ठभूमि पारदर्शी चित्रों के लिए',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': 'बाएं खिसकाएं',
   'reader.imageViewer.panUp': 'ऊपर खिसकाएं',

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
 - perf: index cover slots and cache cover directory entries
 - fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
 - fix: verify release digests and enforce publish guards

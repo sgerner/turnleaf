@@ -845,6 +845,8 @@ export const ja: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': '挿絵を画面に合わせて表示',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '挿絵を 100% の原寸で表示',
+  'reader.imageViewer.paper': '紙面',
+  'reader.imageViewer.paperAriaLabel': '紙面の明るい背景を透過挿絵に表示',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': '左へ移動',
   'reader.imageViewer.panUp': '上へ移動',
