@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci: harden AST checks in workflow linters
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
