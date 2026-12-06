@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci: harden AST checks in workflow linters
+
 ## 0.6.0
 
 - refactor: unify bounded copy loops in Android transfers
