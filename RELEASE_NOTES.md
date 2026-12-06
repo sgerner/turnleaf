@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: export diagnostics through system pickers and preserve v0.5.0 tokens
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
