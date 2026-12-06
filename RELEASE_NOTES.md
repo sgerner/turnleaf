@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: scope prefix reads and deduplicate backup parsing
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
