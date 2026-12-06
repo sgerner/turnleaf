@@ -36,7 +36,8 @@ import {
 import {
   buildRestorePreferencesUpdate,
   filterReadingNotesBackupForServer,
-  READING_NOTE_PREFERENCE_PREFIXES,
+  readingNotePreferencePrefixesForServer,
+  type BookNoteMetadata,
   type ReadingNotesBackup,
 } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -5126,6 +5127,42 @@ export async function getBooks(
   return (result.values ?? []).map((row) => parseBookRow(row));
 }
 
+export async function getBookNoteMetadata(
+  serverId: string,
+  ids: Iterable<string>,
+): Promise<BookNoteMetadata[]> {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) return [];
+  if (!Capacitor.isNativePlatform()) {
+    const idSet = new Set(uniqueIds);
+    const state = readBrowserState();
+    return state.books
+      .filter((book) => book.serverId === serverId && idSet.has(book.id))
+      .map((book) => ({
+        id: book.id,
+        title: book.title,
+        author: book.author ?? null,
+        series: book.series ?? null,
+      }));
+  }
+  const db = await openDatabase();
+  const rows: Record<string, unknown>[] = [];
+  for (const chunk of chunkValues(uniqueIds)) {
+    const result = await executeNativeQuery(
+      db,
+      `SELECT id, title, author, series FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
+      [serverId, ...chunk],
+    );
+    if (result.values) rows.push(...result.values);
+  }
+  return rows.map((row) => ({
+    id: String(row.id),
+    title: String(row.title),
+    author: row.author ? String(row.author) : null,
+    series: row.series ? String(row.series) : null,
+  }));
+}
+
 export async function getBookById(
   bookId: string,
   { includeDescription = true } = {},
@@ -6913,8 +6950,66 @@ export async function getPreferences(keys: readonly string[]): Promise<Map<strin
   return values;
 }
 
-function escapeSqlLikePrefix(prefix: string): string {
-  return `${prefix.replace(/[\\%_]/g, '\\$&')}%`;
+function nextPrefixUpperBound(prefix: string): string | null {
+  const codePoints = Array.from(prefix, (char) => char.codePointAt(0)!);
+  while (codePoints.length > 0) {
+    const last = codePoints.pop()!;
+    if (last >= 0x10ffff) continue;
+    const next = last === 0xd7ff ? 0xe000 : last + 1;
+    codePoints.push(next);
+    return String.fromCodePoint(...codePoints);
+  }
+  return null;
+}
+
+function normalizePrefixes(prefixes: readonly string[]): string[] {
+  const unique: string[] = [];
+  for (const prefix of prefixes) {
+    if (!unique.includes(prefix)) unique.push(prefix);
+  }
+  return unique.filter(
+    (prefix, index) =>
+      !unique.some((other, otherIndex) => otherIndex !== index && prefix.startsWith(other)),
+  );
+}
+
+function buildPrefixRangeFilter(
+  column: 'key' | 'book_id',
+  rawPrefixes: readonly string[],
+): { clause: string | null; params: string[] } {
+  const prefixes = normalizePrefixes(rawPrefixes);
+  if (prefixes.length === 0 || prefixes.includes('')) {
+    return { clause: null, params: [] };
+  }
+  const parts: string[] = [];
+  const params: string[] = [];
+  for (const prefix of prefixes) {
+    const upper = nextPrefixUpperBound(prefix);
+    if (upper === null) {
+      parts.push(`(${column} >= ?)`);
+      params.push(prefix);
+    } else {
+      parts.push(`(${column} >= ? AND ${column} < ?)`);
+      params.push(prefix, upper);
+    }
+  }
+  const clause = parts.length === 1 ? parts[0]! : `(${parts.join(' OR ')})`;
+  return { clause, params };
+}
+
+function collectStudyBookIdPrefixes(
+  target: 'readerAnnotations:' | 'readerBookmarks:',
+  prefixes: readonly string[],
+): string[] {
+  const matched: string[] = [];
+  for (const prefix of prefixes) {
+    if (target.startsWith(prefix)) {
+      matched.push('');
+    } else if (prefix.startsWith(target)) {
+      matched.push(prefix.slice(target.length));
+    }
+  }
+  return matched;
 }
 
 async function mergeStudyTableFallbackByPrefix(
@@ -6928,38 +7023,55 @@ async function mergeStudyTableFallbackByPrefix(
   } catch {
     return;
   }
-  const matchesPrefix = (target: ReaderPreferencePrefix) =>
-    prefixes.some((prefix) => target.startsWith(prefix) || prefix.startsWith(target));
   const queries: Array<{
-    prefix: ReaderPreferencePrefix;
+    prefix: 'readerAnnotations:' | 'readerBookmarks:';
     table: 'annotations' | 'bookmarks';
     statement: string;
+    params: string[];
   }> = [];
-  if (matchesPrefix('readerAnnotations:')) {
+  const annotationBookPrefixes = collectStudyBookIdPrefixes('readerAnnotations:', prefixes);
+  if (annotationBookPrefixes.length > 0) {
+    const { clause, params } = buildPrefixRangeFilter('book_id', annotationBookPrefixes);
+    const whereParts = [
+      ...(clause ? [clause] : []),
+      "sync_state != 'pending_delete'",
+      "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerAnnotations:' || annotations.book_id)",
+    ];
     queries.push({
       prefix: 'readerAnnotations:',
       table: 'annotations',
       statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at,
-        chapter_title FROM annotations WHERE sync_state != 'pending_delete' ORDER BY rowid`,
+        chapter_title FROM annotations WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
+      params,
     });
   }
-  if (matchesPrefix('readerBookmarks:')) {
+  const bookmarkBookPrefixes = collectStudyBookIdPrefixes('readerBookmarks:', prefixes);
+  if (bookmarkBookPrefixes.length > 0) {
+    const { clause, params } = buildPrefixRangeFilter('book_id', bookmarkBookPrefixes);
+    const whereParts = [
+      ...(clause ? [clause] : []),
+      "sync_state != 'pending_delete'",
+      "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerBookmarks:' || bookmarks.book_id)",
+    ];
     queries.push({
       prefix: 'readerBookmarks:',
       table: 'bookmarks',
       statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks
-        WHERE sync_state != 'pending_delete' ORDER BY rowid`,
+        WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
+      params,
     });
   }
   if (queries.length === 0) return;
 
   const results = await Promise.all(
-    queries.map(async ({ prefix, table, statement }) => {
+    queries.map(async ({ prefix, table, statement, params }) => {
       try {
-        const result = await query(statement);
+        const result = params.length > 0 ? await query(statement, params) : await query(statement);
         return { prefix, rows: (result.values ?? []) as Record<string, unknown>[] };
       } catch (error) {
-        if (isMissingTableError(error, table)) return { prefix, rows: [] };
+        if (isMissingTableError(error, table) || isMissingTableError(error, 'preferences')) {
+          return { prefix, rows: [] };
+        }
         throw error;
       }
     }),
@@ -6984,24 +7096,37 @@ async function mergeStudyTableFallbackByPrefix(
   }
 }
 
-async function queryPreferencesByPrefixOnConnection(
-  db: SQLiteDBConnection,
+export async function queryPreferencesByPrefixOnConnection(
+  db: Pick<SQLiteDBConnection, 'getVersion' | 'query'>,
   prefixes: readonly string[],
-  useQueue: boolean,
+  useQueue = false,
 ): Promise<Map<string, string>> {
+  if (prefixes.length === 0) return new Map();
   const query = (statement: string, values?: unknown[]) =>
     useQueue
-      ? executeNativeQuery(db, statement, values)
+      ? executeNativeQuery(db as SQLiteDBConnection, statement, values)
       : values === undefined
         ? db.query(statement)
         : db.query(statement, values);
-  const clauses = prefixes.map(() => "key LIKE ? ESCAPE '\\'").join(' OR ');
-  const result = await query(
-    `SELECT key, value FROM preferences WHERE ${clauses}`,
-    prefixes.map(escapeSqlLikePrefix),
-  );
-  const values = new Map((result.values ?? []).map((row) => [String(row.key), String(row.value)]));
-  await mergeStudyTableFallbackByPrefix(db, values, prefixes, query);
+  const normalized = normalizePrefixes(prefixes);
+  const values = new Map<string, string>();
+  if (normalized.includes('')) {
+    const result = await query('SELECT key, value FROM preferences');
+    for (const row of result.values ?? []) {
+      values.set(String(row.key), String(row.value));
+    }
+  } else {
+    for (const chunk of chunkValues(normalized, 200)) {
+      const { clause, params } = buildPrefixRangeFilter('key', chunk);
+      const result = clause
+        ? await query(`SELECT key, value FROM preferences WHERE ${clause}`, params)
+        : await query('SELECT key, value FROM preferences');
+      for (const row of result.values ?? []) {
+        values.set(String(row.key), String(row.value));
+      }
+    }
+  }
+  await mergeStudyTableFallbackByPrefix(db, values, normalized, query);
   return values;
 }
 
@@ -7082,6 +7207,7 @@ export async function restoreReadingNotesBackup(
 ): Promise<number> {
   const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
   if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
+  const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
   if (!Capacitor.isNativePlatform()) {
     let restoredBookCount = 0;
     let activeSession = false;
@@ -7090,10 +7216,7 @@ export async function restoreReadingNotesBackup(
       activeSession = true;
       const existing = new Map<string, string>();
       for (const [key, value] of Object.entries(state.preferences)) {
-        if (
-          typeof value === 'string' &&
-          READING_NOTE_PREFERENCE_PREFIXES.some((prefix) => key.startsWith(prefix))
-        ) {
+        if (typeof value === 'string' && serverPrefixes.some((prefix) => key.startsWith(prefix))) {
           existing.set(key, value);
         }
       }
@@ -7115,17 +7238,13 @@ export async function restoreReadingNotesBackup(
       connectionGeneration === targetEpoch;
     if (!isEpochActive()) return 0;
 
-    const existing = await queryPreferencesByPrefixOnConnection(
-      db,
-      READING_NOTE_PREFERENCE_PREFIXES,
-      false,
-    );
+    const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
     if (!isEpochActive()) return 0;
 
     const previousStoredValues = new Map(existing);
     const pendingSnapshot = new Map<string, number>();
     for (const [key, entry] of pendingNativePreferences) {
-      if (!READING_NOTE_PREFERENCE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+      if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
       const matched = matchReaderPreferenceKey(key);
       const storedValue = existing.get(key);
       existing.set(
