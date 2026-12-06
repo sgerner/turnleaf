@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const zhHans: PartialMessages = {
   'settings.notesBackupTitle': '阅读笔记备份',
   'settings.notesBackupDescription':
-    '将书签和高亮导出为 JSON。网页端会下载文件；移动端会复制备份。恢复时会添加笔记并保留已保存的条目。',
+    '将书签、高亮和笔记导出为 JSON 文件或复制到剪贴板。恢复时会合并匹配书籍的笔记并保留已保存的条目。',
   'notesBackup.exportJsonBackup': '导出 JSON 备份',
   'notesBackup.copyJson': '复制 JSON',
   'notesBackup.copyJsonBackup': '复制 JSON 备份',
@@ -16,11 +16,24 @@ export const zhHans: PartialMessages = {
   'notesBackup.selectAll': '全选',
   'notesBackup.copied': '阅读笔记 JSON 已复制到剪贴板。',
   'notesBackup.downloaded': '阅读笔记 JSON 备份已下载。',
+  'notesBackup.savedJson': '已将 JSON 备份保存为 {filename}。',
   'notesBackup.copyFallback': '剪贴板不可用。请在下方文本框中选择并复制内容。',
   'notesBackup.emptyLibrary': '目前没有可导出的已保存书签或高亮。',
   'notesBackup.emptyBackup': '备份文件中没有书签或高亮。',
   'notesBackup.restoredOne': '已恢复 {count} 本书的书签和笔记。',
   'notesBackup.restoredOther': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.restoredWithSkippedOneOne':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本缺失书籍）。',
+  'notesBackup.restoredWithSkippedOneOther':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本缺失书籍）。',
+  'notesBackup.restoredWithSkippedOtherOne':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本缺失书籍）。',
+  'notesBackup.restoredWithSkippedOtherOther':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本缺失书籍）。',
+  'notesBackup.confirmMismatchTitle': '要恢复来自其他服务器或账户的备份吗？',
+  'notesBackup.confirmMismatchBody':
+    '此备份导出自其他 Kavita 账户或服务器地址。当前书库中匹配的书籍仍可恢复。',
+  'notesBackup.confirmMismatchAction': '恢复匹配的书籍',
   'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
   'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
   'notesBackup.fileReadFailed': '无法读取所选备份文件。',

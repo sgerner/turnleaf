@@ -275,6 +275,30 @@ export function mapSeriesToBooks(
   return books;
 }
 
+export function formatCatalogBookId(
+  serverId: string,
+  seriesId: number,
+  chapterId: number,
+  fileId?: number | null,
+): string {
+  return fileId != null
+    ? `${serverId}:${seriesId}:${chapterId}:${fileId}`
+    : `${serverId}:${seriesId}:${chapterId}`;
+}
+
+export function remapBookRecordServerId(book: BookRecord, nextServerId: string): BookRecord {
+  const multiEpubFileId =
+    book.fileId != null &&
+    book.id === formatCatalogBookId(book.serverId, book.seriesId, book.chapterId, book.fileId)
+      ? book.fileId
+      : null;
+  return {
+    ...book,
+    id: formatCatalogBookId(nextServerId, book.seriesId, book.chapterId, multiEpubFileId),
+    serverId: nextServerId,
+  };
+}
+
 function mapFileToBook(
   serverId: string,
   series: KavitaSeries,
@@ -313,9 +337,7 @@ function mapFileToBook(
   const title = titleName || untitledFallback || seriesName || `Book ${chapter.id}`;
   const bookSeries = seriesName && !sameTitle(title, seriesName) ? seriesName : null;
   const book: BookRecord = {
-    id: hasMultipleEpubs
-      ? `${serverId}:${series.id}:${chapter.id}:${file.id}`
-      : `${serverId}:${series.id}:${chapter.id}`,
+    id: formatCatalogBookId(serverId, series.id, chapter.id, hasMultipleEpubs ? file.id : null),
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,

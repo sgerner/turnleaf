@@ -79,10 +79,12 @@
     collectLibraryReadingNotes,
     createReadingNotesServerFingerprint,
     copyTextWithExecFallback,
-    filterReadingNotesBackupForServer,
+    matchReadingNotesBackupToCatalog,
+    matchesReadingNotesServerFingerprint,
     parseReadingNotesBackup,
     READING_NOTE_PREFERENCE_PREFIXES,
     serializeReadingNotesBackup,
+    type ReadingNotesBackup,
     type ReadingNotesBookBackup,
   } from '../reader/notes-backup';
   import {
@@ -149,6 +151,7 @@
     mapSeriesToBooks,
     mergeBooksBatch,
     partitionSeriesDelta,
+    remapBookRecordServerId,
     toSeriesFingerprint,
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
@@ -168,6 +171,8 @@
     type RegisterBackHandler,
   } from '../native/back-button';
   import { removeApiKey } from '../native/credentials';
+  import { IOSNoteExport } from '../native/ios-note-export';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import {
     forwardNativeNetworkStatusEvent,
     getSettledNativeTransportGeneration,
@@ -1073,6 +1078,12 @@
     baseUrl: string;
     credentialRef: string;
   };
+  type PendingNotesBackupConfirm = {
+    backup: ReadingNotesBackup;
+    session: NotesBackupSettingsSession;
+    fromPaste: boolean;
+  };
+  let pendingNotesBackupConfirm = $state<PendingNotesBackupConfirm | null>(null);
   let checkingForUpdates = $state(false);
   let updateCheckState = $state<UpdateCheckState>(null);
   let updateCheckSequence = 0;
@@ -7953,6 +7964,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    pendingNotesBackupConfirm = null;
     pasteRestoreText = '';
     showPasteRestore = false;
     editingServerAddress = false;
@@ -8774,12 +8786,12 @@
     );
   }
 
-  async function getNotesBackupServerFingerprint(
+  async function readNotesBackupServerIdentity(
     session: NotesBackupSettingsSession,
-  ): Promise<string | null> {
-    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+  ): Promise<{ accountKey: string | null; libraryFingerprint?: string } | undefined | 'stale'> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return 'stale';
     const preferences = await getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]);
-    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    if (!isCurrentNotesBackupSettingsSession(session)) return 'stale';
     const binding = parseServerIdentityBinding(
       preferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
       session.serverId,
@@ -8787,12 +8799,32 @@
     if (binding?.corrupted) {
       throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
     }
-    const identity =
-      binding && (binding.accountKey || binding.libraryFingerprint.trim())
-        ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
-        : undefined;
+    return binding && (binding.accountKey || binding.libraryFingerprint.trim())
+      ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
+      : undefined;
+  }
+
+  async function getNotesBackupServerFingerprint(
+    session: NotesBackupSettingsSession,
+  ): Promise<string | null> {
+    const identity = await readNotesBackupServerIdentity(session);
+    if (identity === 'stale') return null;
     const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, identity);
     return isCurrentNotesBackupSettingsSession(session) ? fingerprint : null;
+  }
+
+  async function verifyNotesBackupServerFingerprint(
+    backupFingerprint: string,
+    session: NotesBackupSettingsSession,
+  ): Promise<boolean | null> {
+    const identity = await readNotesBackupServerIdentity(session);
+    if (identity === 'stale') return null;
+    const matched = await matchesReadingNotesServerFingerprint(
+      backupFingerprint,
+      session.baseUrl,
+      identity,
+    );
+    return isCurrentNotesBackupSettingsSession(session) ? matched : null;
   }
 
   async function loadLibraryNotesBackupItems(
@@ -8814,6 +8846,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    pendingNotesBackupConfirm = null;
     try {
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
@@ -8824,12 +8857,52 @@
       const serverFingerprint = await getNotesBackupServerFingerprint(session);
       if (!serverFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
       const content = serializeReadingNotesBackup(items, serverFingerprint);
-      if (!copy && !Capacitor.isNativePlatform()) {
+      const fileName = `turnleaf-reading-notes-${new Date().toISOString().slice(0, 10)}.json`;
+      if (copy) {
+        const copied = await copyTextWithExecFallback(content);
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (copied) {
+          notesBackupMessage = t('notesBackup.copied');
+        } else {
+          notesBackupMessage = t('notesBackup.copyFallback');
+          notesBackupFallback = content;
+        }
+      } else if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android') {
+        try {
+          const result = await AppPrivateTransfer.exportJson({ fileName, content });
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          if (result.exported) {
+            notesBackupMessage = t('notesBackup.savedJson', {
+              filename: result.fileName || fileName,
+            });
+          }
+        } catch {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            notesBackupMessage = t('notesBackup.copyFallback');
+            notesBackupFallback = content;
+          }
+        }
+      } else if (Capacitor.getPlatform() === 'ios') {
+        try {
+          const result = await IOSNoteExport.exportJson({ filename: fileName, json: content });
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          if (result.exported) {
+            notesBackupMessage = t('notesBackup.savedJson', {
+              filename: result.fileName || fileName,
+            });
+          }
+        } catch {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            notesBackupMessage = t('notesBackup.copyFallback');
+            notesBackupFallback = content;
+          }
+        }
+      } else if (!Capacitor.isNativePlatform()) {
         const blob = new Blob([content], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `turnleaf-reading-notes-${new Date().toISOString().slice(0, 10)}.json`;
+        link.download = fileName;
         document.body.append(link);
         link.click();
         link.remove();
@@ -8865,42 +8938,119 @@
     field?.select();
   }
 
+  function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
+    if (skipped <= 0) {
+      return count === 1
+        ? t('notesBackup.restoredOne', { count })
+        : t('notesBackup.restoredOther', { count });
+    }
+    if (count === 1 && skipped === 1) {
+      return t('notesBackup.restoredWithSkippedOneOne', { count, skipped });
+    }
+    if (count === 1) {
+      return t('notesBackup.restoredWithSkippedOneOther', { count, skipped });
+    }
+    if (skipped === 1) {
+      return t('notesBackup.restoredWithSkippedOtherOne', { count, skipped });
+    }
+    return t('notesBackup.restoredWithSkippedOtherOther', { count, skipped });
+  }
+
+  async function applyVerifiedNotesBackupRestore(
+    backup: ReadingNotesBackup,
+    session: NotesBackupSettingsSession,
+    fromPaste: boolean,
+  ): Promise<void> {
+    const catalogBooks = await getBooks(session.serverId, { includeDescription: false });
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const matched = matchReadingNotesBackupToCatalog(backup, session.serverId, catalogBooks);
+    if (matched.matchedBookCount === 0) {
+      notesBackupError = t('notesBackup.error.noMatchingBooks');
+      return;
+    }
+    const count = await restoreReadingNotesBackup(
+      matched.backup,
+      session.serverId,
+      () => isCurrentNotesBackupSettingsSession(session),
+      { requireCatalogMatch: true },
+    );
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const latestBooks = await getBooks(session.serverId, { includeDescription: false });
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const existingDescriptions = new Map(
+      books
+        .filter((item) => item.descriptionHtml !== null)
+        .map((item) => [item.id, item.descriptionHtml]),
+    );
+    books = mergeConcurrentDownloads(
+      latestBooks.map((item) => {
+        const cachedDescription = existingDescriptions.get(item.id);
+        return cachedDescription !== undefined && item.descriptionHtml === null
+          ? { ...item, descriptionHtml: cachedDescription }
+          : item;
+      }),
+    );
+    notesBackupMessage = formatNotesBackupRestoredMessage(count, matched.skippedBookCount);
+    if (fromPaste) {
+      pasteRestoreText = '';
+      showPasteRestore = false;
+    }
+  }
+
+  function cancelPendingNotesBackupRestore(): void {
+    if (notesBackupBusy) return;
+    pendingNotesBackupConfirm = null;
+  }
+
+  async function confirmPendingNotesBackupRestore(): Promise<void> {
+    if (notesBackupBusy || !pendingNotesBackupConfirm) return;
+    const pending = pendingNotesBackupConfirm;
+    if (!isCurrentNotesBackupSettingsSession(pending.session)) {
+      pendingNotesBackupConfirm = null;
+      return;
+    }
+    notesBackupBusy = true;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    pendingNotesBackupConfirm = null;
+    try {
+      await applyVerifiedNotesBackupRestore(pending.backup, pending.session, pending.fromPaste);
+    } catch (cause) {
+      if (isCurrentNotesBackupSettingsSession(pending.session)) {
+        notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
+      }
+    } finally {
+      notesBackupBusy = false;
+    }
+  }
+
   async function restoreNotesFromRawJson(
     raw: string,
     session = captureNotesBackupSettingsSession(),
+    fromPaste = false,
   ): Promise<void> {
     if (notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
+    pendingNotesBackupConfirm = null;
     try {
       const backup = parseReadingNotesBackup(raw);
       if (backup.books.length === 0) {
         notesBackupMessage = t('notesBackup.emptyBackup');
         return;
       }
-      const currentServerFingerprint = await getNotesBackupServerFingerprint(session);
-      if (!currentServerFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (backup.serverFingerprint !== currentServerFingerprint) {
-        notesBackupError = t('notesBackup.error.serverMismatch');
-        return;
-      }
-      const serverBackup = filterReadingNotesBackupForServer(backup, session.serverId);
-      if (serverBackup.books.length === 0) {
-        notesBackupError = t('notesBackup.error.noMatchingBooks');
-        return;
-      }
-      const count = await restoreReadingNotesBackup(serverBackup, session.serverId, () =>
-        isCurrentNotesBackupSettingsSession(session),
+      const fingerprintMatches = await verifyNotesBackupServerFingerprint(
+        backup.serverFingerprint,
+        session,
       );
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      notesBackupMessage =
-        count === 1
-          ? t('notesBackup.restoredOne', { count })
-          : t('notesBackup.restoredOther', { count });
-      pasteRestoreText = '';
-      showPasteRestore = false;
+      if (fingerprintMatches === null || !isCurrentNotesBackupSettingsSession(session)) return;
+      if (!fingerprintMatches) {
+        pendingNotesBackupConfirm = { backup, session, fromPaste };
+        return;
+      }
+      await applyVerifiedNotesBackupRestore(backup, session, fromPaste);
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
@@ -9603,11 +9753,9 @@
     connectionGeneration += 1;
     const nextGeneration = connectionGeneration;
     startupStateReadFailed = false;
-    const remappedCatalog = activeConfirm.mapped.map((item) => ({
-      ...item,
-      id: `${nextServerId}:${item.seriesId}:${item.chapterId}`,
-      serverId: nextServerId,
-    }));
+    const remappedCatalog = activeConfirm.mapped.map((item) =>
+      remapBookRecordServerId(item, nextServerId),
+    );
     pendingCleanupJournal = nextJournal;
     onPendingCleanupJournalChange?.(nextJournal);
     currentIdentityBinding = parseServerIdentityBinding(nextBindingRaw, nextServerId);
@@ -11747,22 +11895,18 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => void exportLibraryNotesBackup(Capacitor.isNativePlatform())}
+          onclick={() => void exportLibraryNotesBackup(false)}
         >
-          {Capacitor.isNativePlatform()
-            ? t('notesBackup.copyJsonBackup')
-            : t('notesBackup.exportJsonBackup')}
+          {t('notesBackup.exportJsonBackup')}
         </button>
-        {#if !Capacitor.isNativePlatform()}
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            disabled={notesBackupBusy}
-            onclick={() => void exportLibraryNotesBackup(true)}
-          >
-            {t('notesBackup.copyJson')}
-          </button>
-        {/if}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          type="button"
+          disabled={notesBackupBusy}
+          onclick={() => void exportLibraryNotesBackup(true)}
+        >
+          {t('notesBackup.copyJson')}
+        </button>
         <input
           bind:this={notesBackupFileInput}
           class="sr-only"
@@ -11795,16 +11939,56 @@
             <textarea
               class="textarea min-h-28 font-mono text-xs"
               bind:value={pasteRestoreText}
-              placeholder={'{"format":"turnleaf-reading-notes","version":1,"books":[]}'}></textarea>
+              placeholder={'{"format":"turnleaf-reading-notes","version":2,"serverFingerprint":"0000000000000000000000000000000000000000000000000000000000000000","books":[]}'}
+            ></textarea>
           </label>
           <button
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="button"
             disabled={notesBackupBusy || !pasteRestoreText.trim()}
-            onclick={() => void restoreNotesFromRawJson(pasteRestoreText)}
+            onclick={() =>
+              void restoreNotesFromRawJson(
+                pasteRestoreText,
+                captureNotesBackupSettingsSession(),
+                true,
+              )}
           >
             {t('notesBackup.restorePastedJson')}
           </button>
+        </div>
+      {/if}
+      {#if pendingNotesBackupConfirm}
+        <div
+          class="card preset-tonal-warning mt-3 grid gap-3 p-3"
+          role="region"
+          aria-labelledby="notes-backup-mismatch-title"
+        >
+          <div class="grid gap-1" role="alert">
+            <p id="notes-backup-mismatch-title" class="text-sm font-semibold">
+              {t('notesBackup.confirmMismatchTitle')}
+            </p>
+            <p class="text-sm">
+              {t('notesBackup.confirmMismatchBody')}
+            </p>
+          </div>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              type="button"
+              disabled={notesBackupBusy}
+              onclick={() => void confirmPendingNotesBackupRestore()}
+            >
+              {t('notesBackup.confirmMismatchAction')}
+            </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-tonal-surface"
+              type="button"
+              disabled={notesBackupBusy}
+              onclick={cancelPendingNotesBackupRestore}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
         </div>
       {/if}
       {#if notesBackupMessage}

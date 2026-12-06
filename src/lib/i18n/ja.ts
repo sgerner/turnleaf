@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const ja: PartialMessages = {
   'settings.notesBackupTitle': '読書メモのバックアップ',
   'settings.notesBackupDescription':
-    'ブックマークとハイライトを JSON としてエクスポートします。Web ではファイルをダウンロードし、モバイルではバックアップをコピーします。復元するとメモが追加され、保存済みの項目は保持されます。',
+    'ブックマーク、ハイライト、メモを JSON ファイルとしてエクスポートするか、クリップボードにコピーします。復元すると一致する本のメモが統合され、保存済みの項目は保持されます。',
   'notesBackup.exportJsonBackup': 'JSON バックアップをエクスポート',
   'notesBackup.copyJson': 'JSON をコピー',
   'notesBackup.copyJsonBackup': 'JSON バックアップをコピー',
@@ -16,12 +16,25 @@ export const ja: PartialMessages = {
   'notesBackup.selectAll': 'すべて選択',
   'notesBackup.copied': '読書メモの JSON をクリップボードにコピーしました。',
   'notesBackup.downloaded': '読書メモの JSON バックアップをダウンロードしました。',
+  'notesBackup.savedJson': 'JSON バックアップを {filename} として保存しました。',
   'notesBackup.copyFallback':
     'クリップボードを利用できません。下の欄のテキストを選択してコピーしてください。',
   'notesBackup.emptyLibrary': 'エクスポートできる保存済みのブックマークやハイライトはありません。',
   'notesBackup.emptyBackup': 'バックアップファイルにブックマークやハイライトがありませんでした。',
   'notesBackup.restoredOne': '{count} 冊のブックマークとメモを復元しました。',
   'notesBackup.restoredOther': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.restoredWithSkippedOneOne':
+    '{count} 冊のブックマークとメモを復元しました（存在しない {skipped} 冊をスキップしました）。',
+  'notesBackup.restoredWithSkippedOneOther':
+    '{count} 冊のブックマークとメモを復元しました（存在しない {skipped} 冊をスキップしました）。',
+  'notesBackup.restoredWithSkippedOtherOne':
+    '{count} 冊のブックマークとメモを復元しました（存在しない {skipped} 冊をスキップしました）。',
+  'notesBackup.restoredWithSkippedOtherOther':
+    '{count} 冊のブックマークとメモを復元しました（存在しない {skipped} 冊をスキップしました）。',
+  'notesBackup.confirmMismatchTitle': '別のサーバーまたはアカウントのバックアップを復元しますか？',
+  'notesBackup.confirmMismatchBody':
+    'このバックアップは別の Kavita アカウントまたはサーバーアドレスからエクスポートされました。現在のライブラリで一致する本は引き続き復元できます。',
+  'notesBackup.confirmMismatchAction': '一致する本を復元',
   'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
   'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
   'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',

@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const hi: PartialMessages = {
   'settings.notesBackupTitle': 'पठन नोट्स का बैकअप',
   'settings.notesBackupDescription':
-    'बुकमार्क और हाइलाइट को JSON के रूप में निर्यात करें। वेब पर फ़ाइल डाउनलोड होती है; मोबाइल पर बैकअप कॉपी होता है। पुनर्स्थापित करने पर नोट्स जुड़ते हैं और मौजूदा प्रविष्टियाँ बनी रहती हैं।',
+    'बुकमार्क, हाइलाइट और नोट्स को JSON फ़ाइल के रूप में निर्यात करें या क्लिपबोर्ड पर कॉपी करें। पुनर्स्थापित करने पर मेल खाने वाली पुस्तकों के नोट्स जुड़ते हैं और सहेजी गई प्रविष्टियाँ बनी रहती हैं।',
   'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
   'notesBackup.copyJson': 'JSON कॉपी करें',
   'notesBackup.copyJsonBackup': 'JSON बैकअप कॉपी करें',
@@ -16,11 +16,24 @@ export const hi: PartialMessages = {
   'notesBackup.selectAll': 'सभी चुनें',
   'notesBackup.copied': 'पठन नोट्स JSON क्लिपबोर्ड पर कॉपी किया गया।',
   'notesBackup.downloaded': 'पठन नोट्स JSON बैकअप डाउनलोड किया गया।',
+  'notesBackup.savedJson': 'JSON बैकअप {filename} के रूप में सहेजा गया।',
   'notesBackup.copyFallback': 'क्लिपबोर्ड उपलब्ध नहीं है। नीचे दिए गए फ़ील्ड का पाठ चुनें और कॉपी करें।',
   'notesBackup.emptyLibrary': 'निर्यात करने के लिए अभी कोई सहेजे गए बुकमार्क या हाइलाइट नहीं हैं।',
   'notesBackup.emptyBackup': 'बैकअप फ़ाइल में कोई बुकमार्क या हाइलाइट नहीं था।',
   'notesBackup.restoredOne': '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
   'notesBackup.restoredOther': '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.restoredWithSkippedOneOne':
+    '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} अनुपस्थित पुस्तक छोड़ी गई)।',
+  'notesBackup.restoredWithSkippedOneOther':
+    '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} अनुपस्थित पुस्तकें छोड़ी गईं)।',
+  'notesBackup.restoredWithSkippedOtherOne':
+    '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} अनुपस्थित पुस्तक छोड़ी गई)।',
+  'notesBackup.restoredWithSkippedOtherOther':
+    '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} अनुपस्थित पुस्तकें छोड़ी गईं)।',
+  'notesBackup.confirmMismatchTitle': 'किसी दूसरे सर्वर या खाते का बैकअप पुनर्स्थापित करें?',
+  'notesBackup.confirmMismatchBody':
+    'यह बैकअप किसी दूसरे Kavita खाते या सर्वर पते से निर्यात किया गया था। आपकी वर्तमान लाइब्रेरी में मेल खाने वाली पुस्तकें फिर भी पुनर्स्थापित की जा सकती हैं।',
+  'notesBackup.confirmMismatchAction': 'मेल खाने वाली पुस्तकें पुनर्स्थापित करें',
   'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
   'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
   'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',

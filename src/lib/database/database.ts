@@ -36,7 +36,9 @@ import {
 import {
   buildRestorePreferencesUpdate,
   filterReadingNotesBackupForServer,
+  matchReadingNotesBackupToCatalog,
   READING_NOTE_PREFERENCE_PREFIXES,
+  type CatalogBookNoteTarget,
   type ReadingNotesBackup,
 } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -2162,11 +2164,13 @@ function buildReaderStudyPreferenceTasks(
   preferences: ReadonlyMap<string, string>,
   previousValues: ReadonlyMap<string, string | undefined>,
   now: string,
+  allowedBookIds?: ReadonlySet<string>,
 ): capTask[] {
   const tasks: capTask[] = [];
   for (const [key, raw] of preferences) {
     const matched = matchStudyPreferenceKey(key);
     if (!matched || !isStrictLegacyPreferenceArray(matched.prefix, raw)) continue;
+    if (allowedBookIds && !allowedBookIds.has(matched.bookId)) continue;
     const migrated = migrateLegacyPreferenceEntries([[key, raw]], new Set([matched.bookId]));
     const previousRaw = previousValues.get(key);
     const previous =
@@ -6925,17 +6929,27 @@ export async function getPreferencesByPrefix(
   return values;
 }
 
+export interface RestoreReadingNotesBackupOptions {
+  requireCatalogMatch?: boolean;
+}
+
 export async function restoreReadingNotesBackup(
   backup: ReadingNotesBackup,
   serverId: string,
   shouldCommit: () => boolean = () => true,
+  options?: RestoreReadingNotesBackupOptions,
 ): Promise<number> {
-  const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
-  if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
+  if (backup.books.length === 0 || !shouldCommit()) return 0;
   if (!Capacitor.isNativePlatform()) {
     let restoredBookCount = 0;
     const committed = updateBrowserState((state) => {
       if (!shouldCommit()) return false;
+      const catalogBooks = state.books.filter((book) => book.serverId === serverId);
+      const serverBackup =
+        catalogBooks.length > 0 || options?.requireCatalogMatch
+          ? matchReadingNotesBackupToCatalog(backup, serverId, catalogBooks).backup
+          : filterReadingNotesBackupForServer(backup, serverId);
+      if (serverBackup.books.length === 0) return false;
       const existing = new Map<string, string>();
       for (const [key, value] of Object.entries(state.preferences)) {
         if (
@@ -6962,6 +6976,34 @@ export async function restoreReadingNotesBackup(
       connection === db &&
       connectionGeneration === targetEpoch;
     if (!isEpochActive()) return 0;
+
+    let bookRows: Record<string, unknown>[];
+    try {
+      bookRows =
+        (
+          await db.query(
+            'SELECT id, series_id, chapter_id, file_id FROM books WHERE server_id = ?',
+            [serverId],
+          )
+        ).values ?? [];
+    } catch (error) {
+      if (isMissingTableError(error, 'books')) {
+        bookRows = [];
+      } else {
+        throw error;
+      }
+    }
+    if (!isEpochActive()) return 0;
+
+    const catalogTargets: CatalogBookNoteTarget[] = bookRows.map((row) => ({
+      id: String(row.id),
+      seriesId: Number(row.series_id),
+      chapterId: Number(row.chapter_id),
+      fileId: parseNullableInteger(row.file_id),
+    }));
+    const allowedBookIds = new Set(catalogTargets.map((item) => item.id));
+    const serverBackup = matchReadingNotesBackupToCatalog(backup, serverId, catalogTargets).backup;
+    if (serverBackup.books.length === 0 || !isEpochActive()) return 0;
 
     const existing = await queryPreferencesByPrefixOnConnection(
       db,
@@ -7003,7 +7045,7 @@ export async function restoreReadingNotesBackup(
       ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
     if (!isEpochActive()) return 0;
     const studyTasks = studyStorageEnabled
-      ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now)
+      ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now, allowedBookIds)
       : [];
     await runNativeStatementSet(db, [...preferenceTasks, ...studyTasks]);
     if (!isEpochActive()) return 0;

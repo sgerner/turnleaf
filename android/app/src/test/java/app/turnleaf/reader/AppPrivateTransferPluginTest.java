@@ -243,6 +243,15 @@ public class AppPrivateTransferPluginTest {
             Collections.singletonList("android.permission.INTERNET"),
             permissions
         );
+        Element applicationElement = (Element) document
+            .getElementsByTagName("application")
+            .item(0);
+        assertNotNull("Expected <application> element in AndroidManifest.xml", applicationElement);
+        assertEquals(
+            "AndroidManifest must keep android:allowBackup=\"false\"",
+            "false",
+            applicationElement.getAttribute("android:allowBackup")
+        );
 
         File mainActivityFile = new File(
             manifestFile.getParentFile(),
@@ -856,6 +865,63 @@ public class AppPrivateTransferPluginTest {
                 () -> new ByteArrayOutputStream()
             );
             fail("Expected file:// URI scheme to be rejected for SAF export");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+    }
+
+    @Test
+    public void handlesSafJsonExportAndIgnoresPickerCancellation() throws Exception {
+        AtomicInteger streamOpens = new AtomicInteger(0);
+        AppPrivateTransferPlugin.ExportOutcome canceled =
+            AppPrivateTransferPlugin.completeJsonExport(
+                Activity.RESULT_CANCELED,
+                null,
+                "turnleaf-reading-notes-2026-10-12.json",
+                "{\"format\":\"turnleaf-reading-notes\",\"version\":2}",
+                () -> {
+                    streamOpens.incrementAndGet();
+                    return new ByteArrayOutputStream();
+                }
+            );
+        assertFalse(canceled.exported);
+        assertNull(canceled.fileName);
+        assertEquals(0, streamOpens.get());
+
+        String json =
+            "{\"format\":\"turnleaf-reading-notes\",\"version\":2,\"serverFingerprint\":\""
+            + "a".repeat(64)
+            + "\",\"books\":[]}";
+        ByteArrayOutputStream written = new ByteArrayOutputStream();
+        AppPrivateTransferPlugin.ExportOutcome exported =
+            AppPrivateTransferPlugin.completeJsonExport(
+                Activity.RESULT_OK,
+                "content",
+                "../turnleaf-reading-notes-2026-10-12",
+                json,
+                () -> written
+            );
+        assertTrue(exported.exported);
+        assertEquals("-turnleaf-reading-notes-2026-10-12.json", exported.fileName);
+        assertEquals(json, new String(written.toByteArray(), StandardCharsets.UTF_8));
+        assertEquals(
+            "turnleaf-reading-notes.json",
+            AppPrivateTransferPlugin.sanitizeJsonFileName("")
+        );
+        assertEquals(
+            120,
+            AppPrivateTransferPlugin.sanitizeJsonFileName("b".repeat(140) + ".json").length()
+        );
+
+        try {
+            AppPrivateTransferPlugin.completeJsonExport(
+                Activity.RESULT_OK,
+                "file",
+                "backup.json",
+                json,
+                () -> new ByteArrayOutputStream()
+            );
+            fail("Expected file:// URI scheme to be rejected for SAF JSON export");
         } catch (AppPrivateTransferPlugin.TransferException error) {
             assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
         }

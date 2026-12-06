@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const pt: PartialMessages = {
   'settings.notesBackupTitle': 'Backup das notas de leitura',
   'settings.notesBackupDescription':
-    'Exporte marcadores e destaques como JSON. Na web, um arquivo é baixado; no celular, o backup é copiado. A restauração adiciona notas e mantém os itens salvos.',
+    'Exporte marcadores, destaques e notas como arquivo JSON ou copie-os para a área de transferência. A restauração combina os livros correspondentes e mantém os itens salvos.',
   'notesBackup.exportJsonBackup': 'Exportar backup JSON',
   'notesBackup.copyJson': 'Copiar JSON',
   'notesBackup.copyJsonBackup': 'Copiar backup JSON',
@@ -16,12 +16,25 @@ export const pt: PartialMessages = {
   'notesBackup.selectAll': 'Selecionar tudo',
   'notesBackup.copied': 'O JSON das notas de leitura foi copiado para a área de transferência.',
   'notesBackup.downloaded': 'O backup JSON das notas de leitura foi baixado.',
+  'notesBackup.savedJson': 'Backup JSON salvo como {filename}.',
   'notesBackup.copyFallback':
     'A área de transferência não está disponível. Selecione e copie o texto do campo abaixo.',
   'notesBackup.emptyLibrary': 'Ainda não há marcadores ou destaques salvos para exportar.',
   'notesBackup.emptyBackup': 'O arquivo de backup não continha marcadores ou destaques.',
   'notesBackup.restoredOne': 'Marcadores e notas restaurados para {count} livro.',
   'notesBackup.restoredOther': 'Marcadores e notas restaurados para {count} livros.',
+  'notesBackup.restoredWithSkippedOneOne':
+    'Marcadores e notas restaurados para {count} livro ({skipped} livro ausente ignorado).',
+  'notesBackup.restoredWithSkippedOneOther':
+    'Marcadores e notas restaurados para {count} livro ({skipped} livros ausentes ignorados).',
+  'notesBackup.restoredWithSkippedOtherOne':
+    'Marcadores e notas restaurados para {count} livros ({skipped} livro ausente ignorado).',
+  'notesBackup.restoredWithSkippedOtherOther':
+    'Marcadores e notas restaurados para {count} livros ({skipped} livros ausentes ignorados).',
+  'notesBackup.confirmMismatchTitle': 'Restaurar backup de outro servidor ou conta?',
+  'notesBackup.confirmMismatchBody':
+    'Este backup foi exportado de outra conta ou endereço de servidor Kavita. Os livros correspondentes na sua biblioteca atual ainda podem ser restaurados.',
+  'notesBackup.confirmMismatchAction': 'Restaurar livros correspondentes',
   'notesBackup.readFailed': 'O Turnleaf não conseguiu ler os marcadores e notas salvos.',
   'notesBackup.restoreFailed': 'O Turnleaf não conseguiu restaurar o backup das notas de leitura.',
   'notesBackup.fileReadFailed': 'Não foi possível ler o arquivo de backup selecionado.',

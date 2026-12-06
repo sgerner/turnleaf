@@ -18,6 +18,7 @@ import {
   mergeBooksBatch,
   parseCoverKey,
   partitionSeriesDelta,
+  remapBookRecordServerId,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -1768,4 +1769,34 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('preserves :fileId suffixes on multi-file EPUB chapters when remapping serverId', () => {
+  const series = normalizeSeriesPage([{ id: 12, libraryId: 1, name: 'Omnibus', format: 3 }])[0]!;
+  const detail = normalizeSeriesDetail({
+    chapters: [
+      {
+        id: 34,
+        volumeId: 5,
+        pages: 100,
+        files: [{ id: 700, format: 3, bytes: 1024 }],
+      },
+      {
+        id: 35,
+        volumeId: 5,
+        pages: 200,
+        files: [
+          { id: 701, format: 3, bytes: 1024 },
+          { id: 702, format: 3, bytes: 2048 },
+        ],
+      },
+    ],
+  });
+  const mapped = mapSeriesToBooks('primary', series, detail);
+  const remapped = mapped.map((book) => remapBookRecordServerId(book, 'server_1760000000000'));
+  expect(remapped.map((book) => ({ id: book.id, serverId: book.serverId }))).toEqual([
+    { id: 'server_1760000000000:12:34', serverId: 'server_1760000000000' },
+    { id: 'server_1760000000000:12:35:701', serverId: 'server_1760000000000' },
+    { id: 'server_1760000000000:12:35:702', serverId: 'server_1760000000000' },
+  ]);
 });

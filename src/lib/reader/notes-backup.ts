@@ -264,10 +264,179 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   };
 }
 
+export interface CatalogBookNoteTarget {
+  id: string;
+  seriesId?: number | undefined;
+  chapterId?: number | undefined;
+  fileId?: number | null | undefined;
+}
+
+export interface CatalogMatchedNotesBackupResult {
+  backup: ReadingNotesBackup;
+  matchedBookCount: number;
+  skippedBookCount: number;
+}
+
+export interface ParsedBackupBookCatalogKey {
+  serverId: string;
+  suffix: string;
+  seriesId: number;
+  chapterId: number;
+  fileId: number | null;
+}
+
+const DIGITS_ONLY_PATTERN = /^\d+$/;
+
+function parseNonNegativeSafeInt(segment: string): number | null {
+  if (!DIGITS_ONLY_PATTERN.test(segment)) return null;
+  const parsed = Number(segment);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function parseBackupBookCatalogKey(bookId: string): ParsedBackupBookCatalogKey | null {
+  const parts = bookId.trim().split(':');
+  if (parts.length < 3) return null;
+  const last = parseNonNegativeSafeInt(parts[parts.length - 1]!);
+  const secondLast = parseNonNegativeSafeInt(parts[parts.length - 2]!);
+  if (last === null || secondLast === null) return null;
+  if (parts.length >= 4) {
+    const thirdLast = parseNonNegativeSafeInt(parts[parts.length - 3]!);
+    if (thirdLast !== null) {
+      const serverId = parts.slice(0, -3).join(':');
+      if (!serverId) return null;
+      return {
+        serverId,
+        suffix: `${thirdLast}:${secondLast}:${last}`,
+        seriesId: thirdLast,
+        chapterId: secondLast,
+        fileId: last,
+      };
+    }
+  }
+  const serverId = parts.slice(0, -2).join(':');
+  if (!serverId) return null;
+  return {
+    serverId,
+    suffix: `${secondLast}:${last}`,
+    seriesId: secondLast,
+    chapterId: last,
+    fileId: null,
+  };
+}
+
+function normalizeCatalogTarget(
+  entry: string | CatalogBookNoteTarget,
+): CatalogBookNoteTarget | null {
+  if (typeof entry === 'string') {
+    const id = entry.trim();
+    if (!id) return null;
+    const parsed = parseBackupBookCatalogKey(id);
+    return parsed
+      ? {
+          id,
+          seriesId: parsed.seriesId,
+          chapterId: parsed.chapterId,
+          fileId: parsed.fileId,
+        }
+      : { id };
+  }
+  const id = entry.id.trim();
+  if (!id) return null;
+  const parsed = parseBackupBookCatalogKey(id);
+  return {
+    id,
+    seriesId: entry.seriesId ?? parsed?.seriesId,
+    chapterId: entry.chapterId ?? parsed?.chapterId,
+    fileId: entry.fileId !== undefined ? entry.fileId : parsed?.fileId,
+  };
+}
+
+export function matchReadingNotesBackupToCatalog(
+  backup: ReadingNotesBackup,
+  serverId: string,
+  catalogBooks: Iterable<string | CatalogBookNoteTarget>,
+): CatalogMatchedNotesBackupResult {
+  const catalogById = new Map<string, CatalogBookNoteTarget>();
+  const singleByChapterFile = new Map<string, string | null>();
+  for (const rawTarget of catalogBooks) {
+    const target = normalizeCatalogTarget(rawTarget);
+    if (!target) continue;
+    catalogById.set(target.id, target);
+    if (
+      target.seriesId !== undefined &&
+      target.chapterId !== undefined &&
+      target.fileId !== undefined &&
+      target.fileId !== null
+    ) {
+      const fileKey = `${target.seriesId}:${target.chapterId}:${target.fileId}`;
+      singleByChapterFile.set(fileKey, singleByChapterFile.has(fileKey) ? null : target.id);
+    }
+  }
+
+  const mergedByTargetId = new Map<string, ReadingNotesBookBackup>();
+  let skippedBookCount = 0;
+
+  for (const book of backup.books) {
+    let resolvedBookId: string | null = null;
+    if (catalogById.has(book.bookId)) {
+      resolvedBookId = book.bookId;
+    } else {
+      const parsed = parseBackupBookCatalogKey(book.bookId);
+      if (parsed) {
+        const directCandidate = `${serverId}:${parsed.suffix}`;
+        if (catalogById.has(directCandidate)) {
+          resolvedBookId = directCandidate;
+        } else if (parsed.fileId !== null) {
+          resolvedBookId = singleByChapterFile.get(parsed.suffix) ?? null;
+        }
+      }
+    }
+
+    if (!resolvedBookId) {
+      skippedBookCount += 1;
+      continue;
+    }
+
+    const existing = mergedByTargetId.get(resolvedBookId);
+    const normalizedTitle = book.title === book.bookId ? resolvedBookId : book.title;
+    mergedByTargetId.set(
+      resolvedBookId,
+      existing
+        ? {
+            bookId: resolvedBookId,
+            title: existing.title !== resolvedBookId ? existing.title : normalizedTitle,
+            author: existing.author ?? book.author,
+            series: existing.series ?? book.series,
+            bookmarks: mergeBookmarks(existing.bookmarks, book.bookmarks),
+            annotations: mergeAnnotations(existing.annotations, book.annotations),
+          }
+        : {
+            ...book,
+            bookId: resolvedBookId,
+            title: normalizedTitle,
+          },
+    );
+  }
+
+  const matchedBooks = [...mergedByTargetId.values()];
+  return {
+    backup: {
+      ...backup,
+      books: matchedBooks,
+    },
+    matchedBookCount: matchedBooks.length,
+    skippedBookCount,
+  };
+}
+
 export function filterReadingNotesBackupForServer(
   backup: ReadingNotesBackup,
   serverId: string,
+  catalogBooks?: Iterable<string | CatalogBookNoteTarget>,
 ): ReadingNotesBackup {
+  if (catalogBooks !== undefined) {
+    return matchReadingNotesBackupToCatalog(backup, serverId, catalogBooks).backup;
+  }
   const bookIdPrefix = `${serverId}:`;
   return {
     ...backup,
@@ -275,11 +444,7 @@ export function filterReadingNotesBackupForServer(
   };
 }
 
-export async function createReadingNotesServerFingerprint(
-  baseUrl: string,
-  identity?: { accountKey: string | null; libraryFingerprint: string },
-): Promise<string> {
-  let normalizedUrl: string;
+function normalizeServerBaseUrlForFingerprint(baseUrl: string): string {
   try {
     const url = new URL(baseUrl);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error();
@@ -287,19 +452,46 @@ export async function createReadingNotesServerFingerprint(
     url.password = '';
     url.search = '';
     url.hash = '';
-    normalizedUrl = url.href.replace(/\/+$/, '');
+    return url.href.replace(/\/+$/, '');
   } catch {
     throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
   }
+}
 
-  const identityValue =
-    identity?.accountKey?.trim() || identity?.libraryFingerprint.trim()
-      ? `account-libraries\0${identity.accountKey ?? ''}\0${identity.libraryFingerprint}`
-      : `url\0${normalizedUrl}`;
+async function digestSha256Hex(value: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(identityValue));
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(value));
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function createReadingNotesServerFingerprint(
+  baseUrl: string,
+  identity?: { accountKey: string | null; libraryFingerprint?: string | undefined },
+): Promise<string> {
+  const normalizedUrl = normalizeServerBaseUrlForFingerprint(baseUrl);
+  const accountKey = identity?.accountKey?.trim() ?? '';
+  const identityValue = accountKey ? `account\0${accountKey}` : `url\0${normalizedUrl}`;
+  return digestSha256Hex(identityValue);
+}
+
+export async function matchesReadingNotesServerFingerprint(
+  backupFingerprint: string,
+  baseUrl: string,
+  identity?: { accountKey: string | null; libraryFingerprint?: string | undefined },
+): Promise<boolean> {
+  if (!SERVER_FINGERPRINT_PATTERN.test(backupFingerprint)) return false;
+  const primaryFingerprint = await createReadingNotesServerFingerprint(baseUrl, identity);
+  if (backupFingerprint === primaryFingerprint) return true;
+  const accountKey = identity?.accountKey?.trim() ?? '';
+  const libraryFingerprint = identity?.libraryFingerprint?.trim() ?? '';
+  if (accountKey || libraryFingerprint) {
+    const legacyFingerprint = await digestSha256Hex(
+      `account-libraries\0${identity?.accountKey ?? ''}\0${identity?.libraryFingerprint ?? ''}`,
+    );
+    if (backupFingerprint === legacyFingerprint) return true;
+  }
+  return false;
 }
 
 export function mergeBookmarks(

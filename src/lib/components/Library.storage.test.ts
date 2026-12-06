@@ -324,6 +324,7 @@ vi.mock('../native/private-transfer', () => ({
     downloadFile: vi.fn(),
     cancelTransfer: vi.fn(async () => {}),
     exportMarkdown: vi.fn(),
+    exportJson: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -2429,5 +2430,110 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       parseServerIdentityBinding(prefsAfterKeep.get('serverIdentityBinding'), server.id)?.libraries,
     ).toEqual(libraries);
     expect(harness.files.has(epubPath)).toBe(true);
+  });
+
+  it('preserves :fileId suffixes on multi-file EPUB chapters across gate continuity reset', async () => {
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [createCatalogBook(1, 'Old Account Book')]);
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Plugin/version') {
+        return { status: 200, headers: {}, data: '0.8.8' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: 77,
+              name: 'Omnibus Collection',
+              libraryId: 1,
+              format: 3,
+              pages: 400,
+              pagesRead: 0,
+              created: '2026-09-01T00:00:00.000Z',
+              latestReadDate: '0001-01-01T00:00:00',
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: 10,
+                minNumber: 1,
+                name: '1',
+                pages: 400,
+                pagesRead: 0,
+                chapters: [
+                  {
+                    id: 88,
+                    volumeId: 10,
+                    title: 'Omnibus Chapter',
+                    pages: 400,
+                    pagesRead: 0,
+                    files: [
+                      { id: 501, format: 3, bytes: 1024, filePath: '/books/part1.epub' },
+                      { id: 502, format: 3, bytes: 2048, filePath: '/books/part2.epub' },
+                    ],
+                  },
+                ],
+              },
+            ],
+            chapters: [],
+            specials: [],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: [] };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ onServerChange });
+    await vi.waitFor(() => {
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local library for this account?');
+    });
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+    const [rotatedServer] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    await vi.waitFor(async () => {
+      const rotatedBooks = await getBooks(rotatedServer.id);
+      expect(rotatedBooks.map((item) => item.id)).toEqual([
+        `${rotatedServer.id}:77:88:501`,
+        `${rotatedServer.id}:77:88:502`,
+      ]);
+    });
   });
 });

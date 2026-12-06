@@ -510,7 +510,7 @@ export const en = {
 
   'settings.notesBackupTitle': 'Reading notes backup',
   'settings.notesBackupDescription':
-    'Export bookmarks and highlights as JSON. Web downloads a file; mobile copies the backup. Restore adds notes and keeps saved entries.',
+    'Export bookmarks, highlights, and notes as a JSON file or copy them to the clipboard. Restore merges matching books and keeps saved entries.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -796,12 +796,25 @@ export const en = {
   'notesBackup.selectAll': 'Select all',
   'notesBackup.copied': 'Reading notes JSON copied to clipboard.',
   'notesBackup.downloaded': 'Downloaded reading notes JSON backup.',
+  'notesBackup.savedJson': 'Saved JSON backup as {filename}.',
   'notesBackup.copyFallback':
     'Clipboard is unavailable. Select and copy the text from the field below.',
   'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
   'notesBackup.emptyBackup': 'The backup file did not contain any bookmarks or highlights.',
   'notesBackup.restoredOne': 'Restored bookmarks and notes for {count} book.',
   'notesBackup.restoredOther': 'Restored bookmarks and notes for {count} books.',
+  'notesBackup.restoredWithSkippedOneOne':
+    'Restored bookmarks and notes for {count} book ({skipped} missing book skipped).',
+  'notesBackup.restoredWithSkippedOneOther':
+    'Restored bookmarks and notes for {count} book ({skipped} missing books skipped).',
+  'notesBackup.restoredWithSkippedOtherOne':
+    'Restored bookmarks and notes for {count} books ({skipped} missing book skipped).',
+  'notesBackup.restoredWithSkippedOtherOther':
+    'Restored bookmarks and notes for {count} books ({skipped} missing books skipped).',
+  'notesBackup.confirmMismatchTitle': 'Restore backup from another server or account?',
+  'notesBackup.confirmMismatchBody':
+    'This backup was exported from a different Kavita account or server address. Matching books in your current library can still be restored.',
+  'notesBackup.confirmMismatchAction': 'Restore matching books',
   'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
   'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
   'notesBackup.fileReadFailed': 'Could not read the selected backup file.',

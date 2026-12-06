@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const es: PartialMessages = {
   'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
   'settings.notesBackupDescription':
-    'Exporta marcadores y resaltados como JSON. En la web se descarga un archivo; en el móvil se copia la copia de seguridad. Al restaurar, se añaden notas y se conservan las entradas guardadas.',
+    'Exporta marcadores, resaltados y notas como un archivo JSON o cópialos al portapapeles. Al restaurar, se combinan los libros coincidentes y se conservan las entradas guardadas.',
   'notesBackup.exportJsonBackup': 'Exportar copia JSON',
   'notesBackup.copyJson': 'Copiar JSON',
   'notesBackup.copyJsonBackup': 'Copiar copia JSON',
@@ -16,12 +16,25 @@ export const es: PartialMessages = {
   'notesBackup.selectAll': 'Seleccionar todo',
   'notesBackup.copied': 'Se copió el JSON de las notas de lectura al portapapeles.',
   'notesBackup.downloaded': 'Se descargó la copia JSON de las notas de lectura.',
+  'notesBackup.savedJson': 'Copia JSON guardada como {filename}.',
   'notesBackup.copyFallback':
     'El portapapeles no está disponible. Selecciona y copia el texto del campo siguiente.',
   'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
   'notesBackup.emptyBackup': 'El archivo de copia no contiene marcadores ni resaltados.',
   'notesBackup.restoredOne': 'Se restauraron marcadores y notas de {count} libro.',
   'notesBackup.restoredOther': 'Se restauraron marcadores y notas de {count} libros.',
+  'notesBackup.restoredWithSkippedOneOne':
+    'Se restauraron marcadores y notas de {count} libro (se omitió {skipped} libro ausente).',
+  'notesBackup.restoredWithSkippedOneOther':
+    'Se restauraron marcadores y notas de {count} libro (se omitieron {skipped} libros ausentes).',
+  'notesBackup.restoredWithSkippedOtherOne':
+    'Se restauraron marcadores y notas de {count} libros (se omitió {skipped} libro ausente).',
+  'notesBackup.restoredWithSkippedOtherOther':
+    'Se restauraron marcadores y notas de {count} libros (se omitieron {skipped} libros ausentes).',
+  'notesBackup.confirmMismatchTitle': '¿Restaurar copia de otro servidor o cuenta?',
+  'notesBackup.confirmMismatchBody':
+    'Esta copia se exportó desde otra cuenta o dirección de servidor de Kavita. Los libros coincidentes de tu biblioteca actual aún se pueden restaurar.',
+  'notesBackup.confirmMismatchAction': 'Restaurar libros coincidentes',
   'notesBackup.readFailed': 'Turnleaf no pudo leer los marcadores y notas guardados.',
   'notesBackup.restoreFailed': 'Turnleaf no pudo restaurar la copia de las notas de lectura.',
   'notesBackup.fileReadFailed': 'No se pudo leer el archivo de copia seleccionado.',

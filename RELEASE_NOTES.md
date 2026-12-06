@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: restore catalog-matched backups with native JSON export.
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

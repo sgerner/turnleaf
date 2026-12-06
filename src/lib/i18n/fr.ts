@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const fr: PartialMessages = {
   'settings.notesBackupTitle': 'Sauvegarde des notes de lecture',
   'settings.notesBackupDescription':
-    'Exportez les signets et les surlignages au format JSON. Sur le Web, un fichier est téléchargé ; sur mobile, la sauvegarde est copiée. La restauration ajoute les notes et conserve les éléments enregistrés.',
+    'Exportez les signets, surlignages et notes dans un fichier JSON ou copiez-les dans le presse-papiers. La restauration fusionne les livres correspondants et conserve les éléments enregistrés.',
   'notesBackup.exportJsonBackup': 'Exporter la sauvegarde JSON',
   'notesBackup.copyJson': 'Copier le JSON',
   'notesBackup.copyJsonBackup': 'Copier la sauvegarde JSON',
@@ -16,12 +16,25 @@ export const fr: PartialMessages = {
   'notesBackup.selectAll': 'Tout sélectionner',
   'notesBackup.copied': 'Le JSON des notes de lecture a été copié dans le presse-papiers.',
   'notesBackup.downloaded': 'La sauvegarde JSON des notes de lecture a été téléchargée.',
+  'notesBackup.savedJson': 'Sauvegarde JSON enregistrée sous {filename}.',
   'notesBackup.copyFallback':
     'Le presse-papiers est indisponible. Sélectionnez et copiez le texte du champ ci-dessous.',
   'notesBackup.emptyLibrary': 'Aucun signet ni surlignage enregistré à exporter pour le moment.',
   'notesBackup.emptyBackup': 'Le fichier de sauvegarde ne contient aucun signet ni surlignage.',
   'notesBackup.restoredOne': 'Signets et notes restaurés pour {count} livre.',
   'notesBackup.restoredOther': 'Signets et notes restaurés pour {count} livres.',
+  'notesBackup.restoredWithSkippedOneOne':
+    'Signets et notes restaurés pour {count} livre ({skipped} livre absent ignoré).',
+  'notesBackup.restoredWithSkippedOneOther':
+    'Signets et notes restaurés pour {count} livre ({skipped} livres absents ignorés).',
+  'notesBackup.restoredWithSkippedOtherOne':
+    'Signets et notes restaurés pour {count} livres ({skipped} livre absent ignoré).',
+  'notesBackup.restoredWithSkippedOtherOther':
+    'Signets et notes restaurés pour {count} livres ({skipped} livres absents ignorés).',
+  'notesBackup.confirmMismatchTitle': 'Restaurer une sauvegarde d’un autre serveur ou compte ?',
+  'notesBackup.confirmMismatchBody':
+    'Cette sauvegarde a été exportée depuis un autre compte ou une autre adresse de serveur Kavita. Les livres correspondants de votre bibliothèque actuelle peuvent tout de même être restaurés.',
+  'notesBackup.confirmMismatchAction': 'Restaurer les livres correspondants',
   'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les signets et notes enregistrés.',
   'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
   'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',

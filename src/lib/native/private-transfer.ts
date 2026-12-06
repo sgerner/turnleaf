@@ -26,6 +26,7 @@ export interface AppPrivateTransferPlugin {
     fileName: string;
     content: string;
   }): Promise<PrivateTransferExportResult>;
+  exportJson(options: { fileName: string; content: string }): Promise<PrivateTransferExportResult>;
   addListener(
     eventName: 'progress',
     listenerFunc: (progress: ProgressStatus) => void,
@@ -43,5 +44,6 @@ export const AppPrivateTransfer: AppPrivateTransferPlugin = {
   downloadFile: (options) => resolvePlugin().downloadFile(options),
   cancelTransfer: (options) => resolvePlugin().cancelTransfer(options),
   exportMarkdown: (options) => resolvePlugin().exportMarkdown(options),
+  exportJson: (options) => resolvePlugin().exportJson(options),
   addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };

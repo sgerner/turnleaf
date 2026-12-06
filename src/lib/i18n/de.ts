@@ -3,7 +3,7 @@ import type { PartialMessages } from './en';
 export const de: PartialMessages = {
   'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
   'settings.notesBackupDescription':
-    'Lesezeichen und Markierungen als JSON exportieren. Im Web wird eine Datei heruntergeladen; auf Mobilgeräten wird die Sicherung kopiert. Beim Wiederherstellen werden Notizen hinzugefügt und gespeicherte Einträge beibehalten.',
+    'Lesezeichen, Markierungen und Notizen als JSON-Datei exportieren oder in die Zwischenablage kopieren. Beim Wiederherstellen werden passende Bücher zusammengeführt und gespeicherte Einträge beibehalten.',
   'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
   'notesBackup.copyJson': 'JSON kopieren',
   'notesBackup.copyJsonBackup': 'JSON-Sicherung kopieren',
@@ -16,6 +16,7 @@ export const de: PartialMessages = {
   'notesBackup.selectAll': 'Alles auswählen',
   'notesBackup.copied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
   'notesBackup.downloaded': 'JSON-Sicherung der Lesenotizen heruntergeladen.',
+  'notesBackup.savedJson': 'JSON-Sicherung als {filename} gespeichert.',
   'notesBackup.copyFallback':
     'Die Zwischenablage ist nicht verfügbar. Wähle den Text im Feld unten aus und kopiere ihn.',
   'notesBackup.emptyLibrary':
@@ -23,6 +24,19 @@ export const de: PartialMessages = {
   'notesBackup.emptyBackup': 'Die Sicherungsdatei enthält keine Lesezeichen oder Markierungen.',
   'notesBackup.restoredOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
   'notesBackup.restoredOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
+  'notesBackup.restoredWithSkippedOneOne':
+    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} fehlendes Buch übersprungen).',
+  'notesBackup.restoredWithSkippedOneOther':
+    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} fehlende Bücher übersprungen).',
+  'notesBackup.restoredWithSkippedOtherOne':
+    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} fehlendes Buch übersprungen).',
+  'notesBackup.restoredWithSkippedOtherOther':
+    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} fehlende Bücher übersprungen).',
+  'notesBackup.confirmMismatchTitle':
+    'Sicherung von einem anderen Server oder Konto wiederherstellen?',
+  'notesBackup.confirmMismatchBody':
+    'Diese Sicherung wurde von einem anderen Kavita-Konto oder einer anderen Serveradresse exportiert. Passende Bücher in deiner aktuellen Bibliothek können trotzdem wiederhergestellt werden.',
+  'notesBackup.confirmMismatchAction': 'Passende Bücher wiederherstellen',
   'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
   'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
   'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',

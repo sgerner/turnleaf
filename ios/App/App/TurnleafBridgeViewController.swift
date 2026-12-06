@@ -303,9 +303,11 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "IOSNoteExport"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportJson", returnType: CAPPluginReturnPromise),
     ]
 
     private static let maxMarkdownBytes = 10 * 1_024 * 1_024
+    private static let maxJsonBytes = 16 * 1_024 * 1_024
     private var exportInFlight = false
     private var activeExport: IOSDocumentExportCoordinator?
 
@@ -326,6 +328,46 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         let filename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
+        presentDocumentExport(
+            data: data,
+            filename: filename,
+            call: call,
+            unavailableMessage: "Note export is unavailable.",
+            stageErrorMessage: "Could not stage Markdown notes."
+        )
+    }
+
+    @objc func exportJson(_ call: CAPPluginCall) {
+        guard let json = call.getString("json") else {
+            call.reject("JSON content is required.")
+            return
+        }
+
+        let data = Data(json.utf8)
+        guard data.count <= Self.maxJsonBytes else {
+            call.reject("JSON backup exceeds maximum export size.")
+            return
+        }
+
+        let filename = Self.sanitizeJsonFilename(
+            call.getString("filename") ?? "turnleaf-reading-notes.json"
+        )
+        presentDocumentExport(
+            data: data,
+            filename: filename,
+            call: call,
+            unavailableMessage: "JSON backup export is unavailable.",
+            stageErrorMessage: "Could not stage JSON backup."
+        )
+    }
+
+    private func presentDocumentExport(
+        data: Data,
+        filename: String,
+        call: CAPPluginCall,
+        unavailableMessage: String,
+        stageErrorMessage: String
+    ) {
         DispatchQueue.main.async { [weak self] in
             guard
                 let self,
@@ -334,13 +376,13 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 viewController.viewIfLoaded?.window != nil,
                 viewController.presentedViewController == nil
             else {
-                call.reject("Note export is unavailable.")
+                call.reject(unavailableMessage)
                 return
             }
 
             self.exportInFlight = true
             do {
-                let stagedFile = try Self.stageMarkdown(data, filename: filename)
+                let stagedFile = try Self.stageDocument(data, filename: filename)
                 let coordinator = IOSDocumentExportCoordinator(
                     stagedFile: stagedFile,
                     filename: filename,
@@ -358,12 +400,12 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             } catch {
                 self.exportInFlight = false
-                call.reject("Could not stage Markdown notes.")
+                call.reject(stageErrorMessage)
             }
         }
     }
 
-    private static func stageMarkdown(_ data: Data, filename: String) throws -> URL {
+    private static func stageDocument(_ data: Data, filename: String) throws -> URL {
         let stagingRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("turnleaf-note-export", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
@@ -382,9 +424,34 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private static func sanitizeFilename(_ raw: String) -> String {
+        sanitizeExportFilename(
+            raw,
+            strippedSuffixes: [".markdown", ".md"],
+            defaultStem: "book-notes",
+            outputExtension: ".md"
+        )
+    }
+
+    private static func sanitizeJsonFilename(_ raw: String) -> String {
+        sanitizeExportFilename(
+            raw,
+            strippedSuffixes: [".json"],
+            defaultStem: "turnleaf-reading-notes",
+            outputExtension: ".json"
+        )
+    }
+
+    private static func sanitizeExportFilename(
+        _ raw: String,
+        strippedSuffixes: [String],
+        defaultStem: String,
+        outputExtension: String
+    ) -> String {
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if stem.lowercased().hasSuffix(".md") {
-            stem.removeLast(3)
+        let lowercasedStem = stem.lowercased()
+        for suffix in strippedSuffixes where lowercasedStem.hasSuffix(suffix) {
+            stem.removeLast(suffix.count)
+            break
         }
 
         var safeStem = ""
@@ -399,7 +466,7 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         safeStem = String(safeStem.trimmingCharacters(in: CharacterSet(charactersIn: "-_")).prefix(80))
-        return (safeStem.isEmpty ? "book-notes" : safeStem) + ".md"
+        return (safeStem.isEmpty ? defaultStem : safeStem) + outputExtension
     }
 }
 
