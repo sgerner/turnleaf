@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: coalesce progressive sync batches and compact web storage
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
