@@ -35,6 +35,7 @@ export interface AppPrivateTransferPlugin {
   exportDocument(
     options: PrivateTransferDocumentExportOptions,
   ): Promise<PrivateTransferExportResult>;
+  exportText(options: { fileName: string; content: string }): Promise<PrivateTransferExportResult>;
   addListener(
     eventName: 'progress',
     listenerFunc: (progress: ProgressStatus) => void,
@@ -59,5 +60,6 @@ export const AppPrivateTransfer: AppPrivateTransferPlugin = {
       ? plugin.exportDocument(options)
       : plugin.exportMarkdown(options);
   },
+  exportText: (options) => resolvePlugin().exportText(options),
   addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };

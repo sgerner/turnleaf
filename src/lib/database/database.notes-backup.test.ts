@@ -141,7 +141,7 @@ it('reads all note preference prefixes, skips unsynced books, and merges importe
 
   const before = await database.getPreferencesByPrefix(['readerBookmarks:', 'readerAnnotations:']);
   expect(before.has(bookmarksPreferenceKey('server:1:2'))).toBe(true);
-  expect(await database.restoreReadingNotesBackup(backup, 'server')).toEqual({
+  expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server')).toEqual({
     matchedBookCount: 1,
     skippedBookCount: 1,
   });
@@ -185,7 +185,7 @@ it('leaves the existing browser database snapshot intact when the restore write 
     ),
   );
   storage.failWrites = true;
-  await expect(database.restoreReadingNotesBackup(backup, 'server')).rejects.toThrow(
+  await expect(database.restoreReadingNotesBackupForCatalog(backup, 'server')).rejects.toThrow(
     'browser storage write failed',
   );
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
@@ -212,10 +212,12 @@ it('does not restore when the settings session has expired', async () => {
       'a'.repeat(64),
     ),
   );
-  expect(await database.restoreReadingNotesBackup(backup, 'server', () => false)).toEqual({
-    matchedBookCount: 0,
-    skippedBookCount: 0,
-  });
+  expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server', () => false)).toEqual(
+    {
+      matchedBookCount: 0,
+      skippedBookCount: 0,
+    },
+  );
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
 });
 
@@ -240,7 +242,7 @@ it('does not restore entries outside the selected server namespace when work ide
       'a'.repeat(64),
     ),
   );
-  expect(await database.restoreReadingNotesBackup(backup, 'server')).toEqual({
+  expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server')).toEqual({
     matchedBookCount: 0,
     skippedBookCount: 1,
   });
@@ -262,4 +264,51 @@ it('deletes readerNoteMeta preferences alongside bookmarks and annotations on re
   expect(remaining.has(bookmarksPreferenceKey('server:1:2'))).toBe(false);
   expect(remaining.has(noteMetaPreferenceKey('server:1:2'))).toBe(false);
   expect(remaining.get('librarySort')).toBe('title');
+});
+
+it('skips localStorage writes and returns restoredBookCount when restoring an identical backup', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server:1:2',
+          title: 'A Book',
+          author: 'An Author',
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [importedAnnotation],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  expect(await database.restoreReadingNotesBackup(backup, 'server')).toBe(1);
+  const snapshotAfterFirstRestore = storage.getItem(BROWSER_STORAGE_KEY);
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  storage.failWrites = true;
+
+  await expect(database.restoreReadingNotesBackup(backup, 'server')).resolves.toBe(1);
+  expect(setItemSpy).not.toHaveBeenCalled();
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(snapshotAfterFirstRestore);
+
+  storage.failWrites = false;
+  await expect(database.restoreReadingNotesBackupForCatalog(backup, 'server')).resolves.toEqual({
+    matchedBookCount: 1,
+    skippedBookCount: 0,
+  });
+  const snapshotAfterCatalogRestore = storage.getItem(BROWSER_STORAGE_KEY);
+  setItemSpy.mockClear();
+  storage.failWrites = true;
+
+  await expect(database.restoreReadingNotesBackupForCatalog(backup, 'server')).resolves.toEqual({
+    matchedBookCount: 1,
+    skippedBookCount: 0,
+  });
+  expect(setItemSpy).not.toHaveBeenCalled();
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(snapshotAfterCatalogRestore);
 });

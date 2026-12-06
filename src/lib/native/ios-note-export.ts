@@ -11,6 +11,11 @@ export interface IOSDocumentExportOptions {
   mimeType?: 'application/json' | 'text/markdown';
 }
 
+export interface IOSTextExportOptions {
+  filename: string;
+  content: string;
+}
+
 export interface IOSNoteExportResult {
   exported: boolean;
   fileName?: string;
@@ -19,6 +24,7 @@ export interface IOSNoteExportResult {
 export interface IOSNoteExportPlugin {
   exportMarkdown(options: IOSNoteExportOptions): Promise<IOSNoteExportResult>;
   exportDocument?(options: IOSDocumentExportOptions): Promise<IOSNoteExportResult>;
+  exportText(options: IOSTextExportOptions): Promise<IOSNoteExportResult>;
 }
 
 let registeredPlugin: IOSNoteExportPlugin | undefined;
@@ -36,4 +42,5 @@ export const IOSNoteExport: Required<IOSNoteExportPlugin> = {
       ? plugin.exportDocument(options)
       : plugin.exportMarkdown({ filename: options.filename, markdown: options.content });
   },
+  exportText: (options) => resolvePlugin().exportText(options),
 };

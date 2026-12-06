@@ -223,7 +223,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       ),
     );
 
-    const outcome = await database.restoreReadingNotesBackup(backup, rotatedId);
+    const outcome = await database.restoreReadingNotesBackupForCatalog(backup, rotatedId);
     expect(outcome).toEqual({
       matchedBookCount: 1,
       skippedBookCount: 1,

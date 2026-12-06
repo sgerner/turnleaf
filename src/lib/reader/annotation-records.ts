@@ -60,22 +60,28 @@ export function normalizeAnnotationLocationMetadata(
   return result;
 }
 
+function toStoredAnnotation(candidate: RawAnnotationRecord): StoredAnnotation {
+  const updatedAt =
+    typeof candidate.updatedAt === 'string' && candidate.updatedAt.trim()
+      ? candidate.updatedAt.trim()
+      : undefined;
+  return {
+    id: candidate.id,
+    cfi: candidate.cfi,
+    excerpt: candidate.excerpt,
+    note: candidate.note,
+    createdAt: candidate.createdAt,
+    ...(updatedAt ? { updatedAt } : {}),
+    ...normalizeAnnotationLocationMetadata(candidate as AnnotationLocationMetadata),
+  };
+}
+
+export function parseStoredAnnotationItems(values: readonly unknown[]): StoredAnnotation[] {
+  return values.filter(isRawAnnotation).map(toStoredAnnotation);
+}
+
 export function parseStoredAnnotations(raw: string | null): StoredAnnotation[] {
-  return parseStoredArray(raw, isRawAnnotation).map((candidate) => {
-    const updatedAt =
-      typeof candidate.updatedAt === 'string' && candidate.updatedAt.trim()
-        ? candidate.updatedAt.trim()
-        : undefined;
-    return {
-      id: candidate.id,
-      cfi: candidate.cfi,
-      excerpt: candidate.excerpt,
-      note: candidate.note,
-      createdAt: candidate.createdAt,
-      ...(updatedAt ? { updatedAt } : {}),
-      ...normalizeAnnotationLocationMetadata(candidate as AnnotationLocationMetadata),
-    };
-  });
+  return parseStoredArray(raw, isRawAnnotation).map(toStoredAnnotation);
 }
 
 const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;

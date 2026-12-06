@@ -478,6 +478,117 @@ it('leaves v11 rows untouched when a legacy preference array contains an invalid
   expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
 });
 
+it('diffs study preferences so saving one highlight with 199 existing annotations runs 2 statements', async () => {
+  const { setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerAnnotations:${bookId}`;
+  const existingAnnotations = Array.from({ length: 199 }, (_, index) => ({
+    id: `ann-${index + 1}`,
+    cfi: `epubcfi(/6/${(index % 10) * 2 + 2}!/4/${index + 1})`,
+    excerpt: `Passage ${index + 1}`,
+    note: `Note ${index + 1}`,
+    createdAt: `2026-01-05T00:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`,
+  }));
+  const existingRaw = JSON.stringify(existingAnnotations);
+  const addedAnnotation = {
+    id: 'ann-200',
+    cfi: 'epubcfi(/6/22!/4/200)',
+    excerpt: 'Passage 200',
+    note: 'Newest note',
+    createdAt: '2026-01-05T04:00:00.000Z',
+  };
+  const nextRaw = JSON.stringify([...existingAnnotations, addedAnnotation]);
+
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT value FROM preferences')) {
+      return { values: [{ value: existingRaw }] };
+    }
+    return { values: [] };
+  });
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  try {
+    await setPreferences(new Map([[key, nextRaw]]));
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    parseSpy.mockRestore();
+  }
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks).toHaveLength(2);
+  expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
+  expect(tasks[1]?.statement).toContain('INSERT INTO annotations');
+  expect(tasks[1]?.statement).toContain('WHERE annotations.sync_state');
+  expect(tasks[1]?.values?.[0]).toBe(`${bookId}:ann-200`);
+});
+
+it('skips native SQLite writes and returns restoredBookCount when restoring an identical backup', async () => {
+  const { restoreReadingNotesBackup } = await import('./database');
+  const {
+    annotationsPreferenceKey,
+    bookmarksPreferenceKey,
+    noteMetaPreferenceKey,
+    parseReadingNotesBackup,
+    serializeReadingNotesBackup,
+  } = await import('../reader/notes-backup');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const savedBookmark = {
+    id: 'bm-1',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Chapter 2',
+    savedAt: '2026-01-05T00:00:00.000Z',
+  };
+  const savedAnnotation = {
+    id: 'ann-1',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    excerpt: 'Passage 1',
+    note: 'Note 1',
+    createdAt: '2026-01-05T00:00:00.000Z',
+  };
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return {
+        values: [
+          { key: bookmarksPreferenceKey(bookId), value: JSON.stringify([savedBookmark]) },
+          { key: annotationsPreferenceKey(bookId), value: JSON.stringify([savedAnnotation]) },
+          {
+            key: noteMetaPreferenceKey(bookId),
+            value: JSON.stringify({ title: 'Vol 3', author: 'Author', series: null }),
+          },
+        ],
+      };
+    }
+    return { values: [] };
+  });
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId,
+          title: 'Vol 3',
+          author: 'Author',
+          series: null,
+          bookmarks: [savedBookmark],
+          annotations: [savedAnnotation],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  await expect(restoreReadingNotesBackup(backup, 'primary')).resolves.toBe(1);
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.run).not.toHaveBeenCalled();
+});
+
 it('round-trips library filter preferences through native SQLite upserts and batched reads', async () => {
   const { getPreferences, setPreference } = await import('./database');
   const stored = new Map<string, string>();
@@ -3473,4 +3584,186 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'turnleafSQLite.db-journal', directory: 'DOCUMENTS' }],
     [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
+});
+
+it('uses half-open key/book_id ranges and NOT EXISTS study filters in native getPreferencesByPrefix, restoreReadingNotesBackup, and getBookNoteMetadata', async () => {
+  const {
+    getBookNoteMetadata,
+    getPreferencesByPrefix,
+    openDatabase,
+    resetLocalDatabase,
+    restoreReadingNotesBackup,
+  } = await import('./database');
+  const {
+    parseReadingNotesBackup,
+    readingNotePreferencePrefixesForServer,
+    serializeReadingNotesBackup,
+  } = await import('../reader/notes-backup');
+  await resetLocalDatabase();
+  mocks.reset();
+  await openDatabase();
+  mocks.db.query.mockClear();
+  mocks.executeSet.mockClear();
+
+  const queries: Array<{ statement: string; values: unknown[] | undefined }> = [];
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    queries.push({ statement, values });
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return {
+        values: [{ key: 'readerBookmarks:primary:1:10', value: '[]' }],
+      };
+    }
+    if (statement.includes('FROM annotations')) {
+      return {
+        values: [
+          {
+            id: 'primary:1:11:ann-1',
+            book_id: 'primary:1:11',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            href: 'ch1.xhtml',
+            percentage: 0.3,
+            excerpt: 'Passage',
+            note: 'Thought',
+            created_at: '2026-10-01T00:00:00.000Z',
+            chapter_title: 'Chapter 1',
+          },
+        ],
+      };
+    }
+    if (statement.includes('FROM bookmarks')) {
+      return {
+        values: [
+          {
+            id: 'primary:1:12:bm-1',
+            book_id: 'primary:1:12',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'ch2.xhtml',
+            percentage: 0.5,
+            label: 'Halfway',
+            saved_at: '2026-10-01T00:00:00.000Z',
+          },
+        ],
+      };
+    }
+    if (statement.startsWith('SELECT id, title, author, series FROM books')) {
+      return {
+        values: values?.includes('primary:1:11')
+          ? [
+              {
+                id: 'primary:1:11',
+                title: 'Dune',
+                author: 'Frank Herbert',
+                series: null,
+              },
+            ]
+          : [],
+      };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  const prefixes = readingNotePreferencePrefixesForServer('primary');
+  const prefMap = await getPreferencesByPrefix(prefixes);
+  expect(prefMap.get('readerBookmarks:primary:1:10')).toBe('[]');
+  expect(JSON.parse(prefMap.get('readerAnnotations:primary:1:11') ?? '[]')).toEqual([
+    {
+      id: 'ann-1',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'ch1.xhtml',
+      percentage: 0.3,
+      excerpt: 'Passage',
+      note: 'Thought',
+      createdAt: '2026-10-01T00:00:00.000Z',
+      chapter: 'Chapter 1',
+    },
+  ]);
+  expect(JSON.parse(prefMap.get('readerBookmarks:primary:1:12') ?? '[]')).toEqual([
+    {
+      id: 'bm-1',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      href: 'ch2.xhtml',
+      percentage: 0.5,
+      label: 'Halfway',
+      savedAt: '2026-10-01T00:00:00.000Z',
+    },
+  ]);
+
+  expect(queries[0]?.statement).not.toContain('LIKE');
+  expect(queries[0]?.statement).toContain('(key >= ? AND key < ?)');
+  expect(queries[0]?.values).toEqual([
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary;',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary;',
+    'readerNoteMeta:primary:',
+    'readerNoteMeta:primary;',
+  ]);
+  const annotationQuery = queries.find((q) => q.statement.includes('FROM annotations'));
+  expect(annotationQuery?.statement).toContain('(book_id >= ? AND book_id < ?)');
+  expect(annotationQuery?.statement).toContain(
+    "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerAnnotations:' || annotations.book_id)",
+  );
+  expect(annotationQuery?.values).toEqual(['primary:', 'primary;']);
+
+  const bookmarkQuery = queries.find((q) => q.statement.includes('FROM bookmarks'));
+  expect(bookmarkQuery?.statement).toContain('(book_id >= ? AND book_id < ?)');
+  expect(bookmarkQuery?.statement).toContain(
+    "NOT EXISTS (SELECT 1 FROM preferences WHERE preferences.key = 'readerBookmarks:' || bookmarks.book_id)",
+  );
+  expect(bookmarkQuery?.values).toEqual(['primary:', 'primary;']);
+
+  // Verify restoreReadingNotesBackup scopes queries to the target server namespace
+  queries.length = 0;
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:1:11',
+          title: 'Dune',
+          author: 'Frank Herbert',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-restored',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'ch4.xhtml',
+              percentage: 0.75,
+              label: 'Restored',
+              savedAt: '2026-10-02T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'c'.repeat(64),
+    ),
+  );
+  await expect(restoreReadingNotesBackup(backup, 'primary')).resolves.toBe(1);
+  expect(queries[0]?.values).toEqual([
+    'readerBookmarks:primary:',
+    'readerBookmarks:primary;',
+    'readerAnnotations:primary:',
+    'readerAnnotations:primary;',
+    'readerNoteMeta:primary:',
+    'readerNoteMeta:primary;',
+  ]);
+
+  // Verify getBookNoteMetadata selects only 4 columns and chunks parameter lists > 500
+  queries.length = 0;
+  await expect(getBookNoteMetadata('primary', [])).resolves.toEqual([]);
+  expect(queries).toHaveLength(0);
+
+  const manyIds = Array.from({ length: 505 }, (_, i) => `primary:1:${i + 1}`);
+  const metadata = await getBookNoteMetadata('primary', manyIds);
+  expect(metadata).toEqual([
+    { id: 'primary:1:11', title: 'Dune', author: 'Frank Herbert', series: null },
+  ]);
+  expect(queries).toHaveLength(2);
+  expect(queries[0]?.statement).toMatch(
+    /^SELECT id, title, author, series FROM books WHERE server_id = \? AND id IN \(/,
+  );
+  expect(queries[0]?.statement).not.toContain('reading_state');
+  expect(queries[0]?.statement).not.toContain('sync_queue');
+  expect(queries[0]?.values).toHaveLength(501);
+  expect(queries[1]?.values).toHaveLength(6);
 });

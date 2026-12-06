@@ -186,6 +186,10 @@ function normalizeLocation(location: StoredReaderLocation): StoredReaderLocation
   };
 }
 
+export function parseBookmarkItems(values: readonly unknown[]): StoredReaderLocation[] {
+  return values.filter(validLocation).map(normalizeLocation);
+}
+
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
   return parseStoredArray(value, validLocation).map(normalizeLocation);
 }

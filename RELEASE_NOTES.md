@@ -3,8 +3,38 @@
 ## Unreleased
 
 - feat: add portable v3 reading notes backup and native file export
+- refactor: unify bounded copy loops in Android transfers
+- fix: validate Android transfers with hardened java.net.URL parsing
+- fix: enforce subprocess timeouts across CLI scripts
+- fix: scope library shelves and reading list continuation to EPUB books
+- fix: improve combobox empty state and notes restore semantics
+- fix: restore open download cancel controls and Android Back dismissal priority
+- fix: index cover slots and filter superseded cover cleanup candidates
+- fix: keep jump dialogs open during keyboard scrubbing
+- feat(reader): fold EPUB search typography and virtualize results
+- fix(reader): retain validated section when restoring saved CFI
+- fix: reset dark CSS surfaces and embed sanitized SVG styles
+- fix: export diagnostics through system pickers and preserve v0.5.0 tokens
+- build: enforce strict Android Gradle dependency locks
+- perf: scope SQLite queries for progressive catalog batches
+- fix: diff study preferences and guard SQLite study upserts
+- ci: align PR triggers with per-workflow polling gates
+- refactor(ci): share lockfile and Package.swift leaf helpers
 - refactor(i18n): prune orphaned locale keys and update chip tests
+- refactor: share helpers across pending sync queries
+- refactor: share YAML AST resolvers across workflow scripts
+- test: replace deprecated toThrowError calls in Vitest tests
+- perf: index chapter search matches and materialize step CFIs lazily
+- feat(reader): export untruncated passages and view-synced Markdown
+- feat(reader): add keyboard illustration triggers and drag-free viewer panning
+- fix(reader): cache light-mode publisher surface state per chapter document
+- fix(kavita): reuse active auth key across origins and guard catalog continuity
 - test: replace obsolete Svelte teardown shims in Library tests
+- fix: scope library continuation to chapter parts, immediate volumes, and reading lists
+- perf: overlap shelf fetches and diff SQLite shelf writes
+- perf: scope preference reads and optimize notes backup parsing
+- fix: bound inline shelves, comboboxes, and book dialogs
+- ci(release): isolate manual snapshot builds from SemVer releases
 
 ## 0.5.0
 

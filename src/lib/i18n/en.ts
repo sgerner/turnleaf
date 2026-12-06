@@ -90,7 +90,10 @@ export const en = {
   'onboarding.error.setupCleanupFailed':
     'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
   'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+  'onboarding.error.emptyServerUrl': 'Enter your Kavita server address.',
   'onboarding.error.invalidServerUrl': 'Enter a valid HTTP or HTTPS Kavita server URL.',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'Remove credentials and query parameters from the server address.',
   'onboarding.error.credentialSaveFailed':
     'Turnleaf could not save the Kavita auth key in secure storage.',
   'kavita.error.authRejected': 'Kavita rejected this auth key.',
@@ -134,7 +137,7 @@ export const en = {
   'diagnostics.copied': 'Diagnostics copied. Review them before sharing.',
   'diagnostics.copyUnavailable':
     'Copy is unavailable here. Open the log below to select and copy it, or download it.',
-  'diagnostics.savedToDocuments': 'Saved to Documents as {filename}. Review it before sharing.',
+  'diagnostics.savedToDocuments': 'Saved as {filename}. Review it before sharing.',
   'diagnostics.downloadReviewHint':
     'Review the log before sharing. If the file did not download, select and copy it below.',
   'diagnostics.downloadUnavailable':
@@ -142,6 +145,7 @@ export const en = {
   'diagnostics.cleared': 'Diagnostics cleared.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Skip to library search',
   'library.skipToBooks': 'Skip to library books',
   'library.openingReader': 'Opening reader…',
   'library.readerLoadError': 'Turnleaf could not load the reader. Reload the app to try again.',
@@ -154,7 +158,10 @@ export const en = {
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
   'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.continueReadingNextPart': 'Continue reading · Next part',
+  'library.continueReadingNextInList': 'Continue reading · Next in list',
   'library.downloadToResumeSuffix': '· Download to resume',
+  'library.unavailableOfflineSuffix': '· Unavailable offline',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
@@ -186,6 +193,8 @@ export const en = {
   'library.shelfReadingListLabel': 'List: {title}',
   'library.shelfCollectionLabel': 'Collection: {title}',
   'library.fallbackLibraryName': 'Library {id}',
+  'library.moreShelvesAriaLabel': 'More library shelves',
+  'library.moreShelvesPlaceholder': 'More shelves ({count})',
   'library.author': 'Author',
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
@@ -195,6 +204,7 @@ export const en = {
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
+  'library.filterMatchesTruncated': 'Showing {shown} of {total} options. Type to narrow.',
   'library.filterNoMatches': 'No matching options.',
   'library.activeFiltersAriaLabel': 'Active filters',
   'library.activeFiltersCountNone': 'No active filters.',
@@ -359,6 +369,8 @@ export const en = {
   'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
+  'bookActions.showMoreSynopsis': 'Show full synopsis',
+  'bookActions.showLessSynopsis': 'Show less synopsis',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
@@ -665,6 +677,7 @@ export const en = {
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
+  'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -692,7 +705,10 @@ export const en = {
   'reader.annotations.noMatches': 'No highlights match your filters.',
   'reader.annotations.clearFilters': 'Clear filters',
   'reader.annotations.exportMarkdown': 'Export Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Export filtered Markdown ({count})',
   'reader.annotations.copyMarkdown': 'Copy Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copy filtered Markdown ({count})',
+  'reader.annotations.includeBookmarks': 'Include bookmarks ({count})',
   'reader.annotations.exportedMarkdown': 'Exported Markdown',
   'reader.annotations.empty': 'No highlights yet.',
   'reader.annotations.editNote': 'Edit note',
@@ -710,7 +726,10 @@ export const en = {
   'reader.annotations.highlightDeleted': 'Highlight deleted.',
   'reader.annotations.highlightAndNoteDeleted': 'Highlight and note deleted.',
   'reader.annotations.highlightSaved': 'Highlight saved.',
+  'reader.annotations.highlightSavedTruncated': 'Highlight saved (shortened to {max} characters).',
   'reader.annotations.highlightAndNoteSaved': 'Highlight and note saved.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Highlight and note saved (shortened to {max} characters).',
   'reader.annotations.limitReached':
     'You can save up to {max} highlights per book. Delete a highlight to add another.',
   'reader.annotations.selectionCopied': 'Selected text copied.',
@@ -720,6 +739,8 @@ export const en = {
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
+  'reader.annotations.markdownAuthor': 'Author: {author}',
+  'reader.annotations.markdownSeries': 'Series: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',
@@ -753,9 +774,13 @@ export const en = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Pan left',
+  'reader.imageViewer.panUp': 'Pan up',
+  'reader.imageViewer.panDown': 'Pan down',
+  'reader.imageViewer.panRight': 'Pan right',
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels
@@ -777,12 +802,13 @@ export const en = {
   'notesBackup.exportBackupFirst': 'Export backup first',
   'notesBackup.exportingBackup': 'Exporting…',
   'notesBackup.markdownHeading': 'Reading notes',
-  'notesBackup.copyJson': 'Copy JSON',
   'notesBackup.copyJsonBackup': 'Copy JSON backup',
   'notesBackup.restoreJsonBackup': 'Restore JSON backup',
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
+  'notesBackup.pasteJsonHint':
+    'Paste a version 2 or 3 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',
@@ -844,6 +870,17 @@ export const en = {
   'continuity.keepingAction': 'Keeping library…',
   'continuity.resetAction': 'Reset local data',
   'continuity.resettingAction': 'Resetting…',
+  'continuity.detail.server': 'Server',
+  'continuity.detail.account': 'Kavita account',
+  'continuity.detail.accountUnverified': 'Unverified',
+  'continuity.detail.libraries': 'Libraries',
+  'continuity.detail.localData': 'On this device',
+  'continuity.detail.booksOne': '{count} saved book',
+  'continuity.detail.booksOther': '{count} saved books',
+  'continuity.detail.downloadsOne': '{count} download',
+  'continuity.detail.downloadsOther': '{count} downloads',
+  'continuity.detail.pendingSyncOne': '{count} pending sync',
+  'continuity.detail.pendingSyncOther': '{count} pending syncs',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

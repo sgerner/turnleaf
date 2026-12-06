@@ -17,6 +17,7 @@ import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
   createReadingNotesServerBinding,
+  READING_NOTES_BACKUP_PLACEHOLDER,
   serializeReadingNotesBackup,
 } from '../reader/notes-backup';
 
@@ -28,6 +29,7 @@ const {
   spyGetPreferences,
   spyGetPreferencesByPrefix,
   spyGetBooks,
+  spyGetBookNoteMetadata,
 } = vi.hoisted(() => ({
   runtimeState: {
     platform: 'web' as 'web' | 'android' | 'ios',
@@ -38,6 +40,7 @@ const {
   spyGetPreferences: vi.fn<typeof DatabaseModule.getPreferences>(),
   spyGetPreferencesByPrefix: vi.fn<typeof DatabaseModule.getPreferencesByPrefix>(),
   spyGetBooks: vi.fn<typeof DatabaseModule.getBooks>(),
+  spyGetBookNoteMetadata: vi.fn<typeof DatabaseModule.getBookNoteMetadata>(),
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => {
@@ -74,11 +77,13 @@ vi.mock('../database/database', async (importOriginal) => {
   spyGetPreferences.mockImplementation(actual.getPreferences);
   spyGetPreferencesByPrefix.mockImplementation(actual.getPreferencesByPrefix);
   spyGetBooks.mockImplementation(actual.getBooks);
+  spyGetBookNoteMetadata.mockImplementation(actual.getBookNoteMetadata);
   return {
     ...actual,
     getPreferences: spyGetPreferences,
     getPreferencesByPrefix: spyGetPreferencesByPrefix,
     getBooks: spyGetBooks,
+    getBookNoteMetadata: spyGetBookNoteMetadata,
   };
 });
 
@@ -88,6 +93,7 @@ vi.mock('../native/private-transfer', () => ({
     cancelTransfer: vi.fn(async () => {}),
     exportMarkdown: vi.fn(),
     exportDocument: mockExportAndroidDocument,
+    exportText: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -96,6 +102,7 @@ vi.mock('../native/ios-note-export', () => ({
   IOSNoteExport: {
     exportMarkdown: vi.fn(),
     exportDocument: mockExportIosDocument,
+    exportText: vi.fn(),
   },
 }));
 
@@ -296,6 +303,7 @@ describe('Library Settings reading notes backup and native export', () => {
     spyGetPreferences.mockResolvedValue(new Map());
     spyGetPreferencesByPrefix.mockResolvedValue(storedNotes);
     spyGetBooks.mockResolvedValue([book]);
+    spyGetBookNoteMetadata.mockResolvedValue([book]);
 
     // 1. Android SAF export for JSON and Markdown
     runtimeState.platform = 'android';
@@ -306,7 +314,7 @@ describe('Library Settings reading notes backup and native export', () => {
     const androidDialog = await openSettingsDialog(server);
     expect(findButton(androidDialog, 'Export JSON backup')).not.toBeNull();
     expect(findButton(androidDialog, 'Export Markdown')).not.toBeNull();
-    expect(findButton(androidDialog, 'Copy JSON')).not.toBeNull();
+    expect(findButton(androidDialog, 'Copy JSON backup')).not.toBeNull();
 
     findButton(androidDialog, 'Export JSON backup')?.click();
     await vi.waitFor(() => {
@@ -369,6 +377,7 @@ describe('Library Settings reading notes backup and native export', () => {
     spyGetPreferences.mockImplementation(actualDb.getPreferences);
     spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
     spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
 
     const rotatedId = createRotatedServerId('primary');
     const server = makeServer(rotatedId);
@@ -395,9 +404,7 @@ describe('Library Settings reading notes backup and native export', () => {
     await flushUi();
 
     const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea');
-    expect(textarea?.getAttribute('placeholder')).toBe(
-      '{"format":"turnleaf-reading-notes","version":3,"books":[]}',
-    );
+    expect(textarea?.getAttribute('placeholder')).toBe(READING_NOTES_BACKUP_PLACEHOLDER);
 
     // Backup created before library 2 was added and under `primary` namespace
     const binding = await createReadingNotesServerBinding(server.baseUrl, {
