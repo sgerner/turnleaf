@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): dock search match bar and align vertical/RTL direction
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
