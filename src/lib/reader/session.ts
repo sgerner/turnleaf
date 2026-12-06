@@ -4,6 +4,7 @@ import { defaultAppearance, type Appearance, type ReadingMode } from './appearan
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
+  clampRgbContrast,
   clampRgbContrastAgainstSurfaces,
   contrastRatio,
   formatHexColor,
@@ -703,6 +704,32 @@ const AUTHOR_COLOR_PROPERTIES = new Set([
   'background',
   'background-color',
   'background-image',
+  'border',
+  'border-color',
+  'border-top',
+  'border-right',
+  'border-bottom',
+  'border-left',
+  'border-top-color',
+  'border-right-color',
+  'border-bottom-color',
+  'border-left-color',
+  'border-block',
+  'border-block-start',
+  'border-block-end',
+  'border-block-color',
+  'border-block-start-color',
+  'border-block-end-color',
+  'border-inline',
+  'border-inline-start',
+  'border-inline-end',
+  'border-inline-color',
+  'border-inline-start-color',
+  'border-inline-end-color',
+  'column-rule',
+  'column-rule-color',
+  '-webkit-column-rule',
+  '-webkit-column-rule-color',
 ]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas))';
@@ -7876,6 +7903,7 @@ export class ReaderSession {
       background: palette.background,
       text: palette.text,
       link: palette.link,
+      border: palette.border,
       selection: palette.selection,
       focusOuter: palette.focusOuter,
       focusInner: palette.focusInner,
@@ -10746,6 +10774,22 @@ export class ReaderSession {
       }
       const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
       const { alt, caption } = extractIllustrationText(rootSvg);
+      const mode = this.appearance?.mode ?? 'light';
+      const publisherStyles = this.appearance?.publisherStyles !== false;
+      const palette = this.resolvePalette(mode);
+      let rootSvgColor = palette.text;
+      if (
+        mode === 'light' &&
+        publisherStyles &&
+        win &&
+        typeof win.getComputedStyle === 'function'
+      ) {
+        const computedColor = parseCssColor(win.getComputedStyle(rootSvg).color ?? '');
+        const bgRgb = parseCssColor(palette.background);
+        if (computedColor && bgRgb) {
+          rootSvgColor = formatHexColor(clampRgbContrast(computedColor, bgRgb, 3.1));
+        }
+      }
 
       const scratchDoc = new DOMParser().parseFromString(
         '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
@@ -10753,16 +10797,75 @@ export class ReaderSession {
       );
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+
+      const embeddedCssBlocks: string[] = [];
+      if (mode === 'dark' && clonedSvg.querySelector('text')) {
+        embeddedCssBlocks.push(':where(text:not([fill])) { fill: currentColor; }');
+      }
+      if (publisherStyles) {
+        for (const styleNode of doc.querySelectorAll('style')) {
+          if (rootSvg.contains(styleNode)) continue;
+          if (
+            styleNode.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) ||
+            styleNode.hasAttribute(FONT_STYLE_ATTR)
+          ) {
+            continue;
+          }
+          if ((styleNode as HTMLStyleElement).disabled) continue;
+          const rawMedia = (styleNode.getAttribute('media') ?? '').trim();
+          if (rawMedia.toLowerCase() === 'not all') continue;
+          const cssText = styleNode.textContent?.trim() ?? '';
+          if (!cssText) continue;
+          embeddedCssBlocks.push(
+            rawMedia && rawMedia.toLowerCase() !== 'all'
+              ? `@media ${rawMedia} {\n${cssText}\n}`
+              : cssText,
+          );
+        }
+      }
+      if (embeddedCssBlocks.length > 0) {
+        let insertBeforeNode: Element | null = clonedSvg.firstElementChild;
+        while (
+          insertBeforeNode &&
+          (insertBeforeNode.localName === 'title' || insertBeforeNode.localName === 'desc')
+        ) {
+          insertBeforeNode = insertBeforeNode.nextElementSibling;
+        }
+        for (const cssBlock of embeddedCssBlocks) {
+          const svgStyle = scratchDoc.createElementNS(SVG_NAMESPACE, 'style');
+          svgStyle.textContent = cssBlock;
+          clonedSvg.insertBefore(svgStyle, insertBeforeNode);
+        }
+      }
+
+      const preStyledSvg = clonedSvg as Element & { style?: CSSStyleDeclaration };
+      preStyledSvg.style?.removeProperty('max-width');
+      preStyledSvg.style?.removeProperty('max-height');
+      preStyledSvg.style?.removeProperty('color');
+      if (preStyledSvg.style && typeof preStyledSvg.style.setProperty === 'function') {
+        preStyledSvg.style.setProperty('color', rootSvgColor);
+      } else {
+        const prevStyle = clonedSvg.getAttribute('style')?.trim() ?? '';
+        const sep = prevStyle && !prevStyle.endsWith(';') ? '; ' : prevStyle ? ' ' : '';
+        clonedSvg.setAttribute('style', `${prevStyle}${sep}color: ${rootSvgColor};`);
+      }
+
       scratchDoc.body.appendChild(clonedSvg);
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
       await inlineLocalSvgImages(clonedSvg, doc, win);
 
-      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      if (clonedSvg.namespaceURI !== SVG_NAMESPACE && !clonedSvg.hasAttribute('xmlns')) {
+        clonedSvg.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', SVG_NAMESPACE);
+      }
       const hasXlinkHref =
         clonedSvg.hasAttribute('xlink:href') ||
         [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
       if (!clonedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
-        clonedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+        clonedSvg.setAttributeNS(
+          'http://www.w3.org/2000/xmlns/',
+          'xmlns:xlink',
+          'http://www.w3.org/1999/xlink',
+        );
       }
       if (!clonedSvg.hasAttribute('viewBox')) {
         clonedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
@@ -14899,11 +15002,20 @@ export class ReaderSession {
     ];
     if (shouldResetDescendantColors) {
       rules.push(
-        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; }`,
+        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; background-image: none !important; }`,
       );
     }
     if (darkCalloutTint) {
-      rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
+      rules.push(
+        `blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; background-image: none !important; }`,
+      );
+    }
+    if (value.mode === 'dark') {
+      rules.push(
+        `table, thead, tbody, tfoot, tr, th, td, hr, blockquote, pre { border-color: ${palette.border} !important; column-rule-color: ${palette.border} !important; }`,
+        `svg:not(svg *):not(a[href] *) { color: ${palette.text} !important; }`,
+        ':where(svg text:not([fill])) { fill: currentColor; }',
+      );
     }
     rules.push(
       'img, svg, video, canvas, figure, table, pre, blockquote { max-width: 100% !important; box-sizing: border-box !important; }',

@@ -1492,10 +1492,15 @@ describe('ReaderSession publisher formatting cascade', () => {
       chapterDoc.open();
       chapterDoc.write(`<!doctype html><html><head><style id="author-style">
         h2 { color: #111111 !important; }
-        .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; }
+        .callout { background-color: #f4f4f4 !important; color: #222222 !important; border-color: rgb(12, 34, 56) !important; padding: 6px !important; }
         .dark-callout { background-color: #111827 !important; color: #f9fafb !important; }
         .grad-callout { background-image: linear-gradient(135deg, #fef3c7, #fde68a) !important; }
+        blockquote { border-left: 4px solid #1f2937 !important; background-image: linear-gradient(180deg, #f9fafb, #e5e7eb) !important; }
+        pre { border: 1px solid #111827 !important; column-rule: 1px solid #111827 !important; }
+        table, td, th { border: 1px solid #222222 !important; }
         td, th { background: #efefef !important; color: #1a1a1a !important; }
+        hr { border-top: 1px solid #18181b !important; }
+        svg { color: #111111 !important; }
         a, a span { color: #002244 !important; background-color: #111827 !important; background-image: linear-gradient(90deg, #111827, #1f2937) !important; text-decoration: none; }
       </style></head><body data-turnleaf-style="color: red">
         <h2 id="chapter-heading">Chapter Heading</h2>
@@ -1506,9 +1511,10 @@ describe('ReaderSession publisher formatting cascade', () => {
         <blockquote id="quote-callout" style="background-color: #f4f4f4 !important;"><p id="quote-copy">Quote text</p></blockquote>
         <aside id="aside-callout"><p>Aside note</p></aside>
         <pre id="code-callout">const x = 1;</pre>
-        <table><thead><tr><th id="table-head">Heading</th></tr></thead><tbody><tr><td id="table-cell">Cell</td></tr></tbody></table>
+        <hr id="chapter-rule" />
+        <table id="chapter-table"><thead><tr><th id="table-head">Heading</th></tr></thead><tbody><tr><td id="table-cell">Cell</td></tr></tbody></table>
         <p><a id="chapter-link" href="#fn1"><span id="link-span" style="color: #001122 !important;">Footnote 1</span></a></p>
-        <svg id="diagram" viewBox="0 0 10 10"><rect id="diagram-rect" width="10" height="10" style="color: rgb(200, 10, 20) !important; background-color: rgb(10, 200, 30) !important;" fill="#ff0000" /></svg>
+        <svg id="diagram" viewBox="0 0 10 10"><text id="diagram-label" x="1" y="5">Axis</text><text id="diagram-accent-label" x="1" y="9" fill="#38bdf8">Unit</text><rect id="diagram-rect" width="10" height="10" style="color: rgb(200, 10, 20) !important; background-color: rgb(10, 200, 30) !important;" fill="#ff0000" /></svg>
         <img id="chapter-img" src="diagram.png" alt="Diagram" style="background-color: rgb(240, 240, 240);" />
       </body></html>`);
       chapterDoc.close();
@@ -1537,6 +1543,8 @@ describe('ReaderSession publisher formatting cascade', () => {
         document.documentElement.dataset.theme = theme;
         for (const token of [
           '--color-surface-50',
+          '--color-surface-400',
+          '--color-surface-600',
           '--color-surface-950',
           '--color-primary-300',
           '--color-primary-400',
@@ -1559,9 +1567,10 @@ describe('ReaderSession publisher formatting cascade', () => {
 
       const authorCss = chapterDoc.getElementById('author-style')!.textContent ?? '';
       expect(authorCss).not.toMatch(
-        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?)\s*:[^;{}]*!important/i,
+        /(?:^|[;{]\s*)(?:color|background(?:-(?:color|image))?|border(?:-[a-z-]+)?|(?:-webkit-)?column-rule(?:-color)?)\s*:[^;{}]*!important/i,
       );
-      expect(authorCss).toContain('border-color: rgb(12, 34, 56) !important');
+      expect(authorCss).toContain('border-color: rgb(12, 34, 56)');
+      expect(authorCss).toContain('padding: 6px !important');
       expect(chapterDoc.body.hasAttribute('data-turnleaf-style')).toBe(false);
       expect(chapterDoc.getElementById('inline-styled')!.getAttribute('style')).toContain(
         'font-weight: 700 !important',
@@ -1666,10 +1675,13 @@ describe('ReaderSession publisher formatting cascade', () => {
         contrastRatio(cssColorToHex(styleOf('callout-copy').color)!, lightBgHex),
       ).toBeGreaterThanOrEqual(4.5);
 
-      // Dark mode across all 23 themes guarantees >= 4.5:1 contrast for text, callouts, and links.
+      // Dark mode across all 23 themes guarantees >= 4.5:1 contrast for text, callouts, links, and SVG text, plus >= 3:1 borders without getComputedStyle walks.
       for (const theme of skeletonThemes) {
         applyThemeCssVars(theme);
+        const chapterGetComputedStyleSpy = vi.spyOn(frame.contentWindow!, 'getComputedStyle');
         session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+        expect(chapterGetComputedStyleSpy).not.toHaveBeenCalled();
+        chapterGetComputedStyleSpy.mockRestore();
 
         const viewportBgHex = cssColorToHex(
           viewport.style.backgroundColor || viewport.style.background,
@@ -1684,27 +1696,64 @@ describe('ReaderSession publisher formatting cascade', () => {
           parseRgba(frame.contentWindow!.getComputedStyle(chapterDoc.body).backgroundColor).alpha,
         ).toBe(0);
 
-        for (const id of ['chapter-heading', 'callout-copy', 'inline-styled', 'table-cell']) {
+        for (const id of [
+          'chapter-heading',
+          'callout-copy',
+          'grad-callout-copy',
+          'inline-styled',
+          'table-cell',
+        ]) {
           const elBg = parseRgba(styleOf(id).backgroundColor);
           expect(elBg.alpha, `${theme} ${id} background should be transparent`).toBe(0);
+          expect(styleOf(id).backgroundImage, `${theme} ${id} backgroundImage`).toBe('none');
           const fgHex = cssColorToHex(styleOf(id).color)!;
           expect(
             contrastRatio(fgHex, viewportBgHex),
             `${theme} ${id} contrast`,
           ).toBeGreaterThanOrEqual(4.5);
         }
-        expect(parseRgba(styleOf('callout-box').backgroundColor).alpha).toBe(0);
+        for (const boxId of ['callout-box', 'dark-callout', 'grad-callout']) {
+          expect(parseRgba(styleOf(boxId).backgroundColor).alpha).toBe(0);
+          expect(styleOf(boxId).backgroundImage, `${theme} ${boxId} backgroundImage`).toBe('none');
+        }
 
+        let sampleCompositedCalloutBg = viewportBgHex;
         for (const calloutId of ['quote-callout', 'aside-callout', 'code-callout', 'table-head']) {
           const tint = parseRgba(styleOf(calloutId).backgroundColor);
           expect(tint.alpha, `${theme} ${calloutId} tint alpha`).toBeGreaterThan(0);
           expect(tint.alpha, `${theme} ${calloutId} tint stays translucent`).toBeLessThan(0.25);
+          expect(styleOf(calloutId).backgroundImage, `${theme} ${calloutId} backgroundImage`).toBe(
+            'none',
+          );
           const compositedCalloutBg = compositeHex(tint.hex, tint.alpha, viewportBgHex);
+          sampleCompositedCalloutBg = compositedCalloutBg;
           const fgHex = cssColorToHex(styleOf(calloutId).color)!;
           expect(
             contrastRatio(fgHex, compositedCalloutBg),
             `${theme} ${calloutId} text contrast`,
           ).toBeGreaterThanOrEqual(4.5);
+        }
+
+        for (const borderId of [
+          'chapter-table',
+          'table-head',
+          'table-cell',
+          'chapter-rule',
+          'quote-callout',
+          'code-callout',
+        ]) {
+          const computed = styleOf(borderId);
+          const rawBorder =
+            computed.borderLeftColor || computed.borderTopColor || computed.borderColor;
+          const borderHex = cssColorToHex(rawBorder)!;
+          expect(
+            contrastRatio(borderHex, viewportBgHex),
+            `${theme} ${borderId} border page contrast`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            contrastRatio(borderHex, sampleCompositedCalloutBg),
+            `${theme} ${borderId} border callout contrast`,
+          ).toBeGreaterThanOrEqual(3);
         }
 
         const linkHex = cssColorToHex(styleOf('chapter-link').color)!;
@@ -1718,6 +1767,19 @@ describe('ReaderSession publisher formatting cascade', () => {
             styleOf('chapter-link').textDecorationLine || styleOf('chapter-link').textDecoration,
           ).toContain('underline');
         }
+
+        // Root dark SVG color and unstyled <text> fills reach >= 4.5:1 while child SVG overrides stay intact.
+        const svgColorHex = cssColorToHex(styleOf('diagram').color)!;
+        expect(
+          contrastRatio(svgColorHex, viewportBgHex),
+          `${theme} root svg dark color contrast`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(styleOf('diagram-label').fill.toLowerCase()).toBe('currentcolor');
+        expect(cssColorToHex(styleOf('diagram-label').color)).toBe(svgColorHex);
+        expect(styleOf('diagram-accent-label').fill.toLowerCase()).not.toBe('currentcolor');
+        expect(chapterDoc.getElementById('diagram-accent-label')!.getAttribute('fill')).toBe(
+          '#38bdf8',
+        );
 
         // Media and SVG descendants remain untouched by color resets.
         expect(cssColorToHex(styleOf('diagram-rect').color)).toBe('#c80a14');
@@ -1748,6 +1810,8 @@ describe('ReaderSession publisher formatting cascade', () => {
       testState.sections = [];
       for (const token of [
         '--color-surface-50',
+        '--color-surface-400',
+        '--color-surface-600',
         '--color-surface-950',
         '--color-primary-300',
         '--color-primary-400',

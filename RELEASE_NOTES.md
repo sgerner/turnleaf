@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: reset dark CSS surfaces and embed sanitized SVG styles
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
