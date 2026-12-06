@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): retain validated section when restoring saved CFI
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
