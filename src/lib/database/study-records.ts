@@ -118,6 +118,126 @@ function cfiFallbackLocator(cfi: string): { pageNumber: number; xpath: string } 
   return { pageNumber, xpath: `//body/DocFragment[${pageNumber + 1}]/body` };
 }
 
+function toLegacyAnnotationRecord(bookId: string, item: StoredAnnotation): LegacyAnnotationRecord {
+  const id = `${bookId}:${item.id}`;
+  const fallback = cfiFallbackLocator(item.cfi);
+  const xpath = fallback.xpath;
+  return {
+    id,
+    bookId,
+    remoteId: null,
+    cfi: item.cfi,
+    xpath,
+    endingXPath: xpath,
+    pageNumber: fallback.pageNumber,
+    slotIndex: 0,
+    containsSpoiler: false,
+    context: item.excerpt,
+    chapterTitle: item.chapter?.replace(/\s+/g, ' ').trim() || null,
+    href: item.href?.trim() || null,
+    percentage: item.percentage === undefined ? null : Math.max(0, Math.min(1, item.percentage)),
+    excerpt: item.excerpt,
+    note: item.note,
+    createdAt: item.createdAt,
+    updatedAt: item.createdAt,
+    remoteUpdatedAt: null,
+    syncState: 'pending_create',
+    syncRevision: 1,
+    attemptCount: 0,
+    lastAttemptAt: null,
+    lastError: null,
+  };
+}
+
+function toLegacyBookmarkRecord(bookId: string, item: StoredReaderLocation): LegacyBookmarkRecord {
+  const id = `${bookId}:${item.id}`;
+  const fallback = cfiFallbackLocator(item.cfi);
+  return {
+    id,
+    bookId,
+    remoteId: null,
+    cfi: item.cfi,
+    xpath: fallback.xpath,
+    href: item.href,
+    percentage: Math.max(0, Math.min(1, item.percentage)),
+    pageNumber: fallback.pageNumber,
+    label: item.label,
+    excerpt: '',
+    remoteTitle: null,
+    remotePageNumber: null,
+    savedAt: item.savedAt,
+    updatedAt: item.savedAt,
+    syncState: 'pending_create',
+    syncRevision: 1,
+    attemptCount: 0,
+    lastAttemptAt: null,
+    lastError: null,
+  };
+}
+
+function appendStrictStudyRecords(
+  prefix: 'readerAnnotations:' | 'readerBookmarks:' | 'readerHistory:',
+  bookId: string,
+  raw: unknown,
+  target: LegacyStudyMigration,
+  seenIds: {
+    annotations: Set<string>;
+    bookmarks: Set<string>;
+    history: Set<string>;
+  },
+): boolean {
+  if (prefix === 'readerAnnotations:') {
+    const items = parseStrictArray(raw, isLegacyAnnotation);
+    if (items === null) return false;
+    for (const item of items) {
+      const id = `${bookId}:${item.id}`;
+      if (seenIds.annotations.has(id)) continue;
+      seenIds.annotations.add(id);
+      target.annotations.push(toLegacyAnnotationRecord(bookId, item));
+    }
+    return true;
+  }
+  if (prefix === 'readerBookmarks:') {
+    const items = parseStrictArray(raw, isLegacyLocation);
+    if (items === null) return false;
+    for (const item of items) {
+      const id = `${bookId}:${item.id}`;
+      if (seenIds.bookmarks.has(id)) continue;
+      seenIds.bookmarks.add(id);
+      target.bookmarks.push(toLegacyBookmarkRecord(bookId, item));
+    }
+    return true;
+  }
+  const items = parseStrictArray(raw, isLegacyLocation);
+  if (items === null) return false;
+  for (const entry of items.slice(0, MAX_HISTORY)) {
+    const historyId = `${bookId}\0${entry.id}`;
+    if (seenIds.history.has(historyId)) continue;
+    seenIds.history.add(historyId);
+    target.history.push({ bookId, entry });
+  }
+  return true;
+}
+
+export function parseStrictStudyPreference(
+  prefix: 'readerAnnotations:' | 'readerBookmarks:' | 'readerHistory:',
+  bookId: string,
+  raw: unknown,
+): LegacyStudyMigration | null {
+  if (!bookId) return null;
+  const migrated: LegacyStudyMigration = {
+    annotations: [],
+    bookmarks: [],
+    history: [],
+  };
+  const ok = appendStrictStudyRecords(prefix, bookId, raw, migrated, {
+    annotations: new Set<string>(),
+    bookmarks: new Set<string>(),
+    history: new Set<string>(),
+  });
+  return ok ? migrated : null;
+}
+
 export function migrateLegacyPreferenceEntries(
   entries: Iterable<[string, unknown]>,
   activeBookIds: ReadonlySet<string>,
@@ -129,92 +249,24 @@ export function migrateLegacyPreferenceEntries(
   };
   if (activeBookIds.size === 0) return migrated;
 
-  const seenAnnotationIds = new Set<string>();
-  const seenBookmarkIds = new Set<string>();
-  const seenHistoryIds = new Set<string>();
+  const seenIds = {
+    annotations: new Set<string>(),
+    bookmarks: new Set<string>(),
+    history: new Set<string>(),
+  };
 
   for (const [key, raw] of entries) {
     const separator = key.indexOf(':');
     if (separator < 0) continue;
-    const prefix = key.slice(0, separator);
+    const prefix = key.slice(0, separator + 1);
     const bookId = key.slice(separator + 1);
     if (!bookId || !activeBookIds.has(bookId)) continue;
-
-    if (prefix === 'readerAnnotations') {
-      const items = parseStrictArray(raw, isLegacyAnnotation);
-      if (items === null) continue;
-      for (const item of items) {
-        const id = `${bookId}:${item.id}`;
-        if (seenAnnotationIds.has(id)) continue;
-        seenAnnotationIds.add(id);
-        const fallback = cfiFallbackLocator(item.cfi);
-        const xpath = fallback.xpath;
-        migrated.annotations.push({
-          id,
-          bookId,
-          remoteId: null,
-          cfi: item.cfi,
-          xpath,
-          endingXPath: xpath,
-          pageNumber: fallback.pageNumber,
-          slotIndex: 0,
-          containsSpoiler: false,
-          context: item.excerpt,
-          chapterTitle: item.chapter?.replace(/\s+/g, ' ').trim() || null,
-          href: item.href?.trim() || null,
-          percentage:
-            item.percentage === undefined ? null : Math.max(0, Math.min(1, item.percentage)),
-          excerpt: item.excerpt,
-          note: item.note,
-          createdAt: item.createdAt,
-          updatedAt: item.createdAt,
-          remoteUpdatedAt: null,
-          syncState: 'pending_create',
-          syncRevision: 1,
-          attemptCount: 0,
-          lastAttemptAt: null,
-          lastError: null,
-        });
-      }
-    } else if (prefix === 'readerBookmarks') {
-      const items = parseStrictArray(raw, isLegacyLocation);
-      if (items === null) continue;
-      for (const item of items) {
-        const id = `${bookId}:${item.id}`;
-        if (seenBookmarkIds.has(id)) continue;
-        seenBookmarkIds.add(id);
-        const fallback = cfiFallbackLocator(item.cfi);
-        migrated.bookmarks.push({
-          id,
-          bookId,
-          remoteId: null,
-          cfi: item.cfi,
-          xpath: fallback.xpath,
-          href: item.href,
-          percentage: Math.max(0, Math.min(1, item.percentage)),
-          pageNumber: fallback.pageNumber,
-          label: item.label,
-          excerpt: '',
-          remoteTitle: null,
-          remotePageNumber: null,
-          savedAt: item.savedAt,
-          updatedAt: item.savedAt,
-          syncState: 'pending_create',
-          syncRevision: 1,
-          attemptCount: 0,
-          lastAttemptAt: null,
-          lastError: null,
-        });
-      }
-    } else if (prefix === 'readerHistory') {
-      const items = parseStrictArray(raw, isLegacyLocation);
-      if (items === null) continue;
-      for (const entry of items.slice(0, MAX_HISTORY)) {
-        const historyId = `${bookId}\0${entry.id}`;
-        if (seenHistoryIds.has(historyId)) continue;
-        seenHistoryIds.add(historyId);
-        migrated.history.push({ bookId, entry });
-      }
+    if (
+      prefix === 'readerAnnotations:' ||
+      prefix === 'readerBookmarks:' ||
+      prefix === 'readerHistory:'
+    ) {
+      appendStrictStudyRecords(prefix, bookId, raw, migrated, seenIds);
     }
   }
 

@@ -21,6 +21,14 @@ const RELEASE_MANAGED_PATHS = [
 const RELEASE_MANAGED_PATH_SET = new Set(RELEASE_MANAGED_PATHS);
 const defaultRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
+export const RELEASE_COMMAND_TIMEOUT_MS = 30_000;
+export const RELEASE_GIT_FETCH_TIMEOUT_MS = 60_000;
+export const RELEASE_PREP_TIMEOUT_MS = 60_000;
+export const RELEASE_IOS_SYNC_TIMEOUT_MS = 600_000;
+export const RELEASE_VERIFY_TIMEOUT_MS = 900_000;
+export const RELEASE_IOS_CHECK_TIMEOUT_MS = 300_000;
+export const RELEASE_GIT_PUSH_TIMEOUT_MS = 120_000;
+
 function assertValidObjectSha(sha, label) {
   if (!OBJECT_SHA_PATTERN.test(sha)) {
     throw new Error(`Expected 40-character lowercase SHA for ${label}, got "${sha}".`);
@@ -732,6 +740,7 @@ export function run(command, args, options = {}) {
     capture = false,
     cwd = defaultRoot,
     execFileSyncImpl = execFileSync,
+    timeout = RELEASE_COMMAND_TIMEOUT_MS,
     ...execOptions
   } = options;
   const stdinMode = execOptions.input !== undefined ? 'pipe' : 'ignore';
@@ -740,6 +749,7 @@ export function run(command, args, options = {}) {
     stdio: capture ? [stdinMode, 'pipe', 'pipe'] : 'inherit',
     encoding: 'utf8',
     ...execOptions,
+    timeout,
   });
 }
 
@@ -835,7 +845,10 @@ export async function main(
     );
   }
 
-  exec('git', ['fetch', '--no-tags', 'origin'], { capture: true });
+  exec('git', ['fetch', '--no-tags', 'origin'], {
+    capture: true,
+    timeout: RELEASE_GIT_FETCH_TIMEOUT_MS,
+  });
 
   const originMasterSha = assertValidObjectSha(
     exec('git', ['rev-parse', '--verify', 'refs/remotes/origin/master'], {
@@ -948,9 +961,11 @@ export async function main(
     packageLock.packages[''].version = nextVersion;
     writeFileSync(packageLockPath, `${JSON.stringify(packageLock, null, 2)}\n`);
 
-    exec('npm', ['run', 'release:finalize']);
-    exec('npm', ['run', 'ios:sync']);
-    exec('npx', ['prettier', '--write', 'package.json', 'RELEASE_NOTES.md']);
+    exec('npm', ['run', 'release:finalize'], { timeout: RELEASE_PREP_TIMEOUT_MS });
+    exec('npm', ['run', 'ios:sync'], { timeout: RELEASE_IOS_SYNC_TIMEOUT_MS });
+    exec('npx', ['prettier', '--write', 'package.json', 'RELEASE_NOTES.md'], {
+      timeout: RELEASE_PREP_TIMEOUT_MS,
+    });
 
     assertMasterHeadAt(exec, baseHeadSha, 'during release preparation');
     const preCommitPorcelainZ = exec('git', ['status', '--porcelain=v1', '-z'], { capture: true });
@@ -1007,7 +1022,7 @@ export async function main(
       'Working tree is not clean after creating release commit. Aborting release without publishing.',
     );
 
-    exec('npm', ['run', 'verify']);
+    exec('npm', ['run', 'verify'], { timeout: RELEASE_VERIFY_TIMEOUT_MS });
     assertVerifiedCommitState(
       exec,
       releaseCommitSha,
@@ -1018,6 +1033,7 @@ export async function main(
 
     exec('npm', ['run', 'ios:check'], {
       env: { ...env, TURNLEAF_REUSE_WEB_BUILD: 'true' },
+      timeout: RELEASE_IOS_CHECK_TIMEOUT_MS,
     });
     assertVerifiedCommitState(
       exec,
@@ -1085,15 +1101,19 @@ export async function main(
     }
 
     try {
-      exec('git', [
-        'push',
-        '--atomic',
-        `--force-with-lease=refs/heads/master:${baseHeadSha}`,
-        `--force-with-lease=refs/tags/${tag}:`,
-        'origin',
-        `${verifiedCommitSha}:refs/heads/master`,
-        `${createdTagObjectSha}:refs/tags/${tag}`,
-      ]);
+      exec(
+        'git',
+        [
+          'push',
+          '--atomic',
+          `--force-with-lease=refs/heads/master:${baseHeadSha}`,
+          `--force-with-lease=refs/tags/${tag}:`,
+          'origin',
+          `${verifiedCommitSha}:refs/heads/master`,
+          `${createdTagObjectSha}:refs/tags/${tag}`,
+        ],
+        { timeout: RELEASE_GIT_PUSH_TIMEOUT_MS },
+      );
     } catch (pushError) {
       preserveLocalReleaseState = true;
       const remoteState = inspectRemoteReleaseState({

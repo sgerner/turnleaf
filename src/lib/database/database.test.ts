@@ -10,6 +10,7 @@ import {
   BROWSER_READING_STATE_STORAGE_KEY,
   BROWSER_SHELVES_STORAGE_KEY,
   confirmSync,
+  getActivePendingSyncItem,
   getBookById,
   getBooks,
   getPendingSync,
@@ -2966,6 +2967,30 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     pageNum: 10,
     bookScrollId: '//body/DocFragment[10]/body/p[1]',
   });
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      livePending[0]!.bookId,
+      livePending[0]!.revision,
+      livePending[0]!.updatedAt,
+    ),
+  ).resolves.toEqual(livePending[0]);
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      livePending[0]!.bookId,
+      livePending[0]!.revision + 1,
+      livePending[0]!.updatedAt,
+    ),
+  ).resolves.toBeNull();
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      livePending[0]!.bookId,
+      livePending[0]!.revision,
+      '1999-01-01T00:00:00.000Z',
+    ),
+  ).resolves.toBeNull();
 
   // 2. Startup recovery keeps catalog remoteFileSize and pages unchanged
   const recoveryEntry = createTestBook({
@@ -3018,6 +3043,14 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     pageNum: 25,
     bookScrollId: null,
   });
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      completedPending[0]!.bookId,
+      completedPending[0]!.revision,
+      completedPending[0]!.updatedAt,
+    ),
+  ).resolves.toEqual(completedPending[0]);
 
   // 4. In-progress 10-page book at pageNum = 5 upgraded in place and via lineage remap to 25 pages uploads pageNum = 13
   const inProgressTen = createTestBook({
@@ -3047,11 +3080,20 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     { ...inProgressTen, pages: 25, fileSize: 220_000, remoteFileSize: 220_000 },
   ]);
   expect((await getBooks('primary'))[0]!.pagesRead).toBe(13);
-  expect(JSON.parse((await getPendingSync('primary'))[0]!.payload)).toMatchObject({
+  const inPlacePending = await getPendingSync('primary');
+  expect(JSON.parse(inPlacePending[0]!.payload)).toMatchObject({
     chapterId: 130,
     pageNum: 13,
     bookScrollId: null,
   });
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      inPlacePending[0]!.bookId,
+      inPlacePending[0]!.revision,
+      inPlacePending[0]!.updatedAt,
+    ),
+  ).resolves.toEqual(inPlacePending[0]);
   // Subsequent lineage remap at 25 pages must not double-scale 13 -> 33
   await reconcileBooks('primary', [
     {
@@ -3073,6 +3115,30 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     pageNum: 13,
     bookScrollId: null,
   });
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      remappedPending[0]!.bookId,
+      remappedPending[0]!.revision,
+      remappedPending[0]!.updatedAt,
+    ),
+  ).resolves.toEqual(remappedPending[0]);
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      remappedPending[0]!.bookId,
+      remappedPending[0]!.revision + 1,
+      remappedPending[0]!.updatedAt,
+    ),
+  ).resolves.toBeNull();
+  await expect(
+    getActivePendingSyncItem(
+      'primary',
+      inProgressTen.id,
+      remappedPending[0]!.revision,
+      remappedPending[0]!.updatedAt,
+    ),
+  ).resolves.toBeNull();
 
   // 5. Adopting remote progress onto the outdated 10-chapter local copy strips xpath
   const readingBefore = await getReadingState(remappedBook!.id);
