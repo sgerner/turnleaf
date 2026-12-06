@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: restore catalog-matched backups with native JSON export.
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
