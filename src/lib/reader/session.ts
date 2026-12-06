@@ -1,9 +1,11 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import { activeElement } from '../a11y/modal-focus';
+import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
+import { t } from '../i18n/index.svelte';
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
+  clampRgbContrast,
   clampRgbContrastAgainstSurfaces,
   contrastRatio,
   formatHexColor,
@@ -23,16 +25,45 @@ import {
 import {
   MAX_READER_SEARCH_RESULTS,
   compareSearchCfis,
+  createChapterSearchMatchIndex,
   normalizeReaderSearchQuery,
   searchSectionMatches,
-  selectChapterStepMatch,
-  sortChapterSearchMatches,
+  type ChapterSearchMatchIndex,
+  type ChapterSearchStepSelection,
   type ReaderSearchExcerptSegment,
   type ReaderSearchCursor,
   type ReaderSectionSearchCursor,
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
+import {
+  CssComplexityLimitError,
+  MAX_CSS_DATA_URI_LENGTH,
+  MAX_CSS_INPUT_LENGTH,
+  MAX_STYLESHEET_IMPORT_COUNT,
+  MAX_STYLESHEET_IMPORT_DEPTH,
+  REWRITABLE_DOM_ASSET_ATTRIBUTES,
+  SAFE_DATA_IMAGE,
+  SAFE_DATA_STYLESHEET,
+  createAbortedSpineSanitizeError,
+  createCssSanitizeBudget,
+  decodeDataStylesheet,
+  decodedReference,
+  defaultCssResourceResolver,
+  isAbortedSpineSanitizeError,
+  isSafeEpubReference,
+  isSameOriginBlobUrl,
+  isVerticalWritingMode,
+  normalizeCssDataUri,
+  sanitizeCss,
+  sanitizeCssWithImports,
+  sanitizePlainOrTokenizedCss,
+  sanitizeSrcset,
+  syncDocumentWritingMode,
+  type CssResourceResolver,
+  type CssSanitizeBudget,
+  type EpubReferenceKind,
+} from './css-sanitizer';
 import { hasInteractiveReaderFocus } from './interactive-focus';
 import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
 import {
@@ -49,6 +80,16 @@ import {
   type TocItem,
 } from './toc';
 
+export {
+  MAX_CSS_FUNCTION_DEPTH,
+  MAX_CSS_INPUT_LENGTH,
+  MAX_CSS_TOKEN_BUDGET,
+  MAX_STYLESHEET_IMPORT_COUNT,
+  MAX_STYLESHEET_IMPORT_DEPTH,
+  sanitizeCss,
+  syncDocumentWritingMode,
+  type CssSanitizeBudget,
+} from './css-sanitizer';
 export type { TocItem } from './toc';
 
 export type ReaderDirection = 'ltr' | 'rtl';
@@ -522,7 +563,6 @@ interface ExpandableRendition {
 }
 
 const ABORTED_VIEW_DISPLAY = 'TurnleafViewDisplayAborted';
-const ABORTED_SPINE_SANITIZE = 'TurnleafSpineSanitizeAborted';
 
 function createAbortedViewDisplayError(): Error {
   const error = new Error('EPUB view destroyed before display completed.');
@@ -532,15 +572,6 @@ function createAbortedViewDisplayError(): Error {
 
 function isAbortedViewDisplayError(error: unknown): boolean {
   return error instanceof Error && error.name === ABORTED_VIEW_DISPLAY;
-}
-function createAbortedSpineSanitizeError(): Error {
-  const error = new Error('EPUB chapter sanitization aborted before serialization.');
-  error.name = ABORTED_SPINE_SANITIZE;
-  return error;
-}
-
-function isAbortedSpineSanitizeError(error: unknown): boolean {
-  return error instanceof Error && error.name === ABORTED_SPINE_SANITIZE;
 }
 
 interface EpubLayoutInternal {
@@ -621,8 +652,6 @@ interface EpubManagerInternal {
   prev?: () => Promise<unknown> | undefined;
 }
 
-type EpubReferenceKind = 'link' | 'media' | 'resource' | 'stylesheet';
-
 const RESOURCE_ATTRIBUTES = new Set([
   'action',
   'background',
@@ -638,26 +667,6 @@ const RESOURCE_ATTRIBUTES = new Set([
 ]);
 
 const MAX_STYLESHEET_CACHE_ENTRIES = 32;
-export const MAX_STYLESHEET_IMPORT_DEPTH = 4;
-export const MAX_STYLESHEET_IMPORT_COUNT = 16;
-export const MAX_CSS_INPUT_LENGTH = 512 * 1024;
-export const MAX_CSS_FUNCTION_DEPTH = 32;
-export const MAX_CSS_TOKEN_BUDGET = 200_000;
-const MAX_CSS_DATA_URI_LENGTH = MAX_CSS_INPUT_LENGTH * 3 + 128;
-
-const SAFE_DATA_IMAGE = /^data:image\/(?:gif|jpe?g|png|webp|avif);base64,[a-z0-9+/=\t\r\n ]+$/i;
-const SAFE_DATA_FONT =
-  /^data:(?:font\/(?:woff2?|ttf|otf|sfnt|collection|opentype|truetype)|application\/(?:font-woff2?|font-sfnt|vnd\.ms-opentype|x-font-(?:ttf|truetype|opentype|otf|woff)))(?:;charset=[a-z0-9._-]+)?;base64,[a-z0-9+/=\t\r\n ]+$/i;
-const SAFE_DATA_MEDIA =
-  /^data:(?:audio\/(?:aac|flac|mp3|mp4|mpeg|ogg|opus|vorbis|wav|wave|webm|x-aac|x-aiff|x-flac|x-m4a|x-pn-wav|x-wav|vnd\.wave)|video\/(?:mp4|ogg|quicktime|webm|x-m4v));base64,[a-z0-9+/=\t\r\n ]+$/i;
-const SAFE_DATA_STYLESHEET = /^data:text\/css(?:;charset=[^;,\r\n]+)?(?:;base64)?,/i;
-const BASE64_PAYLOAD = /^[a-z0-9+/=\t\r\n ]*$/i;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
-// eslint-disable-next-line no-control-regex
-const UNSAFE_CSS_CONTROL_CHARACTER = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
-// eslint-disable-next-line no-control-regex
-const CSS_REQUIRES_TOKENIZATION = /[@(<>\\\u0000-\u0008\u000b-\u001f\u007f]|\/\*/;
 const EPUB_ARCHIVE_ORIGIN = 'https://epub.turnleaf.invalid';
 const EPUBJS_THEME_STYLE_PREFIX = 'epubjs-inserted-css-';
 function buildProseOverrideSelector(tag: 'p' | 'li' | 'dd'): string {
@@ -698,12 +707,6 @@ const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
   buildProseOverrideSelector('dd'),
 ].join(', ');
 
-const AUTHOR_COLOR_PROPERTIES = new Set([
-  'color',
-  'background',
-  'background-color',
-  'background-image',
-]);
 const DESCENDANT_COLOR_RESET_SELECTOR =
   ':where(body *:not(a[href]):not(a[href] *):not(svg):not(svg *):not(img):not(video):not(canvas))';
 
@@ -753,6 +756,12 @@ const PASSAGE_BLOCK_TAGS = new Set([
   'figcaption',
 ]);
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
+const ILLUSTRATION_CONTROL_ATTR = 'data-turnleaf-illustration';
+const ILLUSTRATION_FALLBACK_LABEL_ATTR = 'data-turnleaf-illustration-label';
+const ILLUSTRATION_CONTROL_SELECTOR = `[${ILLUSTRATION_CONTROL_ATTR}]`;
+const FOCUSABLE_CONTENT_SELECTOR = `${FOCUSABLE_LINK_SELECTOR}, ${ILLUSTRATION_CONTROL_SELECTOR}`;
+const INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR =
+  'a[href], area[href], button, input, select, textarea, audio, video, summary, [contenteditable="true"], [role="button"], [role="link"]';
 const LATE_LAYOUT_RESOURCE_TAGS = new Set([
   'img',
   'image',
@@ -818,6 +827,47 @@ function extractGradientSurfaceColor(backgroundImage: string): {
     alpha: Math.min(1, alphaSum / stops.length),
   };
 }
+
+interface LightPublisherSurfaceState {
+  paletteSignature: string;
+  sanitized: boolean;
+  dirty: boolean;
+  resyncQueued: boolean;
+  drainMutations: (() => void) | null;
+  disconnect: (() => void) | null;
+}
+
+function getLightSurfacePaletteSignature(palette: ResolvedReaderPalette): string {
+  const { highlight } = palette;
+  return `${palette.background}\0${palette.text}\0${highlight.fill}\0${highlight['fill-opacity']}\0${highlight.stroke}\0${highlight['stroke-opacity']}\0${highlight['stroke-width']}\0${highlight['mix-blend-mode']}`;
+}
+
+function isInternalReaderStyleElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  if (element.localName.toLowerCase() !== 'style') return false;
+  return element.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) || element.hasAttribute(FONT_STYLE_ATTR);
+}
+
+function isAuthorStyleOrLinkElement(node: Node | null | undefined): boolean {
+  if (!node || node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  const tag = element.localName.toLowerCase();
+  if (tag === 'style') return !isInternalReaderStyleElement(element);
+  return tag === 'link';
+}
+
+function nodeContainsAuthorStyleOrLink(node: Node): boolean {
+  if (isAuthorStyleOrLinkElement(node)) return true;
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  if (typeof element.querySelectorAll !== 'function') return false;
+  for (const candidate of element.querySelectorAll('style, link')) {
+    if (isAuthorStyleOrLinkElement(candidate)) return true;
+  }
+  return false;
+}
+
 const VIEWPORT_RECT_EPSILON = 0.5;
 const MAX_LINK_BUCKET_SPAN = 256;
 
@@ -832,14 +882,16 @@ interface ViewportMetrics {
   scrollTop: number;
 }
 
+type FocusableContentElement = HTMLElement | SVGElement;
+
 interface IndexedLink {
-  link: HTMLElement;
+  link: FocusableContentElement;
   rects: DOMRect[];
 }
 
 interface ContentLinkState {
-  links: HTMLElement[];
-  visibleLinks: Set<HTMLElement>;
+  links: FocusableContentElement[];
+  visibleLinks: Set<FocusableContentElement>;
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
@@ -1402,36 +1454,6 @@ function createEpubElement<K extends keyof HTMLElementTagNameMap>(
   ) as HTMLElementTagNameMap[K];
 }
 
-function isSameOriginBlobUrl(value: string, baseURI?: string): boolean {
-  if (!value.toLowerCase().startsWith('blob:')) return false;
-  const inner = value.slice(5).trim();
-  if (inner.toLowerCase().startsWith('nodedata:')) return true;
-  try {
-    const innerUrl = new URL(inner);
-    const normalizedBase = baseURI?.toLowerCase().startsWith('blob:') ? baseURI.slice(5) : baseURI;
-    const reference =
-      normalizedBase &&
-      !normalizedBase.startsWith('about:') &&
-      !normalizedBase.toLowerCase().startsWith('nodedata:')
-        ? new URL(normalizedBase)
-        : typeof window !== 'undefined'
-          ? new URL(window.location.href)
-          : null;
-    if (['capacitor:', 'ionic:', 'file:'].includes(innerUrl.protocol)) {
-      return reference
-        ? innerUrl.protocol === reference.protocol && innerUrl.host === reference.host
-        : ['localhost', ''].includes(innerUrl.hostname);
-    }
-    if (!['http:', 'https:'].includes(innerUrl.protocol)) return false;
-    if (reference && reference.origin !== 'null' && innerUrl.origin === reference.origin) {
-      return true;
-    }
-    return ['localhost', '127.0.0.1', '[::1]'].includes(innerUrl.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function captureDocumentLayoutSignature(doc: Document, root: Element): string {
   let hash = 0x811c9dc5;
   const docEl = doc.documentElement as HTMLElement | null;
@@ -1915,1484 +1937,6 @@ function mergeCfiRange(startCfi: string, endCfi?: string | null): string {
   return `epubcfi(${startBase}!${common},${startRel},${endRel})`;
 }
 
-function hasUnsafeControl(value: string): boolean {
-  return UNSAFE_CONTROL_CHARACTER.test(value);
-}
-
-function decodedReference(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed || hasUnsafeControl(trimmed)) return null;
-  if (!trimmed.includes('%')) return trimmed;
-  try {
-    const decoded = decodeURIComponent(trimmed).trim();
-    return hasUnsafeControl(decoded) ? null : decoded;
-  } catch {
-    return null;
-  }
-}
-
-function isSafeEpubReference(
-  value: string,
-  kind: EpubReferenceKind,
-  baseURI?: string | undefined,
-): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
-  if (/^data:/i.test(trimmed)) {
-    if (kind === 'resource') {
-      return SAFE_DATA_IMAGE.test(trimmed) || SAFE_DATA_FONT.test(trimmed);
-    }
-    if (kind === 'media') {
-      return SAFE_DATA_MEDIA.test(trimmed);
-    }
-    return kind === 'stylesheet' && decodeDataStylesheet(trimmed) !== null;
-  }
-  const decoded = decodedReference(trimmed);
-  if (!decoded) return false;
-  if (decoded.startsWith('#')) return true;
-  if (kind !== 'link' && decoded.toLowerCase().startsWith('blob:')) {
-    return isSameOriginBlobUrl(decoded, baseURI);
-  }
-  if (/^[a-z][a-z\d+.-]*:/i.test(decoded)) return false;
-  if (decoded.startsWith('/') || decoded.startsWith('\\')) return false;
-  return true;
-}
-
-const REWRITABLE_DOM_ASSET_ATTRIBUTES = new Set([
-  'background',
-  'data',
-  'href',
-  'poster',
-  'src',
-  'xlink:href',
-]);
-
-function sanitizeSrcset(
-  value: string,
-  baseURI?: string | undefined,
-  rewriteUrl?: ((url: string) => string) | undefined,
-): string | null {
-  const candidates = value
-    .split(',')
-    .map((candidate) => candidate.trim())
-    .filter(Boolean)
-    .map((candidate) => {
-      const match = candidate.match(/^(\S+)(?:\s+(.+))?$/);
-      if (!match?.[1] || !isSafeEpubReference(match[1], 'resource', baseURI)) return null;
-      const resolvedUrl = rewriteUrl ? rewriteUrl(match[1]) : match[1];
-      if (!isSafeEpubReference(resolvedUrl, 'resource', baseURI)) return null;
-      return match[2] ? `${resolvedUrl} ${match[2]}` : resolvedUrl;
-    })
-    .filter((candidate): candidate is string => candidate !== null);
-  return candidates.length ? candidates.join(', ') : null;
-}
-
-type CssTokenType =
-  | 'at-keyword'
-  | 'bad-string'
-  | 'bad-url'
-  | 'brace-close'
-  | 'brace-open'
-  | 'cdc'
-  | 'cdo'
-  | 'comma'
-  | 'comment'
-  | 'function'
-  | 'ident'
-  | 'other'
-  | 'paren-close'
-  | 'paren-open'
-  | 'semicolon'
-  | 'string'
-  | 'url'
-  | 'whitespace';
-
-interface CssToken {
-  type: CssTokenType;
-  value: string;
-  raw: string;
-}
-
-function preprocessCssInput(raw: string): string {
-  return raw.replace(/\r\n|\r|\f/g, '\n').replaceAll('\0', '\uFFFD');
-}
-
-function isCssWhitespace(character: string | undefined): boolean {
-  return character === ' ' || character === '\t' || character === '\n';
-}
-
-function isHexDigitCode(code: number): boolean {
-  return (
-    (code >= 0x30 && code <= 0x39) ||
-    (code >= 0x41 && code <= 0x46) ||
-    (code >= 0x61 && code <= 0x66)
-  );
-}
-
-function isIdentStartCode(code: number): boolean {
-  return (
-    (code >= 0x41 && code <= 0x5a) ||
-    (code >= 0x61 && code <= 0x7a) ||
-    code === 0x5f ||
-    code >= 0x80
-  );
-}
-
-function isIdentCode(code: number): boolean {
-  return isIdentStartCode(code) || (code >= 0x30 && code <= 0x39) || code === 0x2d;
-}
-
-function isNonPrintableCssCode(code: number): boolean {
-  return code <= 0x08 || code === 0x0b || (code >= 0x0e && code <= 0x1f) || code === 0x7f;
-}
-
-function isValidCssEscape(input: string, index: number): boolean {
-  return input[index] === '\\' && input[index + 1] !== '\n';
-}
-
-function wouldStartCssIdent(input: string, index: number): boolean {
-  if (index >= input.length) return false;
-  const first = input.charCodeAt(index);
-  if (first === 0x2d) {
-    if (index + 1 >= input.length) return false;
-    const second = input.charCodeAt(index + 1);
-    return isIdentStartCode(second) || second === 0x2d || isValidCssEscape(input, index + 1);
-  }
-  if (isIdentStartCode(first)) return true;
-  if (first === 0x5c) return isValidCssEscape(input, index);
-  return false;
-}
-
-function consumeCssEscapedCodePoint(
-  input: string,
-  slashIndex: number,
-): { value: string; next: number } {
-  let cursor = slashIndex + 1;
-  if (cursor >= input.length) return { value: '\uFFFD', next: cursor };
-  const firstCode = input.charCodeAt(cursor);
-  if (isHexDigitCode(firstCode)) {
-    let hexEnd = cursor + 1;
-    while (
-      hexEnd < input.length &&
-      hexEnd - cursor < 6 &&
-      isHexDigitCode(input.charCodeAt(hexEnd))
-    ) {
-      hexEnd += 1;
-    }
-    const codePoint = Number.parseInt(input.slice(cursor, hexEnd), 16);
-    cursor = hexEnd;
-    if (isCssWhitespace(input[cursor])) cursor += 1;
-    if (
-      !Number.isFinite(codePoint) ||
-      codePoint === 0 ||
-      (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
-      codePoint > 0x10ffff
-    ) {
-      return { value: '\uFFFD', next: cursor };
-    }
-    return { value: String.fromCodePoint(codePoint), next: cursor };
-  }
-  const codePoint = input.codePointAt(cursor)!;
-  const step = codePoint > 0xffff ? 2 : 1;
-  return { value: String.fromCodePoint(codePoint), next: cursor + step };
-}
-
-function consumeCssIdentSequence(
-  input: string,
-  startIndex: number,
-): { value: string; next: number } {
-  let cursor = startIndex;
-  let value = '';
-  while (cursor < input.length) {
-    if (isValidCssEscape(input, cursor)) {
-      const escaped = consumeCssEscapedCodePoint(input, cursor);
-      value += escaped.value;
-      cursor = escaped.next;
-      continue;
-    }
-    const codePoint = input.codePointAt(cursor)!;
-    if (!isIdentCode(codePoint)) break;
-    value += String.fromCodePoint(codePoint);
-    cursor += codePoint > 0xffff ? 2 : 1;
-  }
-  return { value, next: cursor };
-}
-
-function consumeCssStringToken(
-  input: string,
-  quoteIndex: number,
-): { token: CssToken; next: number } {
-  const quote = input[quoteIndex]!;
-  let cursor = quoteIndex + 1;
-  let value = '';
-  while (cursor < input.length) {
-    const ch = input[cursor]!;
-    if (ch === quote) {
-      cursor += 1;
-      return {
-        token: { type: 'string', value, raw: input.slice(quoteIndex, cursor) },
-        next: cursor,
-      };
-    }
-    if (ch === '\n') {
-      return {
-        token: { type: 'bad-string', value: '', raw: input.slice(quoteIndex, cursor) },
-        next: cursor,
-      };
-    }
-    if (ch === '\\') {
-      if (cursor + 1 >= input.length) {
-        cursor += 1;
-        break;
-      }
-      if (input[cursor + 1] === '\n') {
-        cursor += 2;
-        continue;
-      }
-      const escaped = consumeCssEscapedCodePoint(input, cursor);
-      value += escaped.value;
-      cursor = escaped.next;
-      continue;
-    }
-    value += ch;
-    cursor += 1;
-  }
-  return {
-    token: { type: 'string', value, raw: input.slice(quoteIndex, cursor) },
-    next: cursor,
-  };
-}
-
-function consumeBadCssUrlRemnants(input: string, startIndex: number): number {
-  let cursor = startIndex;
-  while (cursor < input.length) {
-    if (isValidCssEscape(input, cursor)) {
-      cursor = consumeCssEscapedCodePoint(input, cursor).next;
-    } else if (input[cursor] === ')') {
-      return cursor + 1;
-    } else {
-      cursor += 1;
-    }
-  }
-  return cursor;
-}
-
-function consumeCssUrlToken(
-  input: string,
-  afterOpenParenIndex: number,
-  tokenStartIndex: number,
-): { token: CssToken; next: number } {
-  let cursor = afterOpenParenIndex;
-  while (cursor < input.length && isCssWhitespace(input[cursor])) cursor += 1;
-  let value = '';
-  while (cursor < input.length) {
-    const ch = input[cursor]!;
-    const code = input.charCodeAt(cursor);
-    if (ch === ')') {
-      cursor += 1;
-      return {
-        token: { type: 'url', value, raw: input.slice(tokenStartIndex, cursor) },
-        next: cursor,
-      };
-    }
-    if (isCssWhitespace(ch)) {
-      while (cursor < input.length && isCssWhitespace(input[cursor])) cursor += 1;
-      if (cursor >= input.length) {
-        return {
-          token: { type: 'url', value, raw: input.slice(tokenStartIndex, cursor) },
-          next: cursor,
-        };
-      }
-      if (input[cursor] === ')') {
-        cursor += 1;
-        return {
-          token: { type: 'url', value, raw: input.slice(tokenStartIndex, cursor) },
-          next: cursor,
-        };
-      }
-      cursor = consumeBadCssUrlRemnants(input, cursor);
-      return {
-        token: { type: 'bad-url', value: '', raw: input.slice(tokenStartIndex, cursor) },
-        next: cursor,
-      };
-    }
-    if (ch === '"' || ch === "'" || ch === '(' || isNonPrintableCssCode(code)) {
-      cursor = consumeBadCssUrlRemnants(input, cursor + 1);
-      return {
-        token: { type: 'bad-url', value: '', raw: input.slice(tokenStartIndex, cursor) },
-        next: cursor,
-      };
-    }
-    if (ch === '\\') {
-      if (isValidCssEscape(input, cursor)) {
-        const escaped = consumeCssEscapedCodePoint(input, cursor);
-        value += escaped.value;
-        cursor = escaped.next;
-        continue;
-      }
-      cursor = consumeBadCssUrlRemnants(input, cursor + 1);
-      return {
-        token: { type: 'bad-url', value: '', raw: input.slice(tokenStartIndex, cursor) },
-        next: cursor,
-      };
-    }
-    value += ch;
-    cursor += 1;
-  }
-  return {
-    token: { type: 'url', value, raw: input.slice(tokenStartIndex, cursor) },
-    next: cursor,
-  };
-}
-
-/**
- * Tokenizes CSS per W3C CSS Syntax Module Level 3 (§3.3 + §4) so escaped function names
- * (`\75 rl`), escaped at-keywords (`@\69 mport`), escaped URL schemes (`ht\74ps\3a //`),
- * string line continuations, and string vs. comment boundaries are normalized before
- * applying the EPUB resource allowlist.
- */
-function tokenizeCss(
-  rawInput: string,
-  budget: CssSanitizeBudget = createCssSanitizeBudget(),
-): CssToken[] {
-  consumeCssInputBudget(rawInput, budget);
-  const input = preprocessCssInput(rawInput);
-  const tokens: CssToken[] = [];
-  let cursor = 0;
-
-  while (cursor < input.length) {
-    consumeCssWorkBudget(budget);
-    const ch = input[cursor]!;
-    if (ch === '/' && input[cursor + 1] === '*') {
-      const closeIndex = input.indexOf('*/', cursor + 2);
-      const next = closeIndex === -1 ? input.length : closeIndex + 2;
-      tokens.push({ type: 'comment', value: '', raw: input.slice(cursor, next) });
-      cursor = next;
-      continue;
-    }
-    if (isCssWhitespace(ch)) {
-      let next = cursor + 1;
-      while (next < input.length && isCssWhitespace(input[next])) next += 1;
-      const raw = input.slice(cursor, next);
-      tokens.push({ type: 'whitespace', value: raw, raw });
-      cursor = next;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const parsed = consumeCssStringToken(input, cursor);
-      tokens.push(parsed.token);
-      cursor = parsed.next;
-      continue;
-    }
-    if (ch === '<' && input.startsWith('<!--', cursor)) {
-      tokens.push({ type: 'cdo', value: '<!--', raw: '<!--' });
-      cursor += 4;
-      continue;
-    }
-    if (ch === '-' && (input.startsWith('-->', cursor) || input.startsWith('--!>', cursor))) {
-      const length = input[cursor + 2] === '!' ? 4 : 3;
-      const raw = input.slice(cursor, cursor + length);
-      tokens.push({ type: 'cdc', value: raw, raw });
-      cursor += length;
-      continue;
-    }
-    if (ch === '@' && wouldStartCssIdent(input, cursor + 1)) {
-      const ident = consumeCssIdentSequence(input, cursor + 1);
-      tokens.push({
-        type: 'at-keyword',
-        value: ident.value,
-        raw: input.slice(cursor, ident.next),
-      });
-      cursor = ident.next;
-      continue;
-    }
-    if (wouldStartCssIdent(input, cursor)) {
-      const ident = consumeCssIdentSequence(input, cursor);
-      if (input[ident.next] === '(') {
-        const afterParen = ident.next + 1;
-        if (ident.value.toLowerCase() === 'url') {
-          let peek = afterParen;
-          while (peek < input.length && isCssWhitespace(input[peek])) peek += 1;
-          const nextChar = input[peek];
-          if (nextChar !== '"' && nextChar !== "'") {
-            const urlResult = consumeCssUrlToken(input, afterParen, cursor);
-            tokens.push(urlResult.token);
-            cursor = urlResult.next;
-            continue;
-          }
-        }
-        tokens.push({
-          type: 'function',
-          value: ident.value,
-          raw: input.slice(cursor, afterParen),
-        });
-        cursor = afterParen;
-        continue;
-      }
-      tokens.push({ type: 'ident', value: ident.value, raw: input.slice(cursor, ident.next) });
-      cursor = ident.next;
-      continue;
-    }
-    if (ch === '#') {
-      let next = cursor + 1;
-      while (next < input.length) {
-        if (isValidCssEscape(input, next)) {
-          next = consumeCssEscapedCodePoint(input, next).next;
-        } else if (isIdentCode(input.codePointAt(next)!)) {
-          next += input.codePointAt(next)! > 0xffff ? 2 : 1;
-        } else {
-          break;
-        }
-      }
-      const raw = input.slice(cursor, next);
-      tokens.push({ type: 'other', value: raw, raw });
-      cursor = next;
-      continue;
-    }
-    const singleType: CssTokenType =
-      ch === '('
-        ? 'paren-open'
-        : ch === ')'
-          ? 'paren-close'
-          : ch === '{'
-            ? 'brace-open'
-            : ch === '}'
-              ? 'brace-close'
-              : ch === ';'
-                ? 'semicolon'
-                : ch === ','
-                  ? 'comma'
-                  : 'other';
-    tokens.push({ type: singleType, value: ch, raw: ch });
-    cursor += 1;
-  }
-
-  return tokens;
-}
-
-function escapeCssString(value: string): string {
-  let escaped = '';
-  for (const character of value) {
-    const code = character.charCodeAt(0);
-    if (character === '\\' || character === '"') {
-      escaped += `\\${character}`;
-    } else if (character === '<') {
-      escaped += '\\3c ';
-    } else if (code <= 0x1f || code === 0x7f) {
-      escaped += `\\${code.toString(16)} `;
-    } else {
-      escaped += character;
-    }
-  }
-  return escaped;
-}
-
-function isCssTrivia(token: CssToken | undefined): boolean {
-  return token?.type === 'whitespace' || token?.type === 'comment';
-}
-
-class CssComplexityLimitError extends Error {
-  constructor() {
-    super('CSS complexity limit exceeded.');
-    this.name = 'CssComplexityLimitError';
-  }
-}
-
-export interface CssSanitizeBudget {
-  chars: number;
-  steps: number;
-  imports: number;
-}
-
-function createCssSanitizeBudget(): CssSanitizeBudget {
-  return { chars: 0, steps: 0, imports: 0 };
-}
-
-function consumeCssInputBudget(rawInput: string, budget: CssSanitizeBudget): void {
-  if (rawInput.length > MAX_CSS_INPUT_LENGTH) {
-    throw new CssComplexityLimitError();
-  }
-  budget.chars += rawInput.length;
-  if (budget.chars > MAX_CSS_INPUT_LENGTH) {
-    throw new CssComplexityLimitError();
-  }
-}
-
-function consumeCssWorkBudget(budget: CssSanitizeBudget, count = 1): void {
-  budget.steps += count;
-  if (budget.steps > MAX_CSS_TOKEN_BUDGET) {
-    throw new CssComplexityLimitError();
-  }
-}
-
-function consumeCssImportBudget(budget: CssSanitizeBudget, nextDepth: number): void {
-  if (nextDepth > MAX_STYLESHEET_IMPORT_DEPTH) {
-    throw new CssComplexityLimitError();
-  }
-  budget.imports += 1;
-  if (budget.imports > MAX_STYLESHEET_IMPORT_COUNT) {
-    throw new CssComplexityLimitError();
-  }
-}
-
-function precomputeBalancedParens(
-  tokens: readonly CssToken[],
-  budget: CssSanitizeBudget,
-): Int32Array {
-  consumeCssWorkBudget(budget, tokens.length);
-  const closeIndices = new Int32Array(tokens.length);
-  closeIndices.fill(-1);
-  const openStack: number[] = [];
-
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
-    if (token.type === 'function' || token.type === 'paren-open') {
-      if (openStack.length >= MAX_CSS_FUNCTION_DEPTH) {
-        throw new CssComplexityLimitError();
-      }
-      openStack.push(index);
-    } else if (token.type === 'paren-close' && openStack.length > 0) {
-      const openIndex = openStack.pop()!;
-      closeIndices[openIndex] = index;
-    }
-  }
-
-  for (const unclosedIndex of openStack) {
-    closeIndices[unclosedIndex] = tokens.length;
-  }
-
-  return closeIndices;
-}
-
-interface ParsedCssImport {
-  target: string | null;
-  mediaStart: number;
-  mediaEnd: number;
-  hasBlock: boolean;
-  next: number;
-}
-
-function consumeCssImportStatement(
-  tokens: readonly CssToken[],
-  atIndex: number,
-  endIndex: number,
-  closeIndices: Int32Array,
-): ParsedCssImport {
-  const preludeStart = atIndex + 1;
-  let preludeEnd = preludeStart;
-  let cursor = preludeStart;
-  let parenDepth = 0;
-  let hasBlock = false;
-
-  while (cursor < endIndex) {
-    const current = tokens[cursor]!;
-    if (parenDepth === 0) {
-      if (current.type === 'semicolon') {
-        preludeEnd = cursor;
-        cursor += 1;
-        break;
-      }
-      if (current.type === 'brace-close') {
-        preludeEnd = cursor;
-        break;
-      }
-      if (current.type === 'brace-open') {
-        hasBlock = true;
-        let braceDepth = 1;
-        cursor += 1;
-        while (cursor < endIndex && braceDepth > 0) {
-          if (tokens[cursor]!.type === 'brace-open') braceDepth += 1;
-          else if (tokens[cursor]!.type === 'brace-close') braceDepth -= 1;
-          cursor += 1;
-        }
-        break;
-      }
-    }
-    if (current.type === 'function' || current.type === 'paren-open') parenDepth += 1;
-    else if (current.type === 'paren-close' && parenDepth > 0) parenDepth -= 1;
-    cursor += 1;
-    preludeEnd = cursor;
-  }
-
-  if (hasBlock) {
-    return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: true, next: cursor };
-  }
-
-  let p = preludeStart;
-  while (p < preludeEnd && isCssTrivia(tokens[p])) p += 1;
-  const first = p < preludeEnd ? tokens[p] : undefined;
-  let target: string;
-  if (first?.type === 'string' || first?.type === 'url') {
-    target = first.value;
-    p += 1;
-  } else if (first?.type === 'function' && first.value.toLowerCase() === 'url') {
-    const closeIdx = closeIndices[p]!;
-    const innerEnd = Math.min(closeIdx, preludeEnd);
-    let significant: CssToken | undefined;
-    let significantCount = 0;
-    for (let k = p + 1; k < innerEnd; k += 1) {
-      const entry = tokens[k]!;
-      if (!isCssTrivia(entry)) {
-        significant = entry;
-        significantCount += 1;
-      }
-    }
-    if (significantCount === 1 && significant?.type === 'string') {
-      target = significant.value;
-      p = closeIdx < preludeEnd ? closeIdx + 1 : preludeEnd;
-    } else {
-      return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
-    }
-  } else {
-    return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
-  }
-
-  while (p < preludeEnd && isCssTrivia(tokens[p])) p += 1;
-  for (let m = p; m < preludeEnd; m += 1) {
-    const token = tokens[m]!;
-    if (token.type === 'bad-string' || token.type === 'bad-url' || token.type === 'at-keyword') {
-      return { target: null, mediaStart: 0, mediaEnd: 0, hasBlock: false, next: cursor };
-    }
-  }
-
-  return { target, mediaStart: p, mediaEnd: preludeEnd, hasBlock: false, next: cursor };
-}
-
-type CssResourceResolver = (reference: string) => string | null;
-
-function normalizeCssDataUri(trimmed: string): string {
-  const comma = trimmed.indexOf(',');
-  if (comma < 0) return trimmed;
-  return `${trimmed.slice(0, comma + 1)}${trimmed.slice(comma + 1).replace(/[\t\r\n ]+/g, '')}`;
-}
-
-function defaultCssResourceResolver(
-  reference: string,
-  baseURI?: string | undefined,
-): string | null {
-  if (!isSafeEpubReference(reference, 'resource', baseURI)) return null;
-  const trimmed = reference.trim();
-  if (/^data:/i.test(trimmed)) return normalizeCssDataUri(trimmed);
-  return decodedReference(trimmed);
-}
-
-function sanitizeImageSetTokenRange(
-  fnName: string,
-  tokens: readonly CssToken[],
-  startIndex: number,
-  endIndex: number,
-  closeIndices: Int32Array,
-  baseURI: string | undefined,
-  resolveResource: CssResourceResolver,
-  functionDepth: number,
-  importDepth: number,
-  budget: CssSanitizeBudget,
-): string {
-  if (functionDepth > MAX_CSS_FUNCTION_DEPTH) {
-    throw new CssComplexityLimitError();
-  }
-  const groupRanges: Array<[number, number]> = [];
-  let groupStart = startIndex;
-  let depth = 0;
-  for (let idx = startIndex; idx < endIndex; idx += 1) {
-    const token = tokens[idx]!;
-    if (depth === 0 && token.type === 'comma') {
-      groupRanges.push([groupStart, idx]);
-      groupStart = idx + 1;
-      continue;
-    }
-    if (token.type === 'function' || token.type === 'paren-open') depth += 1;
-    else if (token.type === 'paren-close' && depth > 0) depth -= 1;
-  }
-  groupRanges.push([groupStart, endIndex]);
-
-  const safeCandidates: string[] = [];
-  for (const [rangeStart, rangeEnd] of groupRanges) {
-    let idx = rangeStart;
-    while (idx < rangeEnd && isCssTrivia(tokens[idx])) idx += 1;
-    const head = idx < rangeEnd ? tokens[idx] : undefined;
-    if (!head) continue;
-    if (head.type === 'string') {
-      const resolved = resolveResource(head.value);
-      if (!resolved) continue;
-      const rest = sanitizeCssTokenRange(
-        tokens,
-        idx + 1,
-        rangeEnd,
-        closeIndices,
-        baseURI,
-        resolveResource,
-        functionDepth,
-        importDepth,
-        budget,
-      ).trim();
-      const normalizedUrl = `url("${escapeCssString(resolved)}")`;
-      safeCandidates.push(rest ? `${normalizedUrl} ${rest}` : normalizedUrl);
-      continue;
-    }
-    const sanitizedGroup = sanitizeCssTokenRange(
-      tokens,
-      idx,
-      rangeEnd,
-      closeIndices,
-      baseURI,
-      resolveResource,
-      functionDepth,
-      importDepth,
-      budget,
-    ).trim();
-    if (!sanitizedGroup || /^none(?:\s|$)/i.test(sanitizedGroup)) continue;
-    safeCandidates.push(sanitizedGroup);
-  }
-
-  return safeCandidates.length > 0 ? `${fnName}(${safeCandidates.join(', ')})` : 'none';
-}
-
-function sanitizeCssTokenRange(
-  tokens: readonly CssToken[],
-  startIndex: number,
-  endIndex: number,
-  closeIndices: Int32Array,
-  baseURI: string | undefined,
-  resolveResource: CssResourceResolver,
-  functionDepth: number,
-  importDepth: number,
-  budget: CssSanitizeBudget,
-): string {
-  if (functionDepth > MAX_CSS_FUNCTION_DEPTH) {
-    throw new CssComplexityLimitError();
-  }
-  let output = '';
-  let index = startIndex;
-
-  while (index < endIndex) {
-    consumeCssWorkBudget(budget);
-    const token = tokens[index]!;
-    if (token.type === 'comment' || token.type === 'cdo' || token.type === 'cdc') {
-      output += ' ';
-      index += 1;
-      continue;
-    }
-    if (token.type === 'bad-url') {
-      output += 'none';
-      index += 1;
-      continue;
-    }
-    if (token.type === 'bad-string') {
-      output += '""';
-      index += 1;
-      continue;
-    }
-    if (token.type === 'string') {
-      output += `"${escapeCssString(token.value)}"`;
-      index += 1;
-      continue;
-    }
-    if (token.type === 'url') {
-      const resolved = resolveResource(token.value);
-      output += resolved ? `url("${escapeCssString(resolved)}")` : 'none';
-      index += 1;
-      continue;
-    }
-    if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
-      const parsed = consumeCssImportStatement(tokens, index, endIndex, closeIndices);
-      index = parsed.next;
-      const rawTarget = parsed.target;
-      const trimmedTarget = rawTarget?.trim() ?? '';
-      if (
-        trimmedTarget &&
-        SAFE_DATA_STYLESHEET.test(trimmedTarget) &&
-        trimmedTarget.length > MAX_CSS_DATA_URI_LENGTH
-      ) {
-        throw new CssComplexityLimitError();
-      }
-      if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
-        const nextImportDepth = importDepth + 1;
-        consumeCssImportBudget(budget, nextImportDepth);
-        const media =
-          parsed.mediaStart < parsed.mediaEnd
-            ? sanitizeCssTokenRange(
-                tokens,
-                parsed.mediaStart,
-                parsed.mediaEnd,
-                closeIndices,
-                baseURI,
-                resolveResource,
-                functionDepth,
-                nextImportDepth,
-                budget,
-              ).trim()
-            : '';
-        if (/^data:/i.test(trimmedTarget)) {
-          const embedded = decodeDataStylesheet(rawTarget);
-          const sanitizedEmbedded =
-            embedded !== null
-              ? sanitizePlainOrTokenizedCss(
-                  embedded,
-                  baseURI,
-                  resolveResource,
-                  false,
-                  budget,
-                  nextImportDepth,
-                ).trim()
-              : '';
-          if (sanitizedEmbedded) {
-            output += media ? `@media ${media} {\n${sanitizedEmbedded}\n}` : sanitizedEmbedded;
-          }
-        } else {
-          const safeImport = decodedReference(rawTarget);
-          if (safeImport) {
-            output += `@import "${escapeCssString(safeImport)}"${media ? ` ${media}` : ''};`;
-          }
-        }
-      }
-      continue;
-    }
-    if (token.type === 'function') {
-      const fnName = token.value.toLowerCase();
-      const closeIdx = closeIndices[index]!;
-      const innerStart = index + 1;
-      const innerEnd = Math.min(closeIdx, endIndex);
-      index = closeIdx < endIndex ? closeIdx + 1 : endIndex;
-      if (fnName === 'url' || fnName === 'src') {
-        let significant: CssToken | undefined;
-        let significantCount = 0;
-        for (let k = innerStart; k < innerEnd; k += 1) {
-          const entry = tokens[k]!;
-          if (!isCssTrivia(entry)) {
-            significant = entry;
-            significantCount += 1;
-          }
-        }
-        if (significantCount === 1 && significant?.type === 'string') {
-          const resolved = resolveResource(significant.value);
-          output += resolved ? `url("${escapeCssString(resolved)}")` : 'none';
-        } else {
-          output += 'none';
-        }
-        continue;
-      }
-      if (fnName === 'image-set' || fnName === '-webkit-image-set') {
-        output += sanitizeImageSetTokenRange(
-          fnName,
-          tokens,
-          innerStart,
-          innerEnd,
-          closeIndices,
-          baseURI,
-          resolveResource,
-          functionDepth + 1,
-          importDepth,
-          budget,
-        );
-        continue;
-      }
-      if (fnName === 'expression') {
-        output += 'none';
-        continue;
-      }
-      const sanitizedInner = sanitizeCssTokenRange(
-        tokens,
-        innerStart,
-        innerEnd,
-        closeIndices,
-        baseURI,
-        resolveResource,
-        functionDepth + 1,
-        importDepth,
-        budget,
-      );
-      output += `${token.raw}${sanitizedInner})`;
-      continue;
-    }
-    if (
-      token.type === 'other' &&
-      token.value === '<' &&
-      (index + 1 >= endIndex || tokens[index + 1]?.value === '/')
-    ) {
-      output += '< ';
-      index += 1;
-      continue;
-    }
-    if (
-      token.type === 'ident' &&
-      (AUTHOR_COLOR_PROPERTIES.has(token.value.toLowerCase()) ||
-        token.value.toLowerCase() === 'important')
-    ) {
-      output += token.value;
-      index += 1;
-      continue;
-    }
-    output += token.raw;
-    index += 1;
-  }
-
-  return output;
-}
-
-function sanitizeCssTokens(
-  tokens: readonly CssToken[],
-  baseURI: string | undefined,
-  resolveResource: CssResourceResolver,
-  importDepth = 0,
-  budget: CssSanitizeBudget = createCssSanitizeBudget(),
-): string {
-  const closeIndices = precomputeBalancedParens(tokens, budget);
-  return sanitizeCssTokenRange(
-    tokens,
-    0,
-    tokens.length,
-    closeIndices,
-    baseURI,
-    resolveResource,
-    0,
-    importDepth,
-    budget,
-  );
-}
-
-function skipCssComment(input: string, start: number): number {
-  const end = input.indexOf('*/', start + 2);
-  return end === -1 ? input.length : end + 2;
-}
-
-function skipCssQuoted(input: string, start: number): number {
-  const quote = input[start];
-  let index = start + 1;
-  while (index < input.length) {
-    const ch = input[index];
-    if (ch === '\\') {
-      index += 2;
-      continue;
-    }
-    if (ch === quote) return index + 1;
-    index += 1;
-  }
-  return input.length;
-}
-
-function skipCssWhitespaceAndComments(input: string, start: number): number {
-  let index = start;
-  while (index < input.length) {
-    const ch = input[index]!;
-    if (/\s/.test(ch)) {
-      index += 1;
-      continue;
-    }
-    if (ch === '/' && input[index + 1] === '*') {
-      index = skipCssComment(input, index);
-      continue;
-    }
-    break;
-  }
-  return index;
-}
-
-function scanCssSegmentEnd(input: string, start: number): number {
-  let index = start;
-  let parenDepth = 0;
-  while (index < input.length) {
-    const ch = input[index]!;
-    if (ch === '\\' && index + 1 < input.length) {
-      index += 2;
-      continue;
-    }
-    if (ch === '/' && input[index + 1] === '*') {
-      index = skipCssComment(input, index);
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      index = skipCssQuoted(input, index);
-      continue;
-    }
-    if (ch === '(') {
-      parenDepth += 1;
-      index += 1;
-      continue;
-    }
-    if (ch === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-      index += 1;
-      continue;
-    }
-    if (parenDepth === 0 && (ch === ';' || ch === '{' || ch === '}')) {
-      return index;
-    }
-    index += 1;
-  }
-  return input.length;
-}
-
-function stripTrailingImportant(value: string, budget: CssSanitizeBudget): string {
-  type ValueSpan = {
-    kind: 'ws' | 'comment' | 'bang' | 'ident' | 'other';
-    value?: string | undefined;
-    start: number;
-    end: number;
-  };
-  const spans: ValueSpan[] = [];
-  let index = 0;
-  while (index < value.length) {
-    consumeCssWorkBudget(budget);
-    const ch = value[index]!;
-    if (/\s/.test(ch)) {
-      const start = index;
-      while (index < value.length && /\s/.test(value[index]!)) index += 1;
-      spans.push({ kind: 'ws', start, end: index });
-      continue;
-    }
-    if (ch === '/' && value[index + 1] === '*') {
-      const end = skipCssComment(value, index);
-      spans.push({ kind: 'comment', start: index, end });
-      index = end;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      const end = skipCssQuoted(value, index);
-      spans.push({ kind: 'other', start: index, end });
-      index = end;
-      continue;
-    }
-    if (ch === '!') {
-      spans.push({ kind: 'bang', start: index, end: index + 1 });
-      index += 1;
-      continue;
-    }
-    if (wouldStartCssIdent(value, index)) {
-      const ident = consumeCssIdentSequence(value, index);
-      spans.push({ kind: 'ident', value: ident.value, start: index, end: ident.next });
-      index = ident.next;
-      continue;
-    }
-    spans.push({ kind: 'other', start: index, end: index + 1 });
-    index += 1;
-  }
-
-  let endIdx = spans.length - 1;
-  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
-    endIdx -= 1;
-  }
-  const identSpan = endIdx >= 0 ? spans[endIdx] : undefined;
-  if (
-    !identSpan ||
-    identSpan.kind !== 'ident' ||
-    (identSpan.value ?? value.slice(identSpan.start, identSpan.end)).toLowerCase() !== 'important'
-  ) {
-    return value;
-  }
-  endIdx -= 1;
-  while (endIdx >= 0 && (spans[endIdx]!.kind === 'ws' || spans[endIdx]!.kind === 'comment')) {
-    endIdx -= 1;
-  }
-  const bangSpan = endIdx >= 0 ? spans[endIdx] : undefined;
-  if (!bangSpan || bangSpan.kind !== 'bang') {
-    return value;
-  }
-
-  let cut = bangSpan.start;
-  while (cut > 0 && /\s/.test(value[cut - 1]!)) {
-    cut -= 1;
-  }
-  return value.slice(0, cut);
-}
-
-function stripImportantColorDeclarations(
-  css: string,
-  budget: CssSanitizeBudget = createCssSanitizeBudget(),
-): string {
-  if (!css.includes('!')) {
-    if (css.length > 0) {
-      consumeCssWorkBudget(budget, Math.max(1, Math.ceil(css.length / 64)));
-    }
-    return css;
-  }
-  const out: string[] = [];
-  let index = 0;
-  let atDeclarationStart = true;
-
-  while (index < css.length) {
-    consumeCssWorkBudget(budget);
-    if (atDeclarationStart) {
-      const propStart = skipCssWhitespaceAndComments(css, index);
-      const propIdent = wouldStartCssIdent(css, propStart)
-        ? consumeCssIdentSequence(css, propStart)
-        : null;
-      if (propIdent && propIdent.next > propStart) {
-        const colonIdx = skipCssWhitespaceAndComments(css, propIdent.next);
-        if (css[colonIdx] === ':' && css[colonIdx + 1] !== ':') {
-          const delimIdx = scanCssSegmentEnd(css, colonIdx + 1);
-          if (css[delimIdx] === '{') {
-            out.push(css.slice(index, delimIdx + 1));
-            index = delimIdx + 1;
-            atDeclarationStart = true;
-            continue;
-          }
-          const propName = propIdent.value.toLowerCase();
-          const rawValue = css.slice(colonIdx + 1, delimIdx);
-          const cleanedValue = AUTHOR_COLOR_PROPERTIES.has(propName)
-            ? stripTrailingImportant(rawValue, budget)
-            : rawValue;
-          out.push(css.slice(index, colonIdx + 1), cleanedValue);
-          if (delimIdx < css.length) {
-            out.push(css[delimIdx]!);
-            index = delimIdx + 1;
-          } else {
-            index = delimIdx;
-          }
-          atDeclarationStart = true;
-          continue;
-        }
-      }
-    }
-
-    const delimIdx = scanCssSegmentEnd(css, index);
-    if (delimIdx < css.length) {
-      out.push(css.slice(index, delimIdx + 1));
-      index = delimIdx + 1;
-      atDeclarationStart = true;
-    } else {
-      out.push(css.slice(index));
-      index = css.length;
-    }
-  }
-
-  return out.join('');
-}
-
-const EPUB_WRITING_MODE_DECLARATION =
-  /(^|[;{]\s*)-epub-writing-mode\s*:\s*(vertical-(?:rl|lr)|horizontal-tb)(\s*!important)?(?=\s*(?:;|}|$))(?!\s*;\s*writing-mode\s*:)/gi;
-
-function normalizeEpubWritingModeCss(css: string): string {
-  if (!css.toLowerCase().includes('-epub-writing-mode')) return css;
-  return css.replace(
-    EPUB_WRITING_MODE_DECLARATION,
-    (_whole, prefix: string, mode: string, important?: string) => {
-      const priority = important ? ' !important' : '';
-      return `${prefix}-epub-writing-mode: ${mode}${priority}; writing-mode: ${mode}${priority}`;
-    },
-  );
-}
-
-const WRITING_MODE_DECLARATION =
-  /(?:^|;)\s*(?:-(?:webkit|epub)-)?writing-mode\s*:\s*([a-z-]+)\s*(?:!important)?\s*(?=;|$)/gi;
-
-function isVerticalWritingMode(value: string): boolean {
-  return value.trim().toLowerCase().startsWith('vertical');
-}
-
-function extractInlineWritingMode(styleText: string | null): string {
-  if (!styleText) return '';
-  let resolved = '';
-  for (const match of styleText.matchAll(WRITING_MODE_DECLARATION)) {
-    if (match[1]) resolved = match[1].trim().toLowerCase();
-  }
-  return resolved;
-}
-
-const documentWritingModeCache = new WeakMap<Document, { signature: string; mode: string }>();
-
-function computeDocumentWritingModeSignature(document: Document): string {
-  const rootStyle = document.documentElement?.getAttribute('style') ?? '';
-  const bodyStyle = document.body?.getAttribute('style') ?? '';
-  const hasView = document.defaultView ? '1' : '0';
-  const styles = document.getElementsByTagName('style');
-  let stylePart = String(styles.length);
-  for (let i = 0; i < styles.length; i += 1) {
-    const styleEl = styles[i]!;
-    stylePart += `:${styleEl.getAttribute('media') ?? ''}:${styleEl.textContent?.length ?? 0}`;
-  }
-  return `${hasView}|${rootStyle}|${bodyStyle}|${stylePart}`;
-}
-
-function extractStylesheetWritingMode(document: Document, element: Element): string {
-  let resolved = '';
-  const styles = document.getElementsByTagName('style');
-  for (let i = 0; i < styles.length; i += 1) {
-    const styleEl = styles[i]!;
-    const cssText = styleEl.textContent ?? '';
-    if (!cssText.toLowerCase().includes('writing-mode')) continue;
-    for (const blockMatch of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      const rawSelector = blockMatch[1]?.trim();
-      const declarations = blockMatch[2] ?? '';
-      if (!rawSelector || !declarations.toLowerCase().includes('writing-mode')) continue;
-      const mode = extractInlineWritingMode(declarations);
-      if (!mode) continue;
-      for (const selectorPart of rawSelector.split(',')) {
-        const selector = selectorPart.trim();
-        if (!selector) continue;
-        try {
-          if (element.matches(selector)) resolved = mode;
-        } catch {
-          if (selector.toLowerCase() === element.localName?.toLowerCase()) {
-            resolved = mode;
-          }
-        }
-      }
-    }
-  }
-  return resolved;
-}
-
-function readElementWritingMode(element: Element | null | undefined): string {
-  if (!element) return '';
-  const view = element.ownerDocument?.defaultView;
-  if (view && typeof view.getComputedStyle === 'function') {
-    try {
-      const computed = view.getComputedStyle(element);
-      const computedMode = (
-        computed.getPropertyValue('writing-mode') ||
-        computed.getPropertyValue('-webkit-writing-mode') ||
-        (computed as CSSStyleDeclaration & { writingMode?: string }).writingMode ||
-        ''
-      )
-        .trim()
-        .toLowerCase();
-      if (computedMode) return computedMode;
-    } catch {
-      // Fall back to inline and stylesheet inspection when computed styles are unavailable.
-    }
-  }
-  const inlineStyle =
-    (element as HTMLElement).style?.getPropertyValue?.('writing-mode') ||
-    (element as HTMLElement).style?.getPropertyValue?.('-webkit-writing-mode') ||
-    (element as HTMLElement).style?.getPropertyValue?.('-epub-writing-mode') ||
-    extractInlineWritingMode(element.getAttribute('style'));
-  const normalizedInline = inlineStyle.trim().toLowerCase();
-  if (normalizedInline) return normalizedInline;
-  return element.ownerDocument ? extractStylesheetWritingMode(element.ownerDocument, element) : '';
-}
-
-function setElementWritingMode(element: Element, mode: string): void {
-  const htmlElement = element as HTMLElement;
-  if (htmlElement.style && typeof htmlElement.style.setProperty === 'function') {
-    htmlElement.style.setProperty('writing-mode', mode);
-    return;
-  }
-  const existing = element.getAttribute('style')?.trim() ?? '';
-  const prefix =
-    existing && !existing.endsWith(';') ? `${existing}; ` : existing ? `${existing} ` : '';
-  element.setAttribute('style', `${prefix}writing-mode: ${mode};`);
-}
-
-export function syncDocumentWritingMode(document: Document | null | undefined): string {
-  if (!document?.documentElement) return '';
-  const initialSignature = computeDocumentWritingModeSignature(document);
-  const cached = documentWritingModeCache.get(document);
-  if (cached?.signature === initialSignature) {
-    return cached.mode;
-  }
-  const rootMode = readElementWritingMode(document.documentElement);
-  if (isVerticalWritingMode(rootMode)) {
-    documentWritingModeCache.set(document, { signature: initialSignature, mode: rootMode });
-    return rootMode;
-  }
-  const bodyMode = readElementWritingMode(document.body);
-  if (isVerticalWritingMode(bodyMode)) {
-    setElementWritingMode(document.documentElement, bodyMode);
-    documentWritingModeCache.set(document, {
-      signature: computeDocumentWritingModeSignature(document),
-      mode: bodyMode,
-    });
-    return bodyMode;
-  }
-  const resolved = rootMode || bodyMode;
-  documentWritingModeCache.set(document, { signature: initialSignature, mode: resolved });
-  return resolved;
-}
-
-async function sanitizeCssWithImports(
-  rawCss: string,
-  baseURI: string | undefined,
-  resolveResource: CssResourceResolver,
-  resolveImport: (
-    safeTarget: string,
-    nextDepth: number,
-    budget: CssSanitizeBudget,
-  ) => Promise<string | null>,
-  isAborted?: (() => boolean) | undefined,
-  budget: CssSanitizeBudget = createCssSanitizeBudget(),
-  importDepth = 0,
-): Promise<string | null> {
-  if (isAborted?.()) {
-    throw createAbortedSpineSanitizeError();
-  }
-  if (importDepth > MAX_STYLESHEET_IMPORT_DEPTH || rawCss.length > MAX_CSS_INPUT_LENGTH) {
-    throw new CssComplexityLimitError();
-  }
-  if (!CSS_REQUIRES_TOKENIZATION.test(rawCss)) {
-    consumeCssInputBudget(rawCss, budget);
-    return normalizeEpubWritingModeCss(stripImportantColorDeclarations(rawCss, budget));
-  }
-  const tokens = tokenizeCss(rawCss, budget);
-  const closeIndices = precomputeBalancedParens(tokens, budget);
-  if (
-    !tokens.some((token) => token.type === 'at-keyword' && token.value.toLowerCase() === 'import')
-  ) {
-    return normalizeEpubWritingModeCss(
-      stripImportantColorDeclarations(
-        sanitizeCssTokenRange(
-          tokens,
-          0,
-          tokens.length,
-          closeIndices,
-          baseURI,
-          resolveResource,
-          0,
-          importDepth,
-          budget,
-        ),
-        budget,
-      ),
-    );
-  }
-  let output = '';
-  let chunkStart = 0;
-  let index = 0;
-  while (index < tokens.length) {
-    const token = tokens[index]!;
-    if (token.type === 'at-keyword' && token.value.toLowerCase() === 'import') {
-      if (index > chunkStart) {
-        output += sanitizeCssTokenRange(
-          tokens,
-          chunkStart,
-          index,
-          closeIndices,
-          baseURI,
-          resolveResource,
-          0,
-          importDepth,
-          budget,
-        );
-      }
-      const parsed = consumeCssImportStatement(tokens, index, tokens.length, closeIndices);
-      index = parsed.next;
-      chunkStart = index;
-      const rawTarget = parsed.target;
-      const trimmedTarget = rawTarget?.trim() ?? '';
-      if (
-        trimmedTarget &&
-        SAFE_DATA_STYLESHEET.test(trimmedTarget) &&
-        trimmedTarget.length > MAX_CSS_DATA_URI_LENGTH
-      ) {
-        throw new CssComplexityLimitError();
-      }
-      if (isAborted?.()) {
-        throw createAbortedSpineSanitizeError();
-      }
-      if (rawTarget !== null && isSafeEpubReference(rawTarget, 'stylesheet', baseURI)) {
-        const nextImportDepth = importDepth + 1;
-        consumeCssImportBudget(budget, nextImportDepth);
-        let importedCss: string | null = null;
-        if (/^data:/i.test(trimmedTarget)) {
-          const embedded = decodeDataStylesheet(rawTarget);
-          if (embedded !== null) {
-            importedCss = await sanitizeCssWithImports(
-              embedded,
-              baseURI,
-              resolveResource,
-              resolveImport,
-              isAborted,
-              budget,
-              nextImportDepth,
-            );
-          }
-        } else {
-          const safeTarget = decodedReference(rawTarget);
-          if (safeTarget !== null && !/^data:/i.test(safeTarget)) {
-            importedCss = await resolveImport(safeTarget, nextImportDepth, budget);
-          }
-        }
-        if (isAborted?.()) {
-          throw createAbortedSpineSanitizeError();
-        }
-        if (importedCss) {
-          const media =
-            parsed.mediaStart < parsed.mediaEnd
-              ? sanitizeCssTokenRange(
-                  tokens,
-                  parsed.mediaStart,
-                  parsed.mediaEnd,
-                  closeIndices,
-                  baseURI,
-                  resolveResource,
-                  0,
-                  nextImportDepth,
-                  budget,
-                ).trim()
-              : '';
-          output += media ? `@media ${media} {\n${importedCss}\n}` : importedCss;
-        }
-      }
-      continue;
-    }
-    index += 1;
-  }
-  if (chunkStart < tokens.length) {
-    output += sanitizeCssTokenRange(
-      tokens,
-      chunkStart,
-      tokens.length,
-      closeIndices,
-      baseURI,
-      resolveResource,
-      0,
-      importDepth,
-      budget,
-    );
-  }
-  return normalizeEpubWritingModeCss(stripImportantColorDeclarations(output, budget));
-}
-
-function sanitizePlainOrTokenizedCss(
-  value: string,
-  baseURI: string | undefined,
-  resolveResource: CssResourceResolver,
-  stripImportantColors = true,
-  budget: CssSanitizeBudget = createCssSanitizeBudget(),
-  importDepth = 0,
-): string {
-  if (importDepth > MAX_STYLESHEET_IMPORT_DEPTH || value.length > MAX_CSS_INPUT_LENGTH) {
-    throw new CssComplexityLimitError();
-  }
-  if (!CSS_REQUIRES_TOKENIZATION.test(value)) {
-    consumeCssInputBudget(value, budget);
-    if (!stripImportantColors) {
-      if (value.length > 0) {
-        consumeCssWorkBudget(budget, Math.max(1, Math.ceil(value.length / 64)));
-      }
-      return normalizeEpubWritingModeCss(value);
-    }
-    return normalizeEpubWritingModeCss(stripImportantColorDeclarations(value, budget));
-  }
-  const sanitized = sanitizeCssTokens(
-    tokenizeCss(value, budget),
-    baseURI,
-    resolveResource,
-    importDepth,
-    budget,
-  );
-  return normalizeEpubWritingModeCss(
-    stripImportantColors ? stripImportantColorDeclarations(sanitized, budget) : sanitized,
-  );
-}
-
-export function sanitizeCss(
-  value: string,
-  baseURI?: string | undefined,
-  resolveResource?: CssResourceResolver | undefined,
-): string {
-  try {
-    return sanitizePlainOrTokenizedCss(
-      value,
-      baseURI,
-      resolveResource ?? ((reference) => defaultCssResourceResolver(reference, baseURI)),
-    );
-  } catch (error) {
-    if (error instanceof CssComplexityLimitError) return '';
-    throw error;
-  }
-}
-
 function isLocalUrlObject(url: URL, referenceBaseURI?: string): boolean {
   if (url.protocol === 'blob:') return isSameOriginBlobUrl(url.href, referenceBaseURI);
   if (['file:', 'capacitor:', 'ionic:'].includes(url.protocol)) return true;
@@ -3428,26 +1972,106 @@ function isLocalContentUrl(
   }
 }
 
-function extractIllustrationText(element: Element): { alt: string; caption: string } {
-  const resolveAriaLabelledBy = (): string => {
-    const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
-    if (ids.length === 0) return '';
-    const ownerDoc = element.ownerDocument;
-    return ids
-      .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
-      .filter(Boolean)
-      .join(' ');
+const SVG_NON_RENDERED_SUBTREE_TAGS = new Set([
+  'defs',
+  'symbol',
+  'clippath',
+  'mask',
+  'pattern',
+  'marker',
+  'metadata',
+  'script',
+  'style',
+]);
+
+function resolveElementAriaLabelledBy(element: Element): string {
+  const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return '';
+  const ownerDoc = element.ownerDocument;
+  return ids
+    .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
+    .filter(Boolean)
+    .join(' ');
+}
+
+function isSkippedSvgSubtreeElement(element: Element): boolean {
+  const tag = (element.localName || element.tagName).toLowerCase();
+  if (SVG_NON_RENDERED_SUBTREE_TAGS.has(tag)) return true;
+  if (element.hasAttribute('hidden') || element.hasAttribute('inert')) return true;
+  if ((element as HTMLElement).inert) return true;
+  return (element.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true';
+}
+
+function findRenderedSvgDescriptionText(svg: Element, targetTag: 'title' | 'desc'): string {
+  const stack: Element[] = [];
+  for (let i = svg.children.length - 1; i >= 0; i -= 1) {
+    const child = svg.children[i];
+    if (child) stack.push(child);
+  }
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (isSkippedSvgSubtreeElement(node)) continue;
+    const tag = (node.localName || node.tagName).toLowerCase();
+    if (tag === targetTag) {
+      const text = normalizePassageText(node.textContent ?? '');
+      if (text) return text;
+      continue;
+    }
+    for (let i = node.children.length - 1; i >= 0; i -= 1) {
+      const child = node.children[i];
+      if (child) stack.push(child);
+    }
+  }
+  return '';
+}
+
+function collectRenderedSvgTextPieces(node: Node, pieces: string[]): void {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === Node.TEXT_NODE) {
+      const text = normalizePassageText(child.nodeValue ?? '');
+      if (text) pieces.push(text);
+      continue;
+    }
+    if (child.nodeType === Node.ELEMENT_NODE) {
+      const element = child as Element;
+      if (isSkippedSvgSubtreeElement(element)) continue;
+      collectRenderedSvgTextPieces(element, pieces);
+    }
+  }
+}
+
+function extractRenderedSvgText(svg: Element): string {
+  const pieces: string[] = [];
+  const walk = (parent: Element): void => {
+    for (let i = 0; i < parent.children.length; i += 1) {
+      const child = parent.children[i]!;
+      if (isSkippedSvgSubtreeElement(child)) continue;
+      const tag = (child.localName || child.tagName).toLowerCase();
+      if (tag === 'text') {
+        collectRenderedSvgTextPieces(child, pieces);
+        continue;
+      }
+      walk(child);
+    }
   };
+  walk(svg);
+  return pieces.join(' ');
+}
+
+export function extractIllustrationText(element: Element): { alt: string; caption: string } {
+  const authoredAriaLabel = element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+    ? ''
+    : (element.getAttribute('aria-label') ?? '').trim();
+  const labelledBy = resolveElementAriaLabelledBy(element).trim();
   let rawAlt = '';
   if (element.localName === 'img') {
-    rawAlt =
-      element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? resolveAriaLabelledBy();
+    const explicitAlt = (element.getAttribute('alt') ?? '').trim();
+    rawAlt = explicitAlt || authoredAriaLabel || labelledBy;
   } else if (element.localName === 'svg') {
-    const ariaLabel = element.getAttribute('aria-label') ?? '';
-    const labelledBy = resolveAriaLabelledBy();
-    const titleText = element.querySelector('title')?.textContent ?? '';
-    const descText = element.querySelector('desc')?.textContent ?? '';
-    rawAlt = ariaLabel || labelledBy || titleText || descText;
+    const titleText = findRenderedSvgDescriptionText(element, 'title');
+    const descText = findRenderedSvgDescriptionText(element, 'desc');
+    rawAlt =
+      authoredAriaLabel || labelledBy || titleText || descText || extractRenderedSvgText(element);
   }
   const figure = element.closest('figure');
   const rawCaption = figure?.querySelector('figcaption')?.textContent ?? '';
@@ -3455,6 +2079,76 @@ function extractIllustrationText(element: Element): { alt: string; caption: stri
     alt: normalizePassageText(rawAlt),
     caption: normalizePassageText(rawCaption),
   };
+}
+
+function resolveIllustrationMediaRoot(element: Element): FocusableContentElement | null {
+  if (element.localName === 'img') return element as HTMLImageElement;
+  if (element.localName === 'svg') {
+    let rootSvg = element;
+    while (rootSvg.parentElement?.closest?.('svg')) {
+      rootSvg = rootSvg.parentElement.closest('svg')!;
+    }
+    return rootSvg as SVGElement;
+  }
+  return null;
+}
+
+function isDecorativeOrHiddenIllustration(element: Element): boolean {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    if (current.hasAttribute('hidden') || current.hasAttribute('inert')) return true;
+    if ((current as HTMLElement).inert) return true;
+    if ((current.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true') {
+      return true;
+    }
+  }
+  const rawRole = (element.getAttribute('role') ?? '').trim().toLowerCase();
+  if (rawRole) {
+    const primaryRole = rawRole.split(/\s+/)[0];
+    if (primaryRole === 'presentation' || primaryRole === 'none') {
+      return true;
+    }
+  }
+  if (element.localName === 'img' && element.hasAttribute('alt')) {
+    const explicitAlt = (element.getAttribute('alt') ?? '').trim();
+    if (!explicitAlt) {
+      const ariaLabel = element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+        ? ''
+        : (element.getAttribute('aria-label') ?? '').trim();
+      const labelledBy = resolveElementAriaLabelledBy(element).trim();
+      if (!ariaLabel && !labelledBy) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasSafeIllustrationImageSource(
+  img: HTMLImageElement,
+  doc: Document,
+  win?: Window | null,
+): boolean {
+  const rawSrc = img.getAttribute('src')?.trim() ?? '';
+  const currentSrc = img.currentSrc?.trim() || '';
+  const chosen = currentSrc || rawSrc;
+  if (!chosen) return false;
+  if (SAFE_DATA_IMAGE.test(chosen)) return true;
+  return isSafeEpubReference(rawSrc || chosen, 'resource') && isLocalContentUrl(chosen, doc, win);
+}
+
+function isStandaloneIllustrationElement(
+  element: Element,
+  doc: Document,
+  win?: Window | null,
+): element is FocusableContentElement {
+  if (element.localName !== 'img' && element.localName !== 'svg') return false;
+  if (element.localName === 'svg' && element.parentElement?.closest?.('svg')) return false;
+  if (element.parentElement?.closest?.(INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR)) return false;
+  if (isDecorativeOrHiddenIllustration(element)) return false;
+  if (element.localName === 'img') {
+    return hasSafeIllustrationImageSource(element as HTMLImageElement, doc, win);
+  }
+  return true;
 }
 
 function parseSvgPixelAttribute(value: string | null): number {
@@ -3548,28 +2242,6 @@ async function inlineLocalSvgImages(
       }
     }),
   );
-}
-
-function decodeDataStylesheet(value: string): string | null {
-  const trimmed = value.trim();
-  if (trimmed.length > MAX_CSS_DATA_URI_LENGTH || !SAFE_DATA_STYLESHEET.test(trimmed)) {
-    return null;
-  }
-  const separator = trimmed.indexOf(',');
-  const metadata = trimmed.slice(0, separator).toLowerCase();
-  const body = trimmed.slice(separator + 1);
-  try {
-    if (metadata.endsWith(';base64')) {
-      if (!BASE64_PAYLOAD.test(body)) return null;
-      const decoded = atob(body.replace(/[\t\r\n ]+/g, ''));
-      return UNSAFE_CSS_CONTROL_CHARACTER.test(decoded) ? null : decoded;
-    }
-    if (hasUnsafeControl(body)) return null;
-    const decoded = decodeURIComponent(body);
-    return UNSAFE_CSS_CONTROL_CHARACTER.test(decoded) ? null : decoded;
-  } catch {
-    return null;
-  }
 }
 
 export interface StylesheetResolveContext {
@@ -5342,6 +4014,55 @@ async function awaitDocumentFonts(
   }
 }
 
+interface ActiveChapterSearchState {
+  query: string;
+  sectionIndex: number;
+  section: SpineSection;
+  document: Document;
+  index: ChapterSearchMatchIndex;
+  mutated: boolean;
+  drainMutations: (() => void) | null;
+  cleanup: (() => void) | null;
+}
+
+function shouldInvalidateChapterSearchFromMutations(
+  doc: Document,
+  records: readonly MutationRecord[],
+  syncingColumnLinksDepth: number,
+): boolean {
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      const attr = record.attributeName?.toLowerCase() ?? '';
+      if (attr === SAVED_TABINDEX_ATTR) continue;
+      if (
+        attr === 'tabindex' &&
+        syncingColumnLinksDepth > 0 &&
+        !documentStylesMentionTabIndex(doc)
+      ) {
+        continue;
+      }
+      if (attr === 'class' || attr === 'hidden') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'characterData') {
+      const parentTag = record.target.parentElement?.localName?.toLowerCase() ?? '';
+      if (parentTag !== 'style' && parentTag !== 'script' && parentTag !== 'title') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'childList') {
+      const targetTag = (record.target as Element | null)?.localName?.toLowerCase() ?? '';
+      if (targetTag !== 'head' && targetTag !== 'style' && targetTag !== 'script') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -5521,6 +4242,7 @@ export class ReaderSession {
   private highlightsBySection = new Map<number, string[]>();
   private unscopedHighlightCfis: string[] = [];
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
+  private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
   private searchTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
@@ -5531,11 +4253,14 @@ export class ReaderSession {
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
   private readonly savedLightInlineStyles = new Map<Document, Map<HTMLElement, string | null>>();
+  private readonly lightSurfaceStates = new Map<Document, LightPublisherSurfaceState>();
+  private internalLightSurfaceWriteDepth = 0;
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
+  private readonly handledIllustrationEvents = new WeakSet<Event>();
   private onIllustration:
-    ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
+    ((illustration: ReaderIllustration, opener: FocusableTarget | null) => void) | null = null;
 
   private onLocation:
     | ((
@@ -5873,7 +4598,7 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
-    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
+    onIllustration?: (illustration: ReaderIllustration, opener: FocusableTarget | null) => void,
     onContentFocusChange?: () => void,
   ): Promise<boolean> {
     try {
@@ -6620,15 +5345,28 @@ export class ReaderSession {
         return;
       }
       const media = eventTarget?.closest?.('svg, img') ?? null;
-      if (media && this.onIllustration) {
-        const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
-        const active = activeElement();
-        const opener =
-          active && active !== document.body && active !== document.documentElement
-            ? active
-            : frameElement;
-        void this.handleIllustrationTap(media, contents, opener);
-        return;
+      const mediaRoot = media ? resolveIllustrationMediaRoot(media) : null;
+      if (mediaRoot && this.onIllustration) {
+        const alreadyHandledIllustration =
+          typeof event === 'object' && event !== null
+            ? this.handledIllustrationEvents.has(event as Event)
+            : false;
+        if (alreadyHandledIllustration) return;
+        const doc = contents.document ?? mediaRoot.ownerDocument;
+        const win = contents.window ?? doc?.defaultView ?? null;
+        if (doc && isStandaloneIllustrationElement(mediaRoot, doc, win)) {
+          const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
+          const docActive = doc.activeElement;
+          const active = activeElement();
+          const opener: FocusableTarget | null =
+            mediaRoot.hasAttribute(ILLUSTRATION_CONTROL_ATTR) || docActive === mediaRoot
+              ? mediaRoot
+              : active && active !== document.body && active !== document.documentElement
+                ? active
+                : frameElement;
+          void this.handleIllustrationTap(mediaRoot, contents, opener);
+          return;
+        }
       }
       const frame = contents.window.frameElement;
       if (!frame) return;
@@ -7141,7 +5879,115 @@ export class ReaderSession {
 
   private unloadTemporarySection(section: SpineSection, wasLoaded: boolean): void {
     if (wasLoaded || this.isSectionRendered(section.index)) return;
+    if (this.activeChapterSearch?.sectionIndex === section.index) {
+      this.clearActiveChapterSearch();
+    }
     section.unload();
+  }
+
+  private clearActiveChapterSearch(): void {
+    const existing = this.activeChapterSearch;
+    if (!existing) return;
+    this.activeChapterSearch = null;
+    existing.cleanup?.();
+  }
+
+  private canCacheChapterSearchSection(section: SpineSection, wasLoaded: boolean): boolean {
+    return Boolean(section.document) && (wasLoaded || this.isSectionRendered(section.index));
+  }
+
+  private getReusableChapterSearchIndex(
+    section: SpineSection,
+    normalizedQuery: string,
+  ): ChapterSearchMatchIndex | null {
+    const cached = this.activeChapterSearch;
+    if (!cached) return null;
+    cached.drainMutations?.();
+    if (this.activeChapterSearch !== cached || cached.mutated) {
+      this.clearActiveChapterSearch();
+      return null;
+    }
+    if (
+      cached.query !== normalizedQuery ||
+      cached.sectionIndex !== section.index ||
+      cached.section !== section ||
+      !section.document ||
+      cached.document !== section.document
+    ) {
+      return null;
+    }
+    return cached.index;
+  }
+
+  private cacheActiveChapterSearchIndex(
+    section: SpineSection,
+    document: Document,
+    normalizedQuery: string,
+    index: ChapterSearchMatchIndex,
+  ): void {
+    this.clearActiveChapterSearch();
+    const state: ActiveChapterSearchState = {
+      query: normalizedQuery,
+      sectionIndex: section.index,
+      section,
+      document,
+      index,
+      mutated: false,
+      drainMutations: null,
+      cleanup: null,
+    };
+    const observeTarget = document.documentElement ?? document.body;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        if (
+          shouldInvalidateChapterSearchFromMutations(
+            document,
+            records,
+            this.syncingColumnLinksDepth,
+          )
+        ) {
+          state.mutated = true;
+          if (this.activeChapterSearch === state) {
+            this.clearActiveChapterSearch();
+          }
+        }
+      };
+      const observer = new MutationObserver(handleRecords);
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class', 'hidden'],
+      });
+      state.drainMutations = () => {
+        const pending = observer.takeRecords();
+        if (pending.length > 0) {
+          handleRecords(pending);
+        }
+      };
+      state.cleanup = () => {
+        observer.disconnect();
+        state.drainMutations = null;
+      };
+    }
+    this.activeChapterSearch = state;
+  }
+
+  private toStepSearchResult(
+    section: SpineSection,
+    match: { cfi: string; excerpt: string; segments?: ReaderSearchExcerptSegment[] | undefined },
+  ): ReaderSearchResult {
+    const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
+      ? [{ text: match.excerpt, match: false }]
+      : [];
+    return {
+      cfi: match.cfi,
+      excerpt: match.excerpt,
+      segments: match.segments ?? fallbackSegments,
+      href: section.href,
+      spineIndex: section.index,
+    };
   }
 
   private runSpineSearchTask<T>(
@@ -7363,6 +6209,7 @@ export class ReaderSession {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const normalizedQuery = normalizeReaderSearchQuery(query);
     if (!normalizedQuery) {
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -7375,9 +6222,14 @@ export class ReaderSession {
     this.assertSpineSanitizerReady();
 
     return this.runSpineSearchTask(signal, async (taskSignal) => {
+      if (this.activeChapterSearch && this.activeChapterSearch.query !== normalizedQuery) {
+        this.clearActiveChapterSearch();
+      }
+
       const { sections } = this.getSpine();
       const totalChapters = sections.length;
       if (totalChapters === 0) {
+        this.clearActiveChapterSearch();
         return {
           match: null,
           wrapped: false,
@@ -7412,31 +6264,98 @@ export class ReaderSession {
       let scannedChapters = 0;
 
       const pivotSection = sections[startPos]!;
-      const rawPivotMatches = await this.scanSpineSectionMatches(
-        pivotSection,
-        normalizedQuery,
-        request,
-        taskSignal,
-        Number.POSITIVE_INFINITY,
-      );
-      scannedChapters += 1;
-      const orderedPivotMatches = sortChapterSearchMatches(rawPivotMatches);
+      if (
+        this.activeChapterSearch &&
+        this.activeChapterSearch.sectionIndex !== pivotSection.index
+      ) {
+        this.clearActiveChapterSearch();
+      }
 
-      const initialCandidate = selectChapterStepMatch(
-        orderedPivotMatches,
-        pivotBelongsToStart ? pivotCfi : null,
-        direction,
-        inclusive,
-      );
-      if (initialCandidate) {
-        return {
-          match: initialCandidate.match,
-          wrapped: false,
-          chapterMatchIndex: initialCandidate.index,
-          chapterMatchCount: orderedPivotMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+      let pivotWrapFallback: ChapterSearchStepSelection | null = null;
+      const reusedPivotIndex = this.getReusableChapterSearchIndex(pivotSection, normalizedQuery);
+      if (reusedPivotIndex) {
+        scannedChapters += 1;
+        const initialCandidate = reusedPivotIndex.selectStepMatch(
+          pivotBelongsToStart ? pivotCfi : null,
+          direction,
+          inclusive,
+          taskSignal,
+        );
+        if (initialCandidate) {
+          return {
+            match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+            wrapped: false,
+            chapterMatchIndex: initialCandidate.index,
+            chapterMatchCount: initialCandidate.total,
+            scannedChapters,
+            totalChapters,
+          };
+        }
+        const pivotCount = reusedPivotIndex.getMatchCount();
+        if (pivotCount > 0) {
+          const wrapIdx = direction === 'next' ? 0 : pivotCount - 1;
+          pivotWrapFallback = reusedPivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+        }
+      } else {
+        this.clearActiveChapterSearch();
+        const pivotWasLoaded = Boolean(pivotSection.contents);
+        try {
+          await pivotSection.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const pivotDoc = pivotSection.document;
+          const pivotIndex = pivotDoc
+            ? createChapterSearchMatchIndex(
+                pivotDoc,
+                normalizedQuery,
+                (range) => pivotSection.cfiFromRange(range),
+                taskSignal,
+              )
+            : null;
+          scannedChapters += 1;
+
+          const initialCandidate =
+            pivotIndex?.selectStepMatch(
+              pivotBelongsToStart ? pivotCfi : null,
+              direction,
+              inclusive,
+              taskSignal,
+            ) ?? null;
+          if (initialCandidate && pivotDoc && pivotIndex) {
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+            return {
+              match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+              wrapped: false,
+              chapterMatchIndex: initialCandidate.index,
+              chapterMatchCount: initialCandidate.total,
+              scannedChapters,
+              totalChapters,
+            };
+          }
+
+          if (pivotDoc && pivotIndex && pivotIndex.getMatchCount() > 0) {
+            const wrapIdx = direction === 'next' ? 0 : pivotIndex.getMatchCount() - 1;
+            pivotWrapFallback = pivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+          }
+        } finally {
+          this.unloadTemporarySection(pivotSection, pivotWasLoaded);
+        }
       }
 
       for (let offset = 1; offset < totalChapters; offset += 1) {
@@ -7448,39 +6367,57 @@ export class ReaderSession {
         const wrapped =
           direction === 'next' ? startPos + offset >= totalChapters : startPos - offset < 0;
         const section = sections[nextPos]!;
-        const rawMatches = await this.scanSpineSectionMatches(
-          section,
-          normalizedQuery,
-          request,
-          taskSignal,
-          Number.POSITIVE_INFINITY,
-        );
-        scannedChapters += 1;
-        if (rawMatches.length === 0) continue;
-        const orderedMatches = sortChapterSearchMatches(rawMatches);
-        const chosenIndex = direction === 'next' ? 0 : orderedMatches.length - 1;
-        return {
-          match: orderedMatches[chosenIndex]!,
-          wrapped,
-          chapterMatchIndex: chosenIndex,
-          chapterMatchCount: orderedMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          scannedChapters += 1;
+          const doc = section.document;
+          if (!doc) continue;
+          const chapterIndex = createChapterSearchMatchIndex(
+            doc,
+            normalizedQuery,
+            (range) => section.cfiFromRange(range),
+            taskSignal,
+          );
+          const count = chapterIndex.getMatchCount();
+          if (count === 0) continue;
+          const chosenIndex = direction === 'next' ? 0 : count - 1;
+          const chosen = chapterIndex.materializeMatchAt(chosenIndex, direction, taskSignal);
+          if (!chosen) continue;
+
+          if (this.canCacheChapterSearchSection(section, wasLoaded)) {
+            this.cacheActiveChapterSearchIndex(section, doc, normalizedQuery, chapterIndex);
+          } else {
+            this.clearActiveChapterSearch();
+          }
+          return {
+            match: this.toStepSearchResult(section, chosen.match),
+            wrapped,
+            chapterMatchIndex: chosen.index,
+            chapterMatchCount: chosen.total,
+            scannedChapters,
+            totalChapters,
+          };
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
       }
 
-      if (orderedPivotMatches.length > 0) {
-        const wrappedIndex = direction === 'next' ? 0 : orderedPivotMatches.length - 1;
+      if (pivotWrapFallback) {
         return {
-          match: orderedPivotMatches[wrappedIndex]!,
+          match: this.toStepSearchResult(pivotSection, pivotWrapFallback.match),
           wrapped: true,
-          chapterMatchIndex: wrappedIndex,
-          chapterMatchCount: orderedPivotMatches.length,
+          chapterMatchIndex: pivotWrapFallback.index,
+          chapterMatchCount: pivotWrapFallback.total,
           scannedChapters,
           totalChapters,
         };
       }
 
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -7876,6 +6813,7 @@ export class ReaderSession {
       background: palette.background,
       text: palette.text,
       link: palette.link,
+      border: palette.border,
       selection: palette.selection,
       focusOuter: palette.focusOuter,
       focusInner: palette.focusInner,
@@ -8100,6 +7038,7 @@ export class ReaderSession {
     this.detachBookOpenError();
     this.activeSearchAbort?.abort();
     this.activeSearchAbort = null;
+    this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
     (
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
@@ -8146,7 +7085,10 @@ export class ReaderSession {
     }
     this.tapBoundsTarget = null;
     this.viewportClick = null;
-    for (const doc of [...this.savedLightInlineStyles.keys()]) {
+    for (const doc of new Set([
+      ...this.savedLightInlineStyles.keys(),
+      ...this.lightSurfaceStates.keys(),
+    ])) {
       this.restoreLightPublisherSurfaces(doc);
     }
     if (this.epubContainer) {
@@ -8455,11 +7397,14 @@ export class ReaderSession {
     const doc = view.contents?.document;
     if (
       doc &&
-      !this.savedLightInlineStyles.has(doc) &&
       (this.appearance?.mode ?? 'light') === 'light' &&
       this.appearance?.publisherStyles !== false
     ) {
-      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+      const lightPalette = this.resolvePalette('light');
+      if (!this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+        this.restoreLightPublisherSurfaces(doc);
+        this.syncLightPublisherSurfaces(doc, lightPalette);
+      }
     }
     const state = this.registerHighlightView(view, section);
     this.syncViewHighlights(view, state, true);
@@ -8654,6 +7599,17 @@ export class ReaderSession {
       if (state.contents) this.cleanupContents(state.contents);
     }
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
+    if (
+      state?.sectionIndex !== null &&
+      state?.sectionIndex !== undefined &&
+      this.activeChapterSearch?.sectionIndex === state.sectionIndex &&
+      !this.canCacheChapterSearchSection(
+        this.activeChapterSearch.section,
+        Boolean(this.activeChapterSearch.section.contents),
+      )
+    ) {
+      this.clearActiveChapterSearch();
+    }
   }
 
   private frameTitle(): string {
@@ -8704,6 +7660,7 @@ export class ReaderSession {
       this.wrapContentsColumns(contents);
       this.syncRenderedViewWritingMode(contents);
       this.refreshViewForContents(contents);
+      this.prepareContentIllustrations(contents);
       this.registerContentFocusAndLinks(contents);
       this.clearDefaultLinkHandlers(contents);
       await this.applyFontsToDocumentBeforeDisplay(contents);
@@ -8717,12 +7674,44 @@ export class ReaderSession {
     }
   }
 
+  private prepareContentIllustrations(contents: Contents): void {
+    const doc = contents.document;
+    if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    const win = contents.window ?? doc.defaultView ?? null;
+    const candidates = doc.querySelectorAll('img, svg');
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidate = candidates[i]!;
+      if (!isStandaloneIllustrationElement(candidate, doc, win)) continue;
+      candidate.setAttribute(ILLUSTRATION_CONTROL_ATTR, '');
+      candidate.setAttribute('role', 'button');
+      candidate.setAttribute('aria-haspopup', 'dialog');
+      const existingTabIndex = Number.parseInt(candidate.getAttribute('tabindex') ?? '', 10);
+      if (!Number.isFinite(existingTabIndex) || existingTabIndex < 0) {
+        candidate.setAttribute('tabindex', '0');
+      }
+      const authoredAriaLabel = candidate.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+        ? ''
+        : (candidate.getAttribute('aria-label') ?? '').trim();
+      const labelledBy = resolveElementAriaLabelledBy(candidate).trim();
+      const explicitImgAlt =
+        candidate.localName === 'img' ? (candidate.getAttribute('alt') ?? '').trim() : '';
+      if (!authoredAriaLabel && !labelledBy && !explicitImgAlt) {
+        const { alt, caption } = extractIllustrationText(candidate);
+        candidate.setAttribute(
+          'aria-label',
+          alt || caption || t('reader.imageViewer.illustrationAlt'),
+        );
+        candidate.setAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR, 'fallback');
+      }
+    }
+  }
+
   private clearDefaultLinkHandlers(contents: Contents): void {
     const state = this.getOrCreateContentLinkState(contents);
     if (!state) return;
     for (let i = 0; i < state.links.length; i += 1) {
       const link = state.links[i]!;
-      if ('onclick' in link) {
+      if (link.matches?.(FOCUSABLE_LINK_SELECTOR) && 'onclick' in link) {
         link.onclick = null;
       }
     }
@@ -8761,10 +7750,16 @@ export class ReaderSession {
       this.applyThemeCssToDocument(doc, this.themeCss);
     }
     const publisherStyles = this.appearance?.publisherStyles !== false;
-    this.restoreLightPublisherSurfaces(doc);
-    this.syncPublisherStyles(doc, publisherStyles);
-    if ((this.appearance?.mode ?? 'light') === 'light' && publisherStyles) {
-      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    const lightPalette =
+      (this.appearance?.mode ?? 'light') === 'light' && publisherStyles
+        ? this.resolvePalette('light')
+        : null;
+    if (!lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+      this.restoreLightPublisherSurfaces(doc);
+      this.syncPublisherStyles(doc, publisherStyles);
+      if (lightPalette) {
+        this.syncLightPublisherSurfaces(doc, lightPalette);
+      }
     }
     syncDocumentWritingMode(doc);
     if (!publisherStyles) {
@@ -8936,6 +7931,7 @@ export class ReaderSession {
         const activeContents = view.contents ?? loadedContents;
         if (activeContents) {
           this.instrumentContentsWritingMode(activeContents);
+          this.wrapContentsColumns(activeContents as Contents);
           await this.harden(activeContents as Contents);
           if (!isViewAlive()) {
             throw createAbortedViewDisplayError();
@@ -9547,37 +8543,42 @@ export class ReaderSession {
   }
 
   private syncPublisherStyles(document: Document, enabled: boolean): void {
-    document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
-      const isAuthorStyle =
-        node.localName.toLowerCase() === 'style'
-          ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
-          : isStylesheetLink(node);
-      if (!isAuthorStyle) return;
-      (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
-      if (!enabled) {
-        if (!this.authorStyleMedia.has(node)) {
-          this.authorStyleMedia.set(node, node.getAttribute('media'));
+    this.runInternalLightSurfaceWrite(document, () => {
+      document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
+        const isAuthorStyle =
+          node.localName.toLowerCase() === 'style'
+            ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
+            : isStylesheetLink(node);
+        if (!isAuthorStyle) return;
+        (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
+        if (!enabled) {
+          if (!this.authorStyleMedia.has(node)) {
+            this.authorStyleMedia.set(node, node.getAttribute('media'));
+          }
+          node.setAttribute('media', 'not all');
+        } else if (this.authorStyleMedia.has(node)) {
+          const previousMedia = this.authorStyleMedia.get(node) ?? null;
+          if (previousMedia === null) node.removeAttribute('media');
+          else node.setAttribute('media', previousMedia);
+          this.authorStyleMedia.delete(node);
         }
-        node.setAttribute('media', 'not all');
-      } else if (this.authorStyleMedia.has(node)) {
-        const previousMedia = this.authorStyleMedia.get(node) ?? null;
-        if (previousMedia === null) node.removeAttribute('media');
-        else node.setAttribute('media', previousMedia);
-        this.authorStyleMedia.delete(node);
-      }
-    });
+      });
 
-    document.body?.querySelectorAll<HTMLElement>('*').forEach((element) => {
-      if (!enabled) {
-        const inlineStyle = element.getAttribute('style');
-        if (inlineStyle !== null) {
-          this.authorInlineStyles.set(element, inlineStyle);
-          element.removeAttribute('style');
+      document.body?.querySelectorAll<HTMLElement>('*').forEach((element) => {
+        if (!enabled) {
+          const inlineStyle = element.getAttribute('style');
+          if (inlineStyle !== null) {
+            this.authorInlineStyles.set(element, inlineStyle);
+            element.removeAttribute('style');
+          }
+        } else if (!element.hasAttribute('style')) {
+          const savedStyle = this.authorInlineStyles.get(element);
+          if (savedStyle !== undefined) {
+            element.setAttribute('style', savedStyle);
+            this.authorInlineStyles.delete(element);
+          }
         }
-      } else if (!element.hasAttribute('style')) {
-        const savedStyle = this.authorInlineStyles.get(element);
-        if (savedStyle !== undefined) element.setAttribute('style', savedStyle);
-      }
+      });
     });
   }
 
@@ -9895,21 +8896,248 @@ export class ReaderSession {
     this.syncVisibleColumnLinks();
   }
 
+  private runInternalLightSurfaceWrite<T>(document: Document | null | undefined, fn: () => T): T {
+    if (!document) return fn();
+    if (this.internalLightSurfaceWriteDepth === 0) {
+      this.lightSurfaceStates.get(document)?.drainMutations?.();
+    }
+    this.internalLightSurfaceWriteDepth += 1;
+    try {
+      return fn();
+    } finally {
+      this.lightSurfaceStates.get(document)?.drainMutations?.();
+      this.internalLightSurfaceWriteDepth = Math.max(0, this.internalLightSurfaceWriteDepth - 1);
+    }
+  }
+
+  private clearLightPublisherSurfaceState(document: Document | null | undefined): void {
+    if (!document) return;
+    const state = this.lightSurfaceStates.get(document);
+    if (!state) return;
+    this.lightSurfaceStates.delete(document);
+    state.disconnect?.();
+  }
+
+  private isLightPublisherSurfaceStateFresh(
+    document: Document | null | undefined,
+    palette: ResolvedReaderPalette,
+  ): boolean {
+    if (!document?.defaultView) return false;
+    const state = this.lightSurfaceStates.get(document);
+    if (!state) return false;
+    state.drainMutations?.();
+    return (
+      !state.dirty &&
+      state.sanitized === this.sanitizedDocuments.has(document) &&
+      state.paletteSignature === getLightSurfacePaletteSignature(palette)
+    );
+  }
+
+  private isDocumentHardening(document: Document): boolean {
+    for (const contents of this.hardeningContents) {
+      if (contents.document === document) return true;
+    }
+    return false;
+  }
+
+  private recordLightPublisherSurfaceState(
+    document: Document,
+    palette: ResolvedReaderPalette,
+  ): void {
+    this.clearLightPublisherSurfaceState(document);
+    const state: LightPublisherSurfaceState = {
+      paletteSignature: getLightSurfacePaletteSignature(palette),
+      sanitized: this.sanitizedDocuments.has(document),
+      dirty: false,
+      resyncQueued: false,
+      drainMutations: null,
+      disconnect: null,
+    };
+
+    const scheduleResync = () => {
+      if (state.resyncQueued) return;
+      state.resyncQueued = true;
+      queueMicrotask(() => {
+        state.resyncQueued = false;
+        if (this.destroyed || !this.rendition) return;
+        if (this.lightSurfaceStates.get(document) !== state) return;
+        state.drainMutations?.();
+        if (!state.dirty) return;
+        if (this.isDocumentHardening(document)) return;
+        if (!document.defaultView) {
+          this.restoreLightPublisherSurfaces(document);
+          return;
+        }
+        const publisherStyles = this.appearance?.publisherStyles !== false;
+        if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
+          this.restoreLightPublisherSurfaces(document);
+          return;
+        }
+        const nextPalette = this.resolvePalette('light');
+        this.restoreLightPublisherSurfaces(document);
+        this.syncLightPublisherSurfaces(document, nextPalette);
+      });
+    };
+
+    const markDirty = () => {
+      state.dirty = true;
+      scheduleResync();
+    };
+
+    const dropSavedElementStyle = (target: Node) => {
+      const saved = this.savedLightInlineStyles.get(document);
+      if (!saved) return;
+      saved.delete(target as HTMLElement);
+      if (saved.size === 0) {
+        this.savedLightInlineStyles.delete(document);
+      }
+    };
+
+    const cleanups: Array<() => void> = [];
+    const observeTarget = document.documentElement ?? document.body;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        if (this.internalLightSurfaceWriteDepth > 0) return;
+        let mutated = false;
+        const currentBody = document.body;
+        for (const record of records) {
+          if (record.type === 'attributes') {
+            const target = record.target as Element;
+            const attr = record.attributeName?.toLowerCase() ?? '';
+            if (isInternalReaderStyleElement(target)) continue;
+            if (attr === SAVED_TABINDEX_ATTR) continue;
+            if (
+              attr === 'tabindex' &&
+              this.syncingColumnLinksDepth > 0 &&
+              !documentStylesMentionTabIndex(document)
+            ) {
+              continue;
+            }
+            if (target === document.documentElement) {
+              if (attr === 'style') continue;
+              mutated = true;
+              continue;
+            }
+            if (isAuthorStyleOrLinkElement(target)) {
+              mutated = true;
+              continue;
+            }
+            const inBody =
+              currentBody !== null && (target === currentBody || currentBody.contains(target));
+            if (attr === 'style') {
+              if (inBody || this.savedLightInlineStyles.get(document)?.has(target as HTMLElement)) {
+                dropSavedElementStyle(target);
+                mutated = true;
+              }
+              continue;
+            }
+            if (inBody) {
+              mutated = true;
+            }
+          } else if (record.type === 'characterData') {
+            const parent = record.target.parentElement;
+            if (isInternalReaderStyleElement(parent)) continue;
+            if (
+              isAuthorStyleOrLinkElement(parent) ||
+              (currentBody !== null && currentBody.contains(record.target))
+            ) {
+              mutated = true;
+            }
+          } else if (record.type === 'childList') {
+            const target = record.target;
+            if (isInternalReaderStyleElement(target)) continue;
+            if (
+              isAuthorStyleOrLinkElement(target) ||
+              (currentBody !== null && (target === currentBody || currentBody.contains(target)))
+            ) {
+              mutated = true;
+              continue;
+            }
+            for (const node of [...record.addedNodes, ...record.removedNodes]) {
+              if (
+                (node.nodeType === Node.ELEMENT_NODE &&
+                  (node as Element).localName.toLowerCase() === 'body') ||
+                nodeContainsAuthorStyleOrLink(node)
+              ) {
+                mutated = true;
+                break;
+              }
+            }
+          }
+        }
+        if (mutated) {
+          markDirty();
+        }
+      };
+
+      const observer = new MutationObserver(handleRecords);
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+      state.drainMutations = () => {
+        const pending = observer.takeRecords();
+        if (pending.length > 0 && this.internalLightSurfaceWriteDepth === 0) {
+          handleRecords(pending);
+        }
+      };
+      cleanups.push(() => {
+        observer.disconnect();
+        state.drainMutations = null;
+      });
+    }
+
+    if (typeof document.addEventListener === 'function') {
+      const handleStylesheetLoad = (event: Event) => {
+        if (this.internalLightSurfaceWriteDepth > 0) return;
+        const target = event.target;
+        if (!target || (target as Node).nodeType !== Node.ELEMENT_NODE) return;
+        const element = target as Element;
+        const tag = element.localName.toLowerCase();
+        if (tag === 'style') {
+          if (!isInternalReaderStyleElement(element)) markDirty();
+          return;
+        }
+        if (tag === 'link' && isStylesheetLink(element)) {
+          markDirty();
+        }
+      };
+      document.addEventListener('load', handleStylesheetLoad, true);
+      cleanups.push(() => {
+        document.removeEventListener('load', handleStylesheetLoad, true);
+      });
+    }
+
+    state.disconnect = () => {
+      for (const cleanup of cleanups) cleanup();
+      cleanups.length = 0;
+    };
+    this.lightSurfaceStates.set(document, state);
+  }
+
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
     if (!document) return;
+    this.lightSurfaceStates.get(document)?.drainMutations?.();
+    this.clearLightPublisherSurfaceState(document);
     const savedStyles = this.savedLightInlineStyles.get(document);
     if (!savedStyles) return;
     this.savedLightInlineStyles.delete(document);
-    for (const [element, style] of savedStyles) {
-      if (style === null) element.removeAttribute('style');
-      else element.setAttribute('style', style);
-    }
+    this.runInternalLightSurfaceWrite(document, () => {
+      for (const [element, style] of savedStyles) {
+        if (style === null) element.removeAttribute('style');
+        else element.setAttribute('style', style);
+      }
+    });
   }
 
   private syncLightPublisherSurfaces(document: Document, palette: ResolvedReaderPalette): void {
     const win = document.defaultView;
     const body = document.body;
     if (!win || !body?.querySelectorAll) return;
+
+    this.clearLightPublisherSurfaceState(document);
 
     const pageBg = parseCssColor(palette.background) ?? [255, 255, 255];
     const highlightFill = parseCssColor(palette.highlight.fill) ?? pageBg;
@@ -9935,87 +9163,94 @@ export class ReaderSession {
       }
     };
 
-    for (const element of body.querySelectorAll<HTMLElement>('*')) {
-      const tag = element.localName.toLowerCase();
-      if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
-      if (element.closest('svg, img, video, canvas, audio, a[href]')) continue;
+    this.runInternalLightSurfaceWrite(document, () => {
+      for (const element of body.querySelectorAll<HTMLElement>('*')) {
+        const tag = element.localName.toLowerCase();
+        if (LIGHT_NON_SURFACE_TAGS.has(tag)) continue;
+        if (element.closest('svg, img, video, canvas, audio, a[href]')) continue;
 
-      const parentState =
-        (element.parentElement && surfaceStates.get(element.parentElement)) ?? rootState;
-      const computed = win.getComputedStyle(element);
-      const rawBgColor = computed.backgroundColor?.trim() ?? '';
-      const rawBgImage = computed.backgroundImage?.trim() ?? '';
-      const parsedBg = rawBgColor ? parseCssColorWithAlpha(rawBgColor) : null;
-      const hasBgImage = Boolean(rawBgImage && rawBgImage.toLowerCase() !== 'none');
-      const hasGradient = hasBgImage && CSS_GRADIENT_PATTERN.test(rawBgImage);
-      const gradientColor = hasGradient ? extractGradientSurfaceColor(rawBgImage) : null;
-      const hasText = hasBgImage && Boolean(element.textContent?.trim());
-      const remainingMaxAlpha = Math.max(
-        0,
-        (LIGHT_PUBLISHER_MAX_TINT_ALPHA - parentState.alpha) /
-          Math.max(1e-6, 1 - parentState.alpha),
-      );
+        const parentState =
+          (element.parentElement && surfaceStates.get(element.parentElement)) ?? rootState;
+        const computed = win.getComputedStyle(element);
+        const rawBgColor = computed.backgroundColor?.trim() ?? '';
+        const rawBgImage = computed.backgroundImage?.trim() ?? '';
+        const parsedBg = rawBgColor ? parseCssColorWithAlpha(rawBgColor) : null;
+        const hasBgImage = Boolean(rawBgImage && rawBgImage.toLowerCase() !== 'none');
+        const hasGradient = hasBgImage && CSS_GRADIENT_PATTERN.test(rawBgImage);
+        const gradientColor = hasGradient ? extractGradientSurfaceColor(rawBgImage) : null;
+        const hasText = hasBgImage && Boolean(element.textContent?.trim());
+        const remainingMaxAlpha = Math.max(
+          0,
+          (LIGHT_PUBLISHER_MAX_TINT_ALPHA - parentState.alpha) /
+            Math.max(1e-6, 1 - parentState.alpha),
+        );
 
-      const effectiveSource = parsedBg && parsedBg.alpha > 0 ? parsedBg : gradientColor;
-      let nextState = parentState;
+        const effectiveSource = parsedBg && parsedBg.alpha > 0 ? parsedBg : gradientColor;
+        let nextState = parentState;
 
-      if (effectiveSource && effectiveSource.alpha > 0) {
-        const needsTintRewrite =
-          effectiveSource.alpha > remainingMaxAlpha + 1e-4 ||
-          hasGradient ||
-          (hasBgImage && hasText);
-        if (needsTintRewrite) {
-          const tint = unmixTranslucentSurfaceTint(
-            effectiveSource.rgb,
-            parentState.bg,
-            remainingMaxAlpha,
-            effectiveSource.alpha,
-          );
+        if (effectiveSource && effectiveSource.alpha > 0) {
+          const needsTintRewrite =
+            effectiveSource.alpha > remainingMaxAlpha + 1e-4 ||
+            hasGradient ||
+            (hasBgImage && hasText);
+          if (needsTintRewrite) {
+            const tint = unmixTranslucentSurfaceTint(
+              effectiveSource.rgb,
+              parentState.bg,
+              remainingMaxAlpha,
+              effectiveSource.alpha,
+            );
+            ensureSavedInlineStyle(element);
+            element.style.setProperty('background-color', tint.css);
+            element.style.setProperty('background-image', 'none');
+            nextState = {
+              bg: blendRgb(tint.rgb, parentState.bg, tint.alpha),
+              hl: blendRgb(tint.rgb, parentState.hl, tint.alpha),
+              alpha: 1 - (1 - parentState.alpha) * (1 - tint.alpha),
+            };
+          } else {
+            nextState = {
+              bg: blendRgb(effectiveSource.rgb, parentState.bg, effectiveSource.alpha),
+              hl: blendRgb(effectiveSource.rgb, parentState.hl, effectiveSource.alpha),
+              alpha: 1 - (1 - parentState.alpha) * (1 - effectiveSource.alpha),
+            };
+          }
+        } else if (hasGradient || (hasBgImage && hasText)) {
           ensureSavedInlineStyle(element);
-          element.style.setProperty('background-color', tint.css);
           element.style.setProperty('background-image', 'none');
-          nextState = {
-            bg: blendRgb(tint.rgb, parentState.bg, tint.alpha),
-            hl: blendRgb(tint.rgb, parentState.hl, tint.alpha),
-            alpha: 1 - (1 - parentState.alpha) * (1 - tint.alpha),
-          };
-        } else {
-          nextState = {
-            bg: blendRgb(effectiveSource.rgb, parentState.bg, effectiveSource.alpha),
-            hl: blendRgb(effectiveSource.rgb, parentState.hl, effectiveSource.alpha),
-            alpha: 1 - (1 - parentState.alpha) * (1 - effectiveSource.alpha),
-          };
         }
-      } else if (hasGradient || (hasBgImage && hasText)) {
-        ensureSavedInlineStyle(element);
-        element.style.setProperty('background-image', 'none');
-      }
 
-      surfaceStates.set(element, nextState);
+        surfaceStates.set(element, nextState);
 
-      const rawFgColor = computed.color?.trim() ?? '';
-      const parsedFg = rawFgColor ? parseCssColorWithAlpha(rawFgColor) : null;
-      if (parsedFg && parsedFg.alpha > 0) {
-        const fgOnBg =
-          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.bg, parsedFg.alpha) : parsedFg.rgb;
-        const fgOnHl =
-          parsedFg.alpha < 1 ? blendRgb(parsedFg.rgb, nextState.hl, parsedFg.alpha) : parsedFg.rgb;
-        if (
-          contrastRatio(fgOnBg, nextState.bg) < 4.6 ||
-          contrastRatio(fgOnHl, nextState.hl) < 4.6
-        ) {
-          const clampedFg = clampRgbContrastAgainstSurfaces(
-            parsedFg.rgb,
-            [nextState.bg, nextState.hl],
-            4.6,
-          );
-          ensureSavedInlineStyle(element);
-          element.style.setProperty('color', formatHexColor(clampedFg));
+        const rawFgColor = computed.color?.trim() ?? '';
+        const parsedFg = rawFgColor ? parseCssColorWithAlpha(rawFgColor) : null;
+        if (parsedFg && parsedFg.alpha > 0) {
+          const fgOnBg =
+            parsedFg.alpha < 1
+              ? blendRgb(parsedFg.rgb, nextState.bg, parsedFg.alpha)
+              : parsedFg.rgb;
+          const fgOnHl =
+            parsedFg.alpha < 1
+              ? blendRgb(parsedFg.rgb, nextState.hl, parsedFg.alpha)
+              : parsedFg.rgb;
+          if (
+            contrastRatio(fgOnBg, nextState.bg) < 4.6 ||
+            contrastRatio(fgOnHl, nextState.hl) < 4.6
+          ) {
+            const clampedFg = clampRgbContrastAgainstSurfaces(
+              parsedFg.rgb,
+              [nextState.bg, nextState.hl],
+              4.6,
+            );
+            ensureSavedInlineStyle(element);
+            element.style.setProperty('color', formatHexColor(clampedFg));
+          }
         }
       }
-    }
+    });
 
     if (savedStyles.size > 0) this.savedLightInlineStyles.set(document, savedStyles);
+    this.recordLightPublisherSurfaceState(document, palette);
   }
 
   private getContentReadiness(contents: Contents): ContentReadiness {
@@ -10324,7 +9559,7 @@ export class ReaderSession {
       const focusTarget =
         (rawTarget.closest?.(
           'a[href], area[href], button, input, select, textarea, audio, video, [tabindex]',
-        ) as HTMLElement | null) ?? (rawTarget as HTMLElement);
+        ) as FocusableContentElement | null) ?? (rawTarget as FocusableContentElement);
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
 
       const metrics = this.getViewportMetrics(contents);
@@ -10444,12 +9679,21 @@ export class ReaderSession {
     this.clearDefaultLinkHandlers(contents);
     let lastKeyboardActivation: { link: HTMLElement } | null = null;
     let keyboardActivationTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastIllustrationKeyboardActivation: { target: FocusableContentElement } | null = null;
+    let illustrationKeyboardTimer: ReturnType<typeof setTimeout> | null = null;
     const clearKeyboardActivation = () => {
       if (keyboardActivationTimer !== null) {
         clearTimeout(keyboardActivationTimer);
         keyboardActivationTimer = null;
       }
       lastKeyboardActivation = null;
+    };
+    const clearIllustrationKeyboardActivation = () => {
+      if (illustrationKeyboardTimer !== null) {
+        clearTimeout(illustrationKeyboardTimer);
+        illustrationKeyboardTimer = null;
+      }
+      lastIllustrationKeyboardActivation = null;
     };
 
     const handleLinkClick = (event: MouseEvent) => {
@@ -10476,6 +9720,25 @@ export class ReaderSession {
       event.preventDefault();
       this.handledLinkEvents.add(event);
       this.activateContentLink(link, contents, true);
+    };
+
+    const handleIllustrationClick = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const rawTarget = event.target as Element | null;
+      if (rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR)) return;
+      const illustrationTarget = rawTarget?.closest?.(
+        ILLUSTRATION_CONTROL_SELECTOR,
+      ) as FocusableContentElement | null;
+      if (!illustrationTarget) return;
+      if (lastIllustrationKeyboardActivation?.target === illustrationTarget && event.detail === 0) {
+        clearIllustrationKeyboardActivation();
+        event.preventDefault();
+        this.handledIllustrationEvents.add(event);
+        return;
+      }
+      clearIllustrationKeyboardActivation();
     };
 
     const handleLinkKeydown = (event: KeyboardEvent) => {
@@ -10505,12 +9768,47 @@ export class ReaderSession {
       this.activateContentLink(link, contents, true);
     };
 
+    const handleIllustrationKeydown = (event: KeyboardEvent) => {
+      if (
+        (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      const rawTarget = event.target as Element | null;
+      if (rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR)) return;
+      const illustrationTarget = rawTarget?.closest?.(
+        ILLUSTRATION_CONTROL_SELECTOR,
+      ) as FocusableContentElement | null;
+      if (!illustrationTarget) return;
+      if (this.hasNonCollapsedSelection(contents)) return;
+      const win = contents.window ?? doc.defaultView ?? null;
+      if (!isStandaloneIllustrationElement(illustrationTarget, doc, win)) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      clearIllustrationKeyboardActivation();
+      const token = { target: illustrationTarget };
+      lastIllustrationKeyboardActivation = token;
+      illustrationKeyboardTimer = setTimeout(() => {
+        if (lastIllustrationKeyboardActivation === token) {
+          lastIllustrationKeyboardActivation = null;
+          illustrationKeyboardTimer = null;
+        }
+      }, 0);
+      if (this.onIllustration) {
+        void this.handleIllustrationTap(illustrationTarget, contents, illustrationTarget);
+      }
+    };
+
     doc.addEventListener('click', handleCaptureClick, true);
     doc.addEventListener('click', handleLinkClick, true);
+    doc.addEventListener('click', handleIllustrationClick, true);
     doc.addEventListener('dragstart', handleDragStart);
     doc.addEventListener('dragend', handleDragEnd);
     doc.addEventListener('keydown', handleActivationKeyDown, true);
     doc.addEventListener('keydown', handleLinkKeydown, true);
+    doc.addEventListener('keydown', handleIllustrationKeydown, true);
     doc.addEventListener('focusin', handleFocusIn);
     doc.addEventListener('pointerdown', handlePointerDown, { passive: true });
     doc.addEventListener('pointermove', handlePointerMove, { passive: true });
@@ -10536,12 +9834,15 @@ export class ReaderSession {
     this.addContentCleanup(contents, () => {
       fontsActive = false;
       clearKeyboardActivation();
+      clearIllustrationKeyboardActivation();
       doc.removeEventListener('click', handleCaptureClick, true);
       doc.removeEventListener('click', handleLinkClick, true);
+      doc.removeEventListener('click', handleIllustrationClick, true);
       doc.removeEventListener('dragstart', handleDragStart);
       doc.removeEventListener('dragend', handleDragEnd);
       doc.removeEventListener('keydown', handleActivationKeyDown, true);
       doc.removeEventListener('keydown', handleLinkKeydown, true);
+      doc.removeEventListener('keydown', handleIllustrationKeydown, true);
       doc.removeEventListener('focusin', handleFocusIn);
       doc.removeEventListener('pointerdown', handlePointerDown);
       doc.removeEventListener('pointermove', handlePointerMove);
@@ -10654,7 +9955,7 @@ export class ReaderSession {
   private async handleIllustrationTap(
     element: Element,
     contents: Contents,
-    opener: HTMLElement | null,
+    opener: FocusableTarget | null,
   ): Promise<void> {
     const generation = ++this.illustrationGeneration;
     const wasConnected = element.isConnected;
@@ -10703,6 +10004,7 @@ export class ReaderSession {
 
     if (element.localName === 'img') {
       const img = element as HTMLImageElement;
+      if (isDecorativeOrHiddenIllustration(img)) return null;
       const rawSrc = img.getAttribute('src')?.trim() ?? '';
       const currentSrc = img.currentSrc?.trim() || '';
       const chosen = currentSrc || rawSrc;
@@ -10744,25 +10046,111 @@ export class ReaderSession {
       while (rootSvg.parentElement?.closest?.('svg')) {
         rootSvg = rootSvg.parentElement.closest('svg')!;
       }
+      if (isDecorativeOrHiddenIllustration(rootSvg)) return null;
       const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
       const { alt, caption } = extractIllustrationText(rootSvg);
+      const mode = this.appearance?.mode ?? 'light';
+      const publisherStyles = this.appearance?.publisherStyles !== false;
+      const palette = this.resolvePalette(mode);
+      let rootSvgColor = palette.text;
+      if (
+        mode === 'light' &&
+        publisherStyles &&
+        win &&
+        typeof win.getComputedStyle === 'function'
+      ) {
+        const computedColor = parseCssColor(win.getComputedStyle(rootSvg).color ?? '');
+        const bgRgb = parseCssColor(palette.background);
+        if (computedColor && bgRgb) {
+          rootSvgColor = formatHexColor(clampRgbContrast(computedColor, bgRgb, 3.1));
+        }
+      }
 
       const scratchDoc = new DOMParser().parseFromString(
         '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
         'application/xhtml+xml',
       );
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      if (rootSvg.hasAttribute(ILLUSTRATION_CONTROL_ATTR)) {
+        if (clonedSvg.getAttribute('role') === 'button') {
+          clonedSvg.removeAttribute('role');
+        }
+        clonedSvg.removeAttribute('aria-haspopup');
+        clonedSvg.removeAttribute('tabindex');
+        if (rootSvg.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)) {
+          clonedSvg.removeAttribute('aria-label');
+        }
+      }
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+
+      const embeddedCssBlocks: string[] = [];
+      if (mode === 'dark' && clonedSvg.querySelector('text')) {
+        embeddedCssBlocks.push(':where(text:not([fill])) { fill: currentColor; }');
+      }
+      if (publisherStyles) {
+        for (const styleNode of doc.querySelectorAll('style')) {
+          if (rootSvg.contains(styleNode)) continue;
+          if (
+            styleNode.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) ||
+            styleNode.hasAttribute(FONT_STYLE_ATTR)
+          ) {
+            continue;
+          }
+          if ((styleNode as HTMLStyleElement).disabled) continue;
+          const rawMedia = (styleNode.getAttribute('media') ?? '').trim();
+          if (rawMedia.toLowerCase() === 'not all') continue;
+          const cssText = styleNode.textContent?.trim() ?? '';
+          if (!cssText) continue;
+          embeddedCssBlocks.push(
+            rawMedia && rawMedia.toLowerCase() !== 'all'
+              ? `@media ${rawMedia} {\n${cssText}\n}`
+              : cssText,
+          );
+        }
+      }
+      if (embeddedCssBlocks.length > 0) {
+        let insertBeforeNode: Element | null = clonedSvg.firstElementChild;
+        while (
+          insertBeforeNode &&
+          (insertBeforeNode.localName === 'title' || insertBeforeNode.localName === 'desc')
+        ) {
+          insertBeforeNode = insertBeforeNode.nextElementSibling;
+        }
+        for (const cssBlock of embeddedCssBlocks) {
+          const svgStyle = scratchDoc.createElementNS(SVG_NAMESPACE, 'style');
+          svgStyle.textContent = cssBlock;
+          clonedSvg.insertBefore(svgStyle, insertBeforeNode);
+        }
+      }
+
+      const preStyledSvg = clonedSvg as Element & { style?: CSSStyleDeclaration };
+      preStyledSvg.style?.removeProperty('max-width');
+      preStyledSvg.style?.removeProperty('max-height');
+      preStyledSvg.style?.removeProperty('color');
+      if (preStyledSvg.style && typeof preStyledSvg.style.setProperty === 'function') {
+        preStyledSvg.style.setProperty('color', rootSvgColor);
+      } else {
+        const prevStyle = clonedSvg.getAttribute('style')?.trim() ?? '';
+        const sep = prevStyle && !prevStyle.endsWith(';') ? '; ' : prevStyle ? ' ' : '';
+        clonedSvg.setAttribute('style', `${prevStyle}${sep}color: ${rootSvgColor};`);
+      }
+
       scratchDoc.body.appendChild(clonedSvg);
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
       await inlineLocalSvgImages(clonedSvg, doc, win);
 
-      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      if (clonedSvg.namespaceURI !== SVG_NAMESPACE && !clonedSvg.hasAttribute('xmlns')) {
+        clonedSvg.setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns', SVG_NAMESPACE);
+      }
       const hasXlinkHref =
         clonedSvg.hasAttribute('xlink:href') ||
         [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
       if (!clonedSvg.hasAttribute('xmlns:xlink') && hasXlinkHref) {
-        clonedSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+        clonedSvg.setAttributeNS(
+          'http://www.w3.org/2000/xmlns/',
+          'xmlns:xlink',
+          'http://www.w3.org/1999/xlink',
+        );
       }
       if (!clonedSvg.hasAttribute('viewBox')) {
         clonedSvg.setAttribute('viewBox', `0 0 ${naturalWidth} ${naturalHeight}`);
@@ -10811,21 +10199,25 @@ export class ReaderSession {
     this.trackedContents.delete(contents);
   }
 
-  private disableOffscreenLink(element: HTMLElement): void {
-    if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
-      element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
-    }
-    if (element.getAttribute('tabindex') !== '-1') {
-      element.setAttribute('tabindex', '-1');
-    }
+  private disableOffscreenLink(element: FocusableContentElement): void {
+    this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
+      if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
+        element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
+      }
+      if (element.getAttribute('tabindex') !== '-1') {
+        element.setAttribute('tabindex', '-1');
+      }
+    });
   }
 
-  private restoreSavedTabIndex(element: HTMLElement): void {
+  private restoreSavedTabIndex(element: FocusableContentElement): void {
     if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) return;
-    const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
-    element.removeAttribute(SAVED_TABINDEX_ATTR);
-    if (saved === '') element.removeAttribute('tabindex');
-    else element.setAttribute('tabindex', saved);
+    this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
+      const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
+      element.removeAttribute(SAVED_TABINDEX_ATTR);
+      if (saved === '') element.removeAttribute('tabindex');
+      else element.setAttribute('tabindex', saved);
+    });
   }
 
   private getOrCreateContentLinkState(
@@ -10837,8 +10229,8 @@ export class ReaderSession {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     let state = this.contentLinkStates.get(contents);
     if (!state) {
-      const queried = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
-      const links: HTMLElement[] = [];
+      const queried = doc.querySelectorAll<FocusableContentElement>(FOCUSABLE_CONTENT_SELECTOR);
+      const links: FocusableContentElement[] = [];
       for (let i = 0; i < queried.length; i += 1) {
         const link = queried[i];
         if (link) links.push(link);
@@ -11005,8 +10397,8 @@ export class ReaderSession {
   private collectVisibleBucketLinks(
     state: ContentLinkState,
     metrics: ViewportMetrics,
-  ): Set<HTMLElement> {
-    const nextVisible = new Set<HTMLElement>();
+  ): Set<FocusableContentElement> {
+    const nextVisible = new Set<FocusableContentElement>();
     const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
     const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
     const minX = Math.min(edgeA, edgeB);
@@ -11069,7 +10461,7 @@ export class ReaderSession {
 
   private async alignOffscreenFocus(
     cfi: string,
-    element: HTMLElement,
+    element: FocusableContentElement,
     contents: Contents,
   ): Promise<void> {
     if (!this.rendition) return;
@@ -11959,17 +11351,27 @@ export class ReaderSession {
     restoreGeneration: number,
   ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
     if (cfi) {
+      let validatedSection: SpineSection | null = null;
+      let wasLoaded = false;
+      let displayed = false;
       try {
-        if (
-          (await this.validateSavedCfi(cfi, restoreGeneration)) &&
-          (await this.displayAtGeneration(cfi, restoreGeneration))
-        ) {
-          return { displayed: true, restoredSaved: true };
+        const validation = await this.validateSavedCfi(cfi, restoreGeneration);
+        if (validation.valid) {
+          validatedSection = validation.section;
+          wasLoaded = validation.wasLoaded;
+          displayed = await this.displayAtGeneration(cfi, restoreGeneration);
+          if (displayed) {
+            return { displayed: true, restoredSaved: true };
+          }
         }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
         void error;
         // A saved CFI can name a section removed in a newer copy of the EPUB.
+      } finally {
+        if (!displayed && validatedSection) {
+          this.unloadTemporarySection(validatedSection, wasLoaded);
+        }
       }
     }
     if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
@@ -11988,39 +11390,70 @@ export class ReaderSession {
     };
   }
 
-  private async validateSavedCfi(cfi: string, generation: number): Promise<boolean> {
+  private async validateSavedCfi(
+    cfi: string,
+    generation: number,
+  ): Promise<{ valid: boolean; section: SpineSection | null; wasLoaded: boolean }> {
     const cfiIndex = parseCfiSpineIndex(cfi);
-    if (cfiIndex === null) return false;
+    if (cfiIndex === null) return { valid: false, section: null, wasLoaded: false };
     const section = this.getSpine().sections[cfiIndex];
-    if (!section) return false;
+    if (!section) return { valid: false, section: null, wasLoaded: false };
 
     const CfiClass = (ePub as unknown as { CFI?: EpubCfiRuntimeConstructor }).CFI;
-    if (typeof CfiClass !== 'function') return true;
+    if (typeof CfiClass !== 'function') {
+      return { valid: true, section: null, wasLoaded: false };
+    }
+
+    if (!this.isCurrentLocationOperation(generation)) {
+      return { valid: false, section: null, wasLoaded: false };
+    }
+
+    let parsed: EpubCfiRuntime;
+    try {
+      parsed = new CfiClass(cfi);
+      const offset = parsed.path?.terminal?.offset ?? null;
+      if (
+        !parsed.isCfiString(cfi) ||
+        parsed.range ||
+        parsed.spinePos !== section.index ||
+        !Array.isArray(parsed.path?.steps) ||
+        parsed.path.steps.some(
+          (step, index) =>
+            !step ||
+            !Number.isInteger(step.index) ||
+            step.index < 0 ||
+            (step.type !== 'element' && index !== parsed.path.steps.length - 1),
+        ) ||
+        (offset !== null && (!Number.isInteger(offset) || offset < 0))
+      ) {
+        return { valid: false, section: null, wasLoaded: false };
+      }
+    } catch {
+      return { valid: false, section: null, wasLoaded: false };
+    }
 
     const wasLoaded = Boolean(section.contents && section.document);
+    let valid = false;
     try {
       if (!wasLoaded) {
         const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
         await section.load(request);
       }
-      if (!this.isCurrentLocationOperation(generation) || !section.document) return false;
-      const parsed = new CfiClass(cfi);
-      if (
-        !parsed.isCfiString(cfi) ||
-        parsed.range ||
-        parsed.spinePos !== section.index ||
-        !Array.isArray(parsed.path?.steps)
-      ) {
-        return false;
+      if (!this.isCurrentLocationOperation(generation) || !section.document) {
+        return { valid: false, section, wasLoaded };
       }
       const root = section.document.documentElement;
-      if (!root) return false;
+      if (!root) return { valid: false, section, wasLoaded };
       let current: Node | null = root;
       for (let index = 0; index < parsed.path.steps.length; index += 1) {
         const step = parsed.path.steps[index];
-        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) return false;
+        if (!step || !Number.isInteger(step.index) || step.index < 0 || !current) {
+          return { valid: false, section, wasLoaded };
+        }
         if (step.type === 'element') {
-          if (current.nodeType !== Node.ELEMENT_NODE) return false;
+          if (current.nodeType !== Node.ELEMENT_NODE) {
+            return { valid: false, section, wasLoaded };
+          }
           const parent = current as Element;
           if (step.id) {
             const indexed = parent.children[step.index];
@@ -12028,14 +11461,14 @@ export class ReaderSession {
               indexed?.getAttribute('id') === step.id
                 ? indexed
                 : root.ownerDocument.getElementById(step.id);
-            if (!byId || !root.contains(byId)) return false;
+            if (!byId || !root.contains(byId)) return { valid: false, section, wasLoaded };
             current = byId;
           } else {
             current = parent.children[step.index] ?? null;
           }
         } else {
           if (index !== parsed.path.steps.length - 1 || current.nodeType !== Node.ELEMENT_NODE) {
-            return false;
+            return { valid: false, section, wasLoaded };
           }
           const textNodes: Text[] = [];
           for (const child of current.childNodes) {
@@ -12044,17 +11477,25 @@ export class ReaderSession {
           current = textNodes[step.index] ?? null;
         }
       }
-      if (!current) return false;
+      if (!current) return { valid: false, section, wasLoaded };
       const offset = parsed.path.terminal?.offset ?? null;
-      if (offset === null) return true;
-      if (!Number.isInteger(offset) || offset < 0) return false;
-      return current.nodeType === Node.TEXT_NODE
-        ? offset <= (current as Text).data.length
-        : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
-    } catch {
-      return false;
+      if (offset === null) {
+        valid = true;
+      } else if (Number.isInteger(offset) && offset >= 0) {
+        valid =
+          current.nodeType === Node.TEXT_NODE
+            ? offset <= (current as Text).data.length
+            : current.nodeType === Node.ELEMENT_NODE && offset <= current.childNodes.length;
+      }
+      return { valid, section, wasLoaded };
+    } catch (error) {
+      if (this.spineSanitizerError) throw this.spineSanitizerError;
+      void error;
+      return { valid: false, section, wasLoaded };
     } finally {
-      if (!wasLoaded) section.unload();
+      if (!valid) {
+        this.unloadTemporarySection(section, wasLoaded);
+      }
     }
   }
 
@@ -13208,7 +12649,9 @@ export class ReaderSession {
     if (target.linkHref) {
       const linkState = this.getOrCreateContentLinkState(contents);
       const sourceLinks = linkState
-        ? linkState.links
+        ? linkState.links.filter((candidate): candidate is HTMLElement =>
+            Boolean(candidate.matches?.(FOCUSABLE_LINK_SELECTOR)),
+          )
         : Array.from(doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR));
       const candidates = sourceLinks.filter(
         (candidate) => (candidate.getAttribute('href') ?? '').trim() === target.linkHref,
@@ -13240,7 +12683,9 @@ export class ReaderSession {
     const needsTemporaryTabIndex =
       !element.hasAttribute('tabindex') && !element.matches(NATIVELY_FOCUSABLE_SELECTOR);
     if (needsTemporaryTabIndex) {
-      element.setAttribute('tabindex', '-1');
+      this.runInternalLightSurfaceWrite(doc, () => {
+        element.setAttribute('tabindex', '-1');
+      });
       let cleaned = false;
       const cleanupTemporaryTabIndex = () => {
         if (cleaned) return;
@@ -13250,7 +12695,9 @@ export class ReaderSession {
           !element.hasAttribute(SAVED_TABINDEX_ATTR) &&
           element.getAttribute('tabindex') === '-1'
         ) {
-          element.removeAttribute('tabindex');
+          this.runInternalLightSurfaceWrite(doc, () => {
+            element.removeAttribute('tabindex');
+          });
         }
       };
       element.addEventListener('blur', cleanupTemporaryTabIndex);
@@ -13949,11 +13396,13 @@ export class ReaderSession {
       });
     }
 
+    const internalLayoutMethods = new Set(['scaler', 'fit', 'size']);
     for (const methodName of [
       'expand',
       'resizeCheck',
       'scaler',
       'fit',
+      'size',
       'css',
       'addClass',
       'removeClass',
@@ -13964,7 +13413,9 @@ export class ReaderSession {
       if (typeof originalMethod === 'function' && !('_isMockFunction' in originalMethod)) {
         const boundMethod = (originalMethod as (...args: unknown[]) => unknown).bind(contents);
         contentsWithEvents[methodName] = (...args: unknown[]) => {
-          const result = boundMethod(...args);
+          const result = internalLayoutMethods.has(methodName)
+            ? this.runInternalLightSurfaceWrite(contents.document, () => boundMethod(...args))
+            : boundMethod(...args);
           this.invalidateVisualIndex(contents.document);
           if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
             return Promise.resolve(result).finally(() => {
@@ -13973,6 +13424,17 @@ export class ReaderSession {
           }
           return result;
         };
+      }
+    }
+
+    for (const accessorName of ['width', 'height', 'contentWidth', 'contentHeight', 'viewport']) {
+      const originalAccessor = contentsWithEvents[accessorName];
+      if (typeof originalAccessor === 'function' && !('_isMockFunction' in originalAccessor)) {
+        const boundAccessor = (originalAccessor as (...args: unknown[]) => unknown).bind(contents);
+        contentsWithEvents[accessorName] = (...args: unknown[]) =>
+          args.length > 0 && args[0] !== undefined
+            ? this.runInternalLightSurfaceWrite(contents.document, () => boundAccessor(...args))
+            : boundAccessor(...args);
       }
     }
 
@@ -13987,21 +13449,23 @@ export class ReaderSession {
       gap: number,
       dir: string,
     ) => {
-      originalColumns(width, height, columnWidth, gap, dir);
-      this.invalidateVisualIndex(contents.document);
-      const appearance = this.appearance;
-      const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
-      if (!appearance || !content?.style) return;
+      this.runInternalLightSurfaceWrite(contents.document, () => {
+        originalColumns(width, height, columnWidth, gap, dir);
+        this.invalidateVisualIndex(contents.document);
+        const appearance = this.appearance;
+        const content = (contents.content ?? contents.document?.body) as HTMLElement | undefined;
+        if (!appearance || !content?.style) return;
 
-      const writingMode =
-        typeof (contents as Contents & { writingMode?: () => string }).writingMode === 'function'
-          ? contents.writingMode('')
-          : '';
-      const isVertical = typeof writingMode === 'string' && writingMode.startsWith('vertical');
-      if (isVertical) return;
+        const writingMode =
+          typeof (contents as Contents & { writingMode?: () => string }).writingMode === 'function'
+            ? contents.writingMode('')
+            : '';
+        const isVertical = typeof writingMode === 'string' && writingMode.startsWith('vertical');
+        if (isVertical) return;
 
-      content.style.setProperty('padding-top', '0.5rem', 'important');
-      content.style.setProperty('padding-bottom', `${appearance.bottomMargin}px`, 'important');
+        content.style.setProperty('padding-top', '0.5rem', 'important');
+        content.style.setProperty('padding-bottom', `${appearance.bottomMargin}px`, 'important');
+      });
     };
   }
 
@@ -14556,6 +14020,7 @@ export class ReaderSession {
         }
         if (shouldRebuildNodes) {
           entry.nodesDirty = true;
+          this.clearActiveChapterSearch();
         }
         if (shouldInvalidateIndex) {
           entry.visualIndex = null;
@@ -14899,11 +14364,20 @@ export class ReaderSession {
     ];
     if (shouldResetDescendantColors) {
       rules.push(
-        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; }`,
+        `${DESCENDANT_COLOR_RESET_SELECTOR} { color: ${palette.text} !important; background-color: transparent !important; background-image: none !important; }`,
       );
     }
     if (darkCalloutTint) {
-      rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
+      rules.push(
+        `blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; background-image: none !important; }`,
+      );
+    }
+    if (value.mode === 'dark') {
+      rules.push(
+        `table, thead, tbody, tfoot, tr, th, td, hr, blockquote, pre { border-color: ${palette.border} !important; column-rule-color: ${palette.border} !important; }`,
+        `svg:not(svg *):not(a[href] *) { color: ${palette.text} !important; }`,
+        ':where(svg text:not([fill])) { fill: currentColor; }',
+      );
     }
     rules.push(
       'img, svg, video, canvas, figure, table, pre, blockquote { max-width: 100% !important; box-sizing: border-box !important; }',
@@ -14911,8 +14385,8 @@ export class ReaderSession {
       'pre { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }',
       'pre code { white-space: inherit !important; }',
       'table { display: block !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }',
-      'img { width: auto; height: auto !important; cursor: zoom-in; }',
-      'svg { cursor: zoom-in; }',
+      'img { width: auto; height: auto !important; }',
+      '[data-turnleaf-illustration] { cursor: zoom-in; }',
       'svg[viewBox] { height: auto !important; }',
       'a[href] img, a[href] svg { cursor: pointer; }',
       `a[href] { ${linkStyles} text-underline-offset: 0.15em; }`,
@@ -14940,10 +14414,12 @@ export class ReaderSession {
       if (doc && !documents.has(doc)) {
         documents.add(doc);
         this.applyThemeCssToDocument(doc, css);
-        this.restoreLightPublisherSurfaces(doc);
-        this.syncPublisherStyles(doc, publisherStyles);
-        if (lightPalette) {
-          this.syncLightPublisherSurfaces(doc, lightPalette);
+        if (!lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+          this.restoreLightPublisherSurfaces(doc);
+          this.syncPublisherStyles(doc, publisherStyles);
+          if (lightPalette) {
+            this.syncLightPublisherSurfaces(doc, lightPalette);
+          }
         }
       }
       if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
@@ -14963,25 +14439,27 @@ export class ReaderSession {
 
   private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document) return;
-    const head =
-      document.head ??
-      document.documentElement?.insertBefore(
-        document.createElementNS(document.documentElement.namespaceURI, 'head'),
-        document.documentElement.firstChild,
+    this.runInternalLightSurfaceWrite(document, () => {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElementNS(document.documentElement.namespaceURI, 'head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      let style = Array.from(head.children).find(
+        (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
       );
-    if (!head) return;
-    let style = Array.from(head.children).find(
-      (element) => element.localName === 'style' && element.id === TURNLEAF_STYLE_ID,
-    );
-    if (!style) {
-      style = document.createElementNS(head.namespaceURI, 'style');
-      style.id = TURNLEAF_STYLE_ID;
-      head.appendChild(style);
-    }
-    if (style.textContent !== css) {
-      style.textContent = css;
-      this.invalidateVisualIndex(document);
-    }
+      if (!style) {
+        style = document.createElementNS(head.namespaceURI, 'style');
+        style.id = TURNLEAF_STYLE_ID;
+        head.appendChild(style);
+      }
+      if (style.textContent !== css) {
+        style.textContent = css;
+        this.invalidateVisualIndex(document);
+      }
+    });
   }
 
   private getSpine(): NonNullable<ReaderSession['spine']> {

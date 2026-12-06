@@ -8,13 +8,25 @@ import {
 import { recordDiagnostic } from '../diagnostics/log';
 import { isServerBookDownloadPath } from '../downloads/book-paths';
 import type * as NativeDownloadModule from '../downloads/native-download';
-import { en } from '../i18n/en';
+import { en, type MessageKey } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
 import type { ConnectedServer, KavitaAccountIdentity, KavitaLibrary } from './types';
 import { hasSameServerOrigin, ServerUrlError } from './url';
 import { isInteger, isRecord } from './validation';
+
+export function serverUrlErrorMessageKey(error: ServerUrlError): MessageKey {
+  switch (error.reason) {
+    case 'empty':
+      return 'onboarding.error.emptyServerUrl';
+    case 'credentials-or-query':
+      return 'onboarding.error.serverUrlCredentialsOrQuery';
+    case 'protocol':
+    case 'invalid':
+      return 'onboarding.error.invalidServerUrl';
+  }
+}
 
 export type InvalidConnectionField = 'address' | 'key' | null;
 
@@ -80,7 +92,7 @@ export interface ServerIdentityBinding {
 }
 
 export type PendingIdentityGateReason =
-  'verify-continuity' | 'recover-binding' | 'unbound-legacy' | 'corrupted-state';
+  'verify-continuity' | 'verify-catalog' | 'recover-binding' | 'unbound-legacy' | 'corrupted-state';
 
 export interface PendingServerIdentityGate {
   serverId: string;
@@ -244,6 +256,7 @@ function createCorruptedGate(activeServerId?: string): PendingServerIdentityGate
 function isPendingIdentityGateReason(value: unknown): value is PendingIdentityGateReason {
   return (
     value === 'verify-continuity' ||
+    value === 'verify-catalog' ||
     value === 'recover-binding' ||
     value === 'unbound-legacy' ||
     value === 'corrupted-state'
@@ -289,6 +302,22 @@ export function parsePendingServerIdentityGate(
       return {
         serverId: parsed.serverId,
         expectedAccountKey: parsed.expectedAccountKey.trim(),
+        libraryFingerprint: parsed.libraryFingerprint,
+        createdAt: parsed.createdAt,
+        reason,
+      };
+    }
+    if (reason === 'verify-catalog') {
+      if (
+        parsed.expectedAccountKey !== null &&
+        (typeof parsed.expectedAccountKey !== 'string' || !parsed.expectedAccountKey.trim())
+      ) {
+        return createCorruptedGate(activeServerId);
+      }
+      return {
+        serverId: parsed.serverId,
+        expectedAccountKey:
+          typeof parsed.expectedAccountKey === 'string' ? parsed.expectedAccountKey.trim() : null,
         libraryFingerprint: parsed.libraryFingerprint,
         createdAt: parsed.createdAt,
         reason,
@@ -358,25 +387,123 @@ export function hasIncompatibleLibraries(
   return false;
 }
 
+function chapterIdentityKey(
+  book: Pick<CatalogIdentityBook, 'libraryId' | 'seriesId' | 'chapterId'>,
+): string {
+  return `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
+}
+
+function collectMultiFileChapterKeys(
+  existingBooks: readonly CatalogIdentityBook[],
+  incomingBooks: readonly CatalogIdentityBook[],
+): Set<string> {
+  const multiFileChapters = new Set<string>();
+  const existingCounts = new Map<string, number>();
+  for (const book of existingBooks) {
+    const key = chapterIdentityKey(book);
+    const nextCount = (existingCounts.get(key) ?? 0) + 1;
+    existingCounts.set(key, nextCount);
+    if (book.multiFileChapter === true || nextCount > 1) {
+      multiFileChapters.add(key);
+    }
+  }
+  const incomingCounts = new Map<string, number>();
+  for (const book of incomingBooks) {
+    const key = chapterIdentityKey(book);
+    const nextCount = (incomingCounts.get(key) ?? 0) + 1;
+    incomingCounts.set(key, nextCount);
+    if (book.multiFileChapter === true || nextCount > 1) {
+      multiFileChapters.add(key);
+    }
+  }
+  return multiFileChapters;
+}
+
+export function remapBookIdForServer(
+  item: Pick<
+    BookRecord,
+    'id' | 'serverId' | 'seriesId' | 'chapterId' | 'fileId' | 'multiFileChapter'
+  >,
+  nextServerId: string,
+): string {
+  const singleFilePrefix = `${item.serverId}:${item.seriesId}:${item.chapterId}`;
+  const hasFileIdSuffix =
+    item.fileId != null &&
+    (item.multiFileChapter === true || item.id === `${singleFilePrefix}:${item.fileId}`);
+  return hasFileIdSuffix
+    ? `${nextServerId}:${item.seriesId}:${item.chapterId}:${item.fileId}`
+    : `${nextServerId}:${item.seriesId}:${item.chapterId}`;
+}
+
 export function hasConflictingSavedChapters(
   existingBooks: readonly CatalogIdentityBook[],
   incomingBooks: readonly CatalogIdentityBook[],
 ): boolean {
   if (existingBooks.length === 0 || incomingBooks.length === 0) return false;
-  const incomingByChapter = new Map<string, CatalogIdentityBook>();
+  const multiFileChapters = collectMultiFileChapterKeys(existingBooks, incomingBooks);
+  const incomingByKey = new Map<string, CatalogIdentityBook>();
+  const incomingByChapter = new Map<string, CatalogIdentityBook[]>();
+
   for (const book of incomingBooks) {
-    const key = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
-    if (incomingByChapter.has(key)) return true;
-    incomingByChapter.set(key, book);
+    const chapterKey = chapterIdentityKey(book);
+    const chapterList = incomingByChapter.get(chapterKey);
+    if (chapterList) {
+      chapterList.push(book);
+    } else {
+      incomingByChapter.set(chapterKey, [book]);
+    }
+
+    if (multiFileChapters.has(chapterKey)) {
+      const fileKey =
+        book.fileId != null ? `${chapterKey}:${book.fileId}` : `${chapterKey}:missing`;
+      if (incomingByKey.has(fileKey)) return true;
+      incomingByKey.set(fileKey, book);
+    } else {
+      if (incomingByKey.has(chapterKey)) return true;
+      incomingByKey.set(chapterKey, book);
+    }
   }
+
+  const existingByChapter = new Map<string, CatalogIdentityBook[]>();
   for (const oldBook of existingBooks) {
-    const sameChapter = incomingByChapter.get(
-      `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`,
+    const chapterKey = chapterIdentityKey(oldBook);
+    const list = existingByChapter.get(chapterKey);
+    if (list) {
+      list.push(oldBook);
+    } else {
+      existingByChapter.set(chapterKey, [oldBook]);
+    }
+
+    if (multiFileChapters.has(chapterKey)) {
+      if (oldBook.fileId != null) {
+        const sameFile = incomingByKey.get(`${chapterKey}:${oldBook.fileId}`);
+        if (sameFile && !hasSameChapterWorkIdentity(oldBook, sameFile)) {
+          return true;
+        }
+      }
+    } else {
+      const sameChapter = incomingByKey.get(chapterKey);
+      if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+        return true;
+      }
+    }
+  }
+
+  for (const chapterKey of multiFileChapters) {
+    const existingList = existingByChapter.get(chapterKey);
+    const incomingList = incomingByChapter.get(chapterKey);
+    if (!existingList || !incomingList) continue;
+    if (existingList.length > 1 && existingList.some((book) => book.fileId == null)) {
+      return true;
+    }
+    const sharesAnyWork = existingList.some((oldBook) =>
+      incomingList.some((incomingBook) => hasSameChapterWorkIdentity(oldBook, incomingBook)),
     );
-    if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+    if (!sharesAnyWork) {
       return true;
     }
   }
+
   return false;
 }
 
@@ -391,35 +518,34 @@ export function doesCatalogMatchSavedServer(
   const activeExisting = existingBooks.filter((book) => book.remoteAvailable !== false);
   if (activeExisting.length === 0 || incomingBooks.length === 0) return false;
   if (activeExisting.length !== incomingBooks.length) return false;
+  if (hasConflictingSavedChapters(existingBooks, incomingBooks)) return false;
 
-  const incomingByChapter = new Map<string, CatalogIdentityBook>();
+  const multiFileChapters = collectMultiFileChapterKeys(activeExisting, incomingBooks);
+  const entryKey = (book: CatalogIdentityBook): string | null => {
+    const chapterKey = chapterIdentityKey(book);
+    if (!multiFileChapters.has(chapterKey)) return chapterKey;
+    return book.fileId != null ? `${chapterKey}:${book.fileId}` : null;
+  };
+
+  const incomingByKey = new Map<string, CatalogIdentityBook>();
   for (const book of incomingBooks) {
-    const key = `${book.libraryId}:${book.seriesId}:${book.chapterId}`;
-    if (incomingByChapter.has(key)) return false;
-    incomingByChapter.set(key, book);
-  }
-
-  for (const oldBook of existingBooks) {
-    const sameChapter = incomingByChapter.get(
-      `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`,
-    );
-    if (sameChapter && !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
-      return false;
-    }
+    const key = entryKey(book);
+    if (!key || incomingByKey.has(key)) return false;
+    incomingByKey.set(key, book);
   }
 
   const matchedKeys = new Set<string>();
   for (const oldBook of activeExisting) {
-    const key = `${oldBook.libraryId}:${oldBook.seriesId}:${oldBook.chapterId}`;
-    if (matchedKeys.has(key)) return false;
-    const sameChapter = incomingByChapter.get(key);
-    if (!sameChapter || !hasSameChapterWorkIdentity(oldBook, sameChapter)) {
+    const key = entryKey(oldBook);
+    if (!key || matchedKeys.has(key)) return false;
+    const sameEntry = incomingByKey.get(key);
+    if (!sameEntry || !hasSameChapterWorkIdentity(oldBook, sameEntry)) {
       return false;
     }
     matchedKeys.add(key);
   }
 
-  return matchedKeys.size === incomingByChapter.size;
+  return matchedKeys.size === incomingByKey.size;
 }
 
 export interface ContinuityDecisionInput {
@@ -565,12 +691,24 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
 
   const buildKeepSaveOptions = (targetServerId: string): ContinuitySaveOptions => {
     const now = new Date().toISOString();
+    const confirmedAccountKey =
+      nextAccountKey ?? (!bindingCorrupted ? (input.previousBinding?.accountKey ?? null) : null);
+    if (requiresCatalogGate) {
+      return {
+        ...(bindingCorrupted ? { serverIdentityBinding: null } : {}),
+        pendingIdentityGate: serializePendingServerIdentityGate({
+          serverId: targetServerId,
+          expectedAccountKey: confirmedAccountKey,
+          libraryFingerprint,
+          createdAt: now,
+          reason: 'verify-catalog',
+        }),
+      };
+    }
     return {
       serverIdentityBinding: serializeServerIdentityBinding({
         serverId: targetServerId,
-        accountKey:
-          nextAccountKey ??
-          (!bindingCorrupted ? (input.previousBinding?.accountKey ?? null) : null),
+        accountKey: confirmedAccountKey,
         libraryFingerprint,
         libraries: [...input.bookLibraries],
         verifiedAt: now,

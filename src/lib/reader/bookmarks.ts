@@ -18,6 +18,8 @@ export const MAX_BOOKMARKS = 100;
 const MAX_HISTORY = 12;
 export const MAX_RETURN_STACK = 12;
 
+export const READING_NOTES_BACKUP_PLACEHOLDER = `{"format":"turnleaf-reading-notes","version":2,"serverFingerprint":"${'0'.repeat(64)}","books":[]}`;
+
 export function returnStackPreferenceKey(bookId: string): string {
   return `readerReturnStack:${bookId}`;
 }
@@ -142,6 +144,10 @@ function validLocation(value: unknown): value is StoredReaderLocation {
 
 export function serializeLocations(locations: readonly StoredReaderLocation[]): string {
   return JSON.stringify(locations);
+}
+
+export function parseBookmarkItems(values: readonly unknown[]): StoredReaderLocation[] {
+  return values.filter(validLocation);
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {

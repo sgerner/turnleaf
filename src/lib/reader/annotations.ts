@@ -6,25 +6,49 @@ import {
   type AnnotationLocationMetadata,
   type StoredAnnotation,
 } from './annotation-records';
+import {
+  MAX_ANNOTATION_EXCERPT_CODE_POINTS,
+  MAX_ANNOTATION_NOTE_CODE_POINTS,
+  MAX_MARKDOWN_FILENAME_STEM_CODE_POINTS,
+  clipAnnotationExcerpt,
+  countUnicodeCodePoints,
+  exceedsAnnotationExcerptLimit,
+  formatAnnotationDate,
+  formatAnnotationPercentage,
+  formatAnnotationsMarkdown,
+  formatBookmarksMarkdown,
+  markdownExportFileStem,
+  sanitizeWellFormedUnicode,
+  sliceUnicodeCodePoints,
+  type AnnotationFilterOptions,
+  type AnnotationNoteFilter,
+  type AnnotationSortOrder,
+  type AnnotationsMarkdownOptions,
+  type BookmarksMarkdownOptions,
+} from './annotations-markdown';
+import type { StoredReaderLocation } from './bookmarks';
 
-export { MAX_ANNOTATIONS };
-export type { AnnotationLocationMetadata, StoredAnnotation } from './annotation-records';
-
-export type AnnotationSortOrder = 'reading' | 'newest';
-export type AnnotationNoteFilter = 'all' | 'with-notes' | 'without-notes';
-
-export interface AnnotationFilterOptions {
-  query?: string;
-  chapter?: string;
-  noteFilter?: AnnotationNoteFilter;
-  sortOrder?: AnnotationSortOrder;
-}
-
-export interface AnnotationsMarkdownOptions {
-  locale?: string;
-  defaultChapter?: string;
-  heading?: string;
-}
+export {
+  MAX_ANNOTATIONS,
+  MAX_ANNOTATION_EXCERPT_CODE_POINTS,
+  MAX_ANNOTATION_NOTE_CODE_POINTS,
+  MAX_MARKDOWN_FILENAME_STEM_CODE_POINTS,
+  clipAnnotationExcerpt,
+  countUnicodeCodePoints,
+  exceedsAnnotationExcerptLimit,
+  formatAnnotationDate,
+  formatAnnotationPercentage,
+  markdownExportFileStem,
+  sanitizeWellFormedUnicode,
+  sliceUnicodeCodePoints,
+  type AnnotationFilterOptions,
+  type AnnotationLocationMetadata,
+  type AnnotationNoteFilter,
+  type AnnotationSortOrder,
+  type AnnotationsMarkdownOptions,
+  type BookmarksMarkdownOptions,
+  type StoredAnnotation,
+};
 
 interface InternalCfiStep {
   index?: unknown;
@@ -45,12 +69,6 @@ type InternalEpubCfi = EpubCFI & {
 };
 
 const sharedEpubCfi = new EpubCFI();
-const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]/;
-
-function clampPercentage(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
 
 export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
   return JSON.stringify(annotations);
@@ -85,8 +103,8 @@ export function addAnnotation(
   metadataArg?: AnnotationLocationMetadata,
 ): StoredAnnotation[] {
   const trimmedCfi = cfi.trim();
-  const trimmedExcerpt = excerpt.trim();
-  if (!trimmedCfi || !trimmedExcerpt) return annotations;
+  const clippedExcerpt = clipAnnotationExcerpt(excerpt);
+  if (!trimmedCfi || !clippedExcerpt) return annotations;
 
   const createdAt =
     typeof createdAtOrMetadata === 'string'
@@ -95,7 +113,7 @@ export function addAnnotation(
   const rawMetadata = typeof createdAtOrMetadata === 'string' ? metadataArg : createdAtOrMetadata;
   const normalizedMetadata = normalizeLocationMetadata(rawMetadata);
 
-  const trimmedNote = note.trim().slice(0, 2000);
+  const trimmedNote = sliceUnicodeCodePoints(note.trim(), MAX_ANNOTATION_NOTE_CODE_POINTS);
   const existing = annotations.find((annotation) => annotation.cfi === trimmedCfi);
   if (existing) {
     return annotations.map((annotation) =>
@@ -103,6 +121,10 @@ export function addAnnotation(
         ? {
             ...annotation,
             ...normalizedMetadata,
+            excerpt:
+              countUnicodeCodePoints(clippedExcerpt) > countUnicodeCodePoints(annotation.excerpt)
+                ? clippedExcerpt
+                : annotation.excerpt,
             note: trimmedNote || annotation.note,
           }
         : annotation,
@@ -114,7 +136,7 @@ export function addAnnotation(
     {
       id: `${createdAt}:${trimmedCfi}`,
       cfi: trimmedCfi,
-      excerpt: trimmedExcerpt.slice(0, 500),
+      excerpt: clippedExcerpt,
       note: trimmedNote,
       createdAt,
       ...normalizedMetadata,
@@ -128,7 +150,12 @@ export function updateAnnotation(
   note: string,
 ): StoredAnnotation[] {
   return annotations.map((annotation) =>
-    annotation.id === id ? { ...annotation, note: note.trim().slice(0, 2000) } : annotation,
+    annotation.id === id
+      ? {
+          ...annotation,
+          note: sliceUnicodeCodePoints(note.trim(), MAX_ANNOTATION_NOTE_CODE_POINTS),
+        }
+      : annotation,
   );
 }
 
@@ -227,11 +254,6 @@ export function sortAnnotations(
     .map((entry) => entry.item);
 }
 
-export function formatAnnotationPercentage(percentage?: number): string {
-  if (typeof percentage !== 'number' || !Number.isFinite(percentage)) return '';
-  return `${Math.round(clampPercentage(percentage) * 100)}%`;
-}
-
 export function annotationChapters(annotations: readonly StoredAnnotation[]): string[] {
   const ordered = sortAnnotations(annotations, 'reading');
   const seen = new Set<string>();
@@ -277,50 +299,60 @@ export function filterAnnotations(
   });
 }
 
-export function formatAnnotationDate(createdAt: string, locale?: string): string {
-  const trimmed = createdAt.trim();
-  if (!trimmed) return '';
-
-  let parsedDate: Date | null = null;
-  const dateOnlyMatch = trimmed.match(ISO_DATE_ONLY_PATTERN);
-  if (dateOnlyMatch) {
-    const year = Number(dateOnlyMatch[1]);
-    const month = Number(dateOnlyMatch[2]);
-    const day = Number(dateOnlyMatch[3]);
-    const candidate = new Date(year, month - 1, day);
-    if (!Number.isNaN(candidate.getTime())) parsedDate = candidate;
-  } else if (ISO_DATE_TIME_PATTERN.test(trimmed)) {
-    const candidate = new Date(trimmed);
-    if (!Number.isNaN(candidate.getTime())) parsedDate = candidate;
+function compareSavedAtAscending(left: StoredReaderLocation, right: StoredReaderLocation): number {
+  const leftTime = Date.parse(left.savedAt);
+  const rightTime = Date.parse(right.savedAt);
+  if (Number.isFinite(leftTime) && Number.isFinite(rightTime) && leftTime !== rightTime) {
+    return leftTime < rightTime ? -1 : 1;
   }
-
-  if (parsedDate) {
-    try {
-      return new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(parsedDate);
-    } catch {
-      return new Intl.DateTimeFormat(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(parsedDate);
-    }
+  if (left.savedAt !== right.savedAt) {
+    return left.savedAt < right.savedAt ? -1 : 1;
   }
-
-  return trimmed;
+  return 0;
 }
 
-function resolveMarkdownChapterHeading(
-  annotation: StoredAnnotation,
-  defaultChapter: string,
-): string {
-  const chapter = annotation.chapter?.replace(/\s+/g, ' ').trim();
-  if (chapter) return chapter;
-  const fallback = defaultChapter.replace(/\s+/g, ' ').trim();
-  return fallback || 'Highlights';
+export function sortBookmarksForExport(
+  bookmarks: readonly StoredReaderLocation[],
+  order: AnnotationSortOrder = 'reading',
+): StoredReaderLocation[] {
+  if (bookmarks.length <= 1) return [...bookmarks];
+
+  if (order === 'newest') {
+    return bookmarks
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => {
+        const bySaved = compareSavedAtAscending(b.item, a.item);
+        return bySaved !== 0 ? bySaved : b.index - a.index;
+      })
+      .map((entry) => entry.item);
+  }
+
+  return bookmarks
+    .map((item, index) => ({
+      item,
+      index,
+      parsedCfi: parseComparableCfi(item.cfi),
+    }))
+    .sort((a, b) => {
+      if (a.parsedCfi && b.parsedCfi) {
+        try {
+          const cmp = sharedEpubCfi.compare(a.parsedCfi, b.parsedCfi);
+          if (cmp !== 0) return cmp;
+        } catch {
+          // Fall back to percentage and savedAt ordering if EpubCFI comparison fails.
+        }
+      }
+      if (
+        Number.isFinite(a.item.percentage) &&
+        Number.isFinite(b.item.percentage) &&
+        a.item.percentage !== b.item.percentage
+      ) {
+        return a.item.percentage - b.item.percentage;
+      }
+      const bySaved = compareSavedAtAscending(a.item, b.item);
+      return bySaved !== 0 ? bySaved : a.index - b.index;
+    })
+    .map((entry) => entry.item);
 }
 
 export function annotationsMarkdown(
@@ -330,32 +362,19 @@ export function annotationsMarkdown(
 ): string {
   const options: AnnotationsMarkdownOptions =
     typeof headingOrOptions === 'string' ? { heading: headingOrOptions } : headingOrOptions;
-  const cleanTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
-  const heading = options.heading?.replace(/\s+/g, ' ').trim() || `Notes for ${cleanTitle}`;
-  const lines = [`# ${heading}`, ''];
-  const sorted = sortAnnotations(annotations, 'reading');
-  const defaultChapter = options.defaultChapter ?? 'Highlights';
-  let activeChapter: string | null = null;
+  const sortOrder: AnnotationSortOrder = options.sortOrder ?? 'reading';
+  const sorted = sortAnnotations(annotations, sortOrder);
+  const sortedBookmarks = sortBookmarksForExport(options.bookmarks ?? [], sortOrder);
+  return formatAnnotationsMarkdown(title, sorted, sortedBookmarks, options);
+}
 
-  for (const annotation of sorted) {
-    const chapterHeading = resolveMarkdownChapterHeading(annotation, defaultChapter);
-    if (chapterHeading !== activeChapter) {
-      lines.push(`## ${chapterHeading}`, '');
-      activeChapter = chapterHeading;
-    }
-
-    const metaParts: string[] = [];
-    const progress = formatAnnotationPercentage(annotation.percentage);
-    if (progress) metaParts.push(progress);
-    const localDate = formatAnnotationDate(annotation.createdAt, options.locale);
-    if (localDate) metaParts.push(localDate);
-    if (metaParts.length > 0) {
-      lines.push(`*${metaParts.join(' · ')}*`, '');
-    }
-
-    lines.push(`> ${annotation.excerpt.replaceAll('\n', ' ')}`, '');
-    if (annotation.note) lines.push(annotation.note, '');
-  }
-
-  return `${lines.join('\n').trim()}\n`;
+export function bookmarksMarkdown(
+  title: string,
+  bookmarks: readonly StoredReaderLocation[],
+  headingOrOptions: string | BookmarksMarkdownOptions = {},
+): string {
+  const options: BookmarksMarkdownOptions =
+    typeof headingOrOptions === 'string' ? { heading: headingOrOptions } : headingOrOptions;
+  const sortedBookmarks = sortBookmarksForExport(bookmarks, options.sortOrder ?? 'reading');
+  return formatBookmarksMarkdown(title, sortedBookmarks, options);
 }
