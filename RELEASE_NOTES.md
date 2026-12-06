@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci: align PR triggers with per-workflow polling gates
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
