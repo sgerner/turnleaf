@@ -14,6 +14,7 @@ import type {
 } from './types';
 
 const COVER_KEY_PATTERN = /^s(\d+)-v(\d+)-c(\d+)\.([a-z]+)(?:--([a-z0-9]+))?$/;
+const COVER_SLOT_SEPARATOR_PATTERN = /^(.*?)(?:--|:|@)(.+)$/;
 const LOOSE_LEAF_SENTINEL_PATTERN = /(?:^|[\s#])-100000(?=$|\s)/;
 const NUMERIC_VOLUME_PATTERN = /^\d+(?:\.\d+)?$/;
 
@@ -531,14 +532,8 @@ export function parseCoverKey(coverKey: string): ParsedCoverKey | null {
   };
 }
 
-export interface BookCoverSlotEntry {
-  readonly coverKey: string;
-  readonly slotKey: string;
-}
-
-function unparsedCoverSlotKey(trimmed: string): string {
-  if (!trimmed) return '';
-  const separatorMatch = /^(.*?)(?:--|:|@)(.+)$/.exec(trimmed);
+function extractFallbackCoverSlot(trimmed: string): string {
+  const separatorMatch = COVER_SLOT_SEPARATOR_PATTERN.exec(trimmed);
   if (separatorMatch?.[1] && separatorMatch[2]) {
     return separatorMatch[1].trim() || trimmed;
   }
@@ -552,71 +547,93 @@ export function coverSlotKey(coverKey: string): string {
   if (parsed) {
     return `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`;
   }
-  return unparsedCoverSlotKey(trimmed);
+  return extractFallbackCoverSlot(trimmed);
 }
 
-export function resolveBookCoverSlot(
+export function bookCoverKey(
   book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'>,
-): BookCoverSlotEntry | null {
+): string | null {
   if (book.hasCoverImage === false) return null;
   if (book.coverKey) {
-    const trimmed = book.coverKey.trim();
-    const parsed = trimmed ? parseCoverKey(trimmed) : null;
-    if (trimmed === book.coverKey && parsed) {
-      if (!parsed.chapterAllowed && !parsed.volumeAllowed && !parsed.seriesAllowed) {
-        return null;
-      }
-      return {
-        coverKey: book.coverKey,
-        slotKey: `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`,
-      };
+    const parsed = parseCoverKey(book.coverKey);
+    if (parsed && !parsed.chapterAllowed && !parsed.volumeAllowed && !parsed.seriesAllowed) {
+      return null;
     }
-    return {
-      coverKey: book.coverKey,
-      slotKey: parsed
-        ? `s${parsed.seriesId}-v${parsed.volumeId}-c${parsed.chapterId}`
-        : unparsedCoverSlotKey(trimmed),
-    };
+    return book.coverKey;
   }
   const chapterAllowed = book.chapterId > 0;
   const volumeAllowed = book.volumeId > 0;
   const seriesAllowed = book.seriesId > 0;
   if (!chapterAllowed && !volumeAllowed && !seriesAllowed) return null;
   const scopes = `${chapterAllowed ? 'c' : ''}${volumeAllowed ? 'v' : ''}${seriesAllowed ? 's' : ''}`;
-  const baseSlot = `s${book.seriesId}-v${book.volumeId}-c${book.chapterId}`;
-  const coverKey = `${baseSlot}.${scopes}`;
-  const slotKey =
-    Number.isSafeInteger(book.seriesId) &&
-    book.seriesId >= 0 &&
-    Number.isSafeInteger(book.volumeId) &&
-    book.volumeId >= 0 &&
-    Number.isSafeInteger(book.chapterId) &&
-    book.chapterId >= 0
-      ? baseSlot
-      : unparsedCoverSlotKey(coverKey);
-  return { coverKey, slotKey };
+  return `s${book.seriesId}-v${book.volumeId}-c${book.chapterId}.${scopes}`;
 }
 
-export function bookCoverKey(
-  book: Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'>,
-): string | null {
-  return resolveBookCoverSlot(book)?.coverKey ?? null;
-}
-
-export function indexCoverSlots(
-  books: readonly Pick<
-    BookRecord,
-    'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'
-  >[],
+export function indexCoverKeysBySlot(
+  books: Iterable<
+    Pick<BookRecord, 'seriesId' | 'volumeId' | 'chapterId' | 'coverKey' | 'hasCoverImage'>
+  >,
 ): ReadonlyMap<string, string> {
-  const slots = new Map<string, string>();
+  const bySlot = new Map<string, string>();
   for (const book of books) {
-    const entry = resolveBookCoverSlot(book);
-    if (entry?.slotKey && !slots.has(entry.slotKey)) {
-      slots.set(entry.slotKey, entry.coverKey);
+    if (book.hasCoverImage === false) continue;
+    const rawCoverKey = book.coverKey;
+    if (rawCoverKey) {
+      const match = COVER_KEY_PATTERN.exec(rawCoverKey);
+      if (match) {
+        const seriesId = Number(match[1]);
+        const volumeId = Number(match[2]);
+        const chapterId = Number(match[3]);
+        if (
+          Number.isSafeInteger(seriesId) &&
+          Number.isSafeInteger(volumeId) &&
+          Number.isSafeInteger(chapterId)
+        ) {
+          const scopes = match[4]!;
+          if (scopes === 'none') continue;
+          const hasAllowedScope =
+            (scopes.includes('c') && chapterId > 0) ||
+            (scopes.includes('v') && volumeId > 0) ||
+            (scopes.includes('s') && seriesId > 0);
+          if (!hasAllowedScope) continue;
+          const slot = `s${seriesId}-v${volumeId}-c${chapterId}`;
+          if (!bySlot.has(slot)) {
+            bySlot.set(slot, rawCoverKey);
+          }
+          continue;
+        }
+      }
+      const trimmed = rawCoverKey.trim();
+      if (!trimmed) continue;
+      const slot =
+        trimmed === rawCoverKey ? extractFallbackCoverSlot(trimmed) : coverSlotKey(trimmed);
+      if (slot && !bySlot.has(slot)) {
+        bySlot.set(slot, rawCoverKey);
+      }
+      continue;
+    }
+    const chapterAllowed = book.chapterId > 0;
+    const volumeAllowed = book.volumeId > 0;
+    const seriesAllowed = book.seriesId > 0;
+    if (!chapterAllowed && !volumeAllowed && !seriesAllowed) continue;
+    const slot =
+      Number.isSafeInteger(book.seriesId) &&
+      book.seriesId >= 0 &&
+      Number.isSafeInteger(book.volumeId) &&
+      book.volumeId >= 0 &&
+      Number.isSafeInteger(book.chapterId) &&
+      book.chapterId >= 0
+        ? `s${book.seriesId}-v${book.volumeId}-c${book.chapterId}`
+        : null;
+    if (slot !== null && bySlot.has(slot)) continue;
+    const scopes = `${chapterAllowed ? 'c' : ''}${volumeAllowed ? 'v' : ''}${seriesAllowed ? 's' : ''}`;
+    const key = `s${book.seriesId}-v${book.volumeId}-c${book.chapterId}.${scopes}`;
+    const resolvedSlot = slot ?? coverSlotKey(key);
+    if (resolvedSlot && !bySlot.has(resolvedSlot)) {
+      bySlot.set(resolvedSlot, key);
     }
   }
-  return slots;
+  return bySlot;
 }
 
 function optionalFlagToken(value: boolean | null | undefined): string {

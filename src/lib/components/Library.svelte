@@ -146,7 +146,7 @@
     bookCoverKey,
     createCatalogSweepTracker,
     hasCompleteSeriesSummary,
-    indexCoverSlots,
+    indexCoverKeysBySlot,
     mapSeriesToBooks,
     mergeBooksBatch,
     partitionSeriesDelta,
@@ -544,7 +544,7 @@
   const serverOrigin = $derived(new URL(activeServer.baseUrl).origin);
   const COVER_LOAD_CONCURRENCY = 6;
   function currentCoverKeyForSlot(slotPrefix: string): string | null {
-    return untrack(() => coverKeysBySlot).get(slotPrefix) ?? null;
+    return untrack(() => coverKeysBySlot.get(slotPrefix) ?? null);
   }
   const sharedCoverLoader = createSharedCoverLoader<string | Blob, string>(
     async (coverKey, signal) => {
@@ -671,7 +671,10 @@
     },
   );
   let books = $state.raw<BookRecord[]>([]);
-  const coverKeysBySlot: ReadonlyMap<string, string> = $derived(indexCoverSlots(books));
+  const coverKeysBySlot = $derived.by(() => {
+    const items = books;
+    return untrack(() => indexCoverKeysBySlot(items));
+  });
   let seededBooks = $state.raw<BookRecord[]>([]);
   let shelvesSnapshot = $state<ServerShelvesSnapshot>(emptyServerShelves());
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);

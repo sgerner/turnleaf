@@ -13,13 +13,12 @@ import {
   computeCoverKey,
   coverSlotKey,
   hasCompleteSeriesSummary,
-  indexCoverSlots,
+  indexCoverKeysBySlot,
   mapSeriesToBooks,
   matchesSeriesFingerprint,
   mergeBooksBatch,
   parseCoverKey,
   partitionSeriesDelta,
-  resolveBookCoverSlot,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -1772,87 +1771,154 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
 });
 
-it('indexes cover slots in one pass per cover key, preserves first-match multi-file order, and resolves 48 lookups across 10,000 books in under 1 ms', () => {
-  const execSpy = vi.spyOn(RegExp.prototype, 'exec');
-  try {
-    const parsedBooks = Array.from({ length: 100 }, (_, index) => {
-      const id = index + 1;
-      return {
-        seriesId: id,
-        volumeId: id,
-        chapterId: id,
-        coverKey: `s${id}-v${id}-c${id}.cvs--rev${id}`,
-      };
-    });
-    execSpy.mockClear();
-    const indexedParsed = indexCoverSlots(parsedBooks);
-    expect(indexedParsed.size).toBe(100);
-    expect(execSpy).toHaveBeenCalledTimes(100);
+it('indexes active cover keys by slot in a single parse pass while preserving exclusions, first-match precedence, and sub-millisecond 10,000-book lookups', () => {
+  const series = {
+    id: 82,
+    name: 'Monarchies',
+    libraryId: 1,
+    format: 3,
+    pages: 44,
+    pagesRead: 0,
+    created: '2026-09-05',
+    latestReadDate: '0001-01-01T00:00:00',
+    coverImage: 'series.webp',
+  } satisfies KavitaSeries;
+  const mappedBooks = mapSeriesToBooks('primary', series, issue51VolumeDetail);
+  const firstChapter = issue51VolumeDetail.volumes[0]!.chapters[0]!;
+  const noneKey = computeCoverKey(
+    { ...series, hasCoverImage: false },
+    { ...firstChapter, volumeId: 0, hasCoverImage: false },
+  );
 
-    execSpy.mockClear();
-    const fallbackBooks = Array.from({ length: 20 }, (_, index) => {
-      const id = index + 1;
-      return {
-        seriesId: id,
-        volumeId: id,
-        chapterId: id,
-        coverKey: null,
-      };
+  let coverKeyReads = 0;
+  const withTrackedCoverKey = <
+    T extends {
+      seriesId: number;
+      volumeId: number;
+      chapterId: number;
+      coverKey?: string | null;
+      hasCoverImage?: boolean;
+    },
+  >(
+    entry: T,
+  ): T => {
+    const value = entry.coverKey;
+    const clone = { ...entry };
+    Object.defineProperty(clone, 'coverKey', {
+      enumerable: true,
+      get() {
+        coverKeyReads += 1;
+        return value;
+      },
     });
-    const indexedFallback = indexCoverSlots(fallbackBooks);
-    expect(indexedFallback.size).toBe(20);
-    expect(execSpy).not.toHaveBeenCalled();
+    return clone;
+  };
+
+  const catalog = [
+    // Excluded coverless entries before valid entries in the same slot must not shadow valid keys
+    withTrackedCoverKey({
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      coverKey: 's82-v188-c1406.cvs--shadowed',
+      hasCoverImage: false,
+    }),
+    withTrackedCoverKey({
+      seriesId: 82,
+      volumeId: 0,
+      chapterId: 1406,
+      coverKey: noneKey,
+    }),
+    withTrackedCoverKey({
+      seriesId: 82,
+      volumeId: 0,
+      chapterId: 1406,
+      coverKey: 's82-v0-c1406.s--live',
+    }),
+    // Mapped multi-file chapter books (books[0] and books[1] share s82-v188-c1406)
+    ...mappedBooks.map((book) => withTrackedCoverKey(book)),
+    // Retained offline row appended after live books must not overwrite first valid slot key
+    withTrackedCoverKey({
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      coverKey: 's82-v188-c1406.cvs--retained0',
+    }),
+    // Coverless and zero-ID exclusions
+    withTrackedCoverKey({
+      seriesId: 90,
+      volumeId: 1,
+      chapterId: 900,
+      hasCoverImage: false,
+    }),
+    withTrackedCoverKey({
+      seriesId: 0,
+      volumeId: 0,
+      chapterId: 0,
+    }),
+    // Synthesized key (no coverKey string) + duplicate synthesized slot
+    withTrackedCoverKey({
+      seriesId: 91,
+      volumeId: 2,
+      chapterId: 910,
+    }),
+    withTrackedCoverKey({
+      seriesId: 91,
+      volumeId: 2,
+      chapterId: 910,
+      coverKey: 's91-v2-c910.cvs--later',
+    }),
+    // Legacy separator keys
+    withTrackedCoverKey({
+      seriesId: 92,
+      volumeId: 1,
+      chapterId: 920,
+      coverKey: 's92-v1-c920--legacy1',
+    }),
+    withTrackedCoverKey({
+      seriesId: 93,
+      volumeId: 1,
+      chapterId: 930,
+      coverKey: 'custom-slot:rev2',
+    }),
+  ];
+
+  // Warm module export before spying on RegExp.prototype.exec
+  indexCoverKeysBySlot([]);
+
+  const mappedExecSpy = vi.spyOn(RegExp.prototype, 'exec');
+  try {
+    const mappedIndexed = indexCoverKeysBySlot(mappedBooks);
+    expect(mappedExecSpy).toHaveBeenCalledTimes(mappedBooks.length);
+    expect(mappedIndexed.size).toBe(4);
+  } finally {
+    mappedExecSpy.mockRestore();
+  }
+
+  const execSpy = vi.spyOn(RegExp.prototype, 'exec');
+  let indexed: ReadonlyMap<string, string>;
+  try {
+    indexed = indexCoverKeysBySlot(catalog);
+    // 9 canonical keys (noneKey + live + 5 mapped + retained0 + later) each run COVER_KEY_PATTERN once = 9;
+    // 2 legacy keys each try COVER_KEY_PATTERN once + separator pattern once = 4;
+    // hasCoverImage: false and synthesized keys without coverKey run 0 regexes.
+    expect(execSpy).toHaveBeenCalledTimes(13);
   } finally {
     execSpy.mockRestore();
   }
 
-  // Multi-file chapters share the same s-v-c slot prefix; first-match catalog order must win.
-  const multiFileSlots = indexCoverSlots([
-    {
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      coverKey: 's82-v188-c1406.cvs--primary',
-    },
-    {
-      seriesId: 82,
-      volumeId: 188,
-      chapterId: 1406,
-      coverKey: 's82-v188-c1406.cvs--secondary',
-    },
-    {
-      seriesId: 90,
-      volumeId: 1,
-      chapterId: 10,
-      coverKey: 's90-v1-c10.cvs--skipped',
-      hasCoverImage: false,
-    },
-    {
-      seriesId: 90,
-      volumeId: 1,
-      chapterId: 10,
-      coverKey: 's90-v1-c10.none--skipped',
-    },
-    {
-      seriesId: 90,
-      volumeId: 1,
-      chapterId: 10,
-      coverKey: 's90-v1-c10.cvs--fallback',
-    },
-  ]);
-  expect(multiFileSlots.get('s82-v188-c1406')).toBe('s82-v188-c1406.cvs--primary');
-  expect(multiFileSlots.get('s90-v1-c10')).toBe('s90-v1-c10.cvs--fallback');
-  expect(
-    resolveBookCoverSlot({
-      seriesId: 5,
-      volumeId: 2,
-      chapterId: 9,
-      coverKey: 'custom-slot--rev2',
-    }),
-  ).toEqual({
-    coverKey: 'custom-slot--rev2',
-    slotKey: 'custom-slot',
-  });
+  // Two entries have hasCoverImage: false and exit before reading coverKey; remaining 13 read once.
+  expect(coverKeyReads).toBe(catalog.length - 2);
+  expect(indexed.get('s82-v188-c1406')).toBe(mappedBooks[0]!.coverKey);
+  expect(indexed.get('s82-v0-c1406')).toBe('s82-v0-c1406.s--live');
+  expect(indexed.get('s82-v189-c1407')).toBe(mappedBooks[2]!.coverKey);
+  expect(indexed.get('s82-v191-c1409')).toBe(mappedBooks[3]!.coverKey);
+  expect(indexed.get('s82-v190-c1408')).toBe(mappedBooks[4]!.coverKey);
+  expect(indexed.get('s91-v2-c910')).toBe('s91-v2-c910.cvs');
+  expect(indexed.get('s92-v1-c920')).toBe('s92-v1-c920--legacy1');
+  expect(indexed.get('custom-slot')).toBe('custom-slot:rev2');
+  expect(indexed.has('s90-v1-c900')).toBe(false);
+  expect(indexed.has('s0-v0-c0')).toBe(false);
 
   const tenThousandBooks = Array.from({ length: 10_000 }, (_, index) => {
     const id = index + 1;
@@ -1863,14 +1929,13 @@ it('indexes cover slots in one pass per cover key, preserves first-match multi-f
       coverKey: `s${id}-v1-c${id}.cvs--r1`,
     };
   });
-  const tenThousandSlotMap = indexCoverSlots(tenThousandBooks);
+  const tenThousandSlotMap = indexCoverKeysBySlot(tenThousandBooks);
   expect(tenThousandSlotMap.size).toBe(10_000);
 
   const targetSlots = Array.from({ length: 48 }, (_, index) => {
     const id = 9_953 + index;
     return `s${id}-v1-c${id}`;
   });
-  // Warm lookup and measure 48 constant-time lookups across 10,000 books
   for (const slot of targetSlots) {
     expect(tenThousandSlotMap.get(slot)).toBe(`${slot}.cvs--r1`);
   }

@@ -1776,6 +1776,232 @@ describe('native cover cache', () => {
     expect([...storedFiles.keys()]).toEqual([`${directory}/s3-v1-c1--v1.img`]);
   });
 
+  it('skips resolveCurrentCoverKey callbacks for unrelated cached files during superseded cover cleanup', async () => {
+    const namespace = 'slot-unrelated-filter';
+    const directory = `covers/${namespace}`;
+    const storedFiles = new Map<
+      string,
+      { size: number; mtime: number; type?: 'file' | 'directory' }
+    >([
+      [`${directory}/s4-v1-c1--v0.img`, { size: 90, mtime: 4 }],
+      [`${directory}/s4-v1-c1--v1.img`, { size: 120, mtime: 8 }],
+      [`${directory}/s4-v1-c1--v0.img.partial.1`, { size: 64, mtime: 9 }],
+      [`${directory}/nested`, { size: 0, mtime: 1, type: 'directory' }],
+    ]);
+    for (let index = 100; index < 300; index += 1) {
+      storedFiles.set(`${directory}/s${index}-v1-c${index}--v1.img`, { size: 100, mtime: 10 });
+    }
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === directory) {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: entry.type ?? 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => ({
+      files: [...storedFiles.entries()]
+        .filter(([filePath]) => filePath.startsWith(`${path}/`))
+        .map(([filePath, meta]) => ({
+          name: filePath.slice(path.length + 1),
+          type: meta.type ?? ('file' as const),
+          size: meta.size,
+          mtime: meta.mtime,
+          uri: `file://${filePath}`,
+        })),
+    }));
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const existing = storedFiles.get(from) ?? { size: 256, mtime: 20 };
+      storedFiles.delete(from);
+      storedFiles.set(to, existing);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      storedFiles.delete(path);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      storedFiles.set(path.replace(/^file:\/\//, ''), { size: 220, mtime: 20 });
+      return {} as never;
+    });
+
+    const activeBySlot = new Map<string, string>([
+      ['s4-v1-c1', 's4-v1-c1.cvs--v2'],
+      ['s5-v1-c1', 's5-v1-c1.cvs--v1'],
+    ]);
+    const resolveCurrentCoverKey = vi.fn(
+      (slotPrefix: string) => activeBySlot.get(slotPrefix) ?? null,
+    );
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=v2',
+        'placeholder',
+        's4-v1-c1.cvs--v2',
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveCurrentCoverKey,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s4-v1-c1--v2.img`);
+
+    // 1 claimCoverSlotRevision + 1 pre-publish sync + 2 superseded candidates (v0, v1) + 1 post-cleanup sync = 5
+    expect(resolveCurrentCoverKey).toHaveBeenCalledTimes(5);
+    expect(storedFiles.has(`${directory}/s4-v1-c1--v0.img`)).toBe(false);
+    expect(storedFiles.has(`${directory}/s4-v1-c1--v1.img`)).toBe(false);
+    expect(storedFiles.has(`${directory}/s4-v1-c1--v0.img.partial.1`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s4-v1-c1--v2.img`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s100-v1-c100--v1.img`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s299-v1-c299--v1.img`)).toBe(true);
+
+    resolveCurrentCoverKey.mockClear();
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=5&rev=v1',
+        'placeholder',
+        's5-v1-c1.cvs--v1',
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveCurrentCoverKey,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s5-v1-c1--v1.img`);
+
+    // 0 superseded candidates for s5-v1-c1 across 200+ cached files -> 0 cleanup callbacks (only claim + pre/post sync = 3), and 1 total readdir across both publishes
+    expect(resolveCurrentCoverKey).toHaveBeenCalledTimes(3);
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+    await clearCoverCache(namespace);
+  });
+
+  it('rechecks live slot authority per matching candidate across held readdir in serialized cache-hit cleanup while ignoring unrelated files', async () => {
+    const namespace = 'slot-cache-hit-readdir-race';
+    const directory = `covers/${namespace}`;
+    const storedFiles = new Map<string, { size: number; mtime: number }>([
+      [`${directory}/s6-v1-c1--v0.img`, { size: 90, mtime: 5 }],
+      [`${directory}/s6-v1-c1--v1.img`, { size: 140, mtime: 10 }],
+      [`${directory}/s6-v1-c1--v2.img`, { size: 180, mtime: 15 }],
+    ]);
+    for (let index = 100; index < 250; index += 1) {
+      storedFiles.set(`${directory}/s${index}-v1-c${index}--v1.img`, { size: 100, mtime: 10 });
+    }
+
+    let markReaddirStarted!: () => void;
+    let releaseReaddir!: () => void;
+    const readdirStarted = new Promise<void>((resolve) => {
+      markReaddirStarted = resolve;
+    });
+    let holdReaddir = false;
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === directory) {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw new Error('missing');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      const snapshot = [...storedFiles.entries()]
+        .filter(([filePath]) => filePath.startsWith(`${path}/`))
+        .map(([filePath, meta]) => ({
+          name: filePath.slice(path.length + 1),
+          type: 'file' as const,
+          size: meta.size,
+          mtime: meta.mtime,
+          uri: `file://${path === directory ? `${directory}/${filePath.slice(path.length + 1)}` : filePath}`,
+        }));
+      if (holdReaddir) {
+        holdReaddir = false;
+        markReaddirStarted();
+        await new Promise<void>((resolve) => {
+          releaseReaddir = resolve;
+        });
+      }
+      return { files: snapshot };
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      storedFiles.delete(path);
+    });
+
+    let currentCatalogKey = 's6-v1-c1.cvs--v1';
+    const resolveCurrentCoverKey = vi.fn(() => currentCatalogKey);
+
+    // Prime publishedFileName = s6-v1-c1--v1.img via local cache hit
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=6&rev=v1',
+        'placeholder',
+        's6-v1-c1.cvs--v1',
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveCurrentCoverKey,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s6-v1-c1--v1.img`);
+
+    resolveCurrentCoverKey.mockClear();
+    currentCatalogKey = 's6-v1-c1.cvs--v2';
+    holdReaddir = true;
+
+    const v2CacheHit = cacheCover(
+      'https://books.example.com/api/Image/chapter-cover?chapterId=6&rev=v2',
+      'placeholder',
+      's6-v1-c1.cvs--v2',
+      undefined,
+      namespace,
+      true,
+      'https://books.example.com',
+      undefined,
+      resolveCurrentCoverKey,
+    );
+
+    await readdirStarted;
+    // Switch catalog back to v1 while verifySerializedSlotCacheHit cleanup awaits readdir
+    currentCatalogKey = 's6-v1-c1.cvs--v1';
+    releaseReaddir();
+
+    await expect(v2CacheHit).resolves.toBe(`web://file://${directory}/s6-v1-c1--v2.img`);
+    // 1 claimCoverSlotRevision + 1 initial sync in verifySerializedSlotCacheHit + 2 matching candidates (v0, v1) = 4
+    expect(resolveCurrentCoverKey).toHaveBeenCalledTimes(4);
+    expect(storedFiles.has(`${directory}/s6-v1-c1--v0.img`)).toBe(false);
+    expect(storedFiles.has(`${directory}/s6-v1-c1--v1.img`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s6-v1-c1--v2.img`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s100-v1-c100--v1.img`)).toBe(true);
+    expect(storedFiles.has(`${directory}/s249-v1-c249--v1.img`)).toBe(true);
+    await clearCoverCache(namespace);
+  });
+
   it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
     const beforeTransfer = vi.fn(async () => false);
     vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {

@@ -1105,8 +1105,12 @@ function bumpCoverPathVersion(path: string): void {
   coverPathVersions.set(path, (coverPathVersions.get(path) ?? 0) + 1);
 }
 
+function isIndexableCoverFileName(entryName: string): boolean {
+  return entryName.endsWith('.img') && !entryName.endsWith(`.img${PARTIAL_SUFFIX}`);
+}
+
 function coverSlotPrefixesForFileName(entryName: string): string[] {
-  if (!entryName.endsWith('.img') || entryName.endsWith(`.img${PARTIAL_SUFFIX}`)) {
+  if (!isIndexableCoverFileName(entryName)) {
     return [];
   }
   const stem = entryName.slice(0, -4);
@@ -1125,7 +1129,7 @@ function coverSlotPrefixesForFileName(entryName: string): string[] {
 }
 
 function applyCoverIndexUpsert(index: CoverDirectoryIndexState, entry: IndexedCoverFile): void {
-  if (entry.name.endsWith(PARTIAL_SUFFIX)) return;
+  if (!isIndexableCoverFileName(entry.name)) return;
   index.files.set(entry.name, entry);
   for (const prefix of coverSlotPrefixesForFileName(entry.name)) {
     let slotSet = index.bySlot.get(prefix);
@@ -1148,7 +1152,7 @@ function applyCoverIndexDelete(index: CoverDirectoryIndexState, fileName: string
 }
 
 function upsertIndexedCoverFile(directory: string, entry: IndexedCoverFile): void {
-  if (entry.name.endsWith(PARTIAL_SUFFIX)) return;
+  if (!isIndexableCoverFileName(entry.name)) return;
   const existingIndex = coverDirectoryIndexes.get(directory);
   if (existingIndex) {
     applyCoverIndexUpsert(existingIndex, entry);
@@ -1204,7 +1208,7 @@ function getCoverDirectoryIndex(directory: string): Promise<CoverDirectoryIndexS
       bySlot: new Map(),
     };
     for (const file of files) {
-      if (file.type !== 'file' || file.name.endsWith(PARTIAL_SUFFIX)) continue;
+      if (file.type !== 'file' || !isIndexableCoverFileName(file.name)) continue;
       applyCoverIndexUpsert(built, {
         name: file.name,
         size: Number.isFinite(file.size) ? file.size : 0,
@@ -1432,8 +1436,7 @@ async function deleteSupersededCovers(
     if (candidateName === activeFileName || !isSameCoverSlotFile(candidateName, slotPrefix)) {
       continue;
     }
-    const protectedNames = getProtectedFileNames?.();
-    if (protectedNames?.has(candidateName)) {
+    if (getProtectedFileNames?.().has(candidateName)) {
       continue;
     }
     await deleteCoverFileQuietly(directory, candidateName);
@@ -1624,6 +1627,15 @@ async function readCachedCoverFile(
       return null;
     }
     recordVerifiedCoverHeader(path, valid.size, valid.mtime);
+  }
+  const slashIndex = path.lastIndexOf('/');
+  if (slashIndex > 0) {
+    upsertIndexedCoverFile(path.slice(0, slashIndex), {
+      name: path.slice(slashIndex + 1),
+      size: valid.size,
+      mtime: typeof valid.mtime === 'number' && Number.isFinite(valid.mtime) ? valid.mtime : 0,
+      uri: valid.uri,
+    });
   }
   if (valid.uri) return Capacitor.convertFileSrc(valid.uri);
   const { webViewUrl } = await resolveDataFileUrls(path);

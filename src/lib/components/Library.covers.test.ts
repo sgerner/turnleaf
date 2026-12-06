@@ -2,8 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { CapacitorHttp } from '@capacitor/core';
 import type * as ThemesModule from '../themes/themes';
 import type * as DatabaseModule from '../database/database';
+import type * as MapperModule from '../kavita/mapper';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import {
   reconcileBooks,
@@ -18,6 +20,20 @@ const networkListeners = new Set<
 let networkConnected = true;
 let isNativePlatform = false;
 let inDatabaseCallDepth = 0;
+let indexCoverKeysBySlotCalls = 0;
+
+vi.mock('../kavita/mapper', async (importOriginal) => {
+  const actual = await importOriginal<typeof MapperModule>();
+  return {
+    ...actual,
+    indexCoverKeysBySlot: (
+      ...args: Parameters<typeof actual.indexCoverKeysBySlot>
+    ): ReturnType<typeof actual.indexCoverKeysBySlot> => {
+      indexCoverKeysBySlotCalls += 1;
+      return actual.indexCoverKeysBySlot(...args);
+    },
+  };
+});
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
@@ -384,7 +400,14 @@ beforeEach(async () => {
   resetNativeNetworkTracker();
   networkConnected = true;
   isNativePlatform = false;
+  indexCoverKeysBySlotCalls = 0;
   networkListeners.clear();
+  vi.mocked(CapacitorHttp.request).mockImplementation(async () => ({
+    status: 503,
+    headers: {},
+    url: '',
+    data: '',
+  }));
   const { resolveCoverCacheKey } = await import('../downloads/native-download');
   cacheCoverMock
     .mockReset()
@@ -906,6 +929,191 @@ describe('Library scroll cover loading and cache clearing', () => {
 
     expect(blobCounter).toBeGreaterThan(50);
     expect(revokedUrls.length).toBeGreaterThan(0);
+    // Lazy $derived.by never builds coverKeysBySlot on Web when currentCoverKeyForSlot is unused
+    expect(indexCoverKeysBySlotCalls).toBe(0);
+  });
+
+  it('indexes cover slots lazily once per catalog snapshot across scroll passes and observes catalog switches during held cleanup callbacks', async () => {
+    isNativePlatform = true;
+    networkConnected = true;
+
+    const seeded = createCatalog(120).map((book, index) => {
+      const id = index + 1;
+      if (id === 1) {
+        return {
+          ...book,
+          coverKey: 's1-v1-c1.cvs--v1',
+        };
+      }
+      if (id === 2) {
+        return {
+          ...book,
+          hasCoverImage: false,
+          coverKey: 's2-v2-c2.cvs--hidden',
+        };
+      }
+      return {
+        ...book,
+        coverKey: `s${id}-v${id}-c${id}.cvs--v1`,
+      };
+    });
+    // Retained offline duplicate sharing s1-v1-c1 must not override the live primary slot key
+    seeded.push({
+      ...seeded[0]!,
+      id: `${server.id}:1:1:retained`,
+      fileId: 9999,
+      coverKey: 's1-v1-c1.cvs--retained-v0',
+      remoteAvailable: false,
+      downloadPath: 'books/retained-1.epub',
+      downloadStatus: 'available',
+    });
+    await reconcileBooks(server.id, seeded);
+
+    let failInitialCatalog = true;
+    let series1LastModified = '2026-09-10T00:00:00Z';
+    vi.mocked(CapacitorHttp.request).mockImplementation(async (options) => {
+      const url = new URL(options.url);
+      const okJson = (body: unknown) => ({
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        url: options.url,
+        data: JSON.stringify(body),
+      });
+      if (url.pathname === '/api/Library/libraries') {
+        return okJson([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        if (failInitialCatalog) {
+          failInitialCatalog = false;
+          return { status: 503, headers: {}, url: options.url, data: '' };
+        }
+        return okJson([
+          {
+            ...seriesItem(1, true),
+            coverImage: 'series-1-v2.webp',
+            lastModifiedUtc: series1LastModified,
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return okJson({
+          volumes: [
+            {
+              id: 1,
+              chapters: [
+                {
+                  id: 1,
+                  volumeId: 1,
+                  title: 'Book 00001',
+                  titleName: 'Book 00001',
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  lastModifiedUtc: series1LastModified,
+                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 1024 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return okJson([]);
+    });
+
+    const readCachedResolvers: Array<(slotPrefix: string) => string | null> = [];
+    const loadResolvers: Array<(slotPrefix: string) => string | null> = [];
+    const s1CleanupGate = deferred<void>();
+    const s1EnteredCleanup = deferred<void>();
+    let holdS1LoadCleanup = true;
+    let resolverLookupCount = 0;
+
+    cacheCoverMock.mockImplementation(
+      async (
+        _urls,
+        _apiKey,
+        coverKey,
+        _signal,
+        _serverId,
+        allowNetwork,
+        _serverOrigin,
+        _options,
+        resolveCurrentCoverKey,
+      ) => {
+        const slotPrefix = coverKey.split('.')[0]!;
+        if (resolveCurrentCoverKey) {
+          if (allowNetwork === false) {
+            readCachedResolvers.push(resolveCurrentCoverKey);
+          } else {
+            loadResolvers.push(resolveCurrentCoverKey);
+          }
+          resolverLookupCount += 1;
+          resolveCurrentCoverKey(slotPrefix);
+        }
+        if (allowNetwork === false) {
+          if (slotPrefix === 's1-v1-c1') return null as unknown as string;
+          return `web://covers/server/${slotPrefix}.img`;
+        }
+        const canDownload =
+          typeof allowNetwork === 'function' ? await allowNetwork() : Boolean(allowNetwork);
+        if (!canDownload) throw new Error('Offline');
+        if (slotPrefix === 's1-v1-c1' && holdS1LoadCleanup) {
+          holdS1LoadCleanup = false;
+          s1EnteredCleanup.resolve();
+          await s1CleanupGate.promise;
+          const postReaddirKey = resolveCurrentCoverKey?.('s1-v1-c1') ?? coverKey;
+          return `web://covers/server/${postReaddirKey}.img`;
+        }
+        return `web://covers/server/${coverKey}.img`;
+      },
+    );
+
+    const { target } = await mountLibrary(vi.fn(), true);
+    await s1EnteredCleanup.promise;
+
+    expect(readCachedResolvers.length).toBeGreaterThan(0);
+    expect(loadResolvers.length).toBeGreaterThan(0);
+    const sampleResolver = loadResolvers[0]!;
+    expect(sampleResolver('s1-v1-c1')).toBe('s1-v1-c1.cvs--v1');
+    expect(sampleResolver('s2-v2-c2')).toBeNull();
+    expect(sampleResolver('s999-v999-c999')).toBeNull();
+
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search');
+    expect(searchInput).not.toBeNull();
+    for (const query of [
+      'Book 0003',
+      'Book 0004',
+      'Book 0005',
+      'Book 0006',
+      'Book 0007',
+      'Book 0008',
+      'Book 0009',
+      'Book 0010',
+      'Book 0003',
+      '',
+    ]) {
+      searchInput!.value = query;
+      flushSync(() => {
+        searchInput!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+
+    expect(resolverLookupCount).toBeGreaterThan(50);
+    expect(indexCoverKeysBySlotCalls).toBe(1);
+
+    series1LastModified = '2026-09-15T12:00:00Z';
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')?.click();
+    flushSync();
+    await waitForCondition(
+      () => !target.querySelector('button[aria-label="Refresh library"]')?.hasAttribute('disabled'),
+    );
+
+    const refreshedS1Key = sampleResolver('s1-v1-c1');
+    expect(refreshedS1Key).toMatch(/^s1-v1-c1\.cvs--[a-z0-9]+$/);
+    expect(refreshedS1Key).not.toBe('s1-v1-c1.cvs--v1');
+    expect(indexCoverKeysBySlotCalls).toBe(2);
+
+    s1CleanupGate.resolve();
   });
 
   it('calls cacheCover once per offline card and runs at most one Filesystem.readdir across scrolled uncached viewports before retrying on reconnect', async () => {
