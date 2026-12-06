@@ -297,7 +297,7 @@ describe('reader search helpers', () => {
     const unusedCfi = vi.fn(() => 'cfi');
     expect(() =>
       searchSectionDocument(doc, 'signal', unusedCfi, { signal: preAborted.signal }),
-    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
     expect(unusedCfi).not.toHaveBeenCalled();
 
     const midChapter = new AbortController();
@@ -313,7 +313,7 @@ describe('reader search helpers', () => {
         limit: 10,
         signal: midChapter.signal,
       }),
-    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
     expect(midChapterCfi).toHaveBeenCalledTimes(2);
   });
 
