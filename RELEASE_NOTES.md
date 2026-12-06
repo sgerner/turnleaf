@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: defer inactive root views and download modules
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
