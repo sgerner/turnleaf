@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: improve combobox empty state and notes restore semantics
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

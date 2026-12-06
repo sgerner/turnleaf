@@ -11,6 +11,8 @@ export const hi: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
   'notesBackup.hidePasteRestore': 'पेस्ट किए गए JSON की पुनर्स्थापना छिपाएँ',
   'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
+  'notesBackup.pasteJsonHint':
+    'इस Kavita सर्वर से निर्यात किया गया संस्करण 2 Turnleaf बैकअप JSON ऑब्जेक्ट पेस्ट करें (जिसमें serverFingerprint और books शामिल हों)।',
   'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
   'notesBackup.exportedReadingNotes': 'निर्यात किए गए पठन नोट्स',
   'notesBackup.selectAll': 'सभी चुनें',

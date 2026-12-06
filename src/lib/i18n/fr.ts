@@ -11,6 +11,8 @@ export const fr: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'Coller la sauvegarde JSON',
   'notesBackup.hidePasteRestore': 'Masquer la restauration du JSON collé',
   'notesBackup.pasteJsonLabel': 'Coller le JSON des notes de lecture Turnleaf',
+  'notesBackup.pasteJsonHint':
+    'Collez un objet JSON de sauvegarde Turnleaf version 2 exporté depuis ce serveur Kavita (incluant serverFingerprint et books).',
   'notesBackup.restorePastedJson': 'Restaurer le JSON collé',
   'notesBackup.exportedReadingNotes': 'Notes de lecture exportées',
   'notesBackup.selectAll': 'Tout sélectionner',

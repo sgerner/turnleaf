@@ -82,6 +82,7 @@
     filterReadingNotesBackupForServer,
     parseReadingNotesBackup,
     READING_NOTE_PREFERENCE_PREFIXES,
+    READING_NOTES_BACKUP_PLACEHOLDER,
     serializeReadingNotesBackup,
     type ReadingNotesBookBackup,
   } from '../reader/notes-backup';
@@ -11765,9 +11766,10 @@
         {/if}
         <input
           bind:this={notesBackupFileInput}
-          class="sr-only"
+          hidden
           type="file"
           accept=".json,application/json"
+          aria-label={t('notesBackup.restoreJsonBackup')}
           onchange={handleNotesBackupFileSelected}
           tabindex="-1"
         />
@@ -11783,20 +11785,34 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
+          aria-expanded={showPasteRestore}
+          aria-controls="settings-notes-paste-panel"
           onclick={() => (showPasteRestore = !showPasteRestore)}
         >
           {showPasteRestore ? t('notesBackup.hidePasteRestore') : t('notesBackup.pasteJsonBackup')}
         </button>
       </div>
-      {#if showPasteRestore}
-        <div class="mt-3 grid gap-2">
-          <label class="label">
-            <span class="label-text text-xs">{t('notesBackup.pasteJsonLabel')}</span>
+      <div
+        id="settings-notes-paste-panel"
+        class={showPasteRestore ? 'mt-3 grid gap-2' : 'hidden'}
+        hidden={!showPasteRestore}
+      >
+        {#if showPasteRestore}
+          <div class="label">
+            <label for="settings-notes-paste-input" class="label-text text-xs">
+              {t('notesBackup.pasteJsonLabel')}
+            </label>
+            <p id="settings-notes-paste-hint" class="mt-1 text-xs text-surface-700-300">
+              {t('notesBackup.pasteJsonHint')}
+            </p>
             <textarea
-              class="textarea min-h-28 font-mono text-xs"
+              id="settings-notes-paste-input"
+              class="textarea mt-1 min-h-32 font-mono text-xs"
+              rows="5"
               bind:value={pasteRestoreText}
-              placeholder={'{"format":"turnleaf-reading-notes","version":1,"books":[]}'}></textarea>
-          </label>
+              placeholder={READING_NOTES_BACKUP_PLACEHOLDER}
+              aria-describedby="settings-notes-paste-hint"></textarea>
+          </div>
           <button
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="button"
@@ -11805,8 +11821,8 @@
           >
             {t('notesBackup.restorePastedJson')}
           </button>
-        </div>
-      {/if}
+        {/if}
+      </div>
       {#if notesBackupMessage}
         <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
           {notesBackupMessage}

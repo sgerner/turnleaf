@@ -81,9 +81,10 @@
   });
 
   const displayValue = $derived(isOpen && hasTyped ? draftQuery : value);
+  const listboxExpanded = $derived(isOpen && visibleOptions.length > 0);
   const canClear = $derived(Boolean(value) || (isOpen && hasTyped && draftQuery.length > 0));
   const activeOptionId = $derived(
-    isOpen && activeIndex >= 0 && activeIndex < visibleOptions.length
+    listboxExpanded && activeIndex >= 0 && activeIndex < visibleOptions.length
       ? `${listboxId}-option-${activeIndex}`
       : undefined,
   );
@@ -296,8 +297,8 @@
       placeholder={allLabel}
       value={displayValue}
       aria-autocomplete="list"
-      aria-expanded={isOpen}
-      aria-controls={listboxId}
+      aria-expanded={listboxExpanded}
+      aria-controls={listboxExpanded ? listboxId : undefined}
       aria-activedescendant={activeOptionId}
       onfocus={handleFocus}
       onclick={handleClick}
@@ -350,49 +351,51 @@
     id={listboxId}
     role="listbox"
     aria-label={label}
-    hidden={!isOpen}
+    hidden={!isOpen || visibleOptions.length === 0}
     class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-surface-300-700 p-1 shadow-xl"
   >
-    {#if isOpen}
-      {#if visibleOptions.length === 0}
-        <p class="px-3 py-2.5 text-sm text-surface-700-300">
-          {t('library.filterNoMatches')}
-        </p>
-      {:else}
-        {#each visibleOptions as option, optionIndex (option.value || '__all__')}
-          {@const isSelected = option.value === value}
-          {@const isActive = optionIndex === activeIndex}
-          <div
-            id="{listboxId}-option-{optionIndex}"
-            role="option"
-            tabindex="-1"
-            aria-selected={isSelected}
-            class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
-              ? 'preset-filled-primary-700-300'
-              : isSelected
-                ? 'preset-tonal-primary font-medium'
-                : 'hover:preset-tonal-surface'}"
-            onpointerdown={(event) => event.preventDefault()}
-            onmouseenter={() => (activeIndex = optionIndex)}
-            onclick={() => selectOption(option)}
-            onkeydown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                selectOption(option);
-              }
-            }}
-          >
-            <span class="min-w-0 flex-1 break-words">{option.label}</span>
-            {#if isSelected}
-              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-              </svg>
-            {/if}
-          </div>
-        {/each}
-      {/if}
+    {#if listboxExpanded}
+      {#each visibleOptions as option, optionIndex (option.value || '__all__')}
+        {@const isSelected = option.value === value}
+        {@const isActive = optionIndex === activeIndex}
+        <div
+          id="{listboxId}-option-{optionIndex}"
+          role="option"
+          tabindex="-1"
+          aria-selected={isSelected}
+          class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
+            ? 'preset-filled-primary-700-300'
+            : isSelected
+              ? 'preset-tonal-primary font-medium'
+              : 'hover:preset-tonal-surface'}"
+          onpointerdown={(event) => event.preventDefault()}
+          onmouseenter={() => (activeIndex = optionIndex)}
+          onclick={() => selectOption(option)}
+          onkeydown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              selectOption(option);
+            }
+          }}
+        >
+          <span class="min-w-0 flex-1 break-words">{option.label}</span>
+          {#if isSelected}
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            </svg>
+          {/if}
+        </div>
+      {/each}
     {/if}
   </div>
+
+  {#if isOpen && visibleOptions.length === 0}
+    <p
+      class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl"
+    >
+      {t('library.filterNoMatches')}
+    </p>
+  {/if}
 
   <span class="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
 </div>
