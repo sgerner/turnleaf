@@ -1,6 +1,5 @@
 <script lang="ts">
   import { Capacitor } from '@capacitor/core';
-  import { Directory, Filesystem, type Encoding } from '@capacitor/filesystem';
   import {
     clearDiagnostics,
     exportDiagnostics,
@@ -8,8 +7,8 @@
     subscribeDiagnostics,
   } from '../diagnostics/log';
   import { t } from '../i18n/index.svelte';
-
-  const UTF8 = 'utf8' as Encoding;
+  import { IOSNoteExport } from '../native/ios-note-export';
+  import { AppPrivateTransfer } from '../native/private-transfer';
 
   const uid = $props.id();
 
@@ -88,16 +87,36 @@
     diagnosticsMessage = '';
     diagnosticsOutput = diagnosticsText();
     exporting = true;
+    const platform = platformName();
     try {
-      if (Capacitor.isNativePlatform()) {
+      if (Capacitor.isNativePlatform() && platform === 'android') {
         const filename = `turnleaf-diagnostics-${Date.now()}.txt`;
-        await Filesystem.writeFile({
-          path: filename,
-          data: diagnosticsOutput,
-          directory: Directory.Documents,
-          encoding: UTF8,
+        const result = await AppPrivateTransfer.exportText({
+          fileName: filename,
+          content: diagnosticsOutput,
         });
-        diagnosticsMessage = t('diagnostics.savedToDocuments', { filename });
+        if (result.exported) {
+          diagnosticsMessage = t('diagnostics.savedToDocuments', {
+            filename: result.fileName || filename,
+          });
+        }
+      } else if (platform === 'ios') {
+        const filename = `turnleaf-diagnostics-${Date.now()}.txt`;
+        const result = await IOSNoteExport.exportText({
+          filename,
+          content: diagnosticsOutput,
+        });
+        if (result.exported) {
+          diagnosticsMessage = t('diagnostics.savedToDocuments', {
+            filename: result.fileName || filename,
+          });
+        } else {
+          diagnosticsVisible = true;
+          diagnosticsMessage = t('diagnostics.downloadReviewHint');
+        }
+      } else if (Capacitor.isNativePlatform()) {
+        diagnosticsVisible = true;
+        diagnosticsMessage = t('diagnostics.downloadUnavailable');
       } else {
         const file = new Blob([diagnosticsOutput], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(file);

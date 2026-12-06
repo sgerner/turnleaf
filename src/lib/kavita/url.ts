@@ -1,4 +1,14 @@
-export class ServerUrlError extends Error {}
+export type ServerUrlErrorReason = 'empty' | 'invalid' | 'protocol' | 'credentials-or-query';
+
+export class ServerUrlError extends Error {
+  readonly reason: ServerUrlErrorReason;
+
+  constructor(message: string, reason: ServerUrlErrorReason = 'invalid') {
+    super(message);
+    this.name = 'ServerUrlError';
+    this.reason = reason;
+  }
+}
 
 export interface NormalizedServerUrl {
   baseUrl: string;
@@ -13,23 +23,32 @@ const KAVITA_UI_SUFFIX =
 
 export function normalizeServerUrl(input: string): NormalizedServerUrl {
   const value = input.trim();
-  if (!value) throw new ServerUrlError('Enter your Kavita server address.');
+  if (!value) throw new ServerUrlError('Enter your Kavita server address.', 'empty');
 
   let url: URL;
   try {
     url = new URL(value.includes('://') ? value : `https://${value}`);
   } catch {
-    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
+    throw new ServerUrlError(
+      'Enter a valid server address, such as https://books.example.com.',
+      'invalid',
+    );
   }
 
   if (!url.hostname) {
-    throw new ServerUrlError('Enter a valid server address, such as https://books.example.com.');
+    throw new ServerUrlError(
+      'Enter a valid server address, such as https://books.example.com.',
+      'invalid',
+    );
   }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    throw new ServerUrlError('The server address must use HTTPS or HTTP.');
+    throw new ServerUrlError('The server address must use HTTPS or HTTP.', 'protocol');
   }
   if (url.username || url.password || url.search) {
-    throw new ServerUrlError('Remove credentials and query parameters from the address.');
+    throw new ServerUrlError(
+      'Remove credentials and query parameters from the address.',
+      'credentials-or-query',
+    );
   }
 
   url.hash = '';
@@ -46,6 +65,7 @@ export function normalizeServerUrl(input: string): NormalizedServerUrl {
       } catch {
         throw new ServerUrlError(
           'Enter a valid server address, such as https://books.example.com.',
+          'invalid',
         );
       }
     }

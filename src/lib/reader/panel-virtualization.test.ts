@@ -7,6 +7,7 @@ import {
   BOOKMARK_ESTIMATED_HEIGHT_PX,
   ItemHeightCache,
   PANEL_LIST_GAP_PX,
+  SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
   anchorPanelScrollTop,
   annotationEstimatedHeightFor,
   bookmarkEstimatedHeightFor,
@@ -16,6 +17,7 @@ import {
   computeVariableHeightLayout,
   createCardSizeTracker,
   getRenderedPanelIndices,
+  searchResultEstimatedHeightFor,
   targetScrollTopForControlBounds,
   targetScrollTopForPanelItem,
 } from './panel-virtualization';
@@ -25,18 +27,23 @@ describe('panel-virtualization', () => {
     vi.unstubAllGlobals();
   });
 
-  it('scales unmeasured bookmark and annotation height estimates with root font size and text scaling', () => {
+  it('scales unmeasured bookmark, annotation, and search height estimates with root font size and text scaling', () => {
     expect(bookmarkEstimatedHeightFor(16, 1)).toBe(BOOKMARK_ESTIMATED_HEIGHT_PX);
     expect(annotationEstimatedHeightFor(16, 1)).toBe(ANNOTATION_ESTIMATED_HEIGHT_PX);
+    expect(searchResultEstimatedHeightFor(16, 1)).toBe(SEARCH_RESULT_ESTIMATED_HEIGHT_PX);
 
     expect(bookmarkEstimatedHeightFor(32, 1)).toBe(BOOKMARK_ESTIMATED_HEIGHT_PX * 2);
     expect(annotationEstimatedHeightFor(32, 1)).toBe(ANNOTATION_ESTIMATED_HEIGHT_PX * 2);
+    expect(searchResultEstimatedHeightFor(32, 1)).toBe(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * 2);
 
     expect(bookmarkEstimatedHeightFor(32, 1.25)).toBe(
       Math.ceil(BOOKMARK_ESTIMATED_HEIGHT_PX * 2 * 1.25),
     );
     expect(annotationEstimatedHeightFor(32, 1.25)).toBe(
       Math.ceil(ANNOTATION_ESTIMATED_HEIGHT_PX * 2 * 1.25),
+    );
+    expect(searchResultEstimatedHeightFor(32, 1.25)).toBe(
+      Math.ceil(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * 2 * 1.25),
     );
   });
 

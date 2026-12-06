@@ -1,5 +1,6 @@
 export const BOOKMARK_ESTIMATED_HEIGHT_PX = 60;
 export const ANNOTATION_ESTIMATED_HEIGHT_PX = 132;
+export const SEARCH_RESULT_ESTIMATED_HEIGHT_PX = 88;
 export const PANEL_LIST_GAP_PX = 8;
 export const PANEL_OVERSCAN_ITEMS = 3;
 export const PANEL_FALLBACK_VIEWPORT_HEIGHT_PX = 384;
@@ -69,6 +70,13 @@ export function annotationEstimatedHeightFor(rootFontPx = 16, textScaling = 1): 
   return Math.max(
     ANNOTATION_ESTIMATED_HEIGHT_PX,
     Math.ceil(ANNOTATION_ESTIMATED_HEIGHT_PX * typographyScaleFactor(rootFontPx, textScaling)),
+  );
+}
+
+export function searchResultEstimatedHeightFor(rootFontPx = 16, textScaling = 1): number {
+  return Math.max(
+    SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
+    Math.ceil(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * typographyScaleFactor(rootFontPx, textScaling)),
   );
 }
 

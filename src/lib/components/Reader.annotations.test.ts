@@ -369,7 +369,7 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     expect(newestOrderCards[1]).toContain('Morning mist lifted over the pier.');
     expect(newestOrderCards[2]).toContain('Departure bell rang across the harbor.');
 
-    // Copy Markdown groups entries in reading order under ## <chapter> headings without raw ISO timestamps
+    // Copy Markdown in Newest first preserves descending createdAt order with inline chapter context
     const copyMarkdownBtn = Array.from(panel!.querySelectorAll<HTMLButtonElement>('button')).find(
       (btn) => btn.textContent?.trim() === 'Copy Markdown',
     );
@@ -378,7 +378,28 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     await settle();
 
     expect(writeText).toHaveBeenCalledOnce();
-    const exported = writeText.mock.calls[0]![0];
+    const newestExported = writeText.mock.calls[0]![0];
+    expect(newestExported).toContain('# Notes for Harbor Lights');
+    expect(newestExported).not.toContain('## Chapter 1: Arrival');
+    expect(newestExported).toContain('*Chapter 2: Lanterns · 48% · ');
+    expect(newestExported).toContain('*Chapter 1: Arrival · 0% · ');
+    expect(newestExported).toContain('*Chapter 3: Departure · 67% · ');
+    expect(newestExported.indexOf('> Paper lanterns reflected on the canal.')).toBeLessThan(
+      newestExported.indexOf('> Morning mist lifted over the pier.'),
+    );
+    expect(newestExported.indexOf('> Morning mist lifted over the pier.')).toBeLessThan(
+      newestExported.indexOf('> Departure bell rang across the harbor.'),
+    );
+    expect(newestExported).not.toMatch(/^## \d{4}-\d{2}-\d{2}T/m);
+
+    // Switching back to Reading order groups entries under ## <chapter> headings
+    changeValue(sortSelect!, 'reading');
+    await settle();
+    copyMarkdownBtn!.click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledTimes(2);
+    const exported = writeText.mock.calls[1]![0];
     expect(exported).toContain('# Notes for Harbor Lights');
     expect(exported.indexOf('## Chapter 1: Arrival')).toBeLessThan(
       exported.indexOf('## Chapter 2: Lanterns'),
@@ -778,5 +799,316 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
 
     expect(target.querySelector('#reader-annotations')).toBe(panelAfterReopen);
     expect(document.activeElement).toBe(activeInsideReopened);
+  });
+
+  it('preserves 830-character highlights verbatim and announces 4,000-code-point clipping via role="status" without splitting surrogate pairs', async () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-long-excerpts',
+        title: 'Long Passages',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    mocks.getHandlers()?.onRelocated(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '/body/DocFragment[1]/body/p[1]',
+        href: 'ch1.xhtml',
+        percentage: 0.12,
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+      },
+      'page',
+    );
+
+    const passage830 = Array.from(
+      { length: 12 },
+      (_, idx) =>
+        `Paragraph segment ${idx + 1} preserves every clause of the reader's selected passage intact.`,
+    )
+      .join(' ')
+      .slice(0, 830);
+    expect(passage830).toHaveLength(830);
+
+    mocks.getHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:830)',
+      text: passage830,
+    });
+    await settle();
+
+    const highlightBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="group"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Highlight')!;
+    highlightBtn.click();
+    await settle();
+
+    // Now select >4,000 code points with astral symbols across the 4,000 boundary and click Add note
+    const over4000 = `${'𠀋'.repeat(3998)}🧪📖🌟`;
+    mocks.getHandlers()?.onSelection({
+      cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:5000)',
+      text: over4000,
+    });
+    await settle();
+
+    const addNoteBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="group"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Add note')!;
+    addNoteBtn.click();
+    await settle();
+
+    const panel = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(panel).not.toBeNull();
+    const statuses = Array.from(panel.querySelectorAll<HTMLElement>('[role="status"]')).map(
+      (el) => el.textContent?.trim() ?? '',
+    );
+    expect(statuses).toContain('Highlight saved (shortened to 4,000 characters).');
+
+    const copyBtn = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Copy Markdown',
+    )!;
+    copyBtn.click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledOnce();
+    const markdown = writeText.mock.calls[0]![0];
+    expect(markdown).toContain(`> ${passage830}`);
+    expect(markdown).toContain(`> ${'𠀋'.repeat(3998)}🧪…`);
+    expect(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(markdown),
+    ).toBe(false);
+  });
+
+  it('exports filtered highlights with filtered button labels, disables export on 0 matches, emits author/series headers, and toggles bookmarks in notes export', async () => {
+    const twentyItems: StoredAnnotation[] = Array.from({ length: 20 }, (_, index) => ({
+      id: `2026-04-01T00:00:00.000Z:${index}`,
+      cfi: `epubcfi(/6/${((index % 3) + 1) * 2}!/4/${(index + 1) * 2}/1:0)`,
+      excerpt: index === 7 ? 'Unique horizon lighthouse beam.' : `Routine observation ${index + 1}`,
+      note: index === 7 ? 'Key metaphor' : '',
+      createdAt: new Date(Date.UTC(2026, 3, 1, 0, index, 0)).toISOString(),
+      href: `ch${(index % 3) + 1}.xhtml`,
+      chapter: ['Chapter 1: Arrival', 'Chapter 2: Lanterns', 'Chapter 3: Departure'][index % 3]!,
+      percentage: (index + 1) / 20,
+    }));
+    const savedBookmarks = JSON.stringify([
+      {
+        id: 'bm-1',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'ch2.xhtml',
+        percentage: 0.34,
+        label: 'Lantern scene',
+        savedAt: '2026-04-02T10:00:00.000Z',
+      },
+    ]);
+
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([
+        ['readerAnnotations:book-filter-export', JSON.stringify(twentyItems)],
+        ['readerBookmarks:book-filter-export', savedBookmarks],
+      ]),
+    );
+
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-filter-export',
+        title: 'गोदान'.normalize('NFD'),
+        writers: ['Premchand'],
+        series: 'Classic Hindi Fiction',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+
+    const panel = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const searchInput = panel.querySelector<HTMLInputElement>('#reader-annotations-search')!;
+
+    // Filter 20 highlights down to 1
+    changeValue(searchInput, 'horizon lighthouse');
+    await settle();
+
+    const exportBtn = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find((btn) =>
+      btn.textContent?.includes('Export filtered Markdown (1)'),
+    );
+    const copyBtn = Array.from(panel.querySelectorAll<HTMLButtonElement>('button')).find((btn) =>
+      btn.textContent?.includes('Copy filtered Markdown (1)'),
+    );
+    const includeBookmarksBtn = Array.from(
+      panel.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.includes('Include bookmarks (1)'));
+
+    expect(exportBtn).toBeDefined();
+    expect(copyBtn).toBeDefined();
+    expect(includeBookmarksBtn).toBeDefined();
+    expect(exportBtn!.disabled).toBe(false);
+    expect(copyBtn!.disabled).toBe(false);
+    expect(includeBookmarksBtn!.getAttribute('aria-pressed')).toBe('false');
+
+    // Toggle Include bookmarks (1) on and copy filtered Markdown
+    includeBookmarksBtn!.click();
+    await settle();
+    expect(includeBookmarksBtn!.getAttribute('aria-pressed')).toBe('true');
+
+    copyBtn!.click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledOnce();
+    const filteredMarkdown = writeText.mock.calls[0]![0];
+    expect(filteredMarkdown).toContain('# Notes for गोदान');
+    expect(filteredMarkdown).toContain('Author: Premchand');
+    expect(filteredMarkdown).toContain('Series: Classic Hindi Fiction');
+    expect(filteredMarkdown).toContain('> Unique horizon lighthouse beam.');
+    expect(filteredMarkdown).not.toContain('Routine observation');
+    expect(filteredMarkdown).toContain('## Bookmarks');
+    expect(filteredMarkdown).toContain('- Lantern scene (*Chapter 2: Lanterns · 34% · ');
+
+    // Also verify web file download stem keeps Devanagari combining vowel signs intact
+    let capturedDownload = '';
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:markdown-export');
+    URL.revokeObjectURL = vi.fn();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function captureClick(this: HTMLAnchorElement) {
+        capturedDownload = this.download;
+      });
+    try {
+      exportBtn!.click();
+      await settle();
+      expect(capturedDownload).toBe('गोदान-notes.md');
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+
+    // Filter down to 0 matches -> export & copy buttons are disabled
+    changeValue(searchInput, 'nonexistent phrase xyz');
+    await settle();
+    expect(exportBtn!.textContent?.trim()).toBe('Export filtered Markdown (0)');
+    expect(copyBtn!.textContent?.trim()).toBe('Copy filtered Markdown (0)');
+    expect(exportBtn!.disabled).toBe(true);
+    expect(copyBtn!.disabled).toBe(true);
+  });
+
+  it('exports and copies bookmark Markdown from #reader-bookmarks even when the book has zero highlights', async () => {
+    const savedBookmarks = JSON.stringify([
+      {
+        id: 'bm-zero-hl',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        href: 'ch3.xhtml',
+        percentage: 0.67,
+        label: 'Harbor farewell',
+        savedAt: '2026-04-04T15:00:00.000Z',
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([['readerBookmarks:book-bm-only', savedBookmarks]]),
+    );
+
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-bm-only',
+        title: '三体',
+        author: '刘慈欣',
+        series: '三体',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+
+    const bookmarksDialog = target.querySelector<HTMLElement>('#reader-bookmarks')!;
+    expect(bookmarksDialog).not.toBeNull();
+
+    const exportBtn = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Export Markdown');
+    const copyBtn = Array.from(bookmarksDialog.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Copy Markdown',
+    );
+    expect(exportBtn).toBeDefined();
+    expect(copyBtn).toBeDefined();
+    expect(exportBtn!.disabled).toBe(false);
+    expect(copyBtn!.disabled).toBe(false);
+
+    copyBtn!.click();
+    await settle();
+
+    expect(writeText).toHaveBeenCalledOnce();
+    const copiedMd = writeText.mock.calls[0]![0];
+    expect(copiedMd).toContain('# Bookmarks for 三体');
+    expect(copiedMd).toContain('Author: 刘慈欣');
+    // Series matches title ("三体"), so distinct series header is omitted
+    expect(copiedMd).not.toContain('Series:');
+    expect(copiedMd).toContain('## Bookmarks');
+    expect(copiedMd).toContain('- Harbor farewell (*Chapter 3: Departure · 67% · ');
+
+    const statuses = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLElement>('[role="status"]'),
+    ).map((el) => el.textContent?.trim() ?? '');
+    expect(statuses).toContain('Markdown copied.');
+
+    let capturedDownload = '';
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:bm-export');
+    URL.revokeObjectURL = vi.fn();
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(function captureClick(this: HTMLAnchorElement) {
+        capturedDownload = this.download;
+      });
+    try {
+      exportBtn!.click();
+      await settle();
+      expect(capturedDownload).toBe('三体-bookmarks.md');
+    } finally {
+      anchorClickSpy.mockRestore();
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });
