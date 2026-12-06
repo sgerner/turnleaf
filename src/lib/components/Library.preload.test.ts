@@ -96,6 +96,7 @@ const hooks = vi.hoisted(() => ({
   verifyGate: null as Promise<{ webViewUrl: string; size: number }> | null,
   progressGate: null as Promise<KavitaProgress | null> | null,
   progressResponse: null as KavitaProgress | null,
+  lastReaderProps: null as Record<string, unknown> | null,
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -194,6 +195,7 @@ describe('Library parallel reader preload', () => {
     hooks.verifyGate = null;
     hooks.progressGate = null;
     hooks.progressResponse = null;
+    hooks.lastReaderProps = null;
     window.localStorage.clear();
 
     originalAnimate = Element.prototype.animate;
@@ -289,7 +291,8 @@ describe('Library parallel reader preload', () => {
       hooks.readerLoads += 1;
       await hooks.readerGate;
       return {
-        default: function MockReader(anchor: Comment) {
+        default: function MockReader(anchor: Comment, props: Record<string, unknown>) {
+          hooks.lastReaderProps = props;
           const marker = document.createElement('div');
           marker.setAttribute('data-testid', 'mock-reader');
           marker.textContent = 'Mock Reader Ready';
@@ -437,6 +440,21 @@ describe('Library parallel reader preload', () => {
 
     expect(hooks.readerLoads).toBe(2);
     expect(target.querySelector('[data-testid="mock-reader"]')).not.toBeNull();
+  });
+
+  it('forwards BookRecord author, writers fallback, and distinct series into Reader', async () => {
+    const flushAsync = await mountLibrary();
+    await flushAsync(12);
+
+    const openButton = target.querySelector<HTMLButtonElement>('[data-book-open]');
+    expect(openButton).not.toBeNull();
+    openButton!.click();
+    await flushAsync(16);
+
+    expect(hooks.lastReaderProps).not.toBeNull();
+    expect(hooks.lastReaderProps?.title).toBe('The Left Hand of Darkness');
+    expect(hooks.lastReaderProps?.author).toBe('Ursula K. Le Guin');
+    expect(hooks.lastReaderProps?.series).toBe('Hainish Cycle');
   });
 
   it('leaves SQLite cfi, sync_queue, and readerReturnStack unchanged when pressing Back while preloadReader awaits', async () => {
