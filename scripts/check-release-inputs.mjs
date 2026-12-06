@@ -4,6 +4,23 @@ import { fileURLToPath } from 'node:url';
 import { runPipedCommand } from './run-command.mjs';
 
 export const RELEASE_INPUTS_COMMAND_TIMEOUT_MS = 30_000;
+import {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+} from './capacitor-plugins.mjs';
+
+export {
+  extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
+  resolveLockPackagePath,
+};
 
 export const EXACT_SHIPPING_PATHS = new Set([
   '.nvmrc',
@@ -39,13 +56,6 @@ const NON_SHIPPING_SRC_FILE_PATTERN = /^.+\.(?:test|spec|bench)\..+$/;
 const SRC_FIXTURES_SEGMENT_PATTERN = /^src\/(?:.+\/)?fixtures\//;
 const TESTED_REVISION_LINE_PATTERN = /^Tested revision:\s*`([0-9a-fA-F]{7,40})`\s*$/m;
 const REPOSITORY_SLUG_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
-export function normalizeRepoPath(filePath) {
-  return String(filePath ?? '')
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.\/)+/, '')
-    .replace(/^\/+/, '');
-}
 
 export function isBuildDevDependency(packageName) {
   const name = String(packageName ?? '').trim();
@@ -161,44 +171,6 @@ function isIosOnlyPackageName(packageName) {
   );
 }
 
-function extractNodeModulesPackageChain(lockfileKey) {
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized) {
-    return [];
-  }
-  const firstMarker = normalized.startsWith('node_modules/')
-    ? 0
-    : normalized.indexOf('/node_modules/');
-  if (firstMarker === -1) {
-    return [];
-  }
-  const tail =
-    firstMarker === 0
-      ? normalized.slice('node_modules/'.length)
-      : normalized.slice(firstMarker + '/node_modules/'.length);
-  return tail
-    .split('/node_modules/')
-    .map((segment) => segment.trim())
-    .filter(Boolean);
-}
-
-function extractNodeModulesPackageName(lockfileKey) {
-  const chain = extractNodeModulesPackageChain(lockfileKey);
-  if (chain.length > 0) {
-    return chain[chain.length - 1];
-  }
-  const normalized = normalizeRepoPath(lockfileKey);
-  if (!normalized) {
-    return '';
-  }
-  const marker = 'node_modules/';
-  const lastIndex = normalized.lastIndexOf(marker);
-  if (lastIndex === -1) {
-    return '';
-  }
-  return normalized.slice(lastIndex + marker.length);
-}
-
 function collectShippingOverridePackageNames(
   overrides,
   { names = new Set(), nonShippingDevRoots = new Set(), ancestorExcluded = false } = {},
@@ -224,34 +196,6 @@ function collectShippingOverridePackageNames(
     }
   }
   return names;
-}
-
-function extractOverridePackageName(spec) {
-  const trimmed = String(spec ?? '').trim();
-  if (!trimmed || trimmed === '.') return null;
-  if (trimmed.startsWith('@')) {
-    const secondAt = trimmed.indexOf('@', 1);
-    return secondAt === -1 ? trimmed : trimmed.slice(0, secondAt);
-  }
-  const atIndex = trimmed.indexOf('@');
-  return atIndex === -1 ? trimmed : trimmed.slice(0, atIndex);
-}
-
-function resolveLockPackagePath(packages, fromDir, dependencyName) {
-  let current = fromDir;
-  while (true) {
-    const candidate = current
-      ? `${current}/node_modules/${dependencyName}`
-      : `node_modules/${dependencyName}`;
-    if (Object.hasOwn(packages, candidate)) {
-      return candidate;
-    }
-    if (!current) {
-      return null;
-    }
-    const nestedIndex = current.lastIndexOf('/node_modules/');
-    current = nestedIndex === -1 ? '' : current.slice(0, nestedIndex);
-  }
 }
 
 export function extractShippingLockSnapshot(lockJson, packageJson = null) {

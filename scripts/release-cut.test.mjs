@@ -96,6 +96,7 @@ function setupReleaseRepoFixture({
 
   for (const scriptName of [
     'run-command.mjs',
+    'capacitor-plugins.mjs',
     'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
