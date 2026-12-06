@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: improve combobox empty state and notes restore semantics
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
