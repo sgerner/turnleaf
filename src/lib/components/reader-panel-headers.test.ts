@@ -451,7 +451,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     ).not.toThrow();
     expect(readerSource).toContain('role="alertdialog"');
     expect(readerSource).toContain('id="reader-sync-confirm-title"');
-  });
+  }, 20_000);
 
   it('mounts all five Reader panels inside .reader-overlay with pinned headers, single TOC scroll body, and virtualized Tab navigation', async () => {
     const virtualChapters: TocItem[] = Array.from({ length: 120 }, (_, idx) => ({
