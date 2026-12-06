@@ -527,6 +527,15 @@ public class AppPrivateTransferPluginTest {
                 false
             )
         );
+        primaryServer.on(
+            "/api/Image/oversized-cover",
+            (target, headers) -> new HttpReply(
+                200,
+                Collections.singletonMap("Content-Type", "image/png"),
+                payload,
+                true
+            )
+        );
         String origin = primaryServer.origin();
 
         final class TrackedPosixOps implements AppPrivateTransferPlugin.PosixFileOps {
@@ -609,10 +618,13 @@ public class AppPrivateTransferPluginTest {
         }
 
         TrackedPosixOps posixOps = new TrackedPosixOps();
+        String coverUrl = origin + "/api/Image/series-cover?seriesId=1";
         File target = new File(filesDir, "covers/primary/1.img.partial");
+        List<Long> reportedBytes = new ArrayList<>();
+        List<Boolean> computableFlags = new ArrayList<>();
         File saved = AppPrivateTransferPlugin.downloadToPrivateFile(
             filesDir,
-            origin + "/api/Image/series-cover?seriesId=1",
+            coverUrl,
             target.toURI().toString(),
             origin,
             Collections.singletonMap("x-api-key", "secret"),
@@ -621,7 +633,12 @@ public class AppPrivateTransferPluginTest {
             true,
             AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
             posixOps,
-            null
+            (activeUrl, bytes, contentLength, lengthComputable) -> {
+                assertEquals(coverUrl, activeUrl);
+                assertEquals(payload.length, contentLength);
+                reportedBytes.add(bytes);
+                computableFlags.add(lengthComputable);
+            }
         );
 
         assertEquals(1, posixOps.openCount.get());
@@ -629,6 +646,10 @@ public class AppPrivateTransferPluginTest {
         assertTrue(posixOps.openFiles.isEmpty());
         assertTrue(posixOps.writeCalls.get() > 4);
         assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertTrue(reportedBytes.size() >= 2);
+        assertTrue(reportedBytes.get(0) > 0L && reportedBytes.get(0) < payload.length);
+        assertEquals(Long.valueOf(payload.length), reportedBytes.get(reportedBytes.size() - 1));
+        assertFalse(computableFlags.contains(Boolean.FALSE));
 
         // Symlink inside parent chain or leaf is rejected via PosixFileOps.isSymbolicLink.
         File outside = new File(temporaryFolder.newFolder("outside-posix"), "target.bin");
@@ -707,6 +728,50 @@ public class AppPrivateTransferPluginTest {
             assertEquals(3, posixOps.closeCount.get());
             assertTrue(posixOps.openFiles.isEmpty());
             assertFalse(failedWriteTarget.exists());
+        }
+
+        // Mid-stream maxDownloadBytes overflow closes descriptor once and deletes partial file.
+        posixOps.failAfterFirstWrite = false;
+        posixOps.writeCalls.set(0);
+        List<Long> overflowProgressBytes = new ArrayList<>();
+        List<Boolean> overflowComputableFlags = new ArrayList<>();
+        long posixCeiling = AppPrivateTransferPlugin.STREAM_BUFFER_BYTES + 512L;
+        File oversizedTarget = new File(filesDir, "covers/primary/oversized.img.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Image/oversized-cover",
+                oversizedTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                posixCeiling,
+                posixOps,
+                (activeUrl, bytes, contentLength, lengthComputable) -> {
+                    assertEquals(-1L, contentLength);
+                    overflowProgressBytes.add(bytes);
+                    overflowComputableFlags.add(lengthComputable);
+                }
+            );
+            fail("Expected mid-stream download ceiling enforcement under PosixFileOps");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.DOWNLOAD_TOO_LARGE,
+                error.failure
+            );
+            assertEquals(AppPrivateTransferPlugin.CODE_GENERIC_ERROR, error.code);
+            assertEquals(4, posixOps.openCount.get());
+            assertEquals(4, posixOps.closeCount.get());
+            assertTrue(posixOps.openFiles.isEmpty());
+            assertTrue(posixOps.writeCalls.get() > 0);
+            assertFalse(oversizedTarget.exists());
+            assertFalse(overflowProgressBytes.isEmpty());
+            assertTrue(
+                overflowProgressBytes.get(overflowProgressBytes.size() - 1) <= posixCeiling
+            );
+            assertFalse(overflowComputableFlags.contains(Boolean.TRUE));
         }
     }
 

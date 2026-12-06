@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor: unify bounded copy loops in Android transfers
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

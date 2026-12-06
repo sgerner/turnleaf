@@ -1550,10 +1550,10 @@ public class AppPrivateTransferPlugin extends Plugin {
                     if (!posixOps.isRegularFile(fd)) {
                         throw new TransferException(TransferFailure.OPEN_TARGET_FAILED);
                     }
-                    totalBytes = copyBoundedPosix(
+                    totalBytes = copyBounded(
                         input,
-                        posixOps,
-                        fd,
+                        (buffer, length) ->
+                            writeAllPosix(posixOps, fd, buffer, length, cancellationCheck),
                         activeUrl,
                         contentLength,
                         lengthComputable,
@@ -1584,7 +1584,7 @@ public class AppPrivateTransferPlugin extends Plugin {
                 try (OutputStream output = new FileOutputStream(targetFile, false)) {
                     totalBytes = copyBounded(
                         input,
-                        output,
+                        (buffer, length) -> output.write(buffer, 0, length),
                         activeUrl,
                         contentLength,
                         lengthComputable,
@@ -1611,45 +1611,9 @@ public class AppPrivateTransferPlugin extends Plugin {
         }
     }
 
-    private static long copyBoundedPosix(
-        InputStream input,
-        PosixFileOps posixOps,
-        FileDescriptor fd,
-        String activeUrl,
-        long contentLength,
-        boolean lengthComputable,
-        long maxDownloadBytes,
-        CancellationCheck cancellationCheck,
-        ProgressListener progressListener,
-        long initialLastProgressUpdate
-    ) throws IOException, TransferException {
-        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
-        long totalBytes = 0L;
-        long lastProgressUpdate = initialLastProgressUpdate;
-        int read;
-        while ((read = input.read(buffer)) != -1) {
-            assertNotCancelled(cancellationCheck);
-            totalBytes += read;
-            if (totalBytes > maxDownloadBytes) {
-                throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
-            }
-            writeAllPosix(posixOps, fd, buffer, read, cancellationCheck);
-            assertNotCancelled(cancellationCheck);
-            if (progressListener != null) {
-                long now = System.currentTimeMillis();
-                if (now - lastProgressUpdate >= PROGRESS_INTERVAL_MS) {
-                    progressListener.onProgress(
-                        activeUrl,
-                        totalBytes,
-                        lengthComputable ? contentLength : -1L,
-                        lengthComputable
-                    );
-                    lastProgressUpdate = now;
-                }
-            }
-        }
-        assertNotCancelled(cancellationCheck);
-        return totalBytes;
+    @FunctionalInterface
+    private interface ChunkWriter {
+        void write(byte[] buffer, int length) throws IOException, TransferException;
     }
 
     private static void writeAllPosix(
@@ -1682,7 +1646,7 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     private static long copyBounded(
         InputStream input,
-        OutputStream output,
+        ChunkWriter writer,
         String activeUrl,
         long contentLength,
         boolean lengthComputable,
@@ -1701,7 +1665,7 @@ public class AppPrivateTransferPlugin extends Plugin {
             if (totalBytes > maxDownloadBytes) {
                 throw new TransferException(TransferFailure.DOWNLOAD_TOO_LARGE);
             }
-            output.write(buffer, 0, read);
+            writer.write(buffer, read);
             assertNotCancelled(cancellationCheck);
             if (progressListener != null) {
                 long now = System.currentTimeMillis();
