@@ -480,10 +480,15 @@ public class AppPrivateTransferPluginTest {
         assertEquals(0, foreignHits.get());
         assertEquals(0, foreignAuthHeaders.get());
 
-        // HTTPS-to-HTTP downgrade, credentials, and sensitive query parameters are rejected.
+        // HTTPS-to-HTTP downgrade, HTTP-to-HTTPS switch, credentials, backslash authorities, and sensitive query parameters are rejected.
+        AppPrivateTransferPlugin.ValidatedHttpUrl httpsStart =
+            AppPrivateTransferPlugin.validateTransferUri(
+                "https://books.example.com/download",
+                "https://books.example.com"
+            );
         try {
             AppPrivateTransferPlugin.resolveRedirectUri(
-                java.net.URI.create("https://books.example.com/download"),
+                httpsStart,
                 "https://books.example.com:443",
                 302,
                 "http://books.example.com/download"
@@ -494,9 +499,27 @@ public class AppPrivateTransferPluginTest {
             assertTrue(error.userMessage().contains("HTTPS to insecure HTTP"));
         }
 
+        AppPrivateTransferPlugin.ValidatedHttpUrl httpStart =
+            AppPrivateTransferPlugin.validateTransferUri(
+                "http://books.example.com/download",
+                "http://books.example.com"
+            );
         try {
             AppPrivateTransferPlugin.resolveRedirectUri(
-                java.net.URI.create("https://books.example.com/download"),
+                httpStart,
+                "http://books.example.com:80",
+                302,
+                "https://books.example.com/download"
+            );
+            fail("Expected HTTP-to-HTTPS switch rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertNull(error.getMessage());
+            assertTrue(error.userMessage().contains("HTTP to HTTPS"));
+        }
+
+        try {
+            AppPrivateTransferPlugin.resolveRedirectUri(
+                httpsStart,
                 "https://books.example.com:443",
                 302,
                 "/download?api_key=leaked"
@@ -506,6 +529,326 @@ public class AppPrivateTransferPluginTest {
             assertNull(error.getMessage());
             assertTrue(error.userMessage().contains("different server"));
         }
+    }
+
+    @Test
+    public void acceptsLanUnderscoreDigitTldAndIpv6HostsAndPreservesBracketedTwoHopRedirects()
+        throws Exception {
+        String[][] validHosts = new String[][] {
+            { "http://kavita_server:5000", "http://kavita_server:5000" },
+            { "http://my_nas.local:5000", "http://my_nas.local:5000" },
+            { "https://books_home.example.com", "https://books_home.example.com:443" },
+            { "http://kavita.5g:5000", "http://kavita.5g:5000" },
+            { "http://192.168.1.42:5000", "http://192.168.1.42:5000" },
+            { "http://[::1]:5000", "http://[::1]:5000" },
+            { "https://[2001:db8::1]", "https://[2001:db8::1]:443" },
+        };
+        for (String[] entry : validHosts) {
+            String baseOrigin = entry[0];
+            String expectedOriginKey = entry[1];
+            AppPrivateTransferPlugin.ValidatedHttpUrl initial =
+                AppPrivateTransferPlugin.validateTransferUri(
+                    baseOrigin + "/api/Download/chapter?chapterId=7",
+                    baseOrigin
+                );
+            assertEquals(expectedOriginKey, initial.originKey);
+
+            AppPrivateTransferPlugin.ValidatedHttpUrl hopTwo =
+                AppPrivateTransferPlugin.resolveRedirectUri(
+                    initial,
+                    initial.originKey,
+                    302,
+                    "/cdn/Book%20[Vol.1].epub?edition={abc-123}&filter=a|b^c"
+                );
+            assertEquals(expectedOriginKey, hopTwo.originKey);
+            assertEquals("/cdn/Book%20[Vol.1].epub", hopTwo.rawPath);
+            assertEquals("edition={abc-123}&filter=a|b^c", hopTwo.rawQuery);
+            assertEquals(
+                baseOrigin + "/cdn/Book%20[Vol.1].epub?edition={abc-123}&filter=a|b^c",
+                hopTwo.urlString
+            );
+
+            AppPrivateTransferPlugin.ValidatedHttpUrl authorHop =
+                AppPrivateTransferPlugin.resolveRedirectUri(
+                    initial,
+                    initial.originKey,
+                    307,
+                    "/cdn/[Author]%20Title.epub?edition={abc-123}"
+                );
+            assertEquals("/cdn/[Author]%20Title.epub", authorHop.rawPath);
+            assertEquals("edition={abc-123}", authorHop.rawQuery);
+        }
+
+        // Real two-hop socket transfers preserve exact bracket, brace, pipe, and caret bytes.
+        List<String> observedTargets = Collections.synchronizedList(new ArrayList<>());
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/api/Download/chapter",
+            (target, headers) -> {
+                observedTargets.add(target);
+                assertEquals("secret-key", headers.get("x-api-key"));
+                String location = target.contains("author=1")
+                    ? "/cdn/[Author]%20Title.epub?tag=a|b^c&edition={abc-123}"
+                    : "/cdn/Book%20[Vol.1].epub?edition={abc-123}";
+                return new HttpReply(
+                    302,
+                    Collections.singletonMap("Location", location),
+                    new byte[0],
+                    false
+                );
+            }
+        );
+        primaryServer.on(
+            "/cdn/Book%20[Vol.1].epub",
+            (target, headers) -> {
+                observedTargets.add(target);
+                assertEquals("secret-key", headers.get("x-api-key"));
+                assertEquals("/cdn/Book%20[Vol.1].epub?edition={abc-123}", target);
+                return new HttpReply(
+                    200,
+                    Collections.singletonMap("Content-Type", "application/epub+zip"),
+                    "vol-1-epub".getBytes(StandardCharsets.UTF_8),
+                    false
+                );
+            }
+        );
+        primaryServer.on(
+            "/cdn/[Author]%20Title.epub",
+            (target, headers) -> {
+                observedTargets.add(target);
+                assertEquals("secret-key", headers.get("x-api-key"));
+                assertEquals("/cdn/[Author]%20Title.epub?tag=a|b^c&edition={abc-123}", target);
+                return new HttpReply(
+                    200,
+                    Collections.singletonMap("Content-Type", "application/epub+zip"),
+                    "author-title-epub".getBytes(StandardCharsets.UTF_8),
+                    false
+                );
+            }
+        );
+        String origin = primaryServer.origin();
+
+        // 1) Native redirect follow (disableRedirects=false) for [Vol.1].epub?edition={abc-123}
+        File volSaved = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            origin + "/api/Download/chapter?chapterId=1",
+            "books/vol1.epub.partial",
+            origin,
+            Collections.singletonMap("x-api-key", "secret-key"),
+            5_000,
+            5_000,
+            false,
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            null
+        );
+        assertEquals("vol-1-epub", readUtf8(volSaved));
+
+        // 2) Hop-by-hop JS redirect flow (disableRedirects=true on hop 1, WHATWG-serialized hop 2)
+        String redirectedLocation = null;
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=2&author=1",
+                "books/author.epub.partial",
+                origin,
+                Collections.singletonMap("x-api-key", "secret-key"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected 302 HTTP status on hop 1 with disableRedirects=true");
+        } catch (AppPrivateTransferPlugin.TransferException hopOneRedirect) {
+            assertEquals(AppPrivateTransferPlugin.CODE_HTTP_ERROR, hopOneRedirect.code);
+            assertEquals(Integer.valueOf(302), hopOneRedirect.httpStatus);
+            redirectedLocation = hopOneRedirect.headers.get("Location");
+            if (redirectedLocation == null) {
+                redirectedLocation = hopOneRedirect.headers.get("location");
+            }
+        }
+        assertEquals("/cdn/[Author]%20Title.epub?tag=a|b^c&edition={abc-123}", redirectedLocation);
+
+        File authorSaved = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            origin + redirectedLocation,
+            "books/author.epub.partial",
+            origin,
+            Collections.singletonMap("x-api-key", "secret-key"),
+            5_000,
+            5_000,
+            true,
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            null
+        );
+        assertEquals("author-title-epub", readUtf8(authorSaved));
+        assertEquals(4, observedTargets.size());
+    }
+
+    @Test
+    public void blocksCrossOriginUnderscoreHostsCredentialsBackslashesFragmentsAndAuthQueriesWithZeroForeignHits()
+        throws Exception {
+        AtomicInteger foreignHits = new AtomicInteger(0);
+        AtomicInteger foreignAuthHeaders = new AtomicInteger(0);
+        foreignServer = new LocalHttpServer();
+        foreignServer.on(
+            "/steal",
+            (target, headers) -> {
+                foreignHits.incrementAndGet();
+                if (headers.get("x-api-key") != null) {
+                    foreignAuthHeaders.incrementAndGet();
+                }
+                return new HttpReply(200, Collections.emptyMap(), new byte[] { 9 }, false);
+            }
+        );
+        int foreignPort = foreignServer.port();
+
+        primaryServer = new LocalHttpServer();
+        String origin = primaryServer.origin();
+        Map<String, String> redirectVectors = new LinkedHashMap<>();
+        redirectVectors.put("/redir-underscore", "http://foreign_nas:" + foreignPort + "/steal");
+        redirectVectors.put("/redir-https-switch", "https://127.0.0.1:" + foreignPort + "/steal");
+        redirectVectors.put(
+            "/redir-userinfo",
+            "http://reader:secret@127.0.0.1:" + foreignPort + "/steal"
+        );
+        redirectVectors.put(
+            "/redir-backslash-authority",
+            origin + "\\@127.0.0.1:" + foreignPort + "/steal"
+        );
+        redirectVectors.put("/redir-backslash-relative", "/\\127.0.0.1:" + foreignPort + "/steal");
+        redirectVectors.put("/redir-auth-query", "/steal?x-api-key=leaked");
+        redirectVectors.put("/redir-encoded-auth-query", "/steal?access%5Ftoken=leaked");
+        redirectVectors.put("/redir-fragment", "/same#fragment");
+        for (Map.Entry<String, String> vector : redirectVectors.entrySet()) {
+            final String location = vector.getValue();
+            primaryServer.on(
+                vector.getKey(),
+                (target, headers) -> new HttpReply(
+                    302,
+                    Collections.singletonMap("Location", location),
+                    new byte[0],
+                    false
+                )
+            );
+        }
+
+        for (String route : redirectVectors.keySet()) {
+            File target = new File(filesDir, "books/blocked.epub.partial");
+            try {
+                AppPrivateTransferPlugin.downloadToPrivateFile(
+                    filesDir,
+                    origin + route,
+                    target.toURI().toString(),
+                    origin,
+                    Collections.singletonMap("x-api-key", "secret-key"),
+                    5_000,
+                    5_000,
+                    false,
+                    AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                    null
+                );
+                fail("Expected redirect vector to be blocked: " + route);
+            } catch (AppPrivateTransferPlugin.TransferException error) {
+                assertEquals(AppPrivateTransferPlugin.CODE_GENERIC_ERROR, error.code);
+                assertFalse(target.exists());
+            }
+        }
+
+        // Direct malformed/hostile URLs fail validation with OS-PLUG-FLTR-0005 before any socket hit.
+        String[] invalidUrls = new String[] {
+            "http://user:pass@127.0.0.1:" + foreignPort + "/steal",
+            "http://@127.0.0.1:" + foreignPort + "/steal",
+            "http://127.0.0.1:" + primaryServer.port() + "\\@127.0.0.1:" + foreignPort + "/steal",
+            "http://127.0.0.1:" + foreignPort + "/steal#fragment",
+            "http://127.0.0.1:" + foreignPort + "/steal with-space",
+            "http://127.0.0.1:" + foreignPort + "/steal\r\ninjected",
+            "http://[fe80::1%25wlan0]:5000/api/Download/chapter",
+            "http://[fe80::1%wlan0]:5000/api/Download/chapter",
+            "http://kavita_server:0/api/Download/chapter",
+            "http://kavita_server:65536/api/Download/chapter",
+            "http://kavita_server:/api/Download/chapter",
+            "http://kavita_server:080/api/Download/chapter",
+            "http://0177.0.0.1:5000/api/Download/chapter",
+            "http:/kavita_server/api/Download/chapter",
+        };
+        for (String invalidUrl : invalidUrls) {
+            try {
+                AppPrivateTransferPlugin.downloadToPrivateFile(
+                    filesDir,
+                    invalidUrl,
+                    "books/invalid.epub.partial",
+                    null,
+                    Collections.singletonMap("x-api-key", "secret-key"),
+                    5_000,
+                    5_000,
+                    true,
+                    AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                    null
+                );
+                fail("Expected OS-PLUG-FLTR-0005 rejection for: " + invalidUrl);
+            } catch (AppPrivateTransferPlugin.TransferException error) {
+                assertEquals(AppPrivateTransferPlugin.CODE_INVALID_URL, error.code);
+            }
+        }
+
+        // Direct cross-origin underscore hosts, HTTPS downgrades, HTTP-to-HTTPS switches, and auth queries fail before socket connect.
+        try {
+            AppPrivateTransferPlugin.validateTransferUri(
+                "http://kavita_two:5000/api/Download/chapter",
+                "http://kavita_one:5000"
+            );
+            fail("Expected cross-origin underscore host rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.userMessage().contains("different server"));
+        }
+
+        try {
+            AppPrivateTransferPlugin.validateTransferUri(
+                "http://kavita_server:5000/api/Download/chapter",
+                "https://kavita_server:5000"
+            );
+            fail("Expected HTTPS downgrade rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.userMessage().contains("HTTPS to insecure HTTP"));
+        }
+
+        try {
+            AppPrivateTransferPlugin.validateTransferUri(
+                "https://kavita_server:5000/api/Download/chapter",
+                "http://kavita_server:5000"
+            );
+            fail("Expected HTTP-to-HTTPS switch rejection");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertTrue(error.userMessage().contains("HTTP to HTTPS"));
+        }
+
+        String[] authKeys = new String[] {
+            "api_key",
+            "apiKey",
+            "x-api-key",
+            "authorization",
+            "auth",
+            "access_token",
+            "refresh-token",
+            "token",
+            "password",
+            "secret",
+        };
+        for (String authKey : authKeys) {
+            try {
+                AppPrivateTransferPlugin.validateTransferUri(
+                    "http://kavita_server:5000/api/Download/chapter?" + authKey + "=leaked",
+                    "http://kavita_server:5000"
+                );
+                fail("Expected sensitive auth query rejection for: " + authKey);
+            } catch (AppPrivateTransferPlugin.TransferException error) {
+                assertTrue(error.userMessage().contains("different server"));
+            }
+        }
+
+        assertEquals(0, foreignHits.get());
+        assertEquals(0, foreignAuthHeaders.get());
     }
 
     @Test

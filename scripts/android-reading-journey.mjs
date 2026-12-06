@@ -394,17 +394,23 @@ async function connectWebView() {
   }
 }
 
-export async function startFixture({ crossOriginRedirects = false } = {}) {
+export async function startFixture({
+  crossOriginRedirects = false,
+  sameOriginRedirects = true,
+} = {}) {
   const uploads = [];
   let downloads = 0;
   let covers = 0;
   let coverRedirects = 0;
   let downloadRedirects = 0;
+  let sameOriginCoverRedirects = 0;
+  let sameOriginDownloadRedirects = 0;
   let foreignAuthHeaders = 0;
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
+  let redirectSameOrigin = sameOriginRedirects;
   let epub = Buffer.alloc(0);
   const offlineRequests = [];
   const hostileRequests = [];
@@ -508,6 +514,29 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
             .end();
           return;
         }
+        if (redirectSameOrigin) {
+          sameOriginCoverRedirects += 1;
+          response
+            .writeHead(302, {
+              Location: '/cdn/Cover%20[Vol.1].png?edition={abc-123}',
+            })
+            .end();
+          return;
+        }
+        covers += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'image/png',
+            'Content-Length': coverPng.length,
+          })
+          .end(coverPng);
+        return;
+      case '/cdn/Cover%20[Vol.1].png':
+        if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
+          return;
+        }
         covers += 1;
         response
           .writeHead(200, {
@@ -524,6 +553,29 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
               Location: `${foreignOrigin}/api/Download/chapter${requestUrl.search}`,
             })
             .end();
+          return;
+        }
+        if (redirectSameOrigin) {
+          sameOriginDownloadRedirects += 1;
+          response
+            .writeHead(302, {
+              Location: '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+            })
+            .end();
+          return;
+        }
+        downloads += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': epub.length,
+          })
+          .end(epub);
+        return;
+      case '/cdn/Book%20[Vol.1].epub':
+        if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
           return;
         }
         downloads += 1;
@@ -577,6 +629,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get downloadRedirects() {
       return downloadRedirects;
     },
+    get sameOriginCoverRedirects() {
+      return sameOriginCoverRedirects;
+    },
+    get sameOriginDownloadRedirects() {
+      return sameOriginDownloadRedirects;
+    },
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
     },
@@ -595,6 +653,9 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     },
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
+    },
+    setSameOriginRedirects(value) {
+      redirectSameOrigin = value;
     },
     close() {
       server.close();
@@ -992,11 +1053,17 @@ async function run() {
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
     await waitFor('rendered online cover', () => web.evaluate(renderedCover));
+    if (fixture.sameOriginCoverRedirects < 1) {
+      throw new Error('Expected followed same-origin cover redirect.');
+    }
     if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
     await waitFor('manifest stylesheet and embedded font', () => web.evaluate(styledChapter(1)));
+    if (fixture.sameOriginDownloadRedirects !== 1) {
+      throw new Error('Expected one followed same-origin EPUB redirect.');
+    }
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 

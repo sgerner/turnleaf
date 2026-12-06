@@ -276,6 +276,52 @@ describe('Android reading journey fixture', () => {
     });
     expect(fixture.foreignRequests).toEqual(['/probe', '/probe-auth']);
     expect(fixture.foreignAuthHeaders).toBe(1);
+
+    fixture.setCrossOriginRedirects(false);
+    const sameOriginCoverRedirect = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Image/series-cover?seriesId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        redirect: 'manual',
+      },
+    );
+    expect(sameOriginCoverRedirect.status).toBe(302);
+    expect(sameOriginCoverRedirect.headers.get('location')).toBe(
+      '/cdn/Cover%20[Vol.1].png?edition={abc-123}',
+    );
+    const followedCover = await fetch(
+      `http://127.0.0.1:${fixture.port}${sameOriginCoverRedirect.headers.get('location')}`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    expect(followedCover.status).toBe(200);
+    expect(followedCover.headers.get('content-type')).toBe('image/png');
+
+    const sameOriginDownloadRedirect = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        redirect: 'manual',
+      },
+    );
+    expect(sameOriginDownloadRedirect.status).toBe(302);
+    expect(sameOriginDownloadRedirect.headers.get('location')).toBe(
+      '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+    );
+    const followedEpub = await fetch(
+      `http://127.0.0.1:${fixture.port}${sameOriginDownloadRedirect.headers.get('location')}`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    expect(followedEpub.status).toBe(200);
+    expect(followedEpub.headers.get('content-type')).toBe('application/epub+zip');
+    expect(fixture.sameOriginCoverRedirects).toBe(1);
+    expect(fixture.sameOriginDownloadRedirects).toBe(1);
+    expect(fixture.covers).toBe(1);
+    expect(fixture.downloads).toBe(1);
+    expect(fixture.notFoundPaths).toEqual([]);
   });
 
   it('builds a valid styled EPUB containing hostile subresource and escaped CSS vectors and records leaks', async () => {
