@@ -29,6 +29,7 @@ export const DEFAULT_RELEASE_APK_RELATIVE_PATH = join(
 export const EXPECTED_RELEASE_CERT_SHA256 =
   '062acb01b22c972bdfe81f224131eb0ea186c1493d046f6dff1ae64f77903e6c';
 export const EXPECTED_PACKAGE_NAME = 'app.turnleaf.reader';
+export const APK_TOOL_TIMEOUT_MS = 30_000;
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
 const COLON_SHA256_PATTERN = /^[0-9a-f]{2}(?::[0-9a-f]{2}){31}$/i;
@@ -675,6 +676,7 @@ export function verifyReleaseApk({
   candidates,
   ioOptions = {},
   run = spawnSync,
+  toolTimeoutMs = APK_TOOL_TIMEOUT_MS,
   env = process.env,
   platform = process.platform,
 } = {}) {
@@ -717,6 +719,7 @@ export function verifyReleaseApk({
       encoding: 'utf8',
       env: childEnvironment(apksigner.sdk.path, env, { includeSigningSecrets: false }),
       shell: platform === 'win32',
+      timeout: toolTimeoutMs,
     },
   );
 
@@ -742,6 +745,7 @@ export function verifyReleaseApk({
   const badgingResult = run(aapt2.aapt2Path, ['dump', 'badging', targetApkPath], {
     encoding: 'utf8',
     env: childEnvironment(aapt2.sdk.path, env, { includeSigningSecrets: false }),
+    timeout: toolTimeoutMs,
   });
 
   if (badgingResult.error || badgingResult.status !== 0) {
