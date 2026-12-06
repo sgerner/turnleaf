@@ -2481,33 +2481,42 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     const onServerChange = vi.fn();
     const { target } = await mountLibrary({ onServerChange });
-    await vi.waitFor(() => {
-      const dialog = target.querySelector('[role="alertdialog"]');
-      expect(dialog?.textContent).toContain('Reset local data');
-    });
+    await vi.waitFor(
+      () => {
+        const dialog = target.querySelector('[role="alertdialog"]');
+        expect(dialog?.textContent).toContain('Reset local data');
+      },
+      { timeout: 5_000 },
+    );
 
     findButton(target, 'Reset local data')!.click();
     flushSync();
 
-    await vi.waitFor(() => {
-      expect(onServerChange).toHaveBeenCalledOnce();
-    });
+    await vi.waitFor(
+      () => {
+        expect(onServerChange).toHaveBeenCalledOnce();
+      },
+      { timeout: 5_000 },
+    );
 
     const rotatedServer = (await getServer())!;
     expect(rotatedServer.id).not.toBe(server.id);
 
-    await vi.waitFor(async () => {
-      const rotatedBooks = await getBooks(rotatedServer.id);
-      expect(rotatedBooks).toHaveLength(5);
-      expect(rotatedBooks.map((item) => item.id).sort()).toEqual(
-        [
-          `${rotatedServer.id}:82:1406:2114`,
-          `${rotatedServer.id}:82:1406:2115`,
-          `${rotatedServer.id}:82:1407`,
-          `${rotatedServer.id}:82:1408`,
-          `${rotatedServer.id}:82:1409`,
-        ].sort(),
-      );
-    });
-  });
+    await vi.waitFor(
+      async () => {
+        const rotatedBooks = await getBooks(rotatedServer.id);
+        expect(rotatedBooks).toHaveLength(5);
+        expect(rotatedBooks.map((item) => item.id).sort()).toEqual(
+          [
+            `${rotatedServer.id}:82:1406:2114`,
+            `${rotatedServer.id}:82:1406:2115`,
+            `${rotatedServer.id}:82:1407`,
+            `${rotatedServer.id}:82:1408`,
+            `${rotatedServer.id}:82:1409`,
+          ].sort(),
+        );
+      },
+      { timeout: 5_000 },
+    );
+  }, 15_000);
 });

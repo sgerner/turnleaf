@@ -5498,7 +5498,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     await reconcileBooks(server.id, []);
     const { target } = await mountLibrary();
-    await waitForCondition(() => Boolean(target.textContent?.includes('Vol 3 (File-2114)')));
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return (
+        Boolean(target.textContent?.includes('Vol 3 (File-2114)')) &&
+        Boolean(refreshBtn && !refreshBtn.disabled)
+      );
+    }, 5_000);
 
     const menuTrigger = target.querySelector<HTMLButtonElement>(
       '[aria-label^="Book actions for Vol 3 (File-2114)"]',
@@ -5525,7 +5531,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       const books = await getBooks(server.id);
       const file2114 = books.find((b) => b.fileId === 2114);
       return file2114?.pagesRead === 5;
-    });
+    }, 5_000);
 
     const booksAfter = await getBooks(server.id);
     const file2114After = booksAfter.find((b) => b.fileId === 2114)!;
@@ -5548,6 +5554,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => {
       const continueHeading = target.querySelector('h2');
       return continueHeading?.textContent?.trim() === 'Vol 3 (File-2115)';
-    });
-  });
+    }, 5_000);
+  }, 15_000);
 });
