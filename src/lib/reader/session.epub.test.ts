@@ -6,6 +6,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import {
+  acceptRemoteProgress,
   getPendingSync,
   getPreferences,
   getReadingState,
@@ -8674,7 +8675,17 @@ describe('Reader return stack and excursion gating integration', () => {
   function mountReader(
     options: {
       initialCfi?: string | null;
+      initialXPath?: string | null;
       initialPercentage?: number | null;
+      initialRemoteAdoption?: {
+        fallback: {
+          cfi: string | null;
+          xpath: string | null;
+          percentage: number | null;
+        } | null;
+        accept: (resolvedCfi?: string) => Promise<boolean>;
+        abort?: () => void;
+      } | null;
       onSyncLatest?: (manual: boolean) => Promise<{
         xpath: string | null;
         percentage: number | null;
@@ -8690,7 +8701,9 @@ describe('Reader return stack and excursion gating integration', () => {
         bookId: testBook.id,
         title: testBook.title,
         initialCfi: options.initialCfi ?? null,
+        initialXPath: options.initialXPath ?? null,
         initialPercentage: options.initialPercentage ?? null,
+        initialRemoteAdoption: options.initialRemoteAdoption ?? null,
         onBack: vi.fn(),
         onRelocated: (loc) => {
           void saveLocalProgress(testBook, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
@@ -9681,5 +9694,124 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(await getPendingSync('server')).toEqual([]);
 
     await unmount(confirmExcursionReader);
+  });
+
+  it('aborts remote adoption on failing displayXPath at pageNum = 0 preserving local cfi, sync_queue, and returnStack, and saves resolved EPUB CFI on valid remote XPath open', async () => {
+    const savedLocalCfi = 'epubcfi(/6/6!/4/2)';
+    const savedLocalXPath = '//body/DocFragment[3]/body/p[1]';
+    await saveLocalProgress(testBook, savedLocalCfi, savedLocalXPath, 0.75, 2);
+    await setPreference(
+      returnStackPreferenceKey(testBook.id),
+      JSON.stringify([{ cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' }]),
+    );
+    const localBeforeAbort = await getReadingState(testBook.id);
+    expect(localBeforeAbort?.pendingSync).toBe(true);
+    expect(await getPendingSync('server')).toHaveLength(1);
+
+    const acceptSpy = vi.fn(async (resolvedCfi?: string) =>
+      acceptRemoteProgress(
+        testBook,
+        {
+          libraryId: testBook.libraryId,
+          seriesId: testBook.seriesId,
+          volumeId: testBook.volumeId,
+          chapterId: testBook.chapterId,
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/p[999]',
+          lastModifiedUtc: '2026-01-05T00:00:00.000Z',
+        },
+        localBeforeAbort!.syncRevision!,
+        localBeforeAbort!.localUpdatedAt,
+        resolvedCfi,
+      ),
+    );
+    const abortSpy = vi.fn();
+
+    // 1. Failing displayXPath at pageNum = 0 aborts remote adoption, preserves local cfi/sync_queue/returnStack, and restores local passage
+    const failedRemoteReader = mountReader({
+      initialCfi: null,
+      initialXPath: '//body/DocFragment[1]/body/p[999]',
+      initialPercentage: 0,
+      initialRemoteAdoption: {
+        fallback: {
+          cfi: savedLocalCfi,
+          xpath: savedLocalXPath,
+          percentage: 0.75,
+        },
+        accept: acceptSpy,
+        abort: abortSpy,
+      },
+    });
+    await settle();
+
+    expect(acceptSpy).not.toHaveBeenCalled();
+    expect(abortSpy).toHaveBeenCalledOnce();
+    expect(state.cfi).toBe(savedLocalCfi);
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: savedLocalCfi,
+      xpath: savedLocalXPath,
+      percentage: 0.75,
+      pendingSync: true,
+    });
+    expect(await getPendingSync('server')).toHaveLength(1);
+    expect(await savedReturnStack()).toEqual([
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
+    ]);
+
+    await unmount(failedRemoteReader);
+
+    // 2. Restoring a valid remote XPath on open saves resolved EPUB CFI into reading_state and retains it on close without turning pages
+    const validRemote = {
+      libraryId: testBook.libraryId,
+      seriesId: testBook.seriesId,
+      volumeId: testBook.volumeId,
+      chapterId: testBook.chapterId,
+      pageNum: 60,
+      bookScrollId: '//body/DocFragment[2]/body/p[1]',
+      lastModifiedUtc: '2026-01-06T00:00:00.000Z',
+    };
+    const localSnapshotForAccept = await getReadingState(testBook.id);
+    const validRemoteReader = mountReader({
+      initialCfi: null,
+      initialXPath: validRemote.bookScrollId,
+      initialPercentage: validRemote.pageNum / testBook.pages,
+      initialRemoteAdoption: {
+        fallback: {
+          cfi: savedLocalCfi,
+          xpath: savedLocalXPath,
+          percentage: 0.75,
+        },
+        accept: async (resolvedCfi) =>
+          acceptRemoteProgress(
+            testBook,
+            validRemote,
+            localSnapshotForAccept!.syncRevision!,
+            localSnapshotForAccept!.localUpdatedAt,
+            resolvedCfi,
+          ),
+      },
+    });
+    await settle();
+
+    const expectedResolvedRemoteCfi = 'epubcfi(/6/4!/4/2)';
+    expect(state.cfi).toBe(expectedResolvedRemoteCfi);
+    expect(await savedReturnStack()).toEqual([]);
+    expect(await getPendingSync('server')).toEqual([]);
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: expectedResolvedRemoteCfi,
+      xpath: validRemote.bookScrollId,
+      percentage: validRemote.pageNum / testBook.pages,
+      pendingSync: false,
+      serverPageNum: 60,
+    });
+
+    // Close without turning pages: exact resolved CFI remains persisted in reading_state
+    await unmount(validRemoteReader);
+    await settle();
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: expectedResolvedRemoteCfi,
+      xpath: validRemote.bookScrollId,
+      pendingSync: false,
+    });
   });
 });

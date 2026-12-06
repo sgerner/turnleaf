@@ -162,6 +162,16 @@
     accept?: (resolvedCfi?: string) => Promise<void>;
   };
 
+  type InitialRemoteAdoption = {
+    fallback: {
+      cfi: string | null;
+      xpath: string | null;
+      percentage: number | null;
+    } | null;
+    accept: (resolvedCfi?: string) => Promise<boolean>;
+    abort?: () => void;
+  };
+
   type TocSelectionOperation = {
     session: ReaderSession;
     dialogId: number;
@@ -197,6 +207,7 @@
     initialCfi = null,
     initialXPath = null,
     initialPercentage = null,
+    initialRemoteAdoption = null,
     onBack,
     onRelocated,
     localProgressErrorMessage = '',
@@ -216,6 +227,7 @@
     initialCfi?: string | null;
     initialXPath?: string | null;
     initialPercentage?: number | null;
+    initialRemoteAdoption?: InitialRemoteAdoption | null;
     onBack: () => void;
     onRelocated: (location: ReaderLocation) => void;
     localProgressErrorMessage?: string;
@@ -669,6 +681,8 @@
     let initialRestoreSettled = false;
     let seedPendingOnRestore = false;
     let restoredPosition = false;
+    const pendingInitialRemoteAdoption = initialRemoteAdoption;
+    nextSession.setInitialRestoreFallback?.(pendingInitialRemoteAdoption?.fallback ?? null);
     const restored = await nextSession.open(
       viewport,
       initialCfi,
@@ -881,7 +895,65 @@
       (illustration, opener) => openImageViewer(illustration, opener),
       handleFocusTransition,
     );
-    if (!destroyed) {
+    if (!destroyed && session === nextSession) {
+      let adoptedInitialRemote = false;
+      if (pendingInitialRemoteAdoption) {
+        const hasRemoteTarget = Boolean(
+          initialXPath || (typeof initialPercentage === 'number' && initialPercentage > 0),
+        );
+        const usedFallback = nextSession.didUseInitialRestoreFallback?.() === true;
+        const remoteRestored =
+          (hasRemoteTarget || pendingInitialRemoteAdoption.fallback === null) &&
+          restored !== false &&
+          !usedFallback;
+        if (remoteRestored) {
+          const navigationRevisionBeforeAccept = localNavigationRevision;
+          const restoreLinkRevision = linkReturnRevision;
+          const stillOwnsRestore = () =>
+            !destroyed &&
+            session === nextSession &&
+            localNavigationRevision === navigationRevisionBeforeAccept &&
+            linkReturnRevision === restoreLinkRevision &&
+            !hasPendingReaderNavigation(nextSession);
+          const currentLocationForAccept: ReaderLocation | null = location;
+          const resolvedRemoteCfi = currentLocationForAccept?.cfi || undefined;
+          adoptedInitialRemote = await pendingInitialRemoteAdoption.accept(resolvedRemoteCfi);
+          if (adoptedInitialRemote && stillOwnsRestore()) {
+            pendingReturn = null;
+            staySupersededReturn = false;
+            setReturnStack([]);
+          }
+        } else {
+          pendingInitialRemoteAdoption.abort?.();
+          if (!usedFallback && pendingInitialRemoteAdoption.fallback) {
+            const fallback = pendingInitialRemoteAdoption.fallback;
+            suppressSearchPendingDepth += 1;
+            try {
+              let fallbackRestored = false;
+              if (fallback.cfi) {
+                fallbackRestored =
+                  (await nextSession.displayCfi?.(fallback.cfi, 'search').catch(() => false)) ===
+                  true;
+              }
+              if (!fallbackRestored && fallback.xpath) {
+                fallbackRestored =
+                  (await nextSession.displayServerLocation?.(fallback.xpath).catch(() => false)) ===
+                  true;
+              }
+              if (
+                !fallbackRestored &&
+                typeof fallback.percentage === 'number' &&
+                fallback.percentage > 0
+              ) {
+                await nextSession.displayServerPercentage?.(fallback.percentage).catch(() => false);
+              }
+            } finally {
+              suppressSearchPendingDepth = Math.max(0, suppressSearchPendingDepth - 1);
+            }
+          }
+        }
+      }
+      if (destroyed || session !== nextSession) return;
       if (typeof nextSession.getDirection === 'function') {
         sessionDirection = nextSession.getDirection();
       }
@@ -891,7 +963,10 @@
       sessionReady = true;
       readingDirection = nextSession.readingDirection?.() ?? sessionDirection;
       initialRestoreSettled = true;
-      restoredPosition = Boolean(restored);
+      restoredPosition =
+        Boolean(restored) ||
+        adoptedInitialRemote ||
+        nextSession.didRestoreInitialFallbackPosition?.() === true;
       if (restoredPosition) {
         hasCommittedPosition = true;
       }
@@ -900,7 +975,9 @@
         if (restoredPosition) {
           recordHistoryLocation(currentLocation);
         }
-        reconcileReturnStackWithLocation(currentLocation.cfi);
+        if (!adoptedInitialRemote) {
+          reconcileReturnStackWithLocation(currentLocation.cfi);
+        }
       } else {
         seedPendingOnRestore = true;
       }

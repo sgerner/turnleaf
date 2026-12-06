@@ -1,4 +1,4 @@
-import { kavitaXPathSteps } from '../reader/kavita-xpath';
+import { deriveLocatorSpineIndex, kavitaXPathSteps } from '../reader/kavita-xpath';
 
 export function chooseFurthestProgress(
   localPercentage: number,
@@ -73,6 +73,25 @@ function normalizeLocatorXPath(xpath: string | null | undefined): string | null 
   return trimmed ? trimmed : null;
 }
 
+function localMatchesLegacyRemotePage(
+  local: OpenLocalProgress,
+  remotePageNum: number,
+  bookPages: number,
+  downloadedPages?: number | null,
+): boolean {
+  const derivedSpineIndex = deriveLocatorSpineIndex(local.xpath, local.cfi);
+  if (
+    derivedSpineIndex !== undefined &&
+    toKavitaPageNumber(local.percentage, bookPages, derivedSpineIndex, downloadedPages) ===
+      remotePageNum
+  ) {
+    return true;
+  }
+  return (
+    toKavitaPageNumber(local.percentage, bookPages, undefined, downloadedPages) === remotePageNum
+  );
+}
+
 function remoteMatchesServerBaseline(
   local: OpenLocalProgress,
   remote: OpenRemoteProgress,
@@ -96,10 +115,11 @@ export function chooseOpenProgress(
   preferFurthest: boolean,
   downloadedPages?: number | null,
 ): OpenProgressDecision {
-  const hasRemoteLocation = Boolean(remote?.bookScrollId || (remote && remote.pageNum > 0));
+  const hasRemoteLocation =
+    normalizeLocatorXPath(remote?.bookScrollId) !== null || Boolean(remote && remote.pageNum > 0);
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
-  if (!remote) return 'local';
+  if (!remote || !hasRemoteLocation) return 'local';
 
   const incompatibleSpine = Boolean(
     downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
@@ -107,9 +127,7 @@ export function chooseOpenProgress(
 
   const hasBaseline =
     typeof local.serverPageNum === 'number' && Number.isFinite(local.serverPageNum);
-  const remoteUnchanged = hasBaseline
-    ? remoteMatchesServerBaseline(local, remote)
-    : !hasRemoteLocation;
+  const remoteUnchanged = hasBaseline ? remoteMatchesServerBaseline(local, remote) : false;
 
   if (local.pendingSync) {
     if (remoteUnchanged) return 'local';
@@ -129,7 +147,7 @@ export function chooseOpenProgress(
     return remoteUnchanged ? 'local' : 'remote';
   }
 
-  if (!hasRemoteLocation || !preferFurthest) return 'local';
+  if (!preferFurthest) return 'local';
 
   if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
     return local.percentage < 1 ? 'remote' : 'local';
@@ -137,20 +155,28 @@ export function chooseOpenProgress(
 
   if (preferFurthest && remote) {
     if (local.percentage >= 1) return 'local';
-    if (!incompatibleSpine && local.xpath && remote.bookScrollId) {
-      if (normalizeLocatorXPath(local.xpath) === normalizeLocatorXPath(remote.bookScrollId)) {
-        const localPageNum = toKavitaPageNumber(
-          local.percentage,
-          bookPages,
-          undefined,
-          downloadedPages,
-        );
-        if (localPageNum === remote.pageNum) return 'local';
+    const normalizedLocalXPath = normalizeLocatorXPath(local.xpath);
+    const normalizedRemoteXPath = normalizeLocatorXPath(remote.bookScrollId);
+    if (!incompatibleSpine && normalizedLocalXPath && normalizedRemoteXPath) {
+      if (normalizedLocalXPath === normalizedRemoteXPath) {
+        if (localMatchesLegacyRemotePage(local, remote.pageNum, bookPages, downloadedPages)) {
+          return 'local';
+        }
         const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
         return chooseFurthestProgress(local.percentage, remotePercentage);
       }
-      const location = compareKavitaLocations(local.xpath, remote.bookScrollId);
+      const location = compareKavitaLocations(normalizedLocalXPath, normalizedRemoteXPath);
       return location === 'remote' ? 'remote' : 'local';
+    }
+    if (!incompatibleSpine && !normalizedLocalXPath && !normalizedRemoteXPath) {
+      const derivedSpineIndex = deriveLocatorSpineIndex(local.xpath, local.cfi);
+      if (
+        derivedSpineIndex !== undefined &&
+        toKavitaPageNumber(local.percentage, bookPages, derivedSpineIndex, downloadedPages) ===
+          remote.pageNum
+      ) {
+        return 'local';
+      }
     }
     const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
     return chooseFurthestProgress(local.percentage, remotePercentage);
