@@ -4,6 +4,7 @@
 
 - ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
 - fix: verify release digests and enforce publish guards
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
