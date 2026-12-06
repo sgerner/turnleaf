@@ -10,6 +10,7 @@ import {
   doesCatalogMatchSavedServer,
   evaluateServerContinuity,
   formatAccountIdentityKey,
+  formatServerOrigin,
   hasIncompatibleLibraries,
   hasPendingServerIdentityGate,
   INITIAL_SETUP_MESSAGES,
@@ -540,9 +541,13 @@ describe('connection helpers', () => {
       nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
     });
     expect(crossOriginSameAccount.confirmation).toBe('keep-or-reset');
-    expect(crossOriginSameAccount.reason).toBe('unverified-account');
+    expect(crossOriginSameAccount.reason).toBe('cross-origin-verified');
     expect(crossOriginSameAccount.rotateIdentity).toBe(false);
     expect(crossOriginSameAccount.requiresCatalogGate).toBe(true);
+    expect(formatServerOrigin('http://192.168.1.50:5000/kavita')).toBe('http://192.168.1.50:5000');
+    expect(formatServerOrigin('https://books.tailnet.ts.net/library')).toBe(
+      'https://books.tailnet.ts.net',
+    );
 
     // 3. Failed local read keeps old namespace durably gated and retryable without rotating or destroying data
     const failedLocalRead = evaluateServerContinuity({

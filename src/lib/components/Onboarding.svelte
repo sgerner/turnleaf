@@ -19,7 +19,7 @@
     type ServerConfig,
   } from '../database/database';
   import { saveServerLibraries } from '../database/shelves';
-  import type { KavitaLibrary } from '../kavita/types';
+  import type { KavitaAccountIdentity, KavitaLibrary } from '../kavita/types';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
   import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
   import {
@@ -42,6 +42,7 @@
     createLibraryFingerprint,
     evaluateServerContinuity,
     formatAccountIdentityKey,
+    formatServerOrigin,
     hasPendingCleanupWork,
     parsePendingCleanupJournal,
     parsePendingServerIdentityGate,
@@ -135,9 +136,11 @@
     changingServerAddress: boolean;
     continuity: ContinuityDecision;
     bookLibraries: KavitaLibrary[];
+    nextAccountIdentity: KavitaAccountIdentity | null;
     loadedCleanupJournal: PendingCleanupJournal;
     trackedPaths: string[];
     opener: HTMLElement | null;
+    step?: 'initial' | 'confirm-reset' | undefined;
     error?: string | undefined;
   };
 
@@ -232,7 +235,40 @@
 
   function cancelContinuityConfirm(): void {
     if (confirmSubmitting) return;
+    const cancelled = pendingContinuityConfirm;
     pendingContinuityConfirm = null;
+    if (cancelled?.changingServerAddress) {
+      changeServerAddress = false;
+      serverUrl = '';
+      allowHttp = false;
+      errorCause = null;
+      invalidField = null;
+    }
+  }
+
+  function onboardingContinuityFallbackFocus(changingAddress: boolean): () => HTMLElement | null {
+    return () => (changingAddress ? changeAddressButton : null) ?? submitButton;
+  }
+
+  function promptOnboardingResetStep(pending: PendingReconnectConfirmation): boolean {
+    pendingContinuityConfirm = {
+      ...pending,
+      step: 'confirm-reset',
+      error: undefined,
+    };
+    return true;
+  }
+
+  function onboardingKeepOrResetBody(pending: PendingReconnectConfirmation): string {
+    const username = pending.nextAccountIdentity?.username.trim();
+    if (pending.continuity.reason === 'cross-origin-verified' && username) {
+      return t('continuity.crossOriginVerified.body', {
+        username,
+        previousOrigin: formatServerOrigin(pending.savedServer.baseUrl),
+        nextOrigin: formatServerOrigin(pending.baseUrl),
+      });
+    }
+    return t('continuity.unverified.body');
   }
 
   async function executeReconnectRotation(
@@ -582,6 +618,7 @@
           changingServerAddress,
           continuity,
           bookLibraries: result.bookLibraries,
+          nextAccountIdentity,
           loadedCleanupJournal,
           trackedPaths,
           opener: activeElement() ?? submitButton,
@@ -957,12 +994,27 @@
 
 {#if pendingContinuityConfirm}
   {@const activePending = pendingContinuityConfirm}
-  {#if activePending.continuity.confirmation === 'keep-or-reset'}
+  {#if activePending.step === 'confirm-reset'}
+    <ConfirmDialog
+      bind:this={onboardingConfirmRef}
+      bind:submitting={confirmSubmitting}
+      title={t('continuity.confirmReset.title')}
+      description={t('continuity.confirmReset.body')}
+      tone="danger"
+      confirmLabel={t('continuity.resetAction')}
+      busyLabel={t('continuity.resettingAction')}
+      errorMessage={activePending.error}
+      opener={activePending.opener}
+      fallbackFocus={onboardingContinuityFallbackFocus(activePending.changingServerAddress)}
+      onCancel={cancelContinuityConfirm}
+      onConfirm={() => confirmReconnectChoice(activePending, 'reset')}
+    />
+  {:else if activePending.continuity.confirmation === 'keep-or-reset'}
     <ConfirmDialog
       bind:this={onboardingConfirmRef}
       bind:submitting={confirmSubmitting}
       title={t('continuity.unverified.title')}
-      description={t('continuity.unverified.body')}
+      description={onboardingKeepOrResetBody(activePending)}
       tone="primary"
       confirmLabel={t('continuity.keepAction')}
       busyLabel={t('continuity.keepingAction')}
@@ -971,10 +1023,10 @@
       secondaryTone="danger"
       errorMessage={activePending.error}
       opener={activePending.opener}
-      fallbackFocus={() => submitButton}
+      fallbackFocus={onboardingContinuityFallbackFocus(activePending.changingServerAddress)}
       onCancel={cancelContinuityConfirm}
       onConfirm={() => confirmReconnectChoice(activePending, 'keep')}
-      onSecondary={() => confirmReconnectChoice(activePending, 'reset')}
+      onSecondary={() => promptOnboardingResetStep(activePending)}
     />
   {:else}
     <ConfirmDialog
@@ -995,9 +1047,9 @@
       busyLabel={t('continuity.resettingAction')}
       errorMessage={activePending.error}
       opener={activePending.opener}
-      fallbackFocus={() => submitButton}
+      fallbackFocus={onboardingContinuityFallbackFocus(activePending.changingServerAddress)}
       onCancel={cancelContinuityConfirm}
-      onConfirm={() => confirmReconnectChoice(activePending, 'reset')}
+      onConfirm={() => promptOnboardingResetStep(activePending)}
     />
   {/if}
 {/if}

@@ -227,6 +227,8 @@ describe('ConfirmDialog', () => {
     await tick();
 
     const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const buttons = dialog.querySelectorAll<HTMLButtonElement>('button');
+    expect(document.activeElement).toBe(buttons[1]);
     expect(dialog.closest('.z-40')).not.toBeNull();
     expect(dialog.closest('.z-60')).toBeNull();
 

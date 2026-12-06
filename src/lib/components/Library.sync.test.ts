@@ -2091,6 +2091,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(resetConfirmButton).toBeDefined();
     resetConfirmButton!.click();
     flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((button) => button.textContent?.trim() === 'Reset local data')!
+      .click();
+    flushSync();
 
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
     const [rotatedServer, rotatedKey] = onServerChange.mock.calls[0] as [ServerConfig, string];
@@ -2185,6 +2192,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     ).find((btn) => btn.textContent?.trim() === 'Reset local data');
     expect(resetBtn).toBeDefined();
     resetBtn!.click();
+    flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
     flushSync();
 
     await waitForCondition(() => onServerChange.mock.calls.length === 1);
@@ -2351,6 +2365,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
     flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    flushSync();
 
     await waitForCondition(() =>
       onServerChange.mock.calls.some(([cfg]) => (cfg as ServerConfig).id !== server.id),
@@ -2440,6 +2461,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(onServerChange).not.toHaveBeenCalled();
     expect(clearDownloadedBooksMock).not.toHaveBeenCalled();
 
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
     Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();

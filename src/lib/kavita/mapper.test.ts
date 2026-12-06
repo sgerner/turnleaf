@@ -12,12 +12,14 @@ import {
   bookCoverKey,
   computeCoverKey,
   coverSlotKey,
+  formatMappedBookId,
   hasCompleteSeriesSummary,
   mapSeriesToBooks,
   matchesSeriesFingerprint,
   mergeBooksBatch,
   parseCoverKey,
   partitionSeriesDelta,
+  remapCatalogBooksToServer,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -1768,4 +1770,76 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('preserves multi-file sibling EPUB IDs and single-file chapter IDs when remapping to a rotated server', () => {
+  const series = normalizeSeriesPage([
+    {
+      id: 7,
+      name: 'Collected Editions',
+      libraryId: 1,
+      format: 3,
+      pages: 600,
+      pagesRead: 0,
+      created: '2026-09-01T00:00:00Z',
+    },
+  ])[0]!;
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 70,
+        minNumber: 1,
+        chapters: [
+          {
+            id: 700,
+            volumeId: 70,
+            title: 'Omnibus',
+            pages: 600,
+            pagesRead: 0,
+            format: 3,
+            files: [
+              { id: 101, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-a.epub' },
+              { id: 102, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-b.epub' },
+              { id: 103, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-c.epub' },
+            ],
+          },
+          {
+            id: 701,
+            volumeId: 70,
+            title: 'Companion',
+            pages: 120,
+            pagesRead: 0,
+            format: 3,
+            files: [
+              {
+                id: 201,
+                format: 3,
+                extension: '.epub',
+                bytes: 1024,
+                filePath: '/books/companion.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const mapped = mapSeriesToBooks('primary', series, detail);
+  expect(mapped.map((book) => book.id)).toEqual([
+    'primary:7:700:101',
+    'primary:7:700:102',
+    'primary:7:700:103',
+    'primary:7:701',
+  ]);
+  expect(formatMappedBookId('rotated-1', 7, 700, 101, true)).toBe('rotated-1:7:700:101');
+  expect(formatMappedBookId('rotated-1', 7, 701, 201, false)).toBe('rotated-1:7:701');
+
+  const remapped = remapCatalogBooksToServer(mapped, 'rotated-1');
+  expect(remapped.map((book) => ({ id: book.id, serverId: book.serverId }))).toEqual([
+    { id: 'rotated-1:7:700:101', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:700:102', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:700:103', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:701', serverId: 'rotated-1' },
+  ]);
 });

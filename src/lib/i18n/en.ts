@@ -838,6 +838,14 @@ export const en = {
   'continuity.unverified.title': 'Keep your saved library or reset local data?',
   'continuity.unverified.body':
     'Turnleaf could not verify automatically that this connection uses the same Kavita account. Keep your saved library if this is the same account, or reset local data if you are switching accounts.',
+  'continuity.crossOriginVerified.body':
+    'Verified Kavita account {username} when changing server origin from {previousOrigin} to {nextOrigin}. Keep your saved library if both addresses point to the same Kavita server, or reset local data if this is a separate server.',
+  'continuity.confirmReset.title': 'Confirm local data reset?',
+  'continuity.confirmReset.body':
+    'Resetting permanently deletes local books, downloads, bookmarks, highlights, notes, and unsynced progress from this device before loading the new library. This cannot be undone.',
+  'continuity.gateDismissed.banner':
+    'Online books, cover loading, and progress sync remain paused until you review this server connection. Downloaded books stay available.',
+  'continuity.gateDismissed.reviewAction': 'Review connection',
   'continuity.keepAction': 'Keep saved library',
   'continuity.keepingAction': 'Keeping library…',
   'continuity.resetAction': 'Reset local data',

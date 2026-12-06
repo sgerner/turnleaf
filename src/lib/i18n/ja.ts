@@ -854,6 +854,14 @@ export const ja: PartialMessages = {
     '保存済みのライブラリを保持しますか、ローカルデータをリセットしますか？',
   'continuity.unverified.body':
     'この接続が同じ Kavita アカウントを使用しているか自動で確認できませんでした。同じアカウントの場合は保存済みのライブラリを保持し、アカウントを切り替える場合はローカルデータをリセットしてください。',
+  'continuity.crossOriginVerified.body':
+    'サーバーのオリジンを {previousOrigin} から {nextOrigin} に変更する際、Kavita アカウント {username} を確認しました。両方のアドレスが同じ Kavita サーバーを指している場合は保存済みのライブラリを保持し、別のサーバーの場合はローカルデータをリセットしてください。',
+  'continuity.confirmReset.title': 'ローカルデータのリセットを確認しますか？',
+  'continuity.confirmReset.body':
+    'リセットすると、新しいライブラリを読み込む前に、この端末からローカルの書籍、ダウンロード、しおり、ハイライト、メモ、未同期の読書進捗が完全に削除されます。この操作は元に戻せません。',
+  'continuity.gateDismissed.banner':
+    'このサーバー接続を確認するまで、オンラインの書籍、表紙の読み込み、進捗の同期は一時停止されたままになります。ダウンロード済みの書籍は引き続き利用できます。',
+  'continuity.gateDismissed.reviewAction': '接続を確認',
   'continuity.keepAction': '保存済みのライブラリを保持',
   'continuity.keepingAction': '保持しています…',
   'continuity.resetAction': 'ローカルデータをリセット',

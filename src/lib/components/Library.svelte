@@ -100,6 +100,7 @@
     createRotatedServerId,
     evaluateServerContinuity,
     formatAccountIdentityKey,
+    formatServerOrigin,
     hasConflictingSavedChapters,
     hasIncompatibleLibraries,
     hasPendingCleanupWork,
@@ -149,17 +150,13 @@
     mapSeriesToBooks,
     mergeBooksBatch,
     partitionSeriesDelta,
+    remapCatalogBooksToServer,
     toSeriesFingerprint,
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
   import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
-  import {
-    extractPastedOpdsUrl,
-    hasSameServerOrigin,
-    normalizeServerUrl,
-    ServerUrlError,
-  } from '../kavita/url';
+  import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { returnStackPreferenceKey } from '../reader/bookmarks';
   import type { ReaderLocation } from '../reader/session';
   import {
@@ -498,6 +495,7 @@
         nextAccountIdentity: KavitaAccountIdentity | null;
         opener: HTMLElement | null;
         settingsSessionId: number;
+        step?: 'initial' | 'confirm-reset' | undefined;
         error?: string | undefined;
       }
     | {
@@ -514,6 +512,7 @@
         mapped: BookRecord[];
         snapshotStartedAt: string;
         opener: HTMLElement | null;
+        step?: 'initial' | 'confirm-reset' | undefined;
         error?: string | undefined;
       };
 
@@ -521,10 +520,18 @@
   let pendingGateConfirm = $state<Extract<LibraryConfirmation, { kind: 'gate-continuity' }> | null>(
     null,
   );
+  let gateConfirmDismissed = $state(false);
+  let reviewConnectionButton = $state<HTMLButtonElement | null>(null);
   let pendingServerIdentityVerification = $state(
     untrack(() => Boolean(initialVerifyServerIdentity)),
   );
   const localAccessBlocked = $derived(transitioningConnection);
+  const showContinuityGateBanner = $derived(
+    gateConfirmDismissed &&
+      pendingGateConfirm !== null &&
+      libraryConfirm?.kind !== 'gate-continuity' &&
+      !localAccessBlocked,
+  );
   const pendingContinuityChoice = $derived(
     libraryConfirm?.kind === 'settings-continuity' ||
       libraryConfirm?.kind === 'gate-continuity' ||
@@ -1123,6 +1130,7 @@
   let localeSwitchSequence = 0;
 
   let editingServerAddress = $state(false);
+  let addressEditInitialKey = '';
   let nextServerUrl = $state('');
   let allowInsecureServerUrl = $state(false);
   let savingServerAddress = $state(false);
@@ -2037,12 +2045,20 @@
   });
 
   $effect(() => {
-    if (!reading && !libraryConfirm && pendingGateConfirm) {
+    if (!reading && !libraryConfirm && pendingGateConfirm && !gateConfirmDismissed) {
       const queued = pendingGateConfirm;
       untrack(() => {
-        pendingGateConfirm = null;
         if (isCurrentConnection(queued.generation, queued.serverId, queued.credentialRef)) {
-          libraryConfirm = queued;
+          libraryConfirm = {
+            ...queued,
+            id: ++libraryConfirmSequence,
+            step: 'initial',
+            error: undefined,
+            opener: activeElement(),
+          };
+        } else {
+          pendingGateConfirm = null;
+          gateConfirmDismissed = false;
         }
       });
     }
@@ -4799,10 +4815,12 @@
             snapshotStartedAt,
             opener: activeElement(),
           };
+          pendingGateConfirm = confirmPayload;
+          gateConfirmDismissed = false;
           if (!reading && !libraryConfirm) {
             libraryConfirm = confirmPayload;
-          } else if (!pendingGateConfirm && libraryConfirm?.kind !== 'gate-continuity') {
-            pendingGateConfirm = confirmPayload;
+          } else if (libraryConfirm?.kind === 'gate-continuity') {
+            libraryConfirm = confirmPayload;
           }
           return false;
         }
@@ -4826,10 +4844,12 @@
             snapshotStartedAt,
             opener: activeElement(),
           };
+          pendingGateConfirm = confirmPayload;
+          gateConfirmDismissed = false;
           if (!reading && !libraryConfirm) {
             libraryConfirm = confirmPayload;
-          } else if (!pendingGateConfirm && libraryConfirm?.kind !== 'gate-continuity') {
-            pendingGateConfirm = confirmPayload;
+          } else if (libraryConfirm?.kind === 'gate-continuity') {
+            libraryConfirm = confirmPayload;
           }
           return false;
         }
@@ -4893,6 +4913,8 @@
         startupStateReadFailed = false;
         pendingServerIdentityVerification = false;
         pendingGateConfirm = null;
+        gateConfirmDismissed = false;
+        coverReloadRequest += 1;
         onServerIdentityVerified?.();
         await syncProgress({ showFeedback: false, recoveryProbe: true });
       }
@@ -5303,6 +5325,7 @@
     expectedGeneration: number,
     targetServerId: string,
     expectedCredentialRef: string,
+    verifiedLibraries?: readonly KavitaLibrary[],
   ): Promise<void> {
     const isCurrent = () =>
       !signal.aborted &&
@@ -5315,9 +5338,11 @@
     await Promise.all([
       (async () => {
         const cachedLibraries =
-          typeof shelfClient.getLastBookLibraries === 'function'
-            ? shelfClient.getLastBookLibraries()
-            : null;
+          verifiedLibraries && verifiedLibraries.length > 0
+            ? [...verifiedLibraries]
+            : typeof shelfClient.getLastBookLibraries === 'function'
+              ? shelfClient.getLastBookLibraries()
+              : null;
         const libraries =
           cachedLibraries ??
           (typeof shelfClient.getBookLibraries === 'function'
@@ -6042,11 +6067,96 @@
     if (libraryConfirmBusy) {
       return;
     }
-    const previousKind = libraryConfirm?.kind;
+    const cancelled = libraryConfirm;
     libraryConfirm = null;
-    if (previousKind === 'settings-continuity') {
+    if (!cancelled) return;
+    if (cancelled.kind === 'gate-continuity') {
+      if (isCurrentConnection(cancelled.generation, cancelled.serverId, cancelled.credentialRef)) {
+        pendingGateConfirm = {
+          ...(pendingGateConfirm ?? cancelled),
+          step: 'initial',
+          error: undefined,
+        };
+        gateConfirmDismissed = true;
+      } else {
+        pendingGateConfirm = null;
+        gateConfirmDismissed = false;
+      }
+      return;
+    }
+    if (cancelled.kind === 'settings-continuity') {
+      if (cancelled.source === 'address') {
+        editingServerAddress = false;
+        nextServerUrl = activeServer.baseUrl;
+        allowInsecureServerUrl = false;
+        replacementApiKey = addressEditInitialKey;
+        addressErrorCause = null;
+        addressInvalidField = null;
+      }
       coverReloadRequest += 1;
     }
+  }
+
+  function reopenGateContinuity(): void {
+    if (
+      !pendingGateConfirm ||
+      libraryConfirm ||
+      reading ||
+      localAccessBlocked ||
+      libraryConfirmBusy ||
+      savingServerAddress ||
+      replacingApiKey ||
+      transitioningConnection
+    ) {
+      return;
+    }
+    if (
+      !isCurrentConnection(
+        pendingGateConfirm.generation,
+        pendingGateConfirm.serverId,
+        pendingGateConfirm.credentialRef,
+      )
+    ) {
+      pendingGateConfirm = null;
+      gateConfirmDismissed = false;
+      return;
+    }
+    gateConfirmDismissed = false;
+    libraryConfirm = {
+      ...pendingGateConfirm,
+      id: ++libraryConfirmSequence,
+      step: 'initial',
+      error: undefined,
+      opener: activeElement(),
+    };
+  }
+
+  function promptContinuityResetStep(
+    activeConfirm: Extract<
+      LibraryConfirmation,
+      { kind: 'settings-continuity' | 'gate-continuity' }
+    >,
+  ): boolean {
+    libraryConfirm = {
+      ...activeConfirm,
+      step: 'confirm-reset',
+      error: undefined,
+    };
+    return true;
+  }
+
+  function settingsKeepOrResetBody(
+    activeConfirm: Extract<LibraryConfirmation, { kind: 'settings-continuity' }>,
+  ): string {
+    const username = activeConfirm.nextAccountIdentity?.username.trim();
+    if (activeConfirm.reason === 'cross-origin-verified' && username) {
+      return t('continuity.crossOriginVerified.body', {
+        username,
+        previousOrigin: formatServerOrigin(activeConfirm.serverSnapshot.baseUrl),
+        nextOrigin: formatServerOrigin(activeConfirm.nextBaseUrl),
+      });
+    }
+    return t('continuity.unverified.body');
   }
 
   function markDoneDescription(book: BookRecord): string {
@@ -7944,11 +8054,18 @@
       libraryConfirm?.kind === 'settings-continuity'
     ) {
       const wasSettingsContinuity = libraryConfirm.kind === 'settings-continuity';
+      if (libraryConfirm.kind === 'settings-continuity' && libraryConfirm.source === 'address') {
+        replacementApiKey = addressEditInitialKey;
+      }
       libraryConfirm = null;
       if (wasSettingsContinuity) {
         coverReloadRequest += 1;
       }
     }
+    if (editingServerAddress) {
+      replacementApiKey = addressEditInitialKey;
+    }
+    addressEditInitialKey = '';
     settingsVisible = false;
     notesBackupMessage = '';
     notesBackupError = '';
@@ -8079,6 +8196,7 @@
     addressInvalidField = null;
     addressStatusMessage = '';
     settingsErrorCause = null;
+    addressEditInitialKey = replacementApiKey;
     nextServerUrl = activeServer.baseUrl;
     allowInsecureServerUrl = false;
     editingServerAddress = true;
@@ -8090,6 +8208,8 @@
     editingServerAddress = false;
     nextServerUrl = activeServer.baseUrl;
     allowInsecureServerUrl = false;
+    replacementApiKey = addressEditInitialKey;
+    addressEditInitialKey = '';
     addressErrorCause = null;
     addressInvalidField = null;
     void tick().then(() => restoreFocus(changeServerAddressButton));
@@ -8124,6 +8244,7 @@
     actionMenuBook = null;
     actionMenuError = '';
     pendingGateConfirm = null;
+    gateConfirmDismissed = false;
     if (!deletingServer && !options?.preserveConfirm) libraryConfirm = null;
     clearProgressSyncTimer();
     reconnectBringUpActive = false;
@@ -8195,9 +8316,8 @@
         });
         throw new SettingsMessageError('onboarding.error.acceptHttp');
       }
-      const sameOrigin = hasSameServerOrigin(startingServer.baseUrl, normalized.baseUrl);
       const explicitKey = replacementApiKey.trim() || normalized.apiKey || '';
-      const candidateKey = explicitKey || (sameOrigin ? startingApiKey : '');
+      const candidateKey = explicitKey || startingApiKey;
       if (!candidateKey) {
         addressInvalidField = 'key';
         recordDiagnostic({
@@ -8388,6 +8508,7 @@
       markKavitaReachable();
       nextServerUrl = normalized.baseUrl;
       replacementApiKey = '';
+      addressEditInitialKey = '';
       editingServerAddress = false;
       allowInsecureServerUrl = false;
       if (credentialCleanupWarning || rotation.cleanupWarning) {
@@ -9222,6 +9343,15 @@
     }
   }
 
+  function settingsContinuityFallbackFocus(
+    source: 'address' | 'api-key',
+  ): () => HTMLElement | null {
+    return () =>
+      (source === 'address' ? changeServerAddressButton : null) ??
+      settingsDialog ??
+      settingsTriggerButton;
+  }
+
   async function confirmSettingsContinuity(
     initiatingConfirm: Extract<LibraryConfirmation, { kind: 'settings-continuity' }>,
     choice: 'keep' | 'reset',
@@ -9348,6 +9478,8 @@
       );
     }
     pendingServerIdentityVerification = false;
+    pendingGateConfirm = null;
+    gateConfirmDismissed = false;
     connectionGeneration += 1;
     const postRotateGeneration = connectionGeneration;
     activeServer = updatedServer;
@@ -9376,6 +9508,7 @@
     if (activeConfirm.source === 'address') {
       nextServerUrl = activeConfirm.nextBaseUrl;
       replacementApiKey = '';
+      addressEditInitialKey = '';
       editingServerAddress = false;
       allowInsecureServerUrl = false;
       if (credentialCleanupWarning || rotation.cleanupWarning) {
@@ -9485,6 +9618,8 @@
     startupStateReadFailed = false;
     pendingServerIdentityVerification = false;
     pendingGateConfirm = null;
+    gateConfirmDismissed = false;
+    coverReloadRequest += 1;
     if (libraryConfirm?.id === activeConfirm.id) {
       libraryConfirm = null;
     }
@@ -9508,7 +9643,26 @@
       !offline &&
       isCurrentConnection(activeConfirm.generation, targetServerId, targetCredentialRef)
     ) {
-      await syncProgress(false);
+      const gateClient = new KavitaClient(
+        activeServer.baseUrl,
+        activeConfirm.apiKey,
+        ensureClientTransport,
+      );
+      await syncOptionalShelves(
+        mountDestroyController.signal,
+        gateClient,
+        activeConfirm.generation,
+        targetServerId,
+        targetCredentialRef,
+        activeConfirm.verifiedLibraries,
+      );
+      if (
+        !destroyed &&
+        !offline &&
+        isCurrentConnection(activeConfirm.generation, targetServerId, targetCredentialRef)
+      ) {
+        await syncProgress(false);
+      }
     }
     return true;
   }
@@ -9603,11 +9757,7 @@
     connectionGeneration += 1;
     const nextGeneration = connectionGeneration;
     startupStateReadFailed = false;
-    const remappedCatalog = activeConfirm.mapped.map((item) => ({
-      ...item,
-      id: `${nextServerId}:${item.seriesId}:${item.chapterId}`,
-      serverId: nextServerId,
-    }));
+    const remappedCatalog = remapCatalogBooksToServer(activeConfirm.mapped, nextServerId);
     pendingCleanupJournal = nextJournal;
     onPendingCleanupJournalChange?.(nextJournal);
     currentIdentityBinding = parseServerIdentityBinding(nextBindingRaw, nextServerId);
@@ -9616,6 +9766,7 @@
     }
     pendingServerIdentityVerification = false;
     pendingGateConfirm = null;
+    gateConfirmDismissed = false;
     activeServer = rotatedServer;
     transitioningConnection = false;
     if (libraryConfirm?.id === activeConfirm.id) {
@@ -9639,6 +9790,25 @@
       incomplete: false,
       snapshotStartedAt: activeConfirm.snapshotStartedAt,
     });
+    if (
+      !destroyed &&
+      !offline &&
+      isCurrentConnection(nextGeneration, nextServerId, rotatedServer.credentialRef)
+    ) {
+      const gateClient = new KavitaClient(
+        rotatedServer.baseUrl,
+        activeConfirm.apiKey,
+        ensureClientTransport,
+      );
+      await syncOptionalShelves(
+        mountDestroyController.signal,
+        gateClient,
+        nextGeneration,
+        nextServerId,
+        rotatedServer.credentialRef,
+        activeConfirm.verifiedLibraries,
+      );
+    }
     return true;
   }
 
@@ -10581,6 +10751,29 @@
               {t('common.dismiss')}
             </button>
           {/if}
+        </div>
+      {/if}
+      {#if showContinuityGateBanner}
+        <div
+          class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3 p-3.5"
+          data-banner="continuity-gate"
+          role="alert"
+        >
+          <p class="min-w-[14rem] flex-1 break-words">
+            {t('continuity.gateDismissed.banner')}
+          </p>
+          <button
+            bind:this={reviewConnectionButton}
+            class="btn btn-sm btn-multiline preset-tonal-warning min-h-11 shrink-0"
+            type="button"
+            onclick={reopenGateContinuity}
+            disabled={libraryConfirmBusy ||
+              savingServerAddress ||
+              replacingApiKey ||
+              transitioningConnection}
+          >
+            {t('continuity.gateDismissed.reviewAction')}
+          </button>
         </div>
       {/if}
       {#if message}
@@ -11941,13 +12134,29 @@
     />
   {:else if libraryConfirm.kind === 'settings-continuity'}
     {@const activeConfirm = libraryConfirm}
-    {#if activeConfirm.confirmation === 'keep-or-reset'}
+    {#if activeConfirm.step === 'confirm-reset'}
+      <ConfirmDialog
+        bind:this={libraryConfirmRef}
+        bind:dialogElement={libraryConfirmDialog}
+        bind:submitting={confirmSubmitting}
+        title={t('continuity.confirmReset.title')}
+        description={t('continuity.confirmReset.body')}
+        tone="danger"
+        confirmLabel={t('continuity.resetAction')}
+        busyLabel={t('continuity.resettingAction')}
+        errorMessage={activeConfirm.error}
+        opener={activeConfirm.opener}
+        fallbackFocus={settingsContinuityFallbackFocus(activeConfirm.source)}
+        onCancel={cancelLibraryConfirm}
+        onConfirm={() => confirmSettingsContinuity(activeConfirm, 'reset')}
+      />
+    {:else if activeConfirm.confirmation === 'keep-or-reset'}
       <ConfirmDialog
         bind:this={libraryConfirmRef}
         bind:dialogElement={libraryConfirmDialog}
         bind:submitting={confirmSubmitting}
         title={t('continuity.unverified.title')}
-        description={t('continuity.unverified.body')}
+        description={settingsKeepOrResetBody(activeConfirm)}
         tone="primary"
         confirmLabel={t('continuity.keepAction')}
         busyLabel={t('continuity.keepingAction')}
@@ -11956,10 +12165,10 @@
         secondaryTone="danger"
         errorMessage={activeConfirm.error}
         opener={activeConfirm.opener}
-        fallbackFocus={() => settingsDialog ?? settingsTriggerButton}
+        fallbackFocus={settingsContinuityFallbackFocus(activeConfirm.source)}
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmSettingsContinuity(activeConfirm, 'keep')}
-        onSecondary={() => confirmSettingsContinuity(activeConfirm, 'reset')}
+        onSecondary={() => promptContinuityResetStep(activeConfirm)}
       />
     {:else}
       <ConfirmDialog
@@ -11981,14 +12190,33 @@
         busyLabel={t('continuity.resettingAction')}
         errorMessage={activeConfirm.error}
         opener={activeConfirm.opener}
-        fallbackFocus={() => settingsDialog ?? settingsTriggerButton}
+        fallbackFocus={settingsContinuityFallbackFocus(activeConfirm.source)}
         onCancel={cancelLibraryConfirm}
-        onConfirm={() => confirmSettingsContinuity(activeConfirm, 'reset')}
+        onConfirm={() => promptContinuityResetStep(activeConfirm)}
       />
     {/if}
   {:else if libraryConfirm.kind === 'gate-continuity'}
     {@const activeConfirm = libraryConfirm}
-    {#if activeConfirm.confirmation === 'keep-or-reset'}
+    {#if activeConfirm.step === 'confirm-reset'}
+      <ConfirmDialog
+        bind:this={libraryConfirmRef}
+        bind:dialogElement={libraryConfirmDialog}
+        bind:submitting={confirmSubmitting}
+        title={t('continuity.confirmReset.title')}
+        description={t('continuity.confirmReset.body')}
+        tone="danger"
+        confirmLabel={t('continuity.resetAction')}
+        busyLabel={t('continuity.resettingAction')}
+        errorMessage={activeConfirm.error}
+        opener={activeConfirm.opener}
+        fallbackFocus={() =>
+          reviewConnectionButton ??
+          libraryMain?.querySelector<HTMLElement>('#library-results') ??
+          settingsTriggerButton}
+        onCancel={cancelLibraryConfirm}
+        onConfirm={() => confirmGateContinuityReset(activeConfirm)}
+      />
+    {:else if activeConfirm.confirmation === 'keep-or-reset'}
       <ConfirmDialog
         bind:this={libraryConfirmRef}
         bind:dialogElement={libraryConfirmDialog}
@@ -12004,10 +12232,12 @@
         errorMessage={activeConfirm.error}
         opener={activeConfirm.opener}
         fallbackFocus={() =>
-          libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton}
+          reviewConnectionButton ??
+          libraryMain?.querySelector<HTMLElement>('#library-results') ??
+          settingsTriggerButton}
         onCancel={cancelLibraryConfirm}
         onConfirm={() => confirmGateContinuityKeep(activeConfirm)}
-        onSecondary={() => confirmGateContinuityReset(activeConfirm)}
+        onSecondary={() => promptContinuityResetStep(activeConfirm)}
       />
     {:else}
       <ConfirmDialog
@@ -12030,9 +12260,11 @@
         errorMessage={activeConfirm.error}
         opener={activeConfirm.opener}
         fallbackFocus={() =>
-          libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton}
+          reviewConnectionButton ??
+          libraryMain?.querySelector<HTMLElement>('#library-results') ??
+          settingsTriggerButton}
         onCancel={cancelLibraryConfirm}
-        onConfirm={() => confirmGateContinuityReset(activeConfirm)}
+        onConfirm={() => promptContinuityResetStep(activeConfirm)}
       />
     {/if}
   {:else}

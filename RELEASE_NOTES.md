@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: add continuity recovery banner and reset guardrails
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

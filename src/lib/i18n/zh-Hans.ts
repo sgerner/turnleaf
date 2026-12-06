@@ -770,6 +770,14 @@ export const zhHans: PartialMessages = {
   'continuity.unverified.title': '保留已保存的书库还是重置本地数据？',
   'continuity.unverified.body':
     'Turnleaf 无法自动验证此连接是否使用同一个 Kavita 账户。如果是同一账户，请保留已保存的书库；如果正在切换账户，请重置本地数据。',
+  'continuity.crossOriginVerified.body':
+    '将服务器源从 {previousOrigin} 更改为 {nextOrigin} 时，已验证 Kavita 账户 {username}。如果两个地址指向同一台 Kavita 服务器，请保留已保存的书库；如果这是一台独立的服务器，请重置本地数据。',
+  'continuity.confirmReset.title': '确认重置本地数据？',
+  'continuity.confirmReset.body':
+    '重置将在加载新书库之前，从此设备永久删除本地书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。此操作无法撤销。',
+  'continuity.gateDismissed.banner':
+    '在您检查此服务器连接之前，在线书籍、封面加载和阅读进度同步将保持暂停。已下载的书籍仍可正常阅读。',
+  'continuity.gateDismissed.reviewAction': '检查连接',
   'continuity.keepAction': '保留已保存的书库',
   'continuity.keepingAction': '正在保留书库…',
   'continuity.resetAction': '重置本地数据',
