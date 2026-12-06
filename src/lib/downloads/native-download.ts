@@ -18,6 +18,7 @@ import {
   KavitaError,
   nativeHeader,
 } from '../kavita/redirects';
+import { ServerUrlError } from '../kavita/url';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   EpubValidationError,
@@ -133,6 +134,7 @@ export class EpubTransferError extends Error {
     readonly status: number | undefined,
     readonly connectionFailed: boolean,
     readonly transportDenied = false,
+    readonly invalidUrl = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -145,6 +147,7 @@ export class CoverTransferError extends Error {
     readonly status: number | undefined,
     readonly connectionFailed = false,
     readonly transportDenied = false,
+    readonly invalidUrl = false,
   ) {
     super(
       status === undefined
@@ -734,7 +737,7 @@ export async function downloadEpub(
   const finalPath = `${BOOK_DIRECTORY}/${resolvedBookId}.epub`;
   const runId = options?.runId ?? createEpubRunId();
   assertSafeDownloadRunId(runId);
-  let activeHopUrl = target.url;
+  let activeHopUrl = target.normalizedUrl;
   const progressSource = isAndroidNative() ? AppPrivateTransfer : FileTransfer;
   const listener = onProgress
     ? await progressSource
@@ -771,10 +774,10 @@ export async function downloadEpub(
           temporaryPath,
           signal,
           transfer: async (temporaryUri) => {
-            activeHopUrl = target.url;
+            activeHopUrl = target.normalizedUrl;
             try {
               await downloadFileWithRedirects({
-                initialUrl: target.url,
+                initialUrl: target.normalizedUrl,
                 normalizedInitialUrl: target.normalizedUrl,
                 serverOrigin: target.serverOrigin,
                 path: temporaryUri,
@@ -794,6 +797,9 @@ export async function downloadEpub(
               if (error instanceof DOMException && error.name === 'AbortError') throw error;
               if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
               const { code, status } = readTransferFailure(error);
+              if (code === 'OS-PLUG-FLTR-0005') {
+                throw new EpubTransferError(undefined, false, false, true);
+              }
               const connectionFailed = code === 'OS-PLUG-FLTR-0008';
               const retryable =
                 status === undefined ? connectionFailed : RETRYABLE_HTTP_STATUSES.has(status);
@@ -1151,13 +1157,14 @@ async function deleteSupersededCovers(
   const listing = await readdirDataDirectory(directory).catch(() => null);
   if (!listing?.files) return;
   for (const file of listing.files) {
-    const protectedNames = getProtectedFileNames?.();
     if (
       file.type !== 'file' ||
       file.name === activeFileName ||
-      protectedNames?.has(file.name) ||
       !isSameCoverSlotFile(file.name, slotPrefix)
     ) {
+      continue;
+    }
+    if (getProtectedFileNames?.().has(file.name)) {
       continue;
     }
     await deleteDataFileQuietly(`${directory}/${file.name}`);
@@ -1389,7 +1396,7 @@ export async function cacheCover(
   const resolveCurrentCoverKey = resolveCurrentCoverKeyArg ?? options?.resolveCurrentCoverKey;
   const candidateUrls = typeof downloadUrl === 'string' ? [downloadUrl] : [...downloadUrl];
   if (candidateUrls.length === 0) {
-    throw new Error('Invalid Kavita cover address.');
+    throw new ServerUrlError('Invalid Kavita cover address.');
   }
   const targets = candidateUrls.map((url) =>
     assertSafeTransferTarget(url, serverOrigin, 'Invalid Kavita cover address.'),
@@ -1556,7 +1563,7 @@ export async function cacheCover(
                 const target = targets[index]!;
                 try {
                   await downloadFileWithRedirects({
-                    initialUrl: target.url,
+                    initialUrl: target.normalizedUrl,
                     normalizedInitialUrl: target.normalizedUrl,
                     serverOrigin: target.serverOrigin,
                     path: temporaryUri,
@@ -1584,7 +1591,11 @@ export async function cacheCover(
                       error.status,
                       error.connectionFailed,
                       error.transportDenied,
+                      error.invalidUrl,
                     );
+                  }
+                  if (code === 'OS-PLUG-FLTR-0005') {
+                    throw new CoverTransferError(undefined, false, false, true);
                   }
                   if (status !== undefined || code !== undefined) {
                     throw new CoverTransferError(status, code === 'OS-PLUG-FLTR-0008');

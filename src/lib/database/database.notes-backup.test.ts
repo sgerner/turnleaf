@@ -193,3 +193,34 @@ it('does not restore entries outside the selected server namespace', async () =>
   expect(await database.restoreReadingNotesBackup(backup, 'server')).toBe(0);
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
 });
+
+it('skips localStorage writes and returns restoredBookCount when restoring an identical backup', async () => {
+  const storage = new MemoryStorage();
+  installState(storage);
+  vi.resetModules();
+  const database = await import('./database');
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server:1:2',
+          title: 'A Book',
+          author: 'An Author',
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [importedAnnotation],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  expect(await database.restoreReadingNotesBackup(backup, 'server')).toBe(1);
+  const snapshotAfterFirstRestore = storage.getItem(BROWSER_STORAGE_KEY);
+  const setItemSpy = vi.spyOn(storage, 'setItem');
+  storage.failWrites = true;
+
+  await expect(database.restoreReadingNotesBackup(backup, 'server')).resolves.toBe(1);
+  expect(setItemSpy).not.toHaveBeenCalled();
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(snapshotAfterFirstRestore);
+});

@@ -38,7 +38,7 @@ function sameBookSeries(
   return a.id.startsWith(expectedPrefix) && b.id.startsWith(expectedPrefix);
 }
 
-function compareBooksInSeries(a: BookRecord, b: BookRecord, locale?: string): number {
+export function compareBooksInSeries(a: BookRecord, b: BookRecord, locale?: string): number {
   const aVolume = usableSequenceNumber(a.volumeNumber);
   const bVolume = usableSequenceNumber(b.volumeNumber);
   const aSort = usableSequenceNumber(a.sortOrder);
