@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
@@ -6,6 +6,7 @@ import {
   collectLibraryReadingNotes,
   createReadingNotesServerFingerprint,
   filterReadingNotesBackupForServer,
+  noteMetaPreferenceKey,
   parseReadingNotesBackup,
   READING_NOTES_BACKUP_PLACEHOLDER,
   serializeReadingNotesBackup,
@@ -141,7 +142,9 @@ describe('reading notes backup', () => {
     ]);
     const result = buildRestorePreferencesUpdate(input, existing);
     expect(result.restoredBookCount).toBe(1);
-    expect(JSON.parse(result.updates.get(bookmarksPreferenceKey('server:1:2'))!)).toEqual([
+    expect(result.updates.has(bookmarksPreferenceKey('server:1:2'))).toBe(false);
+    const mergedPreferences = new Map([...existing, ...result.updates]);
+    expect(JSON.parse(mergedPreferences.get(bookmarksPreferenceKey('server:1:2'))!)).toEqual([
       bookmark,
     ]);
     const mergedAnnotations = JSON.parse(
@@ -156,5 +159,99 @@ describe('reading notes backup', () => {
       'Current title',
     );
     expect(result.updates.has('librarySort')).toBe(false);
+  });
+
+  it('parses backup payloads with one JSON.parse call and zero JSON.stringify calls', () => {
+    const raw = backup([
+      {
+        bookId: 'server:1:2',
+        title: 'Book One',
+        author: 'Author One',
+        series: 'Series One',
+        bookmarks: [bookmark, { id: 'invalid-bookmark' }],
+        annotations: [
+          {
+            ...annotation,
+            href: '  chapter.xhtml  ',
+            chapter: '  Chapter   1 ',
+            percentage: 1.4,
+          },
+          { id: 'invalid-annotation' },
+        ],
+      },
+      {
+        bookId: 'server:1:3',
+        title: 'Book Two',
+        author: null,
+        series: null,
+        bookmarks: [],
+        annotations: [annotation],
+      },
+    ]);
+
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const parsed = parseReadingNotesBackup(raw);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(parsed.books).toHaveLength(2);
+      expect(parsed.books[0]?.bookmarks).toEqual([bookmark]);
+      expect(parsed.books[0]?.annotations).toEqual([
+        {
+          ...annotation,
+          href: 'chapter.xhtml',
+          chapter: 'Chapter 1',
+          percentage: 1,
+        },
+      ]);
+    } finally {
+      parseSpy.mockRestore();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('emits zero updates for unchanged preference keys while keeping restoredBookCount', () => {
+    const olderBookmark = {
+      ...bookmark,
+      id: 'cfi-old|chapter.xhtml',
+      cfi: 'cfi-old',
+      savedAt: '2026-09-01T00:00:00.000Z',
+    };
+    const input = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'server:1:2',
+          title: 'Book One',
+          author: 'Author One',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [annotation],
+        },
+        {
+          bookId: 'server:1:3',
+          title: 'Book Two',
+          author: null,
+          series: null,
+          bookmarks: [olderBookmark, bookmark],
+          annotations: [],
+        },
+      ]),
+    );
+    const existing: Record<string, string> = {
+      [bookmarksPreferenceKey('server:1:2')]: JSON.stringify([bookmark]),
+      [annotationsPreferenceKey('server:1:2')]: JSON.stringify([annotation]),
+      [noteMetaPreferenceKey('server:1:2')]: JSON.stringify({
+        title: 'Book One',
+        author: 'Author One',
+        series: null,
+      }),
+      [bookmarksPreferenceKey('server:1:3')]: JSON.stringify([olderBookmark, bookmark]),
+      [noteMetaPreferenceKey('server:1:3')]: JSON.stringify({ title: 'Book Two' }),
+    };
+
+    const result = buildRestorePreferencesUpdate(input, existing);
+    expect(result.restoredBookCount).toBe(2);
+    expect([...result.updates]).toEqual([]);
   });
 });

@@ -56,8 +56,8 @@ import {
   V14_MIGRATION_VERSION,
 } from './schema';
 import {
-  isStrictLegacyPreferenceArray,
   migrateLegacyPreferenceEntries,
+  parseStrictStudyPreference,
   type LegacyAnnotationRecord,
   type LegacyBookmarkRecord,
   type LegacyHistoryRecord,
@@ -1976,7 +1976,15 @@ function upsertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
       updated_at=excluded.updated_at,
       sync_state=CASE WHEN annotations.remote_id IS NULL THEN 'pending_create' ELSE 'pending_update' END,
       sync_revision=annotations.sync_revision+1, attempt_count=0,
-      last_attempt_at=NULL, last_error=NULL`,
+      last_attempt_at=NULL, last_error=NULL
+      WHERE annotations.sync_state = 'pending_delete'
+         OR annotations.cfi IS NOT excluded.cfi
+         OR annotations.chapter_title IS NOT excluded.chapter_title
+         OR annotations.href IS NOT excluded.href
+         OR annotations.percentage IS NOT excluded.percentage
+         OR annotations.excerpt IS NOT excluded.excerpt
+         OR annotations.note IS NOT excluded.note
+         OR annotations.created_at IS NOT excluded.created_at`,
   };
 }
 
@@ -1990,7 +1998,13 @@ function upsertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
       updated_at=excluded.updated_at,
       sync_state=CASE WHEN bookmarks.remote_id IS NULL THEN 'pending_create' ELSE 'pending_update' END,
       sync_revision=bookmarks.sync_revision+1, attempt_count=0,
-      last_attempt_at=NULL, last_error=NULL`,
+      last_attempt_at=NULL, last_error=NULL
+      WHERE bookmarks.sync_state = 'pending_delete'
+         OR bookmarks.cfi IS NOT excluded.cfi
+         OR bookmarks.href IS NOT excluded.href
+         OR bookmarks.percentage IS NOT excluded.percentage
+         OR bookmarks.label IS NOT excluded.label
+         OR bookmarks.saved_at IS NOT excluded.saved_at`,
   };
 }
 
@@ -2000,7 +2014,12 @@ function upsertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
     ...task,
     statement: `${task.statement} ON CONFLICT(book_id, id) DO UPDATE SET
       cfi=excluded.cfi, href=excluded.href, percentage=excluded.percentage,
-      label=excluded.label, saved_at=excluded.saved_at`,
+      label=excluded.label, saved_at=excluded.saved_at
+      WHERE reading_history.cfi IS NOT excluded.cfi
+         OR reading_history.href IS NOT excluded.href
+         OR reading_history.percentage IS NOT excluded.percentage
+         OR reading_history.label IS NOT excluded.label
+         OR reading_history.saved_at IS NOT excluded.saved_at`,
   };
 }
 
@@ -2158,6 +2177,41 @@ function deleteRemovedStudyRecordTasks(
   });
 }
 
+function isSameLegacyAnnotation(
+  left: LegacyAnnotationRecord,
+  right: LegacyAnnotationRecord,
+): boolean {
+  return (
+    left.cfi === right.cfi &&
+    left.chapterTitle === right.chapterTitle &&
+    left.href === right.href &&
+    left.percentage === right.percentage &&
+    left.excerpt === right.excerpt &&
+    left.note === right.note &&
+    left.createdAt === right.createdAt
+  );
+}
+
+function isSameLegacyBookmark(left: LegacyBookmarkRecord, right: LegacyBookmarkRecord): boolean {
+  return (
+    left.cfi === right.cfi &&
+    left.href === right.href &&
+    left.percentage === right.percentage &&
+    left.label === right.label &&
+    left.savedAt === right.savedAt
+  );
+}
+
+function isSameLegacyHistory(left: LegacyHistoryRecord, right: LegacyHistoryRecord): boolean {
+  return (
+    left.entry.cfi === right.entry.cfi &&
+    left.entry.href === right.entry.href &&
+    left.entry.percentage === right.entry.percentage &&
+    left.entry.label === right.entry.label &&
+    left.entry.savedAt === right.entry.savedAt
+  );
+}
+
 function buildReaderStudyPreferenceTasks(
   preferences: ReadonlyMap<string, string>,
   previousValues: ReadonlyMap<string, string | undefined>,
@@ -2166,31 +2220,48 @@ function buildReaderStudyPreferenceTasks(
   const tasks: capTask[] = [];
   for (const [key, raw] of preferences) {
     const matched = matchStudyPreferenceKey(key);
-    if (!matched || !isStrictLegacyPreferenceArray(matched.prefix, raw)) continue;
-    const migrated = migrateLegacyPreferenceEntries([[key, raw]], new Set([matched.bookId]));
+    if (!matched) continue;
     const previousRaw = previousValues.get(key);
+    if (raw === previousRaw) continue;
+    const migrated = parseStrictStudyPreference(matched.prefix, matched.bookId, raw);
+    if (!migrated) continue;
     const previous =
-      previousRaw !== undefined && isStrictLegacyPreferenceArray(matched.prefix, previousRaw)
-        ? migrateLegacyPreferenceEntries([[key, previousRaw]], new Set([matched.bookId]))
+      previousRaw !== undefined
+        ? parseStrictStudyPreference(matched.prefix, matched.bookId, previousRaw)
         : null;
     const nextIds = new Set(studyRecordIds(matched.prefix, migrated));
     const removedIds = previous
       ? studyRecordIds(matched.prefix, previous).filter((id) => !nextIds.has(id))
       : [];
     if (matched.prefix === 'readerAnnotations:') {
+      const previousById = new Map(previous?.annotations.map((record) => [record.id, record]));
+      const changed = migrated.annotations.filter((record) => {
+        const existing = previousById.get(record.id);
+        return !existing || !isSameLegacyAnnotation(existing, record);
+      });
       tasks.push(
         ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...migrated.annotations.map(upsertLegacyAnnotationTask),
+        ...changed.map(upsertLegacyAnnotationTask),
       );
     } else if (matched.prefix === 'readerBookmarks:') {
+      const previousById = new Map(previous?.bookmarks.map((record) => [record.id, record]));
+      const changed = migrated.bookmarks.filter((record) => {
+        const existing = previousById.get(record.id);
+        return !existing || !isSameLegacyBookmark(existing, record);
+      });
       tasks.push(
         ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...migrated.bookmarks.map(upsertLegacyBookmarkTask),
+        ...changed.map(upsertLegacyBookmarkTask),
       );
     } else {
+      const previousById = new Map(previous?.history.map((record) => [record.entry.id, record]));
+      const changed = migrated.history.filter((record) => {
+        const existing = previousById.get(record.entry.id);
+        return !existing || !isSameLegacyHistory(existing, record);
+      });
       tasks.push(
         ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...migrated.history.map(upsertLegacyHistoryTask),
+        ...changed.map(upsertLegacyHistoryTask),
       );
     }
   }
@@ -6964,6 +7035,46 @@ export async function getPreferencesByPrefix(
   return values;
 }
 
+async function filterExistingBookStudyUpdates(
+  db: Pick<SQLiteDBConnection, 'query'>,
+  updates: ReadonlyMap<string, string>,
+): Promise<Map<string, string>> {
+  const candidateBookIds = new Set<string>();
+  for (const key of updates.keys()) {
+    const matched = matchStudyPreferenceKey(key);
+    if (matched) candidateBookIds.add(matched.bookId);
+  }
+  if (candidateBookIds.size === 0) return new Map();
+
+  const existingBookIds = new Set<string>();
+  const bookIds = [...candidateBookIds];
+  for (let offset = 0; offset < bookIds.length; offset += 500) {
+    const chunk = bookIds.slice(offset, offset + 500);
+    try {
+      const result = await db.query(
+        `SELECT id FROM books WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+        chunk,
+      );
+      for (const row of (result.values ?? []) as Record<string, unknown>[]) {
+        existingBookIds.add(String(row.id));
+      }
+    } catch (error) {
+      if (isMissingTableError(error, 'books')) return new Map();
+      throw error;
+    }
+  }
+  if (existingBookIds.size === 0) return new Map();
+
+  const studyUpdates = new Map<string, string>();
+  for (const [key, value] of updates) {
+    const matched = matchStudyPreferenceKey(key);
+    if (matched && existingBookIds.has(matched.bookId)) {
+      studyUpdates.set(key, value);
+    }
+  }
+  return studyUpdates;
+}
+
 export async function restoreReadingNotesBackup(
   backup: ReadingNotesBackup,
   serverId: string,
@@ -6973,8 +7084,10 @@ export async function restoreReadingNotesBackup(
   if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
   if (!Capacitor.isNativePlatform()) {
     let restoredBookCount = 0;
-    const committed = updateBrowserState((state) => {
+    let activeSession = false;
+    updateBrowserState((state) => {
       if (!shouldCommit()) return false;
+      activeSession = true;
       const existing = new Map<string, string>();
       for (const [key, value] of Object.entries(state.preferences)) {
         if (
@@ -6989,7 +7102,7 @@ export async function restoreReadingNotesBackup(
       if (result.updates.size === 0) return false;
       for (const [key, value] of result.updates) state.preferences[key] = value;
     });
-    return committed ? restoredBookCount : 0;
+    return activeSession ? restoredBookCount : 0;
   }
 
   return withNativeWrite(0, async (db, targetEpoch) => {
@@ -7025,7 +7138,8 @@ export async function restoreReadingNotesBackup(
     }
 
     const { updates, restoredBookCount } = buildRestorePreferencesUpdate(serverBackup, existing);
-    if (!isEpochActive() || updates.size === 0) return 0;
+    if (!isEpochActive()) return 0;
+    if (updates.size === 0) return restoredBookCount;
     const now = new Date().toISOString();
     const preferenceTasks: capTask[] = [];
     const updateEntries = [...updates];
@@ -7041,9 +7155,14 @@ export async function restoreReadingNotesBackup(
     const studyStorageEnabled =
       ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
     if (!isEpochActive()) return 0;
-    const studyTasks = studyStorageEnabled
-      ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now)
-      : [];
+    const studyUpdates = studyStorageEnabled
+      ? await filterExistingBookStudyUpdates(db, updates)
+      : new Map<string, string>();
+    if (!isEpochActive()) return 0;
+    const studyTasks =
+      studyUpdates.size > 0
+        ? buildReaderStudyPreferenceTasks(studyUpdates, previousStoredValues, now)
+        : [];
     await runNativeStatementSet(db, [...preferenceTasks, ...studyTasks]);
     if (!isEpochActive()) return 0;
 

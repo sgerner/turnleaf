@@ -16,6 +16,7 @@
 - fix: export diagnostics through system pickers and preserve v0.5.0 tokens
 - build: enforce strict Android Gradle dependency locks
 - perf: scope SQLite queries for progressive catalog batches
+- fix: diff study preferences and guard SQLite study upserts
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries
 - refactor: share YAML AST resolvers across workflow scripts

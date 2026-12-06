@@ -478,6 +478,117 @@ it('leaves v11 rows untouched when a legacy preference array contains an invalid
   expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
 });
 
+it('diffs study preferences so saving one highlight with 199 existing annotations runs 2 statements', async () => {
+  const { setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const key = `readerAnnotations:${bookId}`;
+  const existingAnnotations = Array.from({ length: 199 }, (_, index) => ({
+    id: `ann-${index + 1}`,
+    cfi: `epubcfi(/6/${(index % 10) * 2 + 2}!/4/${index + 1})`,
+    excerpt: `Passage ${index + 1}`,
+    note: `Note ${index + 1}`,
+    createdAt: `2026-01-05T00:${String(Math.floor(index / 60)).padStart(2, '0')}:${String(index % 60).padStart(2, '0')}.000Z`,
+  }));
+  const existingRaw = JSON.stringify(existingAnnotations);
+  const addedAnnotation = {
+    id: 'ann-200',
+    cfi: 'epubcfi(/6/22!/4/200)',
+    excerpt: 'Passage 200',
+    note: 'Newest note',
+    createdAt: '2026-01-05T04:00:00.000Z',
+  };
+  const nextRaw = JSON.stringify([...existingAnnotations, addedAnnotation]);
+
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT value FROM preferences')) {
+      return { values: [{ value: existingRaw }] };
+    }
+    return { values: [] };
+  });
+
+  const parseSpy = vi.spyOn(JSON, 'parse');
+  try {
+    await setPreferences(new Map([[key, nextRaw]]));
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    parseSpy.mockRestore();
+  }
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks).toHaveLength(2);
+  expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
+  expect(tasks[1]?.statement).toContain('INSERT INTO annotations');
+  expect(tasks[1]?.statement).toContain('WHERE annotations.sync_state');
+  expect(tasks[1]?.values?.[0]).toBe(`${bookId}:ann-200`);
+});
+
+it('skips native SQLite writes and returns restoredBookCount when restoring an identical backup', async () => {
+  const { restoreReadingNotesBackup } = await import('./database');
+  const {
+    annotationsPreferenceKey,
+    bookmarksPreferenceKey,
+    noteMetaPreferenceKey,
+    parseReadingNotesBackup,
+    serializeReadingNotesBackup,
+  } = await import('../reader/notes-backup');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const savedBookmark = {
+    id: 'bm-1',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Chapter 2',
+    savedAt: '2026-01-05T00:00:00.000Z',
+  };
+  const savedAnnotation = {
+    id: 'ann-1',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    excerpt: 'Passage 1',
+    note: 'Note 1',
+    createdAt: '2026-01-05T00:00:00.000Z',
+  };
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      return {
+        values: [
+          { key: bookmarksPreferenceKey(bookId), value: JSON.stringify([savedBookmark]) },
+          { key: annotationsPreferenceKey(bookId), value: JSON.stringify([savedAnnotation]) },
+          {
+            key: noteMetaPreferenceKey(bookId),
+            value: JSON.stringify({ title: 'Vol 3', author: 'Author', series: null }),
+          },
+        ],
+      };
+    }
+    return { values: [] };
+  });
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId,
+          title: 'Vol 3',
+          author: 'Author',
+          series: null,
+          bookmarks: [savedBookmark],
+          annotations: [savedAnnotation],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  await expect(restoreReadingNotesBackup(backup, 'primary')).resolves.toBe(1);
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.run).not.toHaveBeenCalled();
+});
+
 it('round-trips library filter preferences through native SQLite upserts and batched reads', async () => {
   const { getPreferences, setPreference } = await import('./database');
   const stored = new Map<string, string>();
