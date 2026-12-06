@@ -3,8 +3,12 @@ import type { PartialMessages } from './en';
 export const zhHans: PartialMessages = {
   'settings.notesBackupTitle': '阅读笔记备份',
   'settings.notesBackupDescription':
-    '将书签和高亮导出为 JSON。网页端会下载文件；移动端会复制备份。恢复时会添加笔记并保留已保存的条目。',
+    '将书签、高亮和笔记保存为 JSON 备份或 Markdown 文件，或复制 JSON 到剪贴板。恢复时会合并较新的修改并保留已保存的条目。',
   'notesBackup.exportJsonBackup': '导出 JSON 备份',
+  'notesBackup.exportMarkdown': '导出 Markdown',
+  'notesBackup.exportBackupFirst': '先导出备份',
+  'notesBackup.exportingBackup': '正在导出…',
+  'notesBackup.markdownHeading': '阅读笔记',
   'notesBackup.copyJson': '复制 JSON',
   'notesBackup.copyJsonBackup': '复制 JSON 备份',
   'notesBackup.restoreJsonBackup': '恢复 JSON 备份',
@@ -15,12 +19,20 @@ export const zhHans: PartialMessages = {
   'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
   'notesBackup.selectAll': '全选',
   'notesBackup.copied': '阅读笔记 JSON 已复制到剪贴板。',
+  'notesBackup.markdownCopied': '阅读笔记 Markdown 已复制到剪贴板。',
   'notesBackup.downloaded': '阅读笔记 JSON 备份已下载。',
+  'notesBackup.downloadedMarkdown': '阅读笔记 Markdown 已下载。',
+  'notesBackup.savedJson': '已将阅读笔记 JSON 备份保存为 {filename}。',
+  'notesBackup.savedMarkdown': '已将阅读笔记 Markdown 保存为 {filename}。',
   'notesBackup.copyFallback': '剪贴板不可用。请在下方文本框中选择并复制内容。',
   'notesBackup.emptyLibrary': '目前没有可导出的已保存书签或高亮。',
   'notesBackup.emptyBackup': '备份文件中没有书签或高亮。',
   'notesBackup.restoredOne': '已恢复 {count} 本书的书签和笔记。',
   'notesBackup.restoredOther': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.restoredWithSkippedOne':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
+  'notesBackup.restoredWithSkippedOther':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
   'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
   'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
   'notesBackup.fileReadFailed': '无法读取所选备份文件。',
@@ -41,6 +53,8 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法验证已保存的服务器身份。请重新连接后再试。',
   'notesBackup.error.serverMismatch': '此备份属于其他 Kavita 服务器或账户。没有更改任何笔记。',
   'notesBackup.error.noMatchingBooks': '此备份不包含当前连接服务器的笔记。',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '已跳过备份中 {skipped} 本未同步的书籍。请先同步书库后再试。',
 
   // Common actions
   'common.cancel': '取消',
@@ -70,9 +84,10 @@ export const zhHans: PartialMessages = {
   'app.releaseApkSize': 'APK 大小 {size} MB',
   'app.enterAuthKey': '输入认证密钥',
   'app.resetLocalData': '重置本地数据',
+  'app.resetLocalDataConfirmTitle': '确定要重置本地数据吗？',
   'app.resetting': '正在重置…',
   'app.resetLocalDataConfirm':
-    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
+    '确定要重置本地数据吗？这将清除已保存的阅读进度、书签、高亮、笔记、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
   'app.error.credentialReadFailed': 'Turnleaf 无法读取已保存的 Kavita 密钥。请重试或重新输入密钥。',
   'app.error.databaseOpenFailed':
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
@@ -492,7 +507,7 @@ export const zhHans: PartialMessages = {
     '无法连接到 GitHub Releases。请检查互联网连接或打开 GitHub Releases。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
-    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',
+    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面、书签、高亮、笔记以及本地阅读进度。',
   'settings.deleting': '正在删除…',
   'settings.deleteNow': '立即删除',
   'settings.error.deleteServerPartial':

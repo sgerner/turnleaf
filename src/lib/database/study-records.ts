@@ -70,6 +70,7 @@ function isLegacyAnnotation(value: unknown): value is StoredAnnotation {
   }
   const metadata = candidate as StoredAnnotation & Record<string, unknown>;
   return (
+    (metadata.updatedAt === undefined || typeof metadata.updatedAt === 'string') &&
     (metadata.href === undefined || typeof metadata.href === 'string') &&
     (metadata.chapter === undefined || typeof metadata.chapter === 'string') &&
     (metadata.percentage === undefined ||
@@ -79,7 +80,7 @@ function isLegacyAnnotation(value: unknown): value is StoredAnnotation {
 
 function isLegacyLocation(value: unknown): value is StoredReaderLocation {
   if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<StoredReaderLocation>;
+  const candidate = value as Partial<StoredReaderLocation> & Record<string, unknown>;
   return (
     typeof candidate.id === 'string' &&
     typeof candidate.cfi === 'string' &&
@@ -87,7 +88,8 @@ function isLegacyLocation(value: unknown): value is StoredReaderLocation {
     typeof candidate.percentage === 'number' &&
     Number.isFinite(candidate.percentage) &&
     typeof candidate.label === 'string' &&
-    typeof candidate.savedAt === 'string'
+    typeof candidate.savedAt === 'string' &&
+    (candidate.updatedAt === undefined || typeof candidate.updatedAt === 'string')
   );
 }
 
@@ -167,7 +169,7 @@ export function migrateLegacyPreferenceEntries(
           excerpt: item.excerpt,
           note: item.note,
           createdAt: item.createdAt,
-          updatedAt: item.createdAt,
+          updatedAt: item.updatedAt?.trim() || item.createdAt,
           remoteUpdatedAt: null,
           syncState: 'pending_create',
           syncRevision: 1,
@@ -198,7 +200,7 @@ export function migrateLegacyPreferenceEntries(
           remoteTitle: null,
           remotePageNumber: null,
           savedAt: item.savedAt,
-          updatedAt: item.savedAt,
+          updatedAt: item.updatedAt?.trim() || item.savedAt,
           syncState: 'pending_create',
           syncRevision: 1,
           attemptCount: 0,

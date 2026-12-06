@@ -35,8 +35,10 @@ import {
 } from '../reader/bookmarks';
 import {
   buildRestorePreferencesUpdate,
-  filterReadingNotesBackupForServer,
+  NOTE_META_PREFERENCE_PREFIX,
   READING_NOTE_PREFERENCE_PREFIXES,
+  remapReadingNotesBackupForCatalog,
+  type CatalogNotesBook,
   type ReadingNotesBackup,
 } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
@@ -2017,24 +2019,38 @@ function preferenceRowsToRawValue(
   if (rows.length === 0) return undefined;
   const records = rows.map((row) => {
     if (prefix === 'readerAnnotations:') {
+      const createdAt = String(row.created_at);
+      const updatedAt =
+        row.updated_at != null && String(row.updated_at).trim() !== ''
+          ? String(row.updated_at)
+          : undefined;
       return {
         id: legacyRecordId(bookId, String(row.id)),
         cfi: String(row.cfi),
         excerpt: String(row.excerpt),
         note: String(row.note),
-        createdAt: String(row.created_at),
+        createdAt,
+        ...(updatedAt && updatedAt !== createdAt ? { updatedAt } : {}),
         ...(row.href != null ? { href: String(row.href) } : {}),
         ...(row.chapter_title != null ? { chapter: String(row.chapter_title) } : {}),
         ...(row.percentage != null ? { percentage: Number(row.percentage) } : {}),
       };
     }
+    const savedAt = String(row.saved_at);
+    const updatedAt =
+      prefix === 'readerBookmarks:' &&
+      row.updated_at != null &&
+      String(row.updated_at).trim() !== ''
+        ? String(row.updated_at)
+        : undefined;
     return {
       id: legacyRecordId(bookId, String(row.id)),
       cfi: String(row.cfi),
       href: String(row.href),
       percentage: Number(row.percentage),
       label: String(row.label),
-      savedAt: String(row.saved_at),
+      savedAt,
+      ...(updatedAt && updatedAt !== savedAt ? { updatedAt } : {}),
     };
   });
   return JSON.stringify(records);
@@ -2071,7 +2087,7 @@ async function mergeNativeStudyPreferences(
   }> = [
     {
       prefix: 'readerAnnotations:',
-      statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at,
+      statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at, updated_at,
         chapter_title FROM annotations WHERE book_id IN (${placeholders})
         AND sync_state != 'pending_delete' ORDER BY rowid`,
     },
@@ -2162,11 +2178,13 @@ function buildReaderStudyPreferenceTasks(
   preferences: ReadonlyMap<string, string>,
   previousValues: ReadonlyMap<string, string | undefined>,
   now: string,
+  activeBookIds?: ReadonlySet<string>,
 ): capTask[] {
   const tasks: capTask[] = [];
   for (const [key, raw] of preferences) {
     const matched = matchStudyPreferenceKey(key);
     if (!matched || !isStrictLegacyPreferenceArray(matched.prefix, raw)) continue;
+    if (activeBookIds !== undefined && !activeBookIds.has(matched.bookId)) continue;
     const migrated = migrateLegacyPreferenceEntries([[key, raw]], new Set([matched.bookId]));
     const previousRaw = previousValues.get(key);
     const previous =
@@ -2381,8 +2399,13 @@ export interface SaveServerOptions {
   expectedCurrentCredentialRef?: string;
 }
 
+const SERVER_SCOPED_BOOK_PREFERENCE_PREFIXES = [
+  ...READER_PREFERENCE_PREFIXES,
+  NOTE_META_PREFERENCE_PREFIX,
+] as const;
+
 function serverScopedPreferencePrefixes(serverId: string): string[] {
-  return READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${serverId}:`);
+  return SERVER_SCOPED_BOOK_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${serverId}:`);
 }
 
 function purgePendingNativeServerPreferences(
@@ -2457,7 +2480,7 @@ function purgeBrowserServerData(
   delete state.serverLibraries[serverId];
   delete state.shelves[serverId];
   for (const bookId of matchingBookIds) {
-    for (const prefix of READER_PREFERENCE_PREFIXES) {
+    for (const prefix of SERVER_SCOPED_BOOK_PREFERENCE_PREFIXES) {
       delete state.preferences[`${prefix}${bookId}`];
     }
     delete state.readingState[bookId];
@@ -2516,13 +2539,15 @@ function removeServerTasks(serverId: string): capTask[] {
             SELECT 'readerHistory:' || id FROM books WHERE server_id=?
             UNION ALL
             SELECT 'readerReturnStack:' || id FROM books WHERE server_id=?
+            UNION ALL
+            SELECT 'readerNoteMeta:' || id FROM books WHERE server_id=?
           )`,
       values: [
         SERVER_SCOPED_PREFERENCE_KEYS[0],
         SERVER_SCOPED_PREFERENCE_KEYS[1],
         serverId,
         ...prefixes.flatMap((prefix) => [prefix, prefix]),
-        ...prefixes.map(() => serverId),
+        ...SERVER_SCOPED_BOOK_PREFERENCE_PREFIXES.map(() => serverId),
       ],
     },
     {
@@ -6829,7 +6854,7 @@ async function mergeStudyTableFallbackByPrefix(
     queries.push({
       prefix: 'readerAnnotations:',
       table: 'annotations',
-      statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at,
+      statement: `SELECT id, book_id, cfi, href, percentage, excerpt, note, created_at, updated_at,
         chapter_title FROM annotations WHERE sync_state != 'pending_delete' ORDER BY rowid`,
     });
   }
@@ -6925,17 +6950,33 @@ export async function getPreferencesByPrefix(
   return values;
 }
 
+export interface RestoreReadingNotesBackupResult {
+  matchedBookCount: number;
+  skippedBookCount: number;
+}
+
 export async function restoreReadingNotesBackup(
   backup: ReadingNotesBackup,
   serverId: string,
   shouldCommit: () => boolean = () => true,
-): Promise<number> {
-  const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
-  if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
+): Promise<RestoreReadingNotesBackupResult> {
+  const emptyResult: RestoreReadingNotesBackupResult = { matchedBookCount: 0, skippedBookCount: 0 };
+  if (backup.books.length === 0 || !shouldCommit()) return emptyResult;
   if (!Capacitor.isNativePlatform()) {
-    let restoredBookCount = 0;
+    let outcome: RestoreReadingNotesBackupResult = emptyResult;
+    let evaluated = false;
     const committed = updateBrowserState((state) => {
       if (!shouldCommit()) return false;
+      const activeBooks: CatalogNotesBook[] = state.books.filter(
+        (book) => book.serverId === serverId,
+      );
+      const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks);
+      evaluated = true;
+      outcome = {
+        matchedBookCount: 0,
+        skippedBookCount: remapped.skippedBookCount,
+      };
+      if (remapped.backup.books.length === 0) return false;
       const existing = new Map<string, string>();
       for (const [key, value] of Object.entries(state.preferences)) {
         if (
@@ -6945,15 +6986,21 @@ export async function restoreReadingNotesBackup(
           existing.set(key, value);
         }
       }
-      const result = buildRestorePreferencesUpdate(serverBackup, existing);
-      restoredBookCount = result.restoredBookCount;
+      const result = buildRestorePreferencesUpdate(remapped.backup, existing);
+      outcome = {
+        matchedBookCount: result.restoredBookCount,
+        skippedBookCount: remapped.skippedBookCount,
+      };
       if (result.updates.size === 0) return false;
       for (const [key, value] of result.updates) state.preferences[key] = value;
     });
-    return committed ? restoredBookCount : 0;
+    if (committed) return outcome;
+    return evaluated && shouldCommit()
+      ? { matchedBookCount: 0, skippedBookCount: outcome.skippedBookCount }
+      : emptyResult;
   }
 
-  return withNativeWrite(0, async (db, targetEpoch) => {
+  return withNativeWrite(emptyResult, async (db, targetEpoch) => {
     const isEpochActive = () =>
       shouldCommit() &&
       !resetting &&
@@ -6961,14 +7008,40 @@ export async function restoreReadingNotesBackup(
       databaseResetGeneration === targetEpoch &&
       connection === db &&
       connectionGeneration === targetEpoch;
-    if (!isEpochActive()) return 0;
+    if (!isEpochActive()) return emptyResult;
+
+    const bookRowsResult = await db.query(
+      `SELECT id, library_id, series_id, chapter_id, file_id, title, author, series, chapter_key
+       FROM books WHERE server_id = ?`,
+      [serverId],
+    );
+    if (!isEpochActive()) return emptyResult;
+    const activeBooks: CatalogNotesBook[] = (bookRowsResult.values ?? []).map((row) => ({
+      id: String(row.id),
+      libraryId: row.library_id == null ? null : Number(row.library_id),
+      seriesId: Number(row.series_id),
+      chapterId: Number(row.chapter_id),
+      fileId: row.file_id == null ? null : Number(row.file_id),
+      title: String(row.title ?? ''),
+      author: row.author == null ? null : String(row.author),
+      series: row.series == null ? null : String(row.series),
+      chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
+    }));
+    const activeBookIds = new Set(activeBooks.map((book) => book.id));
+    const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks);
+    if (remapped.backup.books.length === 0) {
+      return {
+        matchedBookCount: 0,
+        skippedBookCount: remapped.skippedBookCount,
+      };
+    }
 
     const existing = await queryPreferencesByPrefixOnConnection(
       db,
       READING_NOTE_PREFERENCE_PREFIXES,
       false,
     );
-    if (!isEpochActive()) return 0;
+    if (!isEpochActive()) return emptyResult;
 
     const previousStoredValues = new Map(existing);
     const pendingSnapshot = new Map<string, number>();
@@ -6985,8 +7058,14 @@ export async function restoreReadingNotesBackup(
       pendingSnapshot.set(key, entry.revision);
     }
 
-    const { updates, restoredBookCount } = buildRestorePreferencesUpdate(serverBackup, existing);
-    if (!isEpochActive() || updates.size === 0) return 0;
+    const { updates, restoredBookCount } = buildRestorePreferencesUpdate(remapped.backup, existing);
+    if (!isEpochActive()) return emptyResult;
+    if (updates.size === 0) {
+      return {
+        matchedBookCount: 0,
+        skippedBookCount: remapped.skippedBookCount,
+      };
+    }
     const now = new Date().toISOString();
     const preferenceTasks: capTask[] = [];
     const updateEntries = [...updates];
@@ -7001,12 +7080,12 @@ export async function restoreReadingNotesBackup(
     }
     const studyStorageEnabled =
       ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
-    if (!isEpochActive()) return 0;
+    if (!isEpochActive()) return emptyResult;
     const studyTasks = studyStorageEnabled
-      ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now)
+      ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now, activeBookIds)
       : [];
     await runNativeStatementSet(db, [...preferenceTasks, ...studyTasks]);
-    if (!isEpochActive()) return 0;
+    if (!isEpochActive()) return emptyResult;
 
     for (const [key, updatedValue] of updates) {
       const snapshotRevision = pendingSnapshot.get(key);
@@ -7019,7 +7098,10 @@ export async function restoreReadingNotesBackup(
         currentPending.value = updatedValue;
       }
     }
-    return restoredBookCount;
+    return {
+      matchedBookCount: restoredBookCount,
+      skippedBookCount: remapped.skippedBookCount,
+    };
   });
 }
 

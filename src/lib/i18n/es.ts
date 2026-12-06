@@ -3,8 +3,12 @@ import type { PartialMessages } from './en';
 export const es: PartialMessages = {
   'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
   'settings.notesBackupDescription':
-    'Exporta marcadores y resaltados como JSON. En la web se descarga un archivo; en el móvil se copia la copia de seguridad. Al restaurar, se añaden notas y se conservan las entradas guardadas.',
+    'Guarda marcadores, resaltados y notas en una copia JSON o archivo Markdown, o copia el JSON al portapapeles. Al restaurar se combinan las ediciones más recientes y se conservan las entradas guardadas.',
   'notesBackup.exportJsonBackup': 'Exportar copia JSON',
+  'notesBackup.exportMarkdown': 'Exportar Markdown',
+  'notesBackup.exportBackupFirst': 'Exportar copia primero',
+  'notesBackup.exportingBackup': 'Exportando…',
+  'notesBackup.markdownHeading': 'Notas de lectura',
   'notesBackup.copyJson': 'Copiar JSON',
   'notesBackup.copyJsonBackup': 'Copiar copia JSON',
   'notesBackup.restoreJsonBackup': 'Restaurar copia JSON',
@@ -15,13 +19,21 @@ export const es: PartialMessages = {
   'notesBackup.exportedReadingNotes': 'Notas de lectura exportadas',
   'notesBackup.selectAll': 'Seleccionar todo',
   'notesBackup.copied': 'Se copió el JSON de las notas de lectura al portapapeles.',
+  'notesBackup.markdownCopied': 'Se copió el Markdown de las notas de lectura al portapapeles.',
   'notesBackup.downloaded': 'Se descargó la copia JSON de las notas de lectura.',
+  'notesBackup.downloadedMarkdown': 'Se descargó el Markdown de las notas de lectura.',
+  'notesBackup.savedJson': 'Se guardó la copia JSON de las notas de lectura como {filename}.',
+  'notesBackup.savedMarkdown': 'Se guardó el Markdown de las notas de lectura como {filename}.',
   'notesBackup.copyFallback':
     'El portapapeles no está disponible. Selecciona y copia el texto del campo siguiente.',
   'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
   'notesBackup.emptyBackup': 'El archivo de copia no contiene marcadores ni resaltados.',
   'notesBackup.restoredOne': 'Se restauraron marcadores y notas de {count} libro.',
   'notesBackup.restoredOther': 'Se restauraron marcadores y notas de {count} libros.',
+  'notesBackup.restoredWithSkippedOne':
+    'Se restauraron marcadores y notas de {count} libro ({skipped} sin sincronizar omitidos).',
+  'notesBackup.restoredWithSkippedOther':
+    'Se restauraron marcadores y notas de {count} libros ({skipped} sin sincronizar omitidos).',
   'notesBackup.readFailed': 'Turnleaf no pudo leer los marcadores y notas guardados.',
   'notesBackup.restoreFailed': 'Turnleaf no pudo restaurar la copia de las notas de lectura.',
   'notesBackup.fileReadFailed': 'No se pudo leer el archivo de copia seleccionado.',
@@ -51,6 +63,8 @@ export const es: PartialMessages = {
   'notesBackup.error.serverMismatch':
     'Esta copia pertenece a otro servidor o cuenta de Kavita. No se modificó ninguna nota.',
   'notesBackup.error.noMatchingBooks': 'Esta copia no contiene notas para el servidor conectado.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'Se omitieron {skipped} libros sin sincronizar de la copia. Sincroniza tu biblioteca e inténtalo de nuevo.',
 
   // Common actions
   'common.cancel': 'Cancelar',
@@ -80,9 +94,10 @@ export const es: PartialMessages = {
   'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
+  'app.resetLocalDataConfirmTitle': '¿Restablecer los datos locales?',
   'app.resetting': 'Restableciendo…',
   'app.resetLocalDataConfirm':
-    '¿Restablecer los datos locales? Esto borra el progreso de lectura, la configuración y los datos del servidor guardados. Los archivos EPUB descargados válidos permanecen en este dispositivo y se reconectan tras sincronizar la biblioteca.',
+    '¿Restablecer los datos locales? Esto borra el progreso de lectura, los marcadores, los resaltados, las notas, la configuración y los datos del servidor guardados. Los archivos EPUB descargados válidos permanecen en este dispositivo y se reconectan tras sincronizar la biblioteca.',
   'app.error.credentialReadFailed':
     'Turnleaf no pudo leer la clave de Kavita guardada. Reintenta o vuelve a introducir la clave.',
   'app.error.databaseOpenFailed':
@@ -559,7 +574,7 @@ export const es: PartialMessages = {
     'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
-    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
+    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché, los marcadores, los resaltados, las notas y el progreso local de este dispositivo.',
   'settings.deleting': 'Eliminando…',
   'settings.deleteNow': 'Eliminar ahora',
   'settings.error.deleteServerPartial':

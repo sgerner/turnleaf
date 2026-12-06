@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: add portable v3 reading notes backup and native file export
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

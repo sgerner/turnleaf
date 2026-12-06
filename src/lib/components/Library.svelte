@@ -76,15 +76,21 @@
   } from '../downloads/download-session';
   import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
   import {
+    bookIdsWithSavedNotes,
     collectLibraryReadingNotes,
-    createReadingNotesServerFingerprint,
     copyTextWithExecFallback,
-    filterReadingNotesBackupForServer,
+    createNotesExportFileName,
+    createReadingNotesServerBinding,
+    hasPotentialServerNotesBooks,
+    isCompatibleReadingNotesBackupServer,
+    libraryReadingNotesMarkdown,
     parseReadingNotesBackup,
     READING_NOTE_PREFERENCE_PREFIXES,
     serializeReadingNotesBackup,
     type ReadingNotesBookBackup,
+    type ReadingNotesServerBinding,
   } from '../reader/notes-backup';
+  import { exportTextDocument } from '../native/document-export';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -481,6 +487,8 @@
         kind: 'delete-server';
         opener: HTMLElement | null;
         settingsSessionId: number;
+        hasSavedNotes?: boolean | undefined;
+        backupMessage?: string | undefined;
         error?: string | undefined;
       }
     | {
@@ -8774,9 +8782,10 @@
     );
   }
 
-  async function getNotesBackupServerFingerprint(
-    session: NotesBackupSettingsSession,
-  ): Promise<string | null> {
+  async function getNotesBackupServerContext(session: NotesBackupSettingsSession): Promise<{
+    binding: ReadingNotesServerBinding;
+    identity: { accountKey?: string | null; libraryFingerprint: string } | undefined;
+  } | null> {
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const preferences = await getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
@@ -8791,8 +8800,10 @@
       binding && (binding.accountKey || binding.libraryFingerprint.trim())
         ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
         : undefined;
-    const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, identity);
-    return isCurrentNotesBackupSettingsSession(session) ? fingerprint : null;
+    const serverBinding = await createReadingNotesServerBinding(session.baseUrl, identity);
+    return isCurrentNotesBackupSettingsSession(session)
+      ? { binding: serverBinding, identity }
+      : null;
   }
 
   async function loadLibraryNotesBackupItems(
@@ -8805,6 +8816,108 @@
     ]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     return collectLibraryReadingNotes(preferences, books, session.serverId);
+  }
+
+  async function hydrateDeleteServerConfirmSavedNotes(
+    confirmId: number,
+    session: NotesBackupSettingsSession,
+  ): Promise<void> {
+    try {
+      const preferences = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+      if (
+        destroyed ||
+        libraryConfirm?.id !== confirmId ||
+        libraryConfirm.kind !== 'delete-server'
+      ) {
+        return;
+      }
+      const savedBookIds = bookIdsWithSavedNotes(preferences);
+      const hasSavedNotes = [...savedBookIds].some((id) => id.startsWith(`${session.serverId}:`));
+      if (hasSavedNotes) {
+        libraryConfirm = {
+          ...libraryConfirm,
+          hasSavedNotes: true,
+        };
+      }
+    } catch {
+      // Ignore background note check failures so delete confirmation remains usable.
+    }
+  }
+
+  async function exportBackupFromDeleteServerConfirm(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'delete-server' }>,
+  ): Promise<boolean> {
+    const session = captureNotesBackupSettingsSession();
+    if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'delete-server') {
+      libraryConfirm = {
+        ...libraryConfirm,
+        error: undefined,
+        backupMessage: undefined,
+      };
+    }
+    try {
+      const items = await loadLibraryNotesBackupItems(session);
+      if (!items || items.length === 0) {
+        if (
+          libraryConfirm?.id === initiatingConfirm.id &&
+          libraryConfirm.kind === 'delete-server'
+        ) {
+          libraryConfirm = {
+            ...libraryConfirm,
+            backupMessage: t('notesBackup.emptyLibrary'),
+          };
+        }
+        return false;
+      }
+      const context = await getNotesBackupServerContext(session);
+      if (!context) return false;
+      const content = serializeReadingNotesBackup(items, context.binding);
+      let statusMessage = '';
+      try {
+        const outcome = await exportTextDocument({
+          fileName: createNotesExportFileName('json'),
+          content,
+          mimeType: 'application/json',
+        });
+        if (outcome.kind === 'saved') {
+          statusMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
+        } else if (outcome.kind === 'downloaded') {
+          statusMessage = t('notesBackup.downloaded');
+        }
+      } catch {
+        const copied = await copyTextWithExecFallback(content);
+        if (copied) {
+          statusMessage = t('notesBackup.copied');
+        } else {
+          notesBackupFallback = content;
+          statusMessage = t('notesBackup.copyFallback');
+        }
+      }
+      if (
+        statusMessage &&
+        libraryConfirm?.id === initiatingConfirm.id &&
+        libraryConfirm.kind === 'delete-server'
+      ) {
+        notesBackupMessage = statusMessage;
+        libraryConfirm = {
+          ...libraryConfirm,
+          backupMessage: statusMessage,
+        };
+      }
+    } catch (cause) {
+      if (libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'delete-server') {
+        libraryConfirm = {
+          ...libraryConfirm,
+          error:
+            cause instanceof Error &&
+            (cause.message === t('notesBackup.error.tooLarge') ||
+              cause.message === t('notesBackup.error.serverIdentityUnavailable'))
+              ? cause.message
+              : t('notesBackup.readFailed'),
+        };
+      }
+    }
+    return false;
   }
 
   async function exportLibraryNotesBackup(copy = false): Promise<void> {
@@ -8821,21 +8934,33 @@
         notesBackupMessage = t('notesBackup.emptyLibrary');
         return;
       }
-      const serverFingerprint = await getNotesBackupServerFingerprint(session);
-      if (!serverFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
-      const content = serializeReadingNotesBackup(items, serverFingerprint);
-      if (!copy && !Capacitor.isNativePlatform()) {
-        const blob = new Blob([content], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `turnleaf-reading-notes-${new Date().toISOString().slice(0, 10)}.json`;
-        document.body.append(link);
-        link.click();
-        link.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-        notesBackupMessage = t('notesBackup.downloaded');
-      } else {
+      const context = await getNotesBackupServerContext(session);
+      if (!context || !isCurrentNotesBackupSettingsSession(session)) return;
+      const content = serializeReadingNotesBackup(items, context.binding);
+      if (copy) {
+        const copied = await copyTextWithExecFallback(content);
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (copied) {
+          notesBackupMessage = t('notesBackup.copied');
+        } else {
+          notesBackupMessage = t('notesBackup.copyFallback');
+          notesBackupFallback = content;
+        }
+        return;
+      }
+      try {
+        const outcome = await exportTextDocument({
+          fileName: createNotesExportFileName('json'),
+          content,
+          mimeType: 'application/json',
+        });
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (outcome.kind === 'saved') {
+          notesBackupMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
+        } else if (outcome.kind === 'downloaded') {
+          notesBackupMessage = t('notesBackup.downloaded');
+        }
+      } catch {
         const copied = await copyTextWithExecFallback(content);
         if (!isCurrentNotesBackupSettingsSession(session)) return;
         if (copied) {
@@ -8853,6 +8978,57 @@
             cause.message === t('notesBackup.error.serverIdentityUnavailable'))
             ? cause.message
             : t('notesBackup.readFailed');
+      }
+    } finally {
+      notesBackupBusy = false;
+    }
+  }
+
+  async function exportLibraryNotesMarkdown(): Promise<void> {
+    if (notesBackupBusy) return;
+    const session = captureNotesBackupSettingsSession();
+    notesBackupBusy = true;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    notesBackupFallback = '';
+    try {
+      const items = await loadLibraryNotesBackupItems(session);
+      if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
+      if (items.length === 0) {
+        notesBackupMessage = t('notesBackup.emptyLibrary');
+        return;
+      }
+      const content = libraryReadingNotesMarkdown(items, {
+        locale: getResolvedLocale(),
+        heading: t('notesBackup.markdownHeading'),
+        bookmarksHeading: t('reader.bookmarks.title'),
+        defaultChapter: t('reader.annotations.savedTitle'),
+      });
+      try {
+        const outcome = await exportTextDocument({
+          fileName: createNotesExportFileName('md'),
+          content,
+          mimeType: 'text/markdown',
+        });
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (outcome.kind === 'saved') {
+          notesBackupMessage = t('notesBackup.savedMarkdown', { filename: outcome.fileName });
+        } else if (outcome.kind === 'downloaded') {
+          notesBackupMessage = t('notesBackup.downloadedMarkdown');
+        }
+      } catch {
+        const copied = await copyTextWithExecFallback(content);
+        if (!isCurrentNotesBackupSettingsSession(session)) return;
+        if (copied) {
+          notesBackupMessage = t('notesBackup.markdownCopied');
+        } else {
+          notesBackupMessage = t('notesBackup.copyFallback');
+          notesBackupFallback = content;
+        }
+      }
+    } catch {
+      if (isCurrentNotesBackupSettingsSession(session)) {
+        notesBackupError = t('notesBackup.readFailed');
       }
     } finally {
       notesBackupBusy = false;
@@ -8880,25 +9056,52 @@
         notesBackupMessage = t('notesBackup.emptyBackup');
         return;
       }
-      const currentServerFingerprint = await getNotesBackupServerFingerprint(session);
-      if (!currentServerFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (backup.serverFingerprint !== currentServerFingerprint) {
+      const context = await getNotesBackupServerContext(session);
+      if (!context || !isCurrentNotesBackupSettingsSession(session)) return;
+      const compatible = await isCompatibleReadingNotesBackupServer(
+        backup,
+        session.baseUrl,
+        context.identity,
+      );
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      if (!compatible) {
         notesBackupError = t('notesBackup.error.serverMismatch');
         return;
       }
-      const serverBackup = filterReadingNotesBackupForServer(backup, session.serverId);
-      if (serverBackup.books.length === 0) {
+      if (!hasPotentialServerNotesBooks(backup, session.serverId)) {
         notesBackupError = t('notesBackup.error.noMatchingBooks');
         return;
       }
-      const count = await restoreReadingNotesBackup(serverBackup, session.serverId, () =>
-        isCurrentNotesBackupSettingsSession(session),
+      const { matchedBookCount, skippedBookCount } = await restoreReadingNotesBackup(
+        backup,
+        session.serverId,
+        () => isCurrentNotesBackupSettingsSession(session),
       );
       if (!isCurrentNotesBackupSettingsSession(session)) return;
-      notesBackupMessage =
-        count === 1
-          ? t('notesBackup.restoredOne', { count })
-          : t('notesBackup.restoredOther', { count });
+      if (matchedBookCount === 0) {
+        notesBackupError =
+          skippedBookCount > 0
+            ? t('notesBackup.error.noSyncedMatchingBooks', { skipped: skippedBookCount })
+            : t('notesBackup.error.noMatchingBooks');
+        return;
+      }
+      if (skippedBookCount > 0) {
+        notesBackupMessage =
+          matchedBookCount === 1
+            ? t('notesBackup.restoredWithSkippedOne', {
+                count: matchedBookCount,
+                skipped: skippedBookCount,
+              })
+            : t('notesBackup.restoredWithSkippedOther', {
+                count: matchedBookCount,
+                skipped: skippedBookCount,
+              });
+      } else {
+        notesBackupMessage =
+          matchedBookCount === 1
+            ? t('notesBackup.restoredOne', { count: matchedBookCount })
+            : t('notesBackup.restoredOther', { count: matchedBookCount });
+      }
       pasteRestoreText = '';
       showPasteRestore = false;
     } catch (cause) {
@@ -11670,12 +11873,15 @@
             editingServerAddress = false;
             addressErrorCause = null;
             addressInvalidField = null;
+            const confirmId = ++libraryConfirmSequence;
+            const session = captureNotesBackupSettingsSession();
             libraryConfirm = {
-              id: ++libraryConfirmSequence,
+              id: confirmId,
               kind: 'delete-server',
               opener: deleteServerButton ?? activeElement(),
               settingsSessionId: settingsSequence,
             };
+            void hydrateDeleteServerConfirmSavedNotes(confirmId, session);
           }}
           disabled={downloadActive ||
             cleanupInProgress ||
@@ -11747,22 +11953,26 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => void exportLibraryNotesBackup(Capacitor.isNativePlatform())}
+          onclick={() => void exportLibraryNotesBackup(false)}
         >
-          {Capacitor.isNativePlatform()
-            ? t('notesBackup.copyJsonBackup')
-            : t('notesBackup.exportJsonBackup')}
+          {t('notesBackup.exportJsonBackup')}
         </button>
-        {#if !Capacitor.isNativePlatform()}
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            disabled={notesBackupBusy}
-            onclick={() => void exportLibraryNotesBackup(true)}
-          >
-            {t('notesBackup.copyJson')}
-          </button>
-        {/if}
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          type="button"
+          disabled={notesBackupBusy}
+          onclick={() => void exportLibraryNotesMarkdown()}
+        >
+          {t('notesBackup.exportMarkdown')}
+        </button>
+        <button
+          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          type="button"
+          disabled={notesBackupBusy}
+          onclick={() => void exportLibraryNotesBackup(true)}
+        >
+          {t('notesBackup.copyJson')}
+        </button>
         <input
           bind:this={notesBackupFileInput}
           class="sr-only"
@@ -11795,7 +12005,7 @@
             <textarea
               class="textarea min-h-28 font-mono text-xs"
               bind:value={pasteRestoreText}
-              placeholder={'{"format":"turnleaf-reading-notes","version":1,"books":[]}'}></textarea>
+              placeholder={'{"format":"turnleaf-reading-notes","version":3,"books":[]}'}></textarea>
           </label>
           <button
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
@@ -12045,6 +12255,12 @@
       description={t('settings.deleteServerConfirmBody')}
       confirmLabel={t('settings.deleteNow')}
       busyLabel={t('settings.deleting')}
+      secondaryLabel={activeConfirm.hasSavedNotes ? t('notesBackup.exportBackupFirst') : undefined}
+      secondaryBusyLabel={t('notesBackup.exportingBackup')}
+      secondaryTone="surface"
+      onSecondary={activeConfirm.hasSavedNotes
+        ? () => exportBackupFromDeleteServerConfirm(activeConfirm)
+        : undefined}
       busy={deletingServer}
       confirmDisabled={downloadActive ||
         cleanupInProgress ||
@@ -12057,7 +12273,13 @@
       opener={activeConfirm.opener}
       onCancel={cancelLibraryConfirm}
       onConfirm={() => deleteServer(activeConfirm)}
-    />
+    >
+      {#if activeConfirm.backupMessage}
+        <p class="break-words text-surface-700-300" role="status">
+          {activeConfirm.backupMessage}
+        </p>
+      {/if}
+    </ConfirmDialog>
   {/if}
 {/if}
 

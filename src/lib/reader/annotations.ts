@@ -1,5 +1,7 @@
 import { EpubCFI } from 'epubjs';
 import {
+  formatAnnotationDate,
+  formatAnnotationPercentage,
   MAX_ANNOTATIONS,
   normalizeAnnotationLocationMetadata as normalizeLocationMetadata,
   parseStoredAnnotations,
@@ -7,7 +9,7 @@ import {
   type StoredAnnotation,
 } from './annotation-records';
 
-export { MAX_ANNOTATIONS };
+export { formatAnnotationDate, formatAnnotationPercentage, MAX_ANNOTATIONS };
 export type { AnnotationLocationMetadata, StoredAnnotation } from './annotation-records';
 
 export type AnnotationSortOrder = 'reading' | 'newest';
@@ -45,12 +47,6 @@ type InternalEpubCfi = EpubCFI & {
 };
 
 const sharedEpubCfi = new EpubCFI();
-const ISO_DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]/;
-
-function clampPercentage(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
 
 export function serializeAnnotations(annotations: readonly StoredAnnotation[]): string {
   return JSON.stringify(annotations);
@@ -98,12 +94,16 @@ export function addAnnotation(
   const trimmedNote = note.trim().slice(0, 2000);
   const existing = annotations.find((annotation) => annotation.cfi === trimmedCfi);
   if (existing) {
+    const nextNote = trimmedNote || existing.note;
+    const noteChanged = nextNote !== existing.note;
+    const updatedAt = noteChanged ? new Date().toISOString() : existing.updatedAt;
     return annotations.map((annotation) =>
       annotation.id === existing.id
         ? {
             ...annotation,
             ...normalizedMetadata,
-            note: trimmedNote || annotation.note,
+            note: nextNote,
+            ...(updatedAt ? { updatedAt } : {}),
           }
         : annotation,
     );
@@ -126,9 +126,18 @@ export function updateAnnotation(
   annotations: StoredAnnotation[],
   id: string,
   note: string,
+  updatedAt = new Date().toISOString(),
 ): StoredAnnotation[] {
+  const nextNote = note.trim().slice(0, 2000);
+  const normalizedUpdatedAt = updatedAt.trim();
   return annotations.map((annotation) =>
-    annotation.id === id ? { ...annotation, note: note.trim().slice(0, 2000) } : annotation,
+    annotation.id === id
+      ? {
+          ...annotation,
+          note: nextNote,
+          ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
+        }
+      : annotation,
   );
 }
 
@@ -227,11 +236,6 @@ export function sortAnnotations(
     .map((entry) => entry.item);
 }
 
-export function formatAnnotationPercentage(percentage?: number): string {
-  if (typeof percentage !== 'number' || !Number.isFinite(percentage)) return '';
-  return `${Math.round(clampPercentage(percentage) * 100)}%`;
-}
-
 export function annotationChapters(annotations: readonly StoredAnnotation[]): string[] {
   const ordered = sortAnnotations(annotations, 'reading');
   const seen = new Set<string>();
@@ -275,42 +279,6 @@ export function filterAnnotations(
     }
     return true;
   });
-}
-
-export function formatAnnotationDate(createdAt: string, locale?: string): string {
-  const trimmed = createdAt.trim();
-  if (!trimmed) return '';
-
-  let parsedDate: Date | null = null;
-  const dateOnlyMatch = trimmed.match(ISO_DATE_ONLY_PATTERN);
-  if (dateOnlyMatch) {
-    const year = Number(dateOnlyMatch[1]);
-    const month = Number(dateOnlyMatch[2]);
-    const day = Number(dateOnlyMatch[3]);
-    const candidate = new Date(year, month - 1, day);
-    if (!Number.isNaN(candidate.getTime())) parsedDate = candidate;
-  } else if (ISO_DATE_TIME_PATTERN.test(trimmed)) {
-    const candidate = new Date(trimmed);
-    if (!Number.isNaN(candidate.getTime())) parsedDate = candidate;
-  }
-
-  if (parsedDate) {
-    try {
-      return new Intl.DateTimeFormat(locale, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(parsedDate);
-    } catch {
-      return new Intl.DateTimeFormat(undefined, {
-        year: 'numeric',
-        month: 'short',
-        day: 'numeric',
-      }).format(parsedDate);
-    }
-  }
-
-  return trimmed;
 }
 
 function resolveMarkdownChapterHeading(

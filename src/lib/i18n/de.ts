@@ -3,8 +3,12 @@ import type { PartialMessages } from './en';
 export const de: PartialMessages = {
   'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
   'settings.notesBackupDescription':
-    'Lesezeichen und Markierungen als JSON exportieren. Im Web wird eine Datei heruntergeladen; auf Mobilgeräten wird die Sicherung kopiert. Beim Wiederherstellen werden Notizen hinzugefügt und gespeicherte Einträge beibehalten.',
+    'Speichere Lesezeichen, Markierungen und Notizen als JSON-Sicherung oder Markdown-Datei oder kopiere JSON in die Zwischenablage. Beim Wiederherstellen werden neuere Bearbeitungen übernommen und gespeicherte Einträge beibehalten.',
   'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
+  'notesBackup.exportMarkdown': 'Markdown exportieren',
+  'notesBackup.exportBackupFirst': 'Zuerst Sicherung exportieren',
+  'notesBackup.exportingBackup': 'Wird exportiert…',
+  'notesBackup.markdownHeading': 'Lesenotizen',
   'notesBackup.copyJson': 'JSON kopieren',
   'notesBackup.copyJsonBackup': 'JSON-Sicherung kopieren',
   'notesBackup.restoreJsonBackup': 'JSON-Sicherung wiederherstellen',
@@ -15,7 +19,11 @@ export const de: PartialMessages = {
   'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
   'notesBackup.selectAll': 'Alles auswählen',
   'notesBackup.copied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
+  'notesBackup.markdownCopied': 'Lesenotizen-Markdown in die Zwischenablage kopiert.',
   'notesBackup.downloaded': 'JSON-Sicherung der Lesenotizen heruntergeladen.',
+  'notesBackup.downloadedMarkdown': 'Markdown der Lesenotizen heruntergeladen.',
+  'notesBackup.savedJson': 'JSON-Sicherung der Lesenotizen als {filename} gespeichert.',
+  'notesBackup.savedMarkdown': 'Lesenotizen-Markdown als {filename} gespeichert.',
   'notesBackup.copyFallback':
     'Die Zwischenablage ist nicht verfügbar. Wähle den Text im Feld unten aus und kopiere ihn.',
   'notesBackup.emptyLibrary':
@@ -23,6 +31,10 @@ export const de: PartialMessages = {
   'notesBackup.emptyBackup': 'Die Sicherungsdatei enthält keine Lesezeichen oder Markierungen.',
   'notesBackup.restoredOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
   'notesBackup.restoredOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
+  'notesBackup.restoredWithSkippedOne':
+    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.restoredWithSkippedOther':
+    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
   'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
   'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
   'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',
@@ -50,6 +62,8 @@ export const de: PartialMessages = {
     'Diese Sicherung gehört zu einem anderen Kavita-Server oder Konto. Es wurden keine Notizen geändert.',
   'notesBackup.error.noMatchingBooks':
     'Diese Sicherung enthält keine Notizen für den verbundenen Server.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '{skipped} nicht synchronisierte Bücher aus der Sicherung wurden übersprungen. Synchronisiere deine Bibliothek und versuche es erneut.',
 
   // Common actions
   'common.cancel': 'Abbrechen',
@@ -79,9 +93,10 @@ export const de: PartialMessages = {
   'app.releaseApkSize': 'APK ({size} MB)',
   'app.enterAuthKey': 'Auth-Schlüssel eingeben',
   'app.resetLocalData': 'Lokale Daten zurücksetzen',
+  'app.resetLocalDataConfirmTitle': 'Lokale Daten zurücksetzen?',
   'app.resetting': 'Wird zurückgesetzt…',
   'app.resetLocalDataConfirm':
-    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Einstellungen und Serverkonfiguration gelöscht. Gültige heruntergeladene EPUB-Dateien bleiben auf diesem Gerät und werden nach der Bibliothekssynchronisierung wieder verbunden.',
+    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Lesezeichen, Markierungen, Notizen, Einstellungen und Serverkonfiguration gelöscht. Gültige heruntergeladene EPUB-Dateien bleiben auf diesem Gerät und werden nach der Bibliothekssynchronisierung wieder verbunden.',
   'app.error.credentialReadFailed':
     'Turnleaf konnte den gespeicherten Kavita-Schlüssel nicht lesen. Versuche es erneut oder gib den Schlüssel neu ein.',
   'app.error.databaseOpenFailed':
@@ -574,7 +589,7 @@ export const de: PartialMessages = {
     'GitHub Releases konnte nicht erreicht werden. Prüfe deine Internetverbindung oder öffne GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Diesen Server löschen?',
   'settings.deleteServerConfirmBody':
-    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt.',
+    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover, Lesezeichen, Markierungen, Notizen und lokaler Fortschritt von diesem Gerät entfernt.',
   'settings.deleting': 'Wird gelöscht…',
   'settings.deleteNow': 'Jetzt löschen',
   'settings.error.deleteServerPartial':

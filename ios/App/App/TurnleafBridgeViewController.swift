@@ -303,9 +303,29 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "IOSNoteExport"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportDocument", returnType: CAPPluginReturnPromise),
     ]
 
-    private static let maxMarkdownBytes = 10 * 1_024 * 1_024
+    private enum ExportFormat {
+        case markdown
+        case json
+
+        var fileExtension: String {
+            switch self {
+            case .markdown: return ".md"
+            case .json: return ".json"
+            }
+        }
+
+        var defaultStem: String {
+            switch self {
+            case .markdown: return "book-notes"
+            case .json: return "turnleaf-notes-backup"
+            }
+        }
+    }
+
+    private static let maxExportBytes = 10 * 1_024 * 1_024
     private var exportInFlight = false
     private var activeExport: IOSDocumentExportCoordinator?
 
@@ -314,18 +334,35 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func exportMarkdown(_ call: CAPPluginCall) {
-        guard let markdown = call.getString("markdown") else {
-            call.reject("Markdown content is required.")
+        performExport(call, fallbackFormat: .markdown)
+    }
+
+    @objc func exportDocument(_ call: CAPPluginCall) {
+        performExport(call, fallbackFormat: .markdown)
+    }
+
+    private func performExport(_ call: CAPPluginCall, fallbackFormat: ExportFormat) {
+        guard let content = call.getString("content") ?? call.getString("markdown") else {
+            call.reject("Export content is required.")
             return
         }
 
-        let data = Data(markdown.utf8)
-        guard data.count <= Self.maxMarkdownBytes else {
-            call.reject("Markdown notes exceed maximum export size.")
+        let data = Data(content.utf8)
+        guard data.count <= Self.maxExportBytes else {
+            call.reject("Export content exceeds maximum export size.")
             return
         }
 
-        let filename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
+        let rawFilename = call.getString("filename") ?? call.getString("fileName")
+        let format = Self.resolveFormat(
+            mimeType: call.getString("mimeType"),
+            rawFilename: rawFilename,
+            fallback: fallbackFormat
+        )
+        let filename = Self.sanitizeFilename(
+            rawFilename ?? (format.defaultStem + format.fileExtension),
+            format: format
+        )
         DispatchQueue.main.async { [weak self] in
             guard
                 let self,
@@ -340,7 +377,7 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
 
             self.exportInFlight = true
             do {
-                let stagedFile = try Self.stageMarkdown(data, filename: filename)
+                let stagedFile = try Self.stageDocument(data, filename: filename)
                 let coordinator = IOSDocumentExportCoordinator(
                     stagedFile: stagedFile,
                     filename: filename,
@@ -358,12 +395,32 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
                 }
             } catch {
                 self.exportInFlight = false
-                call.reject("Could not stage Markdown notes.")
+                call.reject("Could not stage export document.")
             }
         }
     }
 
-    private static func stageMarkdown(_ data: Data, filename: String) throws -> URL {
+    private static func resolveFormat(
+        mimeType: String?,
+        rawFilename: String?,
+        fallback: ExportFormat
+    ) -> ExportFormat {
+        if let normalizedMime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if normalizedMime == "application/json" || normalizedMime.hasSuffix("+json") {
+                return .json
+            }
+            if normalizedMime == "text/markdown" || normalizedMime == "text/x-markdown" {
+                return .markdown
+            }
+        }
+        if let trimmedName = rawFilename?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           trimmedName.hasSuffix(".json") {
+            return .json
+        }
+        return fallback
+    }
+
+    private static func stageDocument(_ data: Data, filename: String) throws -> URL {
         let stagingRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("turnleaf-note-export", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
@@ -381,10 +438,20 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         try? FileManager.default.removeItem(at: stagingRoot)
     }
 
-    private static func sanitizeFilename(_ raw: String) -> String {
+    private static func sanitizeFilename(_ raw: String, format: ExportFormat) -> String {
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if stem.lowercased().hasSuffix(".md") {
-            stem.removeLast(3)
+        let lower = stem.lowercased()
+        switch format {
+        case .json:
+            if lower.hasSuffix(".json") {
+                stem.removeLast(5)
+            }
+        case .markdown:
+            if lower.hasSuffix(".markdown") {
+                stem.removeLast(9)
+            } else if lower.hasSuffix(".md") {
+                stem.removeLast(3)
+            }
         }
 
         var safeStem = ""
@@ -399,7 +466,7 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
             }
         }
         safeStem = String(safeStem.trimmingCharacters(in: CharacterSet(charactersIn: "-_")).prefix(80))
-        return (safeStem.isEmpty ? "book-notes" : safeStem) + ".md"
+        return (safeStem.isEmpty ? format.defaultStem : safeStem) + format.fileExtension
     }
 }
 

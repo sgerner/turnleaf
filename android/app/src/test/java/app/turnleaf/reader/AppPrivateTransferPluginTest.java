@@ -862,6 +862,59 @@ public class AppPrivateTransferPluginTest {
     }
 
     @Test
+    public void handlesSafJsonAndMarkdownDocumentExportAndSanitizesExtensions() throws Exception {
+        assertEquals(
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat(
+                "application/json",
+                "turnleaf-reading-notes-2026-12-06.json"
+            )
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat(
+                null,
+                "turnleaf-reading-notes-2026-12-06.json"
+            )
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat("text/markdown", "notes.md")
+        );
+
+        assertEquals(
+            "-backup.json",
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "../backup",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+            )
+        );
+        assertEquals(
+            120,
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "b".repeat(140) + ".json",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+            ).length()
+        );
+
+        String jsonPayload = "{\"format\":\"turnleaf-reading-notes\",\"version\":3,\"books\":[]}\n";
+        ByteArrayOutputStream writtenJson = new ByteArrayOutputStream();
+        AppPrivateTransferPlugin.ExportOutcome exportedJson =
+            AppPrivateTransferPlugin.completeDocumentExport(
+                Activity.RESULT_OK,
+                "content",
+                "../turnleaf-reading-notes",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+                jsonPayload,
+                () -> writtenJson
+            );
+        assertTrue(exportedJson.exported);
+        assertEquals("-turnleaf-reading-notes.json", exportedJson.fileName);
+        assertEquals("application/json", AppPrivateTransferPlugin.ExportDocumentFormat.JSON.mimeType);
+        assertEquals(jsonPayload, new String(writtenJson.toByteArray(), StandardCharsets.UTF_8));
+    }
+
+    @Test
     public void blocksAuthenticatedQueueAndDispatchWhenOfflineOrDisconnectedBeforeExecutionOrHop()
         throws Exception {
         AtomicInteger serverHits = new AtomicInteger(0);
