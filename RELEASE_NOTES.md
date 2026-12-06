@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
 - fix: verify release digests and enforce publish guards
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
