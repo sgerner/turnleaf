@@ -3555,6 +3555,92 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
+  it('keeps wasLastDisplayAborted false when a newer display supersedes an in-flight previous turn or displayCfi', async () => {
+    const chapter1StartCfi = 'epubcfi(/6/2!/4/2/2:0)';
+    const chapter1JumpCfi = 'epubcfi(/6/2!/4/2/8:0)';
+    const chapter2StartCfi = 'epubcfi(/6/4!/4/2/2:0)';
+    let chapter1Css = createDeferred<Response>();
+    let chapter2Css = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('chapter-1.css')) return chapter1Css.promise;
+        return chapter2Css.promise;
+      }),
+    );
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-1.css" /></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {
+          [chapter1StartCfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+          [chapter1JumpCfi]: { unthemedPage: 2, pageAt18: 3, pageAt34: 6 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {
+          [chapter2StartCfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 842),
+    );
+
+    chapter1Css.resolve(new Response(':root { --c1: 1; }', { status: 200 }));
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, chapter1StartCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    // 1. In-flight previous() rejecting with AbortError after display('chapter-2.xhtml') starts
+    let rejectAbortedPrev!: (reason?: unknown) => void;
+    const abortedPrevPromise = new Promise<void>((_, reject) => {
+      rejectAbortedPrev = reject;
+    });
+    const basePrev = harness.rendition.prev;
+    harness.rendition.prev = vi.fn(() => abortedPrevPromise);
+    chapter2Css = createDeferred<Response>();
+
+    const prevPromise = session.previous();
+    const prevSettled = prevPromise.catch((error: unknown) => error);
+    const jumpAfterPrevPromise = session.display('chapter-2.xhtml', 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    rejectAbortedPrev(new DOMException('The operation was aborted.', 'AbortError'));
+    await expect(prevSettled).resolves.toBeInstanceOf(DOMException);
+    chapter2Css.resolve(new Response(':root { --c2: 1; }', { status: 200 }));
+    await expect(jumpAfterPrevPromise).resolves.toBeUndefined();
+    expect(session.wasLastDisplayAborted()).toBe(false);
+    harness.rendition.prev = basePrev;
+
+    // 2. In-flight displayCfi() superseded by display('chapter-2.xhtml')
+    chapter1Css = createDeferred<Response>();
+    chapter2Css = createDeferred<Response>();
+    harness.manager.clear();
+    const staleDisplayCfiPromise = session.displayCfi(chapter1JumpCfi, 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(0));
+    const supersedingDisplayPromise = session.display('chapter-2.xhtml', 'jump');
+    await expect(staleDisplayCfiPromise).resolves.toBe(false);
+    chapter1Css.resolve(new Response(':root { --c1: 2; }', { status: 200 }));
+    chapter2Css.resolve(new Response(':root { --c2: 2; }', { status: 200 }));
+    await expect(supersedingDisplayPromise).resolves.toBeUndefined();
+    expect(session.wasLastDisplayAborted()).toBe(false);
+
+    session.destroy();
+  });
+
   it('injects uncached bundled @font-face CSS and awaits document.fonts.load before expanding initial views', async () => {
     const targetCfi = 'epubcfi(/6/2!/4/2/16:0)';
     await warmReaderFontAssets('accessible');

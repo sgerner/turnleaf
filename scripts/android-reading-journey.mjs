@@ -614,6 +614,9 @@ const chapter = (number) => `Array.from(document.querySelectorAll('iframe')).som
   frame => frame.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
 )`;
 
+export const settledChapter = (number) =>
+  `(${chapter(number)}) && document.title.includes('Chapter ${number} ·')`;
+
 export const chapterPosition = (number) => `(() => {
   const frame = Array.from(document.querySelectorAll('iframe')).find(
     candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
@@ -856,6 +859,39 @@ export const excursionControlsVisible = `Boolean(
   document.querySelector('[aria-label="Reading excursion controls"]')
 )`;
 
+export async function followChapterLinkExcursion(web, fromChapter, selector, toChapter) {
+  await waitFor(`activate Chapter ${fromChapter} link ${selector}`, () =>
+    web.evaluate(chapterLinkClick(fromChapter, selector)),
+  );
+  await waitFor(`Chapter ${toChapter} link excursion landing`, async () => {
+    return (
+      (await web.evaluate(settledChapter(toChapter))) &&
+      (await web.evaluate(excursionControlsVisible))
+    );
+  });
+}
+
+export async function returnFromExcursion(web, targetChapter) {
+  await waitFor('activate Return from reading excursion', () =>
+    web.evaluate(click('[aria-label="Return to previous reading location"]')),
+  );
+  await waitFor(`return from excursion to Chapter ${targetChapter}`, async () => {
+    return (
+      (await web.evaluate(settledChapter(targetChapter))) &&
+      !(await web.evaluate(excursionControlsVisible))
+    );
+  });
+}
+
+export async function stepBackToChapter(web, targetChapter) {
+  await waitFor('activate Previous page control', () =>
+    web.evaluate(click('[aria-label="Previous page"]')),
+  );
+  await waitFor(`step back to Chapter ${targetChapter}`, () =>
+    web.evaluate(settledChapter(targetChapter)),
+  );
+}
+
 export async function setReaderFontSize(web, number, px) {
   const appearanceButton = '[aria-label="Text, reading appearance"]';
   await waitFor('open reading appearance control', async () => {
@@ -1064,7 +1100,7 @@ async function run() {
     await waitFor('rendered online cover', () => web.evaluate(renderedCover));
     if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
+    await waitFor('downloaded first chapter', () => web.evaluate(settledChapter(1)));
     await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
     await waitFor('manifest stylesheet and embedded font', () => web.evaluate(styledChapter(1)));
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
@@ -1092,29 +1128,23 @@ async function run() {
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // 1. Follow an internal link excursion offline and Return to Chapter 1 without saving excursion progress.
-    await waitFor('follow Chapter 1 internal link excursion to Chapter 2', async () => {
-      await web.evaluate(chapterLinkClick(1, '#internal-link'));
-      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
-    });
+    await followChapterLinkExcursion(web, 1, '#internal-link', 2);
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
     assertNoHostileRequests(fixture, 'following internal link to Chapter 2');
-    await waitFor('return from internal link excursion to Chapter 1', async () => {
-      await web.evaluate(click('[aria-label="Return to previous reading location"]'));
-      return (await web.evaluate(chapter(1))) && !(await web.evaluate(excursionControlsVisible));
-    });
+    await returnFromExcursion(web, 1);
 
     // Commit a baseline page turn and step back to Chapter 1 so subsequent Contents jumps are gated excursions.
     await turnUntilChapter(web, 2);
-    await waitFor('step back to Chapter 1 before Contents jump', async () => {
-      await web.evaluate(click('[aria-label="Previous page"]'));
-      return web.evaluate(chapter(1));
-    });
+    await waitFor('settled Chapter 2 page turn', () => web.evaluate(settledChapter(2)));
+    await stepBackToChapter(web, 1);
 
     // 2. Jump explicitly via Contents to Chapter 2 (gated), apply 34px, and turn mid-chapter to auto-commit.
     await jumpViaContents(web, 'Chapter 2');
     await waitFor('gated Contents jump landing in Chapter 2', async () => {
-      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
+      return (
+        (await web.evaluate(settledChapter(2))) && (await web.evaluate(excursionControlsVisible))
+      );
     });
     await setReaderFontSize(web, 2, 34);
     await waitFor('excursion controls preserved after font-size change on jump landing', () =>
@@ -1132,10 +1162,7 @@ async function run() {
 
     // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
     await setReaderFontSize(web, 2, 18);
-    await waitFor('follow Chapter 2 back-link excursion to Chapter 1', async () => {
-      await web.evaluate(chapterLinkClick(2, '#chapter1-link'));
-      return (await web.evaluate(chapter(1))) && (await web.evaluate(excursionControlsVisible));
-    });
+    await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
     await setReaderFontSize(web, 1, 34);
     await delay(600);
     await waitFor('active excursion controls on un-turned landing before force-stop', () =>
@@ -1172,7 +1199,7 @@ async function run() {
     );
     await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
     await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
-    await waitFor('offline passage restored after restart', () => web.evaluate(chapter(2)));
+    await waitFor('offline passage restored after restart', () => web.evaluate(settledChapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
     const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
@@ -1239,10 +1266,7 @@ async function run() {
 
     // 4. Verify manual Sync Stay here commits a link excursion and manual Sync flushes an explicit jump.
     const uploadsBeforeLinkStaySync = fixture.uploads.length;
-    await waitFor('follow back-link to Chapter 1 for manual Sync Stay here', async () => {
-      await web.evaluate(chapterLinkClick(2, '#chapter1-link'));
-      return (await web.evaluate(chapter(1))) && (await web.evaluate(excursionControlsVisible));
-    });
+    await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
     await triggerManualReaderSync(web);
     await waitFor('confirm Stay here on divergent manual sync during link excursion', () =>
       web.evaluate(`(() => {
@@ -1260,13 +1284,15 @@ async function run() {
     await waitForStablePassageUpload(
       fixture.uploads,
       uploadsBeforeLinkStaySync,
-      '/DocFragment[1]/body/p[1]',
+      '/DocFragment[1]/body/h1[1]',
     );
 
     const uploadsBeforeJumpSync = fixture.uploads.length;
     await jumpViaContents(web, 'Chapter 2');
     await waitFor('gated Contents jump to Chapter 2 before manual Sync', async () => {
-      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
+      return (
+        (await web.evaluate(settledChapter(2))) && (await web.evaluate(excursionControlsVisible))
+      );
     });
     await triggerManualReaderSync(web);
     await waitFor('jump excursion flushed and cleared by manual Sync', async () => {
@@ -1275,7 +1301,7 @@ async function run() {
     await waitForStablePassageUpload(
       fixture.uploads,
       uploadsBeforeJumpSync,
-      '/DocFragment[2]/body/p[1]',
+      '/DocFragment[2]/body/h1[1]',
     );
     await waitFor('return to library after reconnect', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
