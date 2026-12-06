@@ -417,6 +417,9 @@
   let jumpError = $state('');
   let scrubPreviewPercent = $state<number | null>(null);
   let scrubbingPointerActive = $state(false);
+  let scrubbingPointerMoved = false;
+  let scrubPointerStartPercent: number | null = null;
+  let pendingPointerReleasePercent: number | null = null;
   let lastInputCommittedPercent: number | null = null;
   let pendingSyncLocation = $state<SyncedLocation | null>(null);
   let readerConfirm = $state<ReaderConfirmation | null>(null);
@@ -673,7 +676,7 @@
         if (next.axis) sessionAxis = next.axis;
         location = next;
         readingDirection = nextSession.readingDirection?.() ?? next.direction ?? sessionDirection;
-        if (!scrubbingPointerActive) {
+        if (!scrubbingPointerActive && !(origin === 'jump' && hasFocusedProgressScrubber())) {
           scrubPreviewPercent = null;
         }
         if (annotationsVisible) {
@@ -774,11 +777,17 @@
                 t('reader.bookmarks.currentPage'),
               );
             }
-            const nextStack = pushReturnLocation(returnStack, originTarget);
-            if (origin === 'link' && returnTarget) {
+            const isSameJumpCfi = origin === 'jump' && originTarget.cfi === next.cfi;
+            const hasReturnOrigin = returnStack.some((entry) => entry.cfi === originTarget.cfi);
+            if (!isSameJumpCfi && !hasReturnOrigin) {
+              const nextStack = pushReturnLocation(returnStack, originTarget);
+              if (origin === 'link' && returnTarget) {
+                linkReturnTargets.set(returnLocationKey(originTarget), returnTarget);
+              }
+              setReturnStack(nextStack);
+            } else if (origin === 'link' && returnTarget) {
               linkReturnTargets.set(returnLocationKey(originTarget), returnTarget);
             }
-            setReturnStack(nextStack);
             recordHistoryLocation(next);
           }
           if (origin === 'link') showControls();
@@ -1153,8 +1162,19 @@
     });
   }
 
+  function hasFocusedProgressScrubber(): boolean {
+    return (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLInputElement &&
+      document.activeElement.classList.contains('reader-scrubber-range')
+    );
+  }
+
   function resetScrubberInteraction(): void {
     scrubbingPointerActive = false;
+    scrubbingPointerMoved = false;
+    scrubPointerStartPercent = null;
+    pendingPointerReleasePercent = null;
     scrubPreviewPercent = null;
     lastInputCommittedPercent = null;
   }
@@ -4441,8 +4461,13 @@
     if (closePanels) {
       if (context?.kind === 'jump') closeJump();
       else if (context?.kind === 'toc') closeToc();
+      showControls();
+    } else if (hasOpenReaderPanel()) {
+      controlsVisible = true;
+      pauseChromeHide();
+    } else {
+      showControls();
     }
-    showControls();
   }
 
   async function submitPageJump(): Promise<void> {
@@ -5685,33 +5710,107 @@
             percent: displayedProgressPercent(),
           })}
           disabled={!location}
-          onpointerdown={() => {
+          onpointerdown={(event) => {
             scrubbingPointerActive = true;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = Number(event.currentTarget.value);
+            pendingPointerReleasePercent = null;
             lastInputCommittedPercent = null;
             if (!closePanels) pauseChromeHide();
           }}
+          onpointerup={(event) => {
+            if (!scrubbingPointerActive) return;
+            const nextPercent = Number(event.currentTarget.value);
+            const hadPointerInput =
+              scrubbingPointerMoved ||
+              (scrubPointerStartPercent !== null && nextPercent !== scrubPointerStartPercent);
+            scrubbingPointerActive = false;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
+            if (hadPointerInput) {
+              scrubPreviewPercent = null;
+              pendingPointerReleasePercent = nextPercent;
+              lastInputCommittedPercent = nextPercent;
+              if (!closePanels) resumeChromeHide();
+              void jumpToBookPercentage(nextPercent, closePanels);
+            } else if (!closePanels) {
+              resumeChromeHide();
+            }
+          }}
           onpointercancel={() => {
             scrubbingPointerActive = false;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
+            pendingPointerReleasePercent = null;
             scrubPreviewPercent = null;
             if (!closePanels) resumeChromeHide();
           }}
+          onblur={() => {
+            if (!scrubbingPointerActive) {
+              scrubPreviewPercent = null;
+            }
+          }}
+          onkeydown={(event) => {
+            pendingPointerReleasePercent = null;
+            if (
+              closePanels &&
+              event.key === 'Enter' &&
+              !event.defaultPrevented &&
+              !event.isComposing &&
+              !event.altKey &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.shiftKey
+            ) {
+              event.preventDefault();
+              percentJumpDraft = event.currentTarget.value;
+              void submitPercentageJump();
+            }
+          }}
           oninput={(event) => {
             const nextPercent = Number(event.currentTarget.value);
+            if (!scrubbingPointerActive && pendingPointerReleasePercent === nextPercent) {
+              return;
+            }
+            pendingPointerReleasePercent = null;
             scrubPreviewPercent = nextPercent;
             percentJumpDraft = String(nextPercent);
-            if (!scrubbingPointerActive) {
+            if (scrubbingPointerActive) {
+              scrubbingPointerMoved = true;
+            } else {
               lastInputCommittedPercent = nextPercent;
-              void jumpToBookPercentage(nextPercent, closePanels);
+              void jumpToBookPercentage(nextPercent, false);
             }
           }}
           onchange={(event) => {
             const nextPercent = Number(event.currentTarget.value);
+            if (!scrubbingPointerActive && pendingPointerReleasePercent === nextPercent) {
+              pendingPointerReleasePercent = null;
+              scrubPreviewPercent = null;
+              lastInputCommittedPercent = null;
+              return;
+            }
+            pendingPointerReleasePercent = null;
+            const pointerCommit =
+              scrubbingPointerActive &&
+              (scrubbingPointerMoved ||
+                (scrubPointerStartPercent !== null && nextPercent !== scrubPointerStartPercent));
             const shouldCommit =
-              scrubbingPointerActive || lastInputCommittedPercent !== nextPercent;
+              pointerCommit ||
+              (!scrubbingPointerActive && lastInputCommittedPercent !== nextPercent);
             scrubbingPointerActive = false;
-            scrubPreviewPercent = null;
+            scrubbingPointerMoved = false;
+            scrubPointerStartPercent = null;
             lastInputCommittedPercent = null;
-            if (shouldCommit) void jumpToBookPercentage(nextPercent, closePanels);
+            if (pointerCommit || !hasFocusedProgressScrubber()) {
+              scrubPreviewPercent = null;
+            } else if (shouldCommit) {
+              scrubPreviewPercent = nextPercent;
+              percentJumpDraft = String(nextPercent);
+            }
+            if (shouldCommit) {
+              void jumpToBookPercentage(nextPercent, pointerCommit ? closePanels : false);
+            }
           }}
         />
       {/snippet}

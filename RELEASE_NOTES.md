@@ -9,6 +9,7 @@
 - fix: improve combobox empty state and notes restore semantics
 - fix: restore open download cancel controls and Android Back dismissal priority
 - fix: index cover slots and filter superseded cover cleanup candidates
+- fix: keep jump dialogs open during keyboard scrubbing
 - fix(reader): retain validated section when restoring saved CFI
 - perf: scope SQLite queries for progressive catalog batches
 - refactor(i18n): prune orphaned locale keys and update chip tests
