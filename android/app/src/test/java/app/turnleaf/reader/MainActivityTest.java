@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.annotation.SuppressLint;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -339,6 +340,7 @@ public class MainActivityTest {
     }
 
     @Test
+    @SuppressLint({"NewApi", "InlinedApi"})
     public void displayCutoutModeUsesShortEdgesOnlyWhileReaderChromeIsEnabled() {
         assertEquals(
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES,

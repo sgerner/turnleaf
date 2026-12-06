@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(android): validate XML manifests, test lint, and APK badging
 - fix: derive legacy spine baselines and commit remote opens after restore
 - feat: add portable v3 reading notes backup and native file export
 - ci: harden AST checks in workflow linters
