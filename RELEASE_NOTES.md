@@ -3,6 +3,7 @@
 ## Unreleased
 
 - refactor: consolidate server rotation handlers in Library
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
