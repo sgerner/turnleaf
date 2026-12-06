@@ -165,7 +165,7 @@ function normalizeLintBooleanProperty(rawName) {
 
 function applyLintStatements(segment, state) {
   const boolPattern =
-    /\b(abortOnError|warningsAsErrors|checkTestSources|checkReleaseBuilds|isAbortOnError|isWarningsAsErrors|isCheckTestSources|isCheckReleaseBuilds)\s*(?:=(?!=)\s*([^\r\n;}]+)|\s+(true|false)\b)/g;
+    /\b(abortOnError|warningsAsErrors|checkTestSources|checkReleaseBuilds|isAbortOnError|isWarningsAsErrors|isCheckTestSources|isCheckReleaseBuilds)(?:\s*=(?!=)\s*([^\r\n;}]+)|\s+(true|false)\b)/g;
 
   for (const stmt of segment.matchAll(boolPattern)) {
     const prop = normalizeLintBooleanProperty(stmt[1]);
@@ -181,7 +181,7 @@ function applyLintStatements(segment, state) {
   }
 
   const disablePattern =
-    /\b(?:disable|ignore)(?:\s*(?:\+=|=(?!=)|<<)\s*([^\r\n;}]+)|\s*\.\s*(?:add|addAll)\s*\(([^)]*)\)|\s*\(([^)]*)\)|\s+(['"\[][^\r\n;}]*))/g;
+    /\b(?:disable|ignore)(?:\s*(?:\+=|=(?!=)|<<)\s*([^\r\n;}]+)|\s*\.\s*(?:add|addAll)\s*\(([^)]*)\)|\s*\(([^)]*)\)|\s+(['"[][^\r\n;}]*))/g;
   for (const stmt of segment.matchAll(disablePattern)) {
     state.hasDisableDirective = true;
     const rawArgs = stmt[1] ?? stmt[2] ?? stmt[3] ?? stmt[4] ?? '';
@@ -223,7 +223,7 @@ export function parseAndroidLintInfo(buildGradleContent) {
   }
 
   const dottedBoolPattern =
-    /\b(?:android\s*\.\s*)?(?:lint|lintOptions)\s*\.\s*(abortOnError|warningsAsErrors|checkTestSources|checkReleaseBuilds|isAbortOnError|isWarningsAsErrors|isCheckTestSources|isCheckReleaseBuilds)\s*(?:=(?!=)\s*([^\r\n;}]+)|\s+(true|false)\b)/g;
+    /\b(?:android\s*\.\s*)?(?:lint|lintOptions)\s*\.\s*(abortOnError|warningsAsErrors|checkTestSources|checkReleaseBuilds|isAbortOnError|isWarningsAsErrors|isCheckTestSources|isCheckReleaseBuilds)(?:\s*=(?!=)\s*([^\r\n;}]+)|\s+(true|false)\b)/g;
   for (const stmt of stripped.matchAll(dottedBoolPattern)) {
     const prop = normalizeLintBooleanProperty(stmt[1]);
     const rawValue = (stmt[2] ?? stmt[3] ?? '').trim();
@@ -238,17 +238,17 @@ export function parseAndroidLintInfo(buildGradleContent) {
   }
 
   const dottedDisablePattern =
-    /\b(?:android\s*\.\s*)?(?:lint|lintOptions)\s*\.\s*(?:disable|ignore)(?:\s*(?:\+=|=(?!=)|<<)\s*([^\r\n;}]+)|\s*\.\s*(?:add|addAll)\s*\(([^)]*)\)|\s*\(([^)]*)\)|\s+(['"\[][^\r\n;}]*))/g;
+    /\b(?:android\s*\.\s*)?(?:lint|lintOptions)\s*\.\s*(?:disable|ignore)(?:\s*(?:\+=|=(?!=)|<<)\s*([^\r\n;}]+)|\s*\.\s*(?:add|addAll)\s*\(([^)]*)\)|\s*\(([^)]*)\)|\s+(['"[][^\r\n;}]*))/g;
   for (const stmt of stripped.matchAll(dottedDisablePattern)) {
     state.hasDisableDirective = true;
     const rawArgs = stmt[1] ?? stmt[2] ?? stmt[3] ?? stmt[4] ?? '';
     state.disabledRules.push(...extractQuotedTokens(rawArgs));
   }
 
-  if (/\bwarningsAsErrors\s*(?:=\s*|\s+)false\b/.test(stripped)) {
+  if (/\bwarningsAsErrors(?:\s*=\s*|\s+)false\b/.test(stripped)) {
     state.warningsAsErrorsDisabled = true;
   }
-  if (/\bcheckReleaseBuilds\s*(?:=\s*|\s+)false\b/.test(stripped)) {
+  if (/\bcheckReleaseBuilds(?:\s*=\s*|\s+)false\b/.test(stripped)) {
     state.checkReleaseBuildsDisabled = true;
   }
 
@@ -261,7 +261,7 @@ export function parseSupportedLocalesFromSource(
   label = 'src/lib/i18n/index.svelte.ts',
 ) {
   const stripped = stripCodeComments(String(sourceContent ?? ''));
-  const arrayMatch = /\bexport\s+const\s+SUPPORTED_LOCALES\b[^=]*=\s*\[([\s\S]*?)\]\s*;/.exec(
+  const arrayMatch = /\bexport\s+const\s+SUPPORTED_LOCALES\b[^=]*=\s*\[([^\]]*)\]\s*;/.exec(
     stripped,
   );
   if (!arrayMatch) {
