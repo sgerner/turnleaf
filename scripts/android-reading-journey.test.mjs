@@ -456,6 +456,63 @@ describe('Android reading journey fixture', () => {
     expect(fixture.offlineRequests).toEqual([]);
     expect(fixture.notFoundPaths).toEqual([]);
   });
+
+  it('gates EPUB downloads until aborted or released and exposes the optional secondary catalog book', async () => {
+    const fixture = await startFixture({ gateDownloads: true });
+    fixtures.push(fixture);
+
+    fixture.setSecondaryBook(true);
+    const seriesResponse = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      headers: { 'x-api-key': 'turnleaf-ci-only' },
+    });
+    expect(await seriesResponse.json()).toEqual([
+      expect.objectContaining({ id: 1, name: 'Turnleaf CI EPUB' }),
+      expect.objectContaining({ id: 2, name: 'Zz Pending EPUB' }),
+    ]);
+
+    const abortController = new AbortController();
+    const cancelledFetch = fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=2`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+        signal: abortController.signal,
+      },
+    );
+    const response = await cancelledFetch;
+    expect(response.status).toBe(200);
+    expect(fixture.gatedDownloads).toBe(1);
+    expect(fixture.downloads).toBe(0);
+    expect(fixture.inFlightRequests).toBe(1);
+
+    const bodyRead = response.arrayBuffer().catch((error) => error);
+    abortController.abort();
+    await bodyRead;
+    await vi.waitFor(() => {
+      expect(fixture.cancelledDownloads).toBe(1);
+      expect(fixture.inFlightRequests).toBe(0);
+    });
+    expect(fixture.downloads).toBe(0);
+
+    const releasedFetch = fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=1`,
+      {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      },
+    );
+    const releasedResponse = await releasedFetch;
+    expect(releasedResponse.status).toBe(200);
+    expect(fixture.gatedDownloads).toBe(2);
+    const releasedBytesPromise = releasedResponse.arrayBuffer();
+    fixture.releaseDownloads();
+    const releasedBytes = new Uint8Array(await releasedBytesPromise);
+    await expect(
+      validateEpubArchive(releasedBytes.length, async (offset, length) =>
+        releasedBytes.subarray(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+    expect(fixture.downloads).toBe(1);
+    expect(fixture.cancelledDownloads).toBe(1);
+  });
 });
 
 describe('Android reading journey styledChapter and chapterIsolated probes', () => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: restore open download cancel controls and Android Back dismissal priority.
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
