@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it, vi } from 'vitest';
+import { auditWorkflowContent } from './check-workflow-pins.mjs';
 import { runCommand } from './run-command.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -275,58 +277,135 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
   });
 
   it('sets PR concurrency and bounded timeout-minutes across all workflow jobs while keeping capacitor-open unbounded', async () => {
-    const [
-      ciYaml,
-      depReviewYaml,
-      gradleSubmissionYaml,
-      codeqlYaml,
-      releaseYaml,
-      capacitorOpenSource,
-    ] = await Promise.all([
-      readFile(join(projectRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
-      readFile(join(projectRoot, '.github', 'workflows', 'dependency-review.yml'), 'utf8'),
-      readFile(
-        join(projectRoot, '.github', 'workflows', 'gradle-dependency-submission.yml'),
-        'utf8',
-      ),
-      readFile(join(projectRoot, '.github', 'workflows', 'codeql.yml'), 'utf8'),
-      readFile(join(projectRoot, '.github', 'workflows', 'android-release.yml'), 'utf8'),
+    const workflowsDir = join(projectRoot, '.github', 'workflows');
+    const [dirEntries, capacitorOpenSource] = await Promise.all([
+      readdir(workflowsDir, { withFileTypes: true }),
       readFile(join(projectRoot, 'scripts', 'capacitor-open.mjs'), 'utf8'),
     ]);
 
-    expect(depReviewYaml).toContain(
-      'group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}',
-    );
-    expect(depReviewYaml).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
-    );
-    expect(depReviewYaml).toContain('timeout-minutes: 10');
+    const workflowFiles = dirEntries
+      .filter((entry) => entry.isFile() && /\.(?:yml|yaml)$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((left, right) => left.localeCompare(right));
 
-    expect(gradleSubmissionYaml).toContain(
-      'group: ${{ github.workflow }}-${{ github.event.workflow_run.id || github.run_id }}',
-    );
+    expect(workflowFiles.length).toBeGreaterThanOrEqual(5);
 
-    expect(ciYaml).toMatch(
-      /web-and-android-checks:\s*\n\s*if:\s*github\.event\.action\s*!=\s*'closed'\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
-    );
-
-    const expectedJobTimeouts = [
-      [ciYaml, 4, [25, 25, 25, 5]],
-      [depReviewYaml, 1, [10]],
-      [gradleSubmissionYaml, 1, [5]],
-      [codeqlYaml, 4, [5, 45, 45, 5]],
-      [releaseYaml, 3, [35, 10, 10]],
-    ];
-
-    for (const [yaml, jobCount, expectedTimeouts] of expectedJobTimeouts) {
-      const runsOnCount = Array.from(yaml.matchAll(/^\s{4}runs-on:/gm)).length;
-      const timeouts = Array.from(yaml.matchAll(/^\s{4}timeout-minutes:\s*(\d+)\s*$/gm), (match) =>
-        Number(match[1]),
-      );
-      expect(runsOnCount).toBe(jobCount);
-      expect(timeouts).toEqual(expectedTimeouts);
-      expect(timeouts.every((minutes) => minutes > 0 && minutes < 360)).toBe(true);
+    function getMappingChildren(mapNode) {
+      if (!mapNode || (mapNode.type !== 'mapping' && mapNode.type !== 'flowMapping')) {
+        return new Map();
+      }
+      const entries = new Map();
+      for (const item of mapNode.children ?? []) {
+        const keyNode = item.children?.[0]?.children?.[0] ?? null;
+        const valNode = item.children?.[1]?.children?.[0] ?? null;
+        if (keyNode && typeof keyNode.value === 'string') {
+          expect(
+            entries.has(keyNode.value),
+            `unexpected duplicate YAML key "${keyNode.value}"`,
+          ).toBe(false);
+          entries.set(keyNode.value, valNode);
+        }
+      }
+      return entries;
     }
+
+    function extractTriggerNames(onNode) {
+      if (!onNode) return new Set();
+      if (typeof onNode.value === 'string') return new Set([onNode.value.trim()]);
+      if (onNode.type === 'sequence' || onNode.type === 'flowSequence') {
+        return new Set(
+          (onNode.children ?? []).map((item) => item.children?.[0]?.value?.trim()).filter(Boolean),
+        );
+      }
+      if (onNode.type === 'mapping' || onNode.type === 'flowMapping') {
+        return new Set(getMappingChildren(onNode).keys());
+      }
+      return new Set();
+    }
+
+    function assertValidConcurrencyNode(concNode, label, { hasPullRequestTrigger }) {
+      expect(concNode, `${label} must define concurrency`).toBeTruthy();
+      expect(['mapping', 'flowMapping']).toContain(concNode.type);
+      const concFields = getMappingChildren(concNode);
+      const groupNode = concFields.get('group');
+      const cancelNode = concFields.get('cancel-in-progress');
+
+      expect(
+        groupNode && typeof groupNode.value === 'string' && groupNode.value.trim().length > 0,
+      ).toBe(true);
+      expect(cancelNode && typeof cancelNode.value === 'string').toBe(true);
+
+      const cancelVal = cancelNode.value.trim();
+      if (hasPullRequestTrigger) {
+        expect(groupNode.value).toContain('pull_request.number');
+        expect(groupNode.value).toContain('github.run_id');
+        expect(cancelVal).toMatch(
+          /^\$\{\{[\s\S]*github\.event_name\s*==\s*'pull_request'[\s\S]*\}\}$/,
+        );
+      } else {
+        const isBool =
+          cancelNode.type === 'plain' && (cancelVal === 'true' || cancelVal === 'false');
+        const isExpr = /^\$\{\{\s*\S[\s\S]*\}\}$/.test(cancelVal);
+        expect(isBool || isExpr).toBe(true);
+      }
+    }
+
+    const pinRegistry = new Map();
+    let totalRunsOnJobs = 0;
+
+    for (const fileName of workflowFiles) {
+      const relPath = join('.github', 'workflows', fileName);
+      const source = await readFile(join(workflowsDir, fileName), 'utf8');
+      const audit = auditWorkflowContent(source, relPath, {
+        cwd: projectRoot,
+        pinRegistry,
+      });
+      expect(audit.violations, `${relPath} workflow audit violations`).toEqual([]);
+
+      const ast = parsers.yaml.parse(source);
+      expect(ast.children).toHaveLength(1);
+      const bodyNode = ast.children[0].children.find((node) => node.type === 'documentBody');
+      const rootNode = bodyNode?.children?.[0];
+      const rootMap = getMappingChildren(rootNode);
+
+      const triggers = extractTriggerNames(rootMap.get('on'));
+      const hasPullRequestTrigger = triggers.has('pull_request');
+      const rootConcurrency = rootMap.get('concurrency');
+
+      if (hasPullRequestTrigger || rootConcurrency) {
+        assertValidConcurrencyNode(rootConcurrency, `${relPath} root`, {
+          hasPullRequestTrigger,
+        });
+      }
+
+      const jobsNode = rootMap.get('jobs');
+      const jobsMap = getMappingChildren(jobsNode);
+      expect(jobsMap.size, `${relPath} must define at least one job`).toBeGreaterThan(0);
+
+      for (const [jobId, jobNode] of jobsMap.entries()) {
+        const jobFields = getMappingChildren(jobNode);
+        const jobConcurrency = jobFields.get('concurrency');
+
+        if (!rootConcurrency || jobConcurrency) {
+          assertValidConcurrencyNode(jobConcurrency, `${relPath} job "${jobId}"`, {
+            hasPullRequestTrigger: false,
+          });
+        }
+
+        if (jobFields.has('runs-on')) {
+          totalRunsOnJobs += 1;
+          const timeoutNode = jobFields.get('timeout-minutes');
+          expect(timeoutNode, `${relPath} job "${jobId}" must set timeout-minutes`).toBeTruthy();
+          expect(timeoutNode.type).toBe('plain');
+          expect(timeoutNode.value.trim()).toMatch(/^[1-9]\d*$/);
+          const minutes = Number(timeoutNode.value.trim());
+          expect(minutes).toBeGreaterThan(0);
+          expect(minutes).toBeLessThan(360);
+        }
+      }
+    }
+
+    expect(totalRunsOnJobs).toBeGreaterThanOrEqual(13);
 
     expect(capacitorOpenSource).not.toContain('timeoutMs');
   });

@@ -101,10 +101,60 @@ function getKeyName(mappingKeyNode, aliasCtx) {
   if (!rawKey) return null;
   const { node, invalidAlias } = unwrapNode(rawKey, aliasCtx);
   if (invalidAlias || !node) return null;
-  if (INLINE_SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+  if (SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
     return node.value;
   }
   return null;
+}
+
+function auditDuplicateMappingKeys(documentNode, aliasCtx, filePath, violations) {
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+
+    if (isMappingNode(node)) {
+      const seenKeys = new Set();
+      let seenPlainMergeKey = false;
+
+      for (const itemNode of node.children ?? []) {
+        const keyWrapper = itemNode.children?.[0] ?? null;
+        const rawKey = keyWrapper?.children?.[0] ?? null;
+        const keyLine = getNodeLine(keyWrapper, getNodeLine(itemNode));
+
+        if (rawKey?.type === 'plain' && rawKey.value === '<<') {
+          if (seenPlainMergeKey) {
+            violations.push({
+              filePath,
+              line: keyLine,
+              reason: 'duplicate YAML key "<<"',
+            });
+          }
+          seenPlainMergeKey = true;
+          continue;
+        }
+
+        const keyName = getKeyName(keyWrapper, aliasCtx);
+        if (keyName === null) continue;
+
+        if (seenKeys.has(keyName)) {
+          violations.push({
+            filePath,
+            line: keyLine,
+            reason: `duplicate YAML key "${keyName}"`,
+          });
+        } else {
+          seenKeys.add(keyName);
+        }
+      }
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child);
+      }
+    }
+  }
+
+  walk(documentNode);
 }
 
 function collectMappingEntries(mapNode, aliasCtx, originLine = null, visitedMaps = new Set()) {
@@ -173,9 +223,7 @@ function collectMappingEntries(mapNode, aliasCtx, originLine = null, visitedMaps
 function getEntryMap(entries) {
   const byKey = new Map();
   for (const entry of entries) {
-    if (!byKey.has(entry.keyName)) {
-      byKey.set(entry.keyName, entry);
-    }
+    byKey.set(entry.keyName, entry);
   }
   return byKey;
 }
@@ -220,11 +268,25 @@ function readStringMap(entry, aliasCtx) {
   const result = new Map();
   for (const childEntry of collectMappingEntries(node, aliasCtx, originLine)) {
     const scalar = readScalarValue(childEntry, aliasCtx);
-    if (scalar !== null && !result.has(childEntry.keyName)) {
+    if (scalar !== null) {
       result.set(childEntry.keyName, scalar.value.trim());
+    } else {
+      result.delete(childEntry.keyName);
     }
   }
   return result;
+}
+
+function isValidBoundedTimeoutMinutes(scalar) {
+  if (!scalar || scalar.node?.type !== 'plain' || /[\r\n]/.test(scalar.value)) {
+    return false;
+  }
+  const trimmed = scalar.value.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    return false;
+  }
+  const minutes = Number(trimmed);
+  return Number.isSafeInteger(minutes) && minutes >= 1 && minutes <= 360;
 }
 
 function readNeedsList(needsEntry, aliasCtx) {
@@ -407,11 +469,23 @@ function parseConcurrency(concurrencyEntry, aliasCtx) {
   }
 
   if (isMappingNode(node)) {
-    const map = readStringMap(concurrencyEntry, aliasCtx);
+    const originLine = rawNode.type === 'alias' ? line : (concurrencyEntry?.originLine ?? null);
+    const byKey = getEntryMap(collectMappingEntries(node, aliasCtx, originLine));
+    const groupScalar = readScalarValue(byKey.get('group'), aliasCtx);
+    const cancelScalar = readScalarValue(byKey.get('cancel-in-progress'), aliasCtx);
+    let cancelInProgress = null;
+    if (cancelScalar !== null) {
+      const trimmedCancel = cancelScalar.value.trim();
+      cancelInProgress =
+        cancelScalar.node.type === 'plain' &&
+        (trimmedCancel === 'true' || trimmedCancel === 'false')
+          ? trimmedCancel
+          : `invalid:${trimmedCancel}`;
+    }
     return {
       line,
-      group: map.get('group') ?? '',
-      cancelInProgress: map.get('cancel-in-progress') ?? null,
+      group: groupScalar ? groupScalar.value.trim() : '',
+      cancelInProgress,
     };
   }
 
@@ -564,12 +638,10 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     ];
   }
 
-  const aliasCtx = buildAliasContext(
-    documentNode,
-    filePath,
-    violations,
-    !skipAliasDiagnostics && !providedAst,
-  );
+  const aliasCtx = buildAliasContext(documentNode, filePath, violations, !skipAliasDiagnostics);
+  if (!skipAliasDiagnostics) {
+    auditDuplicateMappingKeys(documentNode, aliasCtx, filePath, violations);
+  }
   const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
   const rawRootContent = bodyNode?.children?.[0] ?? null;
   const { node: rootMap, invalidAlias: invalidRootAlias } = unwrapNode(rawRootContent, aliasCtx);
@@ -610,6 +682,31 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     rawJobsNode?.type === 'alias' ? getNodeLine(rawJobsNode) : jobsEntry.originLine;
   const jobEntries = collectMappingEntries(unwrappedJobs.node, aliasCtx, jobsOriginLine);
   const jobsByKey = getEntryMap(jobEntries);
+
+  if (!skipAliasDiagnostics) {
+    for (const jobEntry of jobEntries) {
+      if (jobEntry.keyName === 'attest-release-apk') continue;
+      const rawJobNode = jobEntry.valueWrapper?.children?.[0] ?? null;
+      const unwrappedJob = unwrapNode(rawJobNode, aliasCtx);
+      if (!rawJobNode || unwrappedJob.invalidAlias || !isMappingNode(unwrappedJob.node)) continue;
+
+      const jobLine = getEntryLine(jobEntry);
+      const jobOriginLine =
+        rawJobNode.type === 'alias' ? getNodeLine(rawJobNode) : jobEntry.originLine;
+      const fields = getEntryMap(collectMappingEntries(unwrappedJob.node, aliasCtx, jobOriginLine));
+      if (!fields.has('runs-on')) continue;
+
+      const timeoutEntry = fields.get('timeout-minutes');
+      const timeoutScalar = readScalarValue(timeoutEntry, aliasCtx);
+      if (!isValidBoundedTimeoutMinutes(timeoutScalar)) {
+        violations.push({
+          filePath,
+          line: timeoutScalar?.line ?? getEntryLine(timeoutEntry, jobLine),
+          reason: `job "${jobEntry.keyName}" must set an explicit integer timeout-minutes between 1 and 360`,
+        });
+      }
+    }
+  }
 
   const buildJobEntry = jobsByKey.get('build-release-apk');
   const rawBuildJobNode = buildJobEntry?.valueWrapper?.children?.[0] ?? null;
@@ -901,13 +998,21 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     });
   }
 
-  const attestTimeout = readScalarValue(attestJobFields.get('timeout-minutes'), aliasCtx);
-  if (!attestTimeout || attestTimeout.value.trim() !== '10') {
-    violations.push({
-      filePath,
-      line: attestTimeout?.line ?? attestJobLine,
-      reason: 'attest-release-apk must set timeout-minutes: 10',
-    });
+  const attestTimeoutEntry = attestJobFields.get('timeout-minutes');
+  const attestTimeout = readScalarValue(attestTimeoutEntry, aliasCtx);
+  const isAttestTimeoutTen =
+    attestTimeout?.node?.type === 'plain' &&
+    !/[\r\n]/.test(attestTimeout.value) &&
+    attestTimeout.value.trim() === '10';
+  if (!isAttestTimeoutTen) {
+    const hasRunsOn = attestJobFields.has('runs-on');
+    if (!skipAliasDiagnostics || !hasRunsOn || isValidBoundedTimeoutMinutes(attestTimeout)) {
+      violations.push({
+        filePath,
+        line: attestTimeout?.line ?? getEntryLine(attestTimeoutEntry, attestJobLine),
+        reason: 'attest-release-apk must set timeout-minutes: 10',
+      });
+    }
   }
 
   const attestPerms = readPermissionsInfo(
@@ -1225,7 +1330,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
   if (rootConcurrency) {
     if (
       !rootConcurrency.group ||
-      rootConcurrency.cancelInProgress === 'true' ||
+      rootConcurrency.cancelInProgress !== 'false' ||
       buildConcurrency?.cancelInProgress === 'true' ||
       attestConcurrency?.cancelInProgress === 'true' ||
       publishConcurrency?.cancelInProgress === 'true'
