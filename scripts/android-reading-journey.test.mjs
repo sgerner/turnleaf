@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
+import { openBookLabel } from '../src/lib/a11y/book-labels';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import { mapSeriesToBooks } from '../src/lib/kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import {
   assertLaunchMode,
   attachNetworkMonitor,
@@ -14,6 +17,7 @@ import {
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  seriesTitle,
   startFixture,
   styledChapter,
   title,
@@ -23,6 +27,7 @@ import {
   volumeTwoTitle,
   waitForStableChapterPosition,
   waitForStableCompletionUpload,
+  waitForStableMidChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
@@ -546,10 +551,59 @@ describe('Android reading journey fixture', () => {
 
     const unfinishedCard = dom.window.document.createElement('button');
     unfinishedCard.setAttribute('data-book-open', '');
-    unfinishedCard.setAttribute('aria-label', `Open ${title}, 50% complete`);
+    unfinishedCard.setAttribute('aria-label', `Open ${title}, ${seriesTitle}, 50% complete`);
     dom.window.document.querySelector('main').append(unfinishedCard);
     expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(false);
     dom.window.close();
+
+    const seriesJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
+    ).json();
+    const mappedBooks = mapSeriesToBooks(
+      'ci-server',
+      normalizeSeriesPage(seriesJson)[0],
+      normalizeSeriesDetail(detailBefore),
+    );
+    expect(mappedBooks).toHaveLength(2);
+    const downloadedMidVolumeOne = {
+      ...mappedBooks[0],
+      downloadPath: 'books/ci-vol1.epub',
+      pagesRead: 1,
+    };
+    expect(openBookLabel(downloadedMidVolumeOne)).toBe(
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+    );
+
+    const startPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'Start passage',
+      progress: 50,
+    };
+    const midCandidate = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Mid passage',
+      progress: 60,
+    };
+    const midSamples = [
+      { ...midCandidate, progress: 100 },
+      midCandidate,
+      midCandidate,
+      midCandidate,
+      midCandidate,
+    ];
+    let midIdx = 0;
+    await expect(
+      waitForStableMidChapterPosition(
+        { evaluate: async () => midSamples[midIdx++] ?? midCandidate },
+        2,
+        startPage,
+      ),
+    ).resolves.toEqual(midCandidate);
+    expect(midIdx).toBe(5);
   });
 });
 

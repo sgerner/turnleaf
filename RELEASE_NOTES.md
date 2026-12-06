@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: keep Android reading journey mid-chapter checkpoint before final page
 - Complete linear EPUBs automatically on final linear pages
 
 ## 0.5.0

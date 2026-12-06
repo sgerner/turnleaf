@@ -20,7 +20,7 @@ import {
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 export const title = 'Turnleaf CI EPUB';
 export const volumeTwoTitle = `${title} Volume 2`;
-const seriesTitle = `${title} Series`;
+export const seriesTitle = `${title} Series`;
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -277,7 +277,11 @@ p.lead {
   <body>
     <h1>Chapter 2</h1>
     <p class="lead">At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident.</p>
-    <p>Ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis doloribus asperiores repellat. The end.</p>
+    <p>Similique sunt in culpa qui officia deserunt mollitia animi, id est laborum et dolorum fuga. Et harum quidem rerum facilis est et expedita distinctio nam libero tempore.</p>
+    <p>Cum soluta nobis est eligendi optio cumque nihil impedit quo minus id quod maxime placeat facere possimus, omnis voluptas assumenda est, omnis dolor repellendus.</p>
+    <p>Temporibus autem quibusdam et aut officiis debitis aut rerum necessitatibus saepe eveniet ut et voluptates repudiandae sint et molestiae non recusandae.</p>
+    <p>Itaque earum rerum hic tenetur a sapiente delectus, ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis doloribus asperiores repellat.</p>
+    <p>Quis autem vel eum iure reprehenderit qui in ea voluptate velit esse quam nihil molestiae consequatur, vel illum qui dolorem eum fugiat quo voluptas nulla pariatur. The end.</p>
   </body>
 </html>
 `;
@@ -733,7 +737,12 @@ export async function waitForStableMidChapterPosition(web, number, start) {
   let consecutiveSamples = 0;
   return waitFor(`stable mid-chapter position in chapter ${number}`, async () => {
     const position = await web.evaluate(chapterPosition(number));
-    if (!isLaterChapterPosition(start, position) || position.progress < start.progress) {
+    if (
+      !isLaterChapterPosition(start, position) ||
+      position.progress === null ||
+      position.progress < start.progress ||
+      position.progress >= 100
+    ) {
       candidate = null;
       consecutiveSamples = 0;
       return false;
@@ -1168,7 +1177,9 @@ async function run() {
     );
     const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
       const position = await web.evaluate(chapterPosition(2));
-      return position?.paragraphIndex > 0 ? position : false;
+      return position?.paragraphIndex > 0 && position.progress !== null && position.progress < 100
+        ? position
+        : false;
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
@@ -1179,7 +1190,7 @@ async function run() {
     });
     await waitFor('saved offline mid-chapter 50% progress', () =>
       web.evaluate(
-        `Boolean(document.querySelector('[aria-label="Open ${title}, downloaded for offline reading, 50% complete"]'))`,
+        `Boolean(document.querySelector('[aria-label="Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete"]'))`,
       ),
     );
     await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
