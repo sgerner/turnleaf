@@ -54,6 +54,8 @@ vi.mock('epubjs', async (importOriginal) => ({
 
 import epub, { EpubCFI } from 'epubjs';
 import Reader from '../components/Reader.svelte';
+import ReaderImageViewer from '../components/ReaderImageViewer.svelte';
+import { loadThemeCssVariables } from '../themes/fixtures/theme-css';
 import {
   createMockEpubHarness,
   createMockSpineContentHook,
@@ -7115,6 +7117,214 @@ describe('ReaderSession', () => {
 
     session.destroy();
     viewport.remove();
+  });
+
+  it('serializes standalone SVG blobs with active root color and sanitized chapter styles for >= 3:1 contrast in ReaderImageViewer', async () => {
+    const onIllustration = vi.fn();
+    let createdBlob: Blob | null;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlob = obj as Blob;
+      return 'blob:turnleaf-dark-svg';
+    });
+
+    const prevTheme = document.documentElement.dataset.theme;
+    const prevMode = document.documentElement.dataset.mode;
+    const rootStyle = document.documentElement.style;
+    const syncedTokens = [
+      '--color-surface-50',
+      '--color-surface-400',
+      '--color-surface-600',
+      '--color-surface-950',
+      '--color-primary-200',
+      '--color-primary-300',
+      '--color-primary-400',
+      '--color-primary-600',
+      '--color-primary-700',
+      '--color-primary-800',
+    ];
+    const applyRootThemeVars = (theme: 'fallback' | 'fennec' | 'eink') => {
+      for (const token of syncedTokens) rootStyle.removeProperty(token);
+      if (theme === 'fallback') {
+        delete document.documentElement.dataset.theme;
+        return;
+      }
+      document.documentElement.dataset.theme = theme;
+      const vars = loadThemeCssVariables(theme);
+      for (const token of syncedTokens) {
+        if (vars[token]) rootStyle.setProperty(token, vars[token]);
+      }
+    };
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, mode: 'dark', publisherStyles: true },
+      vi.fn(),
+      vi.fn(),
+      undefined,
+      undefined,
+      onIllustration,
+    );
+
+    const click = getRenditionListener('click');
+    const doc = document.implementation.createHTMLDocument('svg-styles');
+    Object.defineProperty(doc, 'baseURI', {
+      value: 'http://localhost/epub/OEBPS/chapter2.xhtml',
+      configurable: true,
+    });
+    doc.head.innerHTML = `
+      <style id="epubjs-inserted-css-turnleaf">body { color: #ff00ff !important; }</style>
+      <style data-turnleaf-fonts="">@font-face { font-family: "Test"; src: local("Arial"); }</style>
+      <style id="chapter-diagram-style">
+        .diagram-line { stroke: currentColor; fill: none; stroke-width: 2; }
+        .diagram-callout { border: 1px solid #111111 !important; color: #111111 !important; background-image: url("https://evil.example/leak.png"); }
+      </style>
+    `;
+    doc.body.innerHTML = `
+      <figure>
+        <svg id="styled-svg" viewBox="0 0 800 400" style="max-width: 100%; color: #000000 !important;">
+          <title>Phase equilibrium diagram</title>
+          <path id="curve" class="diagram-line" d="M 0 350 Q 400 50 800 200" />
+          <text id="axis-label" x="24" y="380">Temperature (K)</text>
+          <text id="accent-label" x="620" y="90" fill="#38bdf8">Liquidus</text>
+          <rect id="child-swatch" width="20" height="20" style="color: rgb(200, 10, 20) !important;" fill="#ff0000" />
+        </svg>
+      </figure>
+    `;
+
+    const curve = doc.getElementById('curve')!;
+    const contents = {
+      document: doc,
+      content: doc.body,
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        location: { href: 'http://localhost/epub/OEBPS/chapter2.xhtml' },
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+
+    const readBlobText = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+
+    let viewerMount: ReturnType<typeof mount> | null = null;
+    const viewerHost = document.createElement('div');
+    document.body.appendChild(viewerHost);
+
+    try {
+      for (const [theme, expectedBg] of [
+        ['fallback', '#09090b'],
+        ['fennec', '#212227'],
+        ['eink', '#000000'],
+      ] as const) {
+        applyRootThemeVars(theme);
+        document.documentElement.dataset.mode = 'dark';
+        session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+        onIllustration.mockClear();
+        createdBlob = null;
+
+        click({ target: curve, clientX: 195, clientY: 240 }, contents);
+        await vi.waitFor(() => {
+          expect(onIllustration).toHaveBeenCalledOnce();
+        });
+
+        const illustration = onIllustration.mock.calls[0]![0];
+        expect(createdBlob).not.toBeNull();
+        const svgMarkup = await readBlobText(createdBlob!);
+
+        expect(svgMarkup).toContain(
+          '.diagram-line { stroke: currentColor; fill: none; stroke-width: 2; }',
+        );
+        expect(svgMarkup).toContain(':where(text:not([fill])) { fill: currentColor; }');
+        expect(svgMarkup).not.toContain('evil.example');
+        expect(svgMarkup).not.toContain('!important');
+        expect(svgMarkup).not.toContain('#ff00ff');
+        expect(svgMarkup).not.toContain('@font-face');
+
+        const standaloneDom = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+        const serializedRoot = standaloneDom.documentElement;
+        expect(svgMarkup).toContain('color:');
+        const rawRootColor =
+          (serializedRoot as unknown as HTMLElement).style?.color ||
+          serializedRoot.getAttribute('style')?.match(/color:\s*([^;]+)/i)?.[1] ||
+          '';
+        const rootColorHex = cssColorToHex(rawRootColor);
+        expect(rootColorHex, `rawRootColor=${rawRootColor} markup=${svgMarkup}`).not.toBeNull();
+        const stageBgRgb = parseCssColor(expectedBg)!;
+        const rootColorRgb = parseCssColor(rootColorHex!)!;
+        expect(
+          contrastRatio(rootColorRgb, stageBgRgb),
+          `${theme} zoomed SVG root color vs ${expectedBg}`,
+        ).toBeGreaterThanOrEqual(4.5);
+
+        const childSwatch = standaloneDom.getElementById('child-swatch')!;
+        expect(childSwatch.getAttribute('fill')).toBe('#ff0000');
+        expect(childSwatch.getAttribute('style')).toContain('rgb(200, 10, 20)');
+        expect(standaloneDom.getElementById('accent-label')!.getAttribute('fill')).toBe('#38bdf8');
+
+        viewerHost.style.setProperty('--reader-background', expectedBg);
+        viewerHost.style.setProperty('--reader-text', rootColorHex);
+        viewerMount = mount(ReaderImageViewer, {
+          target: viewerHost,
+          props: {
+            illustration,
+            onClose: vi.fn(),
+          },
+        });
+        await tick();
+        flushSync();
+
+        const viewerDialog = viewerHost.querySelector<HTMLElement>('.reader-image-viewer')!;
+        expect(viewerDialog).not.toBeNull();
+        const viewerImg = viewerHost.querySelector<HTMLImageElement>('img.viewer-image')!;
+        expect(viewerImg.getAttribute('src')).toBe(illustration.src);
+        expect(contrastRatio(rootColorRgb, stageBgRgb)).toBeGreaterThanOrEqual(3);
+
+        unmount(viewerMount);
+        viewerMount = null;
+      }
+
+      // Disabling publisherStyles omits disabled chapter <style> blocks while keeping dark root color and text fill fallback.
+      const chapterStyle = doc.getElementById('chapter-diagram-style') as HTMLStyleElement;
+      chapterStyle.disabled = true;
+      chapterStyle.setAttribute('media', 'not all');
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: false });
+      onIllustration.mockClear();
+      createdBlob = null;
+
+      click({ target: curve, clientX: 195, clientY: 240 }, contents);
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledOnce();
+      });
+      const strippedMarkup = await readBlobText(createdBlob!);
+      expect(strippedMarkup).not.toContain('.diagram-line');
+      expect(strippedMarkup).toContain(':where(text:not([fill])) { fill: currentColor; }');
+    } finally {
+      if (viewerMount) unmount(viewerMount);
+      viewerHost.remove();
+      session.destroy();
+      viewport.remove();
+      for (const token of syncedTokens) rootStyle.removeProperty(token);
+      if (prevTheme === undefined) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = prevTheme;
+      if (prevMode === undefined) delete document.documentElement.dataset.mode;
+      else document.documentElement.dataset.mode = prevMode;
+    }
   });
 
   it('keeps the viewer closed and releases any object URL when a held SVG extraction finishes after page turn and chapter unload', async () => {

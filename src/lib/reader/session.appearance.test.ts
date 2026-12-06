@@ -182,8 +182,12 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     const darkStyle = firstChapter.getElementById(
       'epubjs-inserted-css-turnleaf',
     ) as HTMLStyleElement | null;
-    expect(darkStyle?.sheet?.cssRules).toHaveLength(21);
+    expect(darkStyle?.sheet?.cssRules).toHaveLength(24);
     expect(darkStyle?.textContent).toContain('0 0 0 2px #18181b !important');
+    expect(darkStyle?.textContent).toContain('svg:not(svg *):not(a[href] *)');
+    expect(darkStyle?.textContent).toContain(
+      ':where(svg text:not([fill])) { fill: currentColor; }',
+    );
 
     // Switching back to light mode reuses the cached light palette
     session.applyAppearance({ ...defaultAppearance, mode: 'light' });
