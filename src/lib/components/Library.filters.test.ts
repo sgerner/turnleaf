@@ -1011,7 +1011,7 @@ describe('Library filter preference persistence', () => {
       expect(seriesChip).not.toBeNull();
       const visibleText = seriesChip.textContent?.trim() ?? '';
       const ariaLabel = seriesChip.getAttribute('aria-label') ?? '';
-      expect(visibleText).toBe(t('library.activeSeriesChip', { series: 'Computing' }));
+      expect(visibleText).toBe(t('library.chipSeries', { series: 'Computing' }));
       expect(ariaLabel).toBe(t('library.clearSeriesChipAriaLabel', { series: 'Computing' }));
       expect(ariaLabel.startsWith(visibleText)).toBe(true);
       expect(document.activeElement).toBe(seriesChip);
