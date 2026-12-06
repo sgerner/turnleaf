@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: verify release digests and enforce publish guards
+- refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
