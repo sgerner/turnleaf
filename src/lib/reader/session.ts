@@ -23,10 +23,11 @@ import {
 import {
   MAX_READER_SEARCH_RESULTS,
   compareSearchCfis,
+  createChapterSearchMatchIndex,
   normalizeReaderSearchQuery,
   searchSectionMatches,
-  selectChapterStepMatch,
-  sortChapterSearchMatches,
+  type ChapterSearchMatchIndex,
+  type ChapterSearchStepSelection,
   type ReaderSearchExcerptSegment,
   type ReaderSearchCursor,
   type ReaderSectionSearchCursor,
@@ -5342,6 +5343,55 @@ async function awaitDocumentFonts(
   }
 }
 
+interface ActiveChapterSearchState {
+  query: string;
+  sectionIndex: number;
+  section: SpineSection;
+  document: Document;
+  index: ChapterSearchMatchIndex;
+  mutated: boolean;
+  drainMutations: (() => void) | null;
+  cleanup: (() => void) | null;
+}
+
+function shouldInvalidateChapterSearchFromMutations(
+  doc: Document,
+  records: readonly MutationRecord[],
+  syncingColumnLinksDepth: number,
+): boolean {
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      const attr = record.attributeName?.toLowerCase() ?? '';
+      if (attr === SAVED_TABINDEX_ATTR) continue;
+      if (
+        attr === 'tabindex' &&
+        syncingColumnLinksDepth > 0 &&
+        !documentStylesMentionTabIndex(doc)
+      ) {
+        continue;
+      }
+      if (attr === 'class' || attr === 'hidden') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'characterData') {
+      const parentTag = record.target.parentElement?.localName?.toLowerCase() ?? '';
+      if (parentTag !== 'style' && parentTag !== 'script' && parentTag !== 'title') {
+        return true;
+      }
+      continue;
+    }
+    if (record.type === 'childList') {
+      const targetTag = (record.target as Element | null)?.localName?.toLowerCase() ?? '';
+      if (targetTag !== 'head' && targetTag !== 'style' && targetTag !== 'script') {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export class ReaderSession {
   private readonly book;
   private readonly stylesheetCache: StylesheetCache = new Map();
@@ -5521,6 +5571,7 @@ export class ReaderSession {
   private highlightsBySection = new Map<number, string[]>();
   private unscopedHighlightCfis: string[] = [];
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
+  private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
   private searchTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
@@ -7141,7 +7192,115 @@ export class ReaderSession {
 
   private unloadTemporarySection(section: SpineSection, wasLoaded: boolean): void {
     if (wasLoaded || this.isSectionRendered(section.index)) return;
+    if (this.activeChapterSearch?.sectionIndex === section.index) {
+      this.clearActiveChapterSearch();
+    }
     section.unload();
+  }
+
+  private clearActiveChapterSearch(): void {
+    const existing = this.activeChapterSearch;
+    if (!existing) return;
+    this.activeChapterSearch = null;
+    existing.cleanup?.();
+  }
+
+  private canCacheChapterSearchSection(section: SpineSection, wasLoaded: boolean): boolean {
+    return Boolean(section.document) && (wasLoaded || this.isSectionRendered(section.index));
+  }
+
+  private getReusableChapterSearchIndex(
+    section: SpineSection,
+    normalizedQuery: string,
+  ): ChapterSearchMatchIndex | null {
+    const cached = this.activeChapterSearch;
+    if (!cached) return null;
+    cached.drainMutations?.();
+    if (this.activeChapterSearch !== cached || cached.mutated) {
+      this.clearActiveChapterSearch();
+      return null;
+    }
+    if (
+      cached.query !== normalizedQuery ||
+      cached.sectionIndex !== section.index ||
+      cached.section !== section ||
+      !section.document ||
+      cached.document !== section.document
+    ) {
+      return null;
+    }
+    return cached.index;
+  }
+
+  private cacheActiveChapterSearchIndex(
+    section: SpineSection,
+    document: Document,
+    normalizedQuery: string,
+    index: ChapterSearchMatchIndex,
+  ): void {
+    this.clearActiveChapterSearch();
+    const state: ActiveChapterSearchState = {
+      query: normalizedQuery,
+      sectionIndex: section.index,
+      section,
+      document,
+      index,
+      mutated: false,
+      drainMutations: null,
+      cleanup: null,
+    };
+    const observeTarget = document.documentElement ?? document.body;
+    if (typeof MutationObserver === 'function' && observeTarget) {
+      const handleRecords = (records: MutationRecord[]) => {
+        if (
+          shouldInvalidateChapterSearchFromMutations(
+            document,
+            records,
+            this.syncingColumnLinksDepth,
+          )
+        ) {
+          state.mutated = true;
+          if (this.activeChapterSearch === state) {
+            this.clearActiveChapterSearch();
+          }
+        }
+      };
+      const observer = new MutationObserver(handleRecords);
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['class', 'hidden'],
+      });
+      state.drainMutations = () => {
+        const pending = observer.takeRecords();
+        if (pending.length > 0) {
+          handleRecords(pending);
+        }
+      };
+      state.cleanup = () => {
+        observer.disconnect();
+        state.drainMutations = null;
+      };
+    }
+    this.activeChapterSearch = state;
+  }
+
+  private toStepSearchResult(
+    section: SpineSection,
+    match: { cfi: string; excerpt: string; segments?: ReaderSearchExcerptSegment[] | undefined },
+  ): ReaderSearchResult {
+    const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
+      ? [{ text: match.excerpt, match: false }]
+      : [];
+    return {
+      cfi: match.cfi,
+      excerpt: match.excerpt,
+      segments: match.segments ?? fallbackSegments,
+      href: section.href,
+      spineIndex: section.index,
+    };
   }
 
   private runSpineSearchTask<T>(
@@ -7363,6 +7522,7 @@ export class ReaderSession {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const normalizedQuery = normalizeReaderSearchQuery(query);
     if (!normalizedQuery) {
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -7375,9 +7535,14 @@ export class ReaderSession {
     this.assertSpineSanitizerReady();
 
     return this.runSpineSearchTask(signal, async (taskSignal) => {
+      if (this.activeChapterSearch && this.activeChapterSearch.query !== normalizedQuery) {
+        this.clearActiveChapterSearch();
+      }
+
       const { sections } = this.getSpine();
       const totalChapters = sections.length;
       if (totalChapters === 0) {
+        this.clearActiveChapterSearch();
         return {
           match: null,
           wrapped: false,
@@ -7412,31 +7577,98 @@ export class ReaderSession {
       let scannedChapters = 0;
 
       const pivotSection = sections[startPos]!;
-      const rawPivotMatches = await this.scanSpineSectionMatches(
-        pivotSection,
-        normalizedQuery,
-        request,
-        taskSignal,
-        Number.POSITIVE_INFINITY,
-      );
-      scannedChapters += 1;
-      const orderedPivotMatches = sortChapterSearchMatches(rawPivotMatches);
+      if (
+        this.activeChapterSearch &&
+        this.activeChapterSearch.sectionIndex !== pivotSection.index
+      ) {
+        this.clearActiveChapterSearch();
+      }
 
-      const initialCandidate = selectChapterStepMatch(
-        orderedPivotMatches,
-        pivotBelongsToStart ? pivotCfi : null,
-        direction,
-        inclusive,
-      );
-      if (initialCandidate) {
-        return {
-          match: initialCandidate.match,
-          wrapped: false,
-          chapterMatchIndex: initialCandidate.index,
-          chapterMatchCount: orderedPivotMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+      let pivotWrapFallback: ChapterSearchStepSelection | null = null;
+      const reusedPivotIndex = this.getReusableChapterSearchIndex(pivotSection, normalizedQuery);
+      if (reusedPivotIndex) {
+        scannedChapters += 1;
+        const initialCandidate = reusedPivotIndex.selectStepMatch(
+          pivotBelongsToStart ? pivotCfi : null,
+          direction,
+          inclusive,
+          taskSignal,
+        );
+        if (initialCandidate) {
+          return {
+            match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+            wrapped: false,
+            chapterMatchIndex: initialCandidate.index,
+            chapterMatchCount: initialCandidate.total,
+            scannedChapters,
+            totalChapters,
+          };
+        }
+        const pivotCount = reusedPivotIndex.getMatchCount();
+        if (pivotCount > 0) {
+          const wrapIdx = direction === 'next' ? 0 : pivotCount - 1;
+          pivotWrapFallback = reusedPivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+        }
+      } else {
+        this.clearActiveChapterSearch();
+        const pivotWasLoaded = Boolean(pivotSection.contents);
+        try {
+          await pivotSection.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const pivotDoc = pivotSection.document;
+          const pivotIndex = pivotDoc
+            ? createChapterSearchMatchIndex(
+                pivotDoc,
+                normalizedQuery,
+                (range) => pivotSection.cfiFromRange(range),
+                taskSignal,
+              )
+            : null;
+          scannedChapters += 1;
+
+          const initialCandidate =
+            pivotIndex?.selectStepMatch(
+              pivotBelongsToStart ? pivotCfi : null,
+              direction,
+              inclusive,
+              taskSignal,
+            ) ?? null;
+          if (initialCandidate && pivotDoc && pivotIndex) {
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+            return {
+              match: this.toStepSearchResult(pivotSection, initialCandidate.match),
+              wrapped: false,
+              chapterMatchIndex: initialCandidate.index,
+              chapterMatchCount: initialCandidate.total,
+              scannedChapters,
+              totalChapters,
+            };
+          }
+
+          if (pivotDoc && pivotIndex && pivotIndex.getMatchCount() > 0) {
+            const wrapIdx = direction === 'next' ? 0 : pivotIndex.getMatchCount() - 1;
+            pivotWrapFallback = pivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
+            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+              this.cacheActiveChapterSearchIndex(
+                pivotSection,
+                pivotDoc,
+                normalizedQuery,
+                pivotIndex,
+              );
+            }
+          }
+        } finally {
+          this.unloadTemporarySection(pivotSection, pivotWasLoaded);
+        }
       }
 
       for (let offset = 1; offset < totalChapters; offset += 1) {
@@ -7448,39 +7680,57 @@ export class ReaderSession {
         const wrapped =
           direction === 'next' ? startPos + offset >= totalChapters : startPos - offset < 0;
         const section = sections[nextPos]!;
-        const rawMatches = await this.scanSpineSectionMatches(
-          section,
-          normalizedQuery,
-          request,
-          taskSignal,
-          Number.POSITIVE_INFINITY,
-        );
-        scannedChapters += 1;
-        if (rawMatches.length === 0) continue;
-        const orderedMatches = sortChapterSearchMatches(rawMatches);
-        const chosenIndex = direction === 'next' ? 0 : orderedMatches.length - 1;
-        return {
-          match: orderedMatches[chosenIndex]!,
-          wrapped,
-          chapterMatchIndex: chosenIndex,
-          chapterMatchCount: orderedMatches.length,
-          scannedChapters,
-          totalChapters,
-        };
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (taskSignal.aborted || this.destroyed) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          scannedChapters += 1;
+          const doc = section.document;
+          if (!doc) continue;
+          const chapterIndex = createChapterSearchMatchIndex(
+            doc,
+            normalizedQuery,
+            (range) => section.cfiFromRange(range),
+            taskSignal,
+          );
+          const count = chapterIndex.getMatchCount();
+          if (count === 0) continue;
+          const chosenIndex = direction === 'next' ? 0 : count - 1;
+          const chosen = chapterIndex.materializeMatchAt(chosenIndex, direction, taskSignal);
+          if (!chosen) continue;
+
+          if (this.canCacheChapterSearchSection(section, wasLoaded)) {
+            this.cacheActiveChapterSearchIndex(section, doc, normalizedQuery, chapterIndex);
+          } else {
+            this.clearActiveChapterSearch();
+          }
+          return {
+            match: this.toStepSearchResult(section, chosen.match),
+            wrapped,
+            chapterMatchIndex: chosen.index,
+            chapterMatchCount: chosen.total,
+            scannedChapters,
+            totalChapters,
+          };
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
       }
 
-      if (orderedPivotMatches.length > 0) {
-        const wrappedIndex = direction === 'next' ? 0 : orderedPivotMatches.length - 1;
+      if (pivotWrapFallback) {
         return {
-          match: orderedPivotMatches[wrappedIndex]!,
+          match: this.toStepSearchResult(pivotSection, pivotWrapFallback.match),
           wrapped: true,
-          chapterMatchIndex: wrappedIndex,
-          chapterMatchCount: orderedPivotMatches.length,
+          chapterMatchIndex: pivotWrapFallback.index,
+          chapterMatchCount: pivotWrapFallback.total,
           scannedChapters,
           totalChapters,
         };
       }
 
+      this.clearActiveChapterSearch();
       return {
         match: null,
         wrapped: false,
@@ -8100,6 +8350,7 @@ export class ReaderSession {
     this.detachBookOpenError();
     this.activeSearchAbort?.abort();
     this.activeSearchAbort = null;
+    this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
     (
       this.rendition as unknown as { starting?: { resolve?: () => void } } | null
@@ -8654,6 +8905,17 @@ export class ReaderSession {
       if (state.contents) this.cleanupContents(state.contents);
     }
     if (view.contents) this.cleanupContents(view.contents as unknown as Contents);
+    if (
+      state?.sectionIndex !== null &&
+      state?.sectionIndex !== undefined &&
+      this.activeChapterSearch?.sectionIndex === state.sectionIndex &&
+      !this.canCacheChapterSearchSection(
+        this.activeChapterSearch.section,
+        Boolean(this.activeChapterSearch.section.contents),
+      )
+    ) {
+      this.clearActiveChapterSearch();
+    }
   }
 
   private frameTitle(): string {
@@ -14556,6 +14818,7 @@ export class ReaderSession {
         }
         if (shouldRebuildNodes) {
           entry.nodesDirty = true;
+          this.clearActiveChapterSearch();
         }
         if (shouldInvalidateIndex) {
           entry.visualIndex = null;
