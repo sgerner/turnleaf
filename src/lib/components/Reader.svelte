@@ -282,7 +282,15 @@
   let jumpOpener: HTMLElement | null = null;
   let syncConfirmationOpener: HTMLElement | null = null;
   let errorOpener: HTMLElement | null = null;
+  interface ChapterIllustrationLocator {
+    baseURI: string | null;
+    id: string | null;
+    localName: string;
+    childPath: number[];
+  }
+
   let imageViewerOpener: FocusableTarget | null = null;
+  let imageViewerOpenerLocator: ChapterIllustrationLocator | null = null;
   let errorRestoreReturnControl = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
@@ -1287,6 +1295,7 @@
     revokeIllustrationUrl(activeIllustration);
     activeIllustration = null;
     imageViewerOpener = null;
+    imageViewerOpenerLocator = null;
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
@@ -1434,6 +1443,67 @@
     }
   }
 
+  function captureIllustrationOpenerLocator(
+    opener: FocusableTarget | null,
+  ): ChapterIllustrationLocator | null {
+    const openerDoc = opener?.ownerDocument;
+    if (!opener || !openerDoc || openerDoc === document || !openerDoc.body?.contains(opener)) {
+      return null;
+    }
+    const childPath: number[] = [];
+    let current: Element | null = opener;
+    while (current && current !== openerDoc.body) {
+      const parent: Element | null = current.parentElement;
+      if (!parent) return null;
+      const index = Array.prototype.indexOf.call(parent.children, current);
+      if (index < 0) return null;
+      childPath.push(index);
+      current = parent;
+    }
+    if (current !== openerDoc.body) return null;
+    childPath.reverse();
+    return {
+      baseURI: openerDoc.baseURI || null,
+      id: opener.id || null,
+      localName: opener.localName,
+      childPath,
+    };
+  }
+
+  function resolveIllustrationOpenerForRestore(
+    opener: FocusableTarget | null,
+    locator: ChapterIllustrationLocator | null,
+  ): FocusableTarget | null {
+    if (opener?.isConnected) {
+      const ownerDoc = opener.ownerDocument;
+      if (ownerDoc === document || ownerDoc?.defaultView?.frameElement?.isConnected) {
+        return opener;
+      }
+    }
+    if (!locator) return opener;
+    const frameDoc = viewport?.querySelector<HTMLIFrameElement>('iframe')?.contentDocument;
+    if (!frameDoc?.body) return opener;
+    if (locator.baseURI && frameDoc.baseURI && frameDoc.baseURI !== locator.baseURI) {
+      return opener;
+    }
+    let candidate: Element | null = locator.id ? frameDoc.getElementById(locator.id) : null;
+    if (!candidate || candidate.localName !== locator.localName) {
+      candidate = frameDoc.body;
+      for (const index of locator.childPath) {
+        candidate = candidate.children.item(index);
+        if (!candidate) break;
+      }
+    }
+    if (
+      candidate &&
+      candidate.localName === locator.localName &&
+      typeof (candidate as HTMLElement).focus === 'function'
+    ) {
+      return candidate as FocusableTarget;
+    }
+    return opener;
+  }
+
   function openImageViewer(
     illustration: ReaderIllustration,
     opener: FocusableTarget | null = activeElement(),
@@ -1466,9 +1536,16 @@
       opener !== openerDoc.documentElement
         ? opener
         : (viewport?.querySelector<HTMLElement>('iframe') ?? activeElement());
+    imageViewerOpenerLocator = captureIllustrationOpenerLocator(imageViewerOpener);
     closeOpenSubpanels();
     activeIllustration = illustration;
-    focusModal(() => imageViewerDialog);
+    focusModal(
+      () => imageViewerDialog,
+      (container) =>
+        container.querySelector<HTMLElement>(
+          '[data-viewer-action="zoom-out"]:not([disabled]):not([aria-disabled="true"]), [data-viewer-action="zoom-in"]:not([disabled]):not([aria-disabled="true"]), [data-viewer-action="close"]:not([disabled]):not([aria-disabled="true"])',
+        ),
+    );
   }
 
   function closeImageViewer(): void {
@@ -1477,14 +1554,17 @@
     activeIllustration = null;
     revokeIllustrationUrl(current);
     const opener = imageViewerOpener;
+    const openerLocator = imageViewerOpenerLocator;
     imageViewerOpener = null;
+    imageViewerOpenerLocator = null;
     blurIfFocusedInside(imageViewerDialog);
     restoreModalFocus(
-      opener,
+      resolveIllustrationOpenerForRestore(opener, openerLocator),
       () =>
         viewport?.querySelector<HTMLElement>('iframe') ??
         (controlsVisible ? readerToolbar : topRevealButton),
     );
+    void tick().then(syncInteractiveReaderFocus);
     resumeChromeHide();
   }
 
@@ -1516,6 +1596,7 @@
       revokeIllustrationUrl(activeIllustration);
       activeIllustration = null;
       imageViewerOpener = null;
+      imageViewerOpenerLocator = null;
     }
     errorOpener = opener;
     errorRestoreReturnControl = restoreReturnControl;
@@ -1979,6 +2060,7 @@
       revokeIllustrationUrl(activeIllustration);
       activeIllustration = null;
       imageViewerOpener = null;
+      imageViewerOpenerLocator = null;
     }
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
@@ -5485,7 +5567,7 @@
 
     if (!scrollContainer) {
       for (const candidate of panel.querySelectorAll<HTMLElement>(
-        '.overflow-auto, .overflow-y-auto',
+        '.overflow-auto, .overflow-y-auto, .viewer-caption',
       )) {
         const metrics = getDialogScrollableMetrics(candidate);
         if (metrics.maxScrollTop > 0) {
@@ -7981,6 +8063,7 @@
       illustration={activeIllustration}
       inert={Boolean(error || pendingSyncLocation || readerConfirm)}
       onClose={closeImageViewer}
+      onOutroEnd={syncInteractiveReaderFocus}
       bind:dialogElement={imageViewerDialog}
     />
   {/if}

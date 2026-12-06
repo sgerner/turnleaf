@@ -23,7 +23,10 @@ const mocks = vi.hoisted(() => {
     onZoneTap: (zone: 'previous' | 'center' | 'next') => void;
     onSelection: (selection: ReaderSelection | null) => void;
     onKeydown: (event: KeyboardEvent) => void;
-    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void;
+    onIllustration?: (
+      illustration: ReaderIllustration,
+      opener: HTMLElement | SVGElement | null,
+    ) => void;
   };
 
   let latestHandlers: OpenHandlers | null = null;
@@ -1605,5 +1608,123 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('#reader-annotations')?.textContent).toContain(
       'Saved before reopen',
     );
+  });
+
+  it('focuses Zoom in when fitScale <= 1, restores focus to inline img and svg on Escape, Android Back, and Close, and scrolls overflowing captions on turnleafPageButton', async () => {
+    let backHandler = null as (() => boolean) | null;
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-inline-illustration-focus',
+        title: 'Inline Focus Atlas',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+        registerBackHandler: (handler) => {
+          backHandler = handler;
+          return () => {
+            backHandler = null;
+          };
+        },
+      },
+    });
+    await settle();
+
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
+    const epubFrame = document.createElement('iframe');
+    epubFrame.tabIndex = 0;
+    viewport.appendChild(epubFrame);
+    const frameDoc = epubFrame.contentDocument!;
+    const inlineImg = frameDoc.createElement('img');
+    inlineImg.setAttribute('tabindex', '0');
+    inlineImg.setAttribute('role', 'button');
+    inlineImg.setAttribute('aria-label', 'Harbor sounding map');
+    const inlineSvg = frameDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    inlineSvg.setAttribute('tabindex', '0');
+    inlineSvg.setAttribute('role', 'button');
+    inlineSvg.setAttribute('aria-label', 'Turbine diagram');
+    frameDoc.body.append(inlineImg, inlineSvg);
+
+    const openWith = async (opener: HTMLElement | SVGElement, src: string) => {
+      opener.focus();
+      mocks.getHandlers()?.onIllustration?.(
+        {
+          src,
+          alt: 'Detailed schematic',
+          caption:
+            'Figure 9.4: Extended multi-line technical caption describing pressure stages and manifold flow.',
+          naturalWidth: 2000,
+          naturalHeight: 1500,
+          revokeOnClose: false,
+        },
+        opener,
+      );
+      await settle();
+    };
+
+    // 1. Downscaled diagram (fitScale <= 1) focuses Zoom in instead of aria-disabled Zoom out;
+    // turnleafPageButton scrolls overflowing #reader-image-viewer-caption; Escape restores inlineImg focus.
+    await openWith(inlineImg, 'blob:diagram-escape');
+    const viewer1 = target.querySelector<HTMLElement>('#reader-image-viewer')!;
+    const zoomOut1 = viewer1.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-out"]')!;
+    const zoomIn1 = viewer1.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-in"]')!;
+    expect(zoomOut1.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(zoomIn1);
+
+    const caption = viewer1.querySelector<HTMLElement>('#reader-image-viewer-caption')!;
+    Object.defineProperty(caption, 'clientHeight', { configurable: true, value: 80 });
+    Object.defineProperty(caption, 'scrollHeight', { configurable: true, value: 320 });
+    caption.scrollTop = 0;
+
+    const pageNext = new Event('turnleafPageButton');
+    Object.assign(pageNext, { direction: 'next' });
+    window.dispatchEvent(pageNext);
+    expect(caption.scrollTop).toBe(70);
+
+    viewer1.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(frameDoc.activeElement).toBe(inlineImg);
+
+    // 2. Android Back restores focus to inlineSvg inside the active chapter frame.
+    await openWith(inlineSvg, 'blob:diagram-back');
+    expect(target.querySelector('#reader-image-viewer')).not.toBeNull();
+    backHandler?.();
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(frameDoc.activeElement).toBe(inlineSvg);
+
+    // 3. Clicking Close restores focus to inlineImg inside the active chapter frame.
+    await openWith(inlineImg, 'blob:diagram-close');
+    target
+      .querySelector<HTMLButtonElement>('#reader-image-viewer [data-viewer-action="close"]')!
+      .click();
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(frameDoc.activeElement).toBe(inlineImg);
+
+    // 4. Recreating the chapter iframe during viewport rotation still restores focus to the matching illustration.
+    await openWith(inlineSvg, 'blob:diagram-rotated');
+    epubFrame.remove();
+    const rotatedFrame = document.createElement('iframe');
+    rotatedFrame.tabIndex = 0;
+    viewport.appendChild(rotatedFrame);
+    const rotatedDoc = rotatedFrame.contentDocument!;
+    const rotatedImg = rotatedDoc.createElement('img');
+    rotatedImg.setAttribute('tabindex', '0');
+    rotatedImg.setAttribute('role', 'button');
+    const rotatedSvg = rotatedDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    rotatedSvg.setAttribute('tabindex', '0');
+    rotatedSvg.setAttribute('role', 'button');
+    rotatedDoc.body.append(rotatedImg, rotatedSvg);
+
+    target
+      .querySelector<HTMLButtonElement>('#reader-image-viewer [data-viewer-action="close"]')!
+      .click();
+    await settle();
+    expect(target.querySelector('#reader-image-viewer')).toBeNull();
+    expect(rotatedDoc.activeElement).toBe(rotatedSvg);
   });
 });

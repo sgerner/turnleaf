@@ -17,6 +17,7 @@ import {
   type BookRecord,
 } from '../database/database';
 import { addAnnotation } from './annotations';
+import { SUPPORTED_LOCALES, setLocalePreference, t } from '../i18n/index.svelte';
 import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
@@ -8614,6 +8615,245 @@ describe('ReaderSession', () => {
     ).toContain(deferredCh0.cfi);
 
     session.destroy();
+  });
+
+  it('indexes standalone img and root svg across paginated columns, computes localized fallback accessible names across all 8 locales, opens on Enter/Space without turning pages, and leaves linked illustrations untouched', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:turnleaf-inline-svg');
+    const session = new ReaderSession('blob:test');
+    const onIllustration = vi.fn();
+    const onLocation = vi.fn();
+    const onTap = vi.fn();
+    const keyboardEvents: KeyboardEvent[] = [];
+
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    Object.defineProperties(container, {
+      clientWidth: { value: 400, configurable: true },
+      clientHeight: { value: 600, configurable: true },
+      scrollLeft: { value: 0, writable: true, configurable: true },
+      scrollTop: { value: 0, writable: true, configurable: true },
+    });
+    const frame = document.createElement('iframe');
+    container.appendChild(frame);
+    viewport.appendChild(container);
+    let frameOffsetLeft = 0;
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(frameOffsetLeft, 0, 1200, 600),
+    );
+    Object.defineProperties(frame, {
+      clientWidth: { value: 1200, configurable: true },
+      clientHeight: { value: 600, configurable: true },
+    });
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      undefined,
+      (event) => {
+        keyboardEvents.push(event);
+      },
+      onIllustration,
+    );
+
+    try {
+      const relocated = getRenditionListener('relocated');
+      relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+      onLocation.mockClear();
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as (
+        contents: Contents,
+      ) => Promise<void>;
+      const forwardKeyListeners = mockRendition.hooks.content.register.mock.calls[1]?.[0] as
+        ((contents: Contents) => void) | undefined;
+      const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as (view: {
+        contents?: Contents;
+      }) => void;
+
+      const doc = frame.contentDocument!;
+      Object.defineProperty(doc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+      doc.body.innerHTML = `
+        <figure>
+          <img id="col0-img" src="images/plate1.png" alt="Plate 1: Boiler feed pump" width="800" height="600" />
+          <figcaption>Figure 1.1: Boiler feed pump.</figcaption>
+        </figure>
+        <svg id="col0-svg-fallback" viewBox="0 0 800 600" focusable="false">
+          <svg id="nested-svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" /></svg>
+        </svg>
+        <img id="col1-img-fallback" src="images/plate2.png" width="800" height="600" />
+        <a id="col0-linked-anchor" href="second.xhtml#note-1">
+          <img id="col0-linked-img" src="images/icon.png" alt="Footnote icon" width="64" height="64" />
+          <svg id="col0-linked-svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" /></svg>
+        </a>
+        <svg class="turnleaf-highlight-layer" aria-hidden="true" focusable="false"></svg>
+      `;
+
+      const col0Img = doc.getElementById('col0-img') as HTMLImageElement;
+      const col0Svg = doc.getElementById('col0-svg-fallback') as unknown as SVGSVGElement;
+      const nestedSvg = doc.getElementById('nested-svg')!;
+      const col1Img = doc.getElementById('col1-img-fallback') as HTMLImageElement;
+      const linkedAnchor = doc.getElementById('col0-linked-anchor') as HTMLAnchorElement;
+      const linkedImg = doc.getElementById('col0-linked-img')!;
+      const linkedSvg = doc.getElementById('col0-linked-svg')!;
+      const highlightLayer = doc.querySelector('.turnleaf-highlight-layer')!;
+
+      const mockColumnRect = (el: Element, columnIndex: number) => {
+        const left = columnIndex * 400 + 20;
+        const rect = new DOMRect(left, 40, 320, 200);
+        vi.spyOn(el, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList);
+        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect);
+      };
+      mockColumnRect(col0Img, 0);
+      mockColumnRect(col0Svg, 0);
+      mockColumnRect(linkedAnchor, 0);
+      mockColumnRect(col1Img, 1);
+
+      const contents = {
+        document: doc,
+        content: doc.body,
+        window: doc.defaultView!,
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([contents]);
+
+      await setLocalePreference('en');
+      await prepare(contents);
+      forwardKeyListeners?.(contents);
+      session.syncVisibleColumnLinks();
+
+      // Column 0 standalone illustrations are focusable buttons; offscreen column 1 is tabindex="-1"
+      expect(col0Img.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col0Img.getAttribute('role')).toBe('button');
+      expect(col0Img.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(col0Img.getAttribute('tabindex')).toBe('0');
+      expect(col0Img.getAttribute('alt')).toBe('Plate 1: Boiler feed pump');
+      expect(col0Img.hasAttribute('aria-label')).toBe(false);
+
+      expect(col0Svg.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col0Svg.getAttribute('role')).toBe('button');
+      expect(col0Svg.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(col0Svg.getAttribute('tabindex')).toBe('0');
+      expect(col0Svg.getAttribute('focusable')).toBe('true');
+      expect(col0Svg.getAttribute('aria-label')).toBe('Book illustration');
+
+      expect(col1Img.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col1Img.getAttribute('role')).toBe('button');
+      expect(col1Img.getAttribute('tabindex')).toBe('-1');
+      expect(col1Img.getAttribute('data-turnleaf-tabindex')).toBe('0');
+      expect(col1Img.getAttribute('aria-label')).toBe('Book illustration');
+
+      // Nested SVG, linked media, and highlight overlay are NOT indexed as standalone buttons
+      expect(nestedSvg.hasAttribute('tabindex')).toBe(false);
+      expect(nestedSvg.hasAttribute('role')).toBe(false);
+      expect(linkedImg.hasAttribute('tabindex')).toBe(false);
+      expect(linkedImg.hasAttribute('role')).toBe(false);
+      expect(linkedSvg.hasAttribute('tabindex')).toBe(false);
+      expect(linkedSvg.hasAttribute('role')).toBe(false);
+      expect(highlightLayer.hasAttribute('tabindex')).toBe(false);
+
+      // Turning to Column 1 flips tabindex between columns
+      frameOffsetLeft = -400;
+      session.syncVisibleColumnLinks();
+      expect(col0Img.getAttribute('tabindex')).toBe('-1');
+      expect(col0Svg.getAttribute('tabindex')).toBe('-1');
+      expect(col1Img.getAttribute('tabindex')).toBe('0');
+
+      // Localized fallback aria-label updates across all 8 locales without polluting extractIllustration alt
+      frameOffsetLeft = 0;
+      for (const { code } of SUPPORTED_LOCALES) {
+        await setLocalePreference(code);
+        session.syncVisibleColumnLinks();
+        expect(col0Svg.getAttribute('aria-label')).toBe(t('reader.imageViewer.illustrationAlt'));
+        expect(col1Img.getAttribute('aria-label')).toBe(t('reader.imageViewer.illustrationAlt'));
+        expect(col0Img.hasAttribute('aria-label')).toBe(false);
+      }
+      await setLocalePreference('en');
+      session.syncVisibleColumnLinks();
+
+      // Pressing Enter on focused standalone img opens viewer with col0Img as opener and does not turn pages
+      mockRendition.next.mockClear();
+      mockRendition.prev.mockClear();
+      col0Img.focus();
+      const enterEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      col0Img.dispatchEvent(enterEvent);
+      expect(enterEvent.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(1);
+      });
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          alt: 'Plate 1: Boiler feed pump',
+          caption: 'Figure 1.1: Boiler feed pump.',
+        }),
+        col0Img,
+      );
+
+      // Pressing Space on focused unlabeled standalone svg opens viewer with empty alt (fallback not leaked into metadata) and does not turn pages
+      col0Svg.focus();
+      const spaceEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        cancelable: true,
+      });
+      col0Svg.dispatchEvent(spaceEvent);
+      expect(spaceEvent.defaultPrevented).toBe(true);
+      const actionFromSpace = resolveReaderKeyboardAction(spaceEvent, {
+        hasOpenPanel: false,
+        hasSelection: false,
+        container: viewport,
+      });
+      expect(actionFromSpace).toBeNull();
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(2);
+      });
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          src: 'blob:turnleaf-inline-svg',
+          alt: '',
+          caption: '',
+          revokeOnClose: true,
+        }),
+        col0Svg,
+      );
+      expect(mockRendition.next).not.toHaveBeenCalled();
+      expect(mockRendition.prev).not.toHaveBeenCalled();
+
+      // Pressing Enter on a[href] > img activates link navigation instead of illustration viewer
+      mockRendition.display.mockClear();
+      linkedAnchor.focus();
+      const linkEnter = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      linkedImg.dispatchEvent(linkEnter);
+      expect(linkEnter.defaultPrevented).toBe(true);
+      expect(onIllustration).toHaveBeenCalledTimes(2);
+      expect(mockRendition.display).toHaveBeenCalled();
+
+      // Chapter unload restores saved offscreen tabindex attributes cleanly
+      unloaded({ contents });
+      expect(col1Img.getAttribute('tabindex')).toBe('0');
+      expect(col1Img.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+    } finally {
+      await setLocalePreference('en');
+      session.destroy();
+      viewport.remove();
+    }
   });
 });
 

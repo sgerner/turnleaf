@@ -785,6 +785,7 @@ const LATE_LAYOUT_RESOURCE_TAGS = new Set([
 const NATIVELY_FOCUSABLE_SELECTOR =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const SAVED_FOCUSABLE_ATTR = 'data-turnleaf-focusable';
 const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
 const INITIAL_FONT_READY_BUDGET_MS = 150;
 const DEFERRED_FONT_DECODE_BUDGET_MS = 1_000;
@@ -904,6 +905,7 @@ interface ContentLinkState {
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
+  syncedIllustrationFallback: string;
   layoutRevision: number;
   indexed: boolean;
   indexedLayoutGeneration: number;
@@ -3659,6 +3661,7 @@ function isStandaloneIllustrationElement(
   win?: Window | null,
 ): element is FocusableContentElement {
   if (element.localName !== 'img' && element.localName !== 'svg') return false;
+  if (element.classList?.contains('turnleaf-highlight-layer')) return false;
   if (element.localName === 'svg' && element.parentElement?.closest?.('svg')) return false;
   if (element.parentElement?.closest?.(INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR)) return false;
   if (isDecorativeOrHiddenIllustration(element)) return false;
@@ -3667,7 +3670,6 @@ function isStandaloneIllustrationElement(
   }
   return true;
 }
-
 function parseSvgPixelAttribute(value: string | null): number {
   if (!value) return 0;
   const match = value.match(SVG_DIMENSION_PATTERN);
@@ -9235,31 +9237,39 @@ export class ReaderSession {
     if (!doc || typeof doc.querySelectorAll !== 'function') return;
     const win = contents.window ?? doc.defaultView ?? null;
     const candidates = doc.querySelectorAll('img, svg');
-    for (let i = 0; i < candidates.length; i += 1) {
-      const candidate = candidates[i]!;
-      if (!isStandaloneIllustrationElement(candidate, doc, win)) continue;
-      candidate.setAttribute(ILLUSTRATION_CONTROL_ATTR, '');
-      candidate.setAttribute('role', 'button');
-      candidate.setAttribute('aria-haspopup', 'dialog');
-      const existingTabIndex = Number.parseInt(candidate.getAttribute('tabindex') ?? '', 10);
-      if (!Number.isFinite(existingTabIndex) || existingTabIndex < 0) {
-        candidate.setAttribute('tabindex', '0');
+    this.runInternalLightSurfaceWrite(doc, () => {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i]!;
+        if (!isStandaloneIllustrationElement(candidate, doc, win)) continue;
+        candidate.setAttribute(ILLUSTRATION_CONTROL_ATTR, '');
+        candidate.setAttribute('role', 'button');
+        candidate.setAttribute('aria-haspopup', 'dialog');
+        if (candidate.localName === 'svg' && candidate.getAttribute('focusable') === 'false') {
+          if (!candidate.hasAttribute(SAVED_FOCUSABLE_ATTR)) {
+            candidate.setAttribute(SAVED_FOCUSABLE_ATTR, 'false');
+          }
+          candidate.setAttribute('focusable', 'true');
+        }
+        const existingTabIndex = Number.parseInt(candidate.getAttribute('tabindex') ?? '', 10);
+        if (!Number.isFinite(existingTabIndex) || existingTabIndex < 0) {
+          candidate.setAttribute('tabindex', '0');
+        }
+        const authoredAriaLabel = candidate.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
+          ? ''
+          : (candidate.getAttribute('aria-label') ?? '').trim();
+        const labelledBy = resolveElementAriaLabelledBy(candidate).trim();
+        const explicitImgAlt =
+          candidate.localName === 'img' ? (candidate.getAttribute('alt') ?? '').trim() : '';
+        if (!authoredAriaLabel && !labelledBy && !explicitImgAlt) {
+          const { alt, caption } = extractIllustrationText(candidate);
+          candidate.setAttribute(
+            'aria-label',
+            alt || caption || t('reader.imageViewer.illustrationAlt'),
+          );
+          candidate.setAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR, 'fallback');
+        }
       }
-      const authoredAriaLabel = candidate.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
-        ? ''
-        : (candidate.getAttribute('aria-label') ?? '').trim();
-      const labelledBy = resolveElementAriaLabelledBy(candidate).trim();
-      const explicitImgAlt =
-        candidate.localName === 'img' ? (candidate.getAttribute('alt') ?? '').trim() : '';
-      if (!authoredAriaLabel && !labelledBy && !explicitImgAlt) {
-        const { alt, caption } = extractIllustrationText(candidate);
-        candidate.setAttribute(
-          'aria-label',
-          alt || caption || t('reader.imageViewer.illustrationAlt'),
-        );
-        candidate.setAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR, 'fallback');
-      }
-    }
+    });
   }
 
   private clearDefaultLinkHandlers(contents: Contents): void {
@@ -11117,6 +11127,15 @@ export class ReaderSession {
           'a[href], area[href], button, input, select, textarea, audio, video, [tabindex]',
         ) as FocusableContentElement | null) ?? (rawTarget as FocusableContentElement);
       if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
+      if (focusTarget.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)) {
+        const { alt, caption } = extractIllustrationText(focusTarget);
+        const nextLabel = alt || caption || t('reader.imageViewer.illustrationAlt');
+        if (focusTarget.getAttribute('aria-label') !== nextLabel) {
+          this.runInternalLightSurfaceWrite(doc, () => {
+            focusTarget.setAttribute('aria-label', nextLabel);
+          });
+        }
+      }
 
       const metrics = this.getViewportMetrics(contents);
       const enclosingTable = focusTarget.closest?.('table') ?? null;
@@ -11300,7 +11319,7 @@ export class ReaderSession {
     const handleLinkKeydown = (event: KeyboardEvent) => {
       if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const rawTarget = event.target as Element | null;
+      const rawTarget = (event.target as Element | null) ?? (doc.activeElement as Element | null);
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (!link) return;
       if (this.hasNonCollapsedSelection(contents)) return;
@@ -11332,7 +11351,7 @@ export class ReaderSession {
         return;
       }
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const rawTarget = event.target as Element | null;
+      const rawTarget = (event.target as Element | null) ?? (doc.activeElement as Element | null);
       if (rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR)) return;
       const illustrationTarget = rawTarget?.closest?.(
         ILLUSTRATION_CONTROL_SELECTOR,
@@ -11633,8 +11652,17 @@ export class ReaderSession {
         }
         clonedSvg.removeAttribute('aria-haspopup');
         clonedSvg.removeAttribute('tabindex');
+        clonedSvg.removeAttribute(SAVED_TABINDEX_ATTR);
+        clonedSvg.removeAttribute(ILLUSTRATION_CONTROL_ATTR);
         if (rootSvg.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)) {
           clonedSvg.removeAttribute('aria-label');
+          clonedSvg.removeAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR);
+        }
+        if (clonedSvg.hasAttribute(SAVED_FOCUSABLE_ATTR)) {
+          const savedFocusable = clonedSvg.getAttribute(SAVED_FOCUSABLE_ATTR) ?? '';
+          clonedSvg.removeAttribute(SAVED_FOCUSABLE_ATTR);
+          if (savedFocusable === '') clonedSvg.removeAttribute('focusable');
+          else clonedSvg.setAttribute('focusable', savedFocusable);
         }
       }
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
@@ -11776,6 +11804,20 @@ export class ReaderSession {
     });
   }
 
+  private syncIllustrationFallbackLabels(state: ContentLinkState, fallbackLabel: string): void {
+    for (let i = 0; i < state.links.length; i += 1) {
+      const element = state.links[i]!;
+      if (!element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)) continue;
+      const { alt, caption } = extractIllustrationText(element);
+      const nextLabel = alt || caption || fallbackLabel;
+      if (element.getAttribute('aria-label') !== nextLabel) {
+        this.runInternalLightSurfaceWrite(element.ownerDocument, () => {
+          element.setAttribute('aria-label', nextLabel);
+        });
+      }
+    }
+  }
+
   private getOrCreateContentLinkState(
     contents: Contents,
     bucketWidth = 0,
@@ -11797,6 +11839,7 @@ export class ReaderSession {
         buckets: new Map(),
         wideLinks: [],
         bucketWidth,
+        syncedIllustrationFallback: t('reader.imageViewer.illustrationAlt'),
         layoutRevision: 0,
         indexed: false,
         indexedLayoutGeneration: -1,
@@ -11829,9 +11872,11 @@ export class ReaderSession {
     const metrics = this.getViewportMetrics(contents);
     if (!metrics) return;
 
+    const currentFallback = t('reader.imageViewer.illustrationAlt');
     let state = this.contentLinkStates.get(contents);
     if (
       state?.hasSynced &&
+      state.syncedIllustrationFallback === currentFallback &&
       state.syncedLayoutGeneration === this.layoutGeneration &&
       state.syncedLayoutRevision === state.layoutRevision &&
       state.syncedFrameWidth === metrics.frameWidth &&
@@ -11860,6 +11905,12 @@ export class ReaderSession {
 
     this.syncingColumnLinksDepth += 1;
     try {
+      const fallbackChanged = state.syncedIllustrationFallback !== currentFallback;
+      state.syncedIllustrationFallback = currentFallback;
+      if (fallbackChanged) {
+        this.syncIllustrationFallbackLabels(state, currentFallback);
+      }
+
       if (needsReindex) {
         const initialMeasurement = !state.indexed;
         this.indexContentLinks(state, metrics, initialMeasurement);
@@ -12002,7 +12053,11 @@ export class ReaderSession {
   private cfiForElement(element: Element, contents: Contents): string | null {
     try {
       const range = contents.document.createRange();
-      range.selectNodeContents(element);
+      if (element.firstChild) {
+        range.selectNodeContents(element);
+      } else {
+        range.selectNode(element);
+      }
       const cfi = contents.cfiFromRange(range);
       if (cfi) return cfi;
     } catch {
@@ -15580,11 +15635,22 @@ export class ReaderSession {
         for (const record of records) {
           if (record.type === 'attributes') {
             const attr = record.attributeName?.toLowerCase() ?? '';
-            if (attr === SAVED_TABINDEX_ATTR) continue;
             if (
-              attr === 'tabindex' &&
+              attr === SAVED_TABINDEX_ATTR ||
+              attr === ILLUSTRATION_CONTROL_ATTR ||
+              attr === ILLUSTRATION_FALLBACK_LABEL_ATTR ||
+              attr === SAVED_FOCUSABLE_ATTR
+            ) {
+              continue;
+            }
+            if (
+              (attr === 'tabindex' ||
+                attr === 'role' ||
+                attr === 'aria-haspopup' ||
+                attr === 'aria-label' ||
+                attr === 'focusable') &&
               this.syncingColumnLinksDepth > 0 &&
-              !documentStylesMentionTabIndex(doc)
+              (attr !== 'tabindex' || !documentStylesMentionTabIndex(doc))
             ) {
               continue;
             }

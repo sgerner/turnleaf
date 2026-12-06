@@ -14,10 +14,23 @@ const FOCUSABLE_SELECTOR = [
 
 export type FocusableTarget = HTMLElement | SVGElement;
 
+function isAriaDisabled(element: Element): boolean {
+  return element.getAttribute('aria-disabled')?.trim().toLowerCase() === 'true';
+}
+
 function isHiddenOrInert(element: Element): boolean {
-  if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
-  for (let current: Element | null = element; current; current = current.parentElement) {
-    if ((current as HTMLElement).inert) return true;
+  let current: Element | null = element;
+  while (current) {
+    if (current.closest('[hidden], [inert], [aria-hidden="true"]')) return true;
+    for (let ancestor: Element | null = current; ancestor; ancestor = ancestor.parentElement) {
+      if ((ancestor as HTMLElement).inert) return true;
+    }
+    const ownerDoc: Document | null = current.ownerDocument;
+    const frame: Element | null =
+      ownerDoc && typeof document !== 'undefined' && ownerDoc !== document
+        ? ((ownerDoc.defaultView?.frameElement as Element | null | undefined) ?? null)
+        : null;
+    current = frame;
   }
   return false;
 }
@@ -31,7 +44,12 @@ function resolveHostFrameElement(element: Element): HTMLElement | null {
 }
 
 export function isFocusableElement(element: HTMLElement): boolean {
-  return element.tabIndex >= 0 && !element.matches(':disabled') && !isHiddenOrInert(element);
+  return (
+    element.tabIndex >= 0 &&
+    !element.matches(':disabled') &&
+    !isAriaDisabled(element) &&
+    !isHiddenOrInert(element)
+  );
 }
 
 function canRestoreFocusTarget<T extends FocusableTarget>(
@@ -50,6 +68,7 @@ function canRestoreFocusTarget<T extends FocusableTarget>(
   if (
     element.hasAttribute('disabled') ||
     element.matches(':disabled') ||
+    isAriaDisabled(element) ||
     isHiddenOrInert(element)
   ) {
     return false;
@@ -76,11 +95,11 @@ function findFirstFocusableElement(
 function findLastFocusableElement(
   candidates: ArrayLike<HTMLElement>,
   minIndex = 0,
-): HTMLElement | null {
+): { element: HTMLElement; index: number } | null {
   for (let index = candidates.length - 1; index >= minIndex; index -= 1) {
     const element = candidates[index];
     if (element && isFocusableElement(element)) {
-      return element;
+      return { element, index };
     }
   }
   return null;
@@ -143,7 +162,7 @@ export function restoreFocus(element: FocusableTarget | null, fallback?: HTMLEle
     return;
   }
   if (!canRestoreFocusTarget(fallback)) return;
-  if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0) {
+  if (fallback.matches(FOCUSABLE_SELECTOR) && fallback.tabIndex >= 0 && !isAriaDisabled(fallback)) {
     fallback.focus();
     return;
   }
@@ -157,6 +176,30 @@ export function restoreModalFocus(
   void tick().then(() =>
     restoreFocus(element, typeof fallback === 'function' ? fallback() : fallback),
   );
+}
+
+function isBeforeIndex(
+  candidates: ArrayLike<HTMLElement>,
+  target: Element | null,
+  endIndex: number,
+): boolean {
+  if (!target) return false;
+  for (let index = 0; index < endIndex; index += 1) {
+    if (candidates[index] === target) return true;
+  }
+  return false;
+}
+
+function isAfterIndex(
+  candidates: ArrayLike<HTMLElement>,
+  target: Element | null,
+  startIndex: number,
+): boolean {
+  if (!target) return false;
+  for (let index = startIndex + 1; index < candidates.length; index += 1) {
+    if (candidates[index] === target) return true;
+  }
+  return false;
 }
 
 export function trapModalKeydown(
@@ -181,12 +224,23 @@ export function trapModalKeydown(
   }
 
   const first = firstMatch.element;
-  const last = findLastFocusableElement(candidates, firstMatch.index + 1) ?? first;
+  const lastMatch = findLastFocusableElement(candidates, firstMatch.index + 1) ?? firstMatch;
+  const last = lastMatch.element;
   const active = document.activeElement;
-  if (event.shiftKey && (active === first || !container.contains(active))) {
+  if (
+    event.shiftKey &&
+    (active === first ||
+      !container.contains(active) ||
+      isBeforeIndex(candidates, active, firstMatch.index))
+  ) {
     event.preventDefault();
     last.focus();
-  } else if (!event.shiftKey && (active === last || !container.contains(active))) {
+  } else if (
+    !event.shiftKey &&
+    (active === last ||
+      !container.contains(active) ||
+      isAfterIndex(candidates, active, lastMatch.index))
+  ) {
     event.preventDefault();
     first.focus();
   }
