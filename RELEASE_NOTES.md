@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor(ci): share lockfile and Package.swift leaf helpers
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

@@ -95,6 +95,7 @@ function setupReleaseRepoFixture({
   chmodSync(join(seedDir, '.githooks', 'post-commit'), 0o755);
 
   for (const scriptName of [
+    'capacitor-plugins.mjs',
     'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
