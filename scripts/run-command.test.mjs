@@ -924,54 +924,178 @@ describe('workflow concurrency, timeout-minutes, and PR retarget/edit guards', (
 
   it('sets PR concurrency and bounded timeout-minutes across all workflow jobs while keeping capacitor-open unbounded', async () => {
     const [
-      ciYaml,
-      depReviewYaml,
-      gradleSubmissionYaml,
-      codeqlYaml,
-      releaseYaml,
-      capacitorOpenSource,
+      { parsers },
+      { auditWorkflowContent },
+      {
+        auditDuplicateMappingKeys,
+        buildAliasContext,
+        collectMappingEntries,
+        getEntryMap,
+        INLINE_SCALAR_NODE_TYPES,
+        isMappingNode,
+        isMultilineScalar,
+        isSequenceNode,
+        MAX_JOB_TIMEOUT_MINUTES,
+        MIN_JOB_TIMEOUT_MINUTES,
+        parseBoundedTimeoutMinutes,
+        unwrapNode,
+      },
     ] = await Promise.all([
-      readFile(join(projectRoot, '.github', 'workflows', 'ci.yml'), 'utf8'),
-      readFile(join(projectRoot, '.github', 'workflows', 'dependency-review.yml'), 'utf8'),
-      readFile(
-        join(projectRoot, '.github', 'workflows', 'gradle-dependency-submission.yml'),
-        'utf8',
-      ),
-      readFile(join(projectRoot, '.github', 'workflows', 'codeql.yml'), 'utf8'),
-      readFile(join(projectRoot, '.github', 'workflows', 'android-release.yml'), 'utf8'),
+      import('prettier/plugins/yaml'),
+      import('./check-workflow-pins.mjs'),
+      import('./workflow-yaml-ast.mjs'),
+    ]);
+    const workflowsDir = join(projectRoot, '.github', 'workflows');
+    const [dirEntries, capacitorOpenSource] = await Promise.all([
+      readdir(workflowsDir, { withFileTypes: true }),
       readFile(join(projectRoot, 'scripts', 'capacitor-open.mjs'), 'utf8'),
     ]);
 
-    expect(depReviewYaml).toContain('scan-dependencies:');
-    expect(depReviewYaml).toContain('dependency-review:');
-    expect(depReviewYaml).toContain('timeout-minutes: 10');
-    expect(depReviewYaml).toContain('timeout-minutes: 15');
+    const workflowFiles = dirEntries
+      .filter((entry) => entry.isFile() && /\.(?:yml|yaml)$/.test(entry.name))
+      .map((entry) => entry.name)
+      .sort((left, right) => left.localeCompare(right));
 
-    expect(gradleSubmissionYaml).toContain(
-      'group: ${{ github.workflow }}-${{ github.event.workflow_run.id || github.run_id }}',
-    );
+    expect(workflowFiles.length).toBeGreaterThanOrEqual(5);
 
-    expect(ciYaml).toMatch(
-      /web-and-android-checks:\s*\n\s*if:\s*>-\s*\n\s*github\.event\.action\s*!=\s*'closed'\s*&&\s*\n\s*!\(github\.event\.action\s*==\s*'edited'\s*&&\s*!github\.event\.changes\.base\.ref\.from\)\s*\n\s*runs-on:\s*ubuntu-latest\s*\n\s*timeout-minutes:\s*25/,
-    );
-
-    const expectedJobTimeouts = [
-      [ciYaml, 4, [25, 25, 25, 60]],
-      [depReviewYaml, 2, [10, 15]],
-      [gradleSubmissionYaml, 1, [5]],
-      [codeqlYaml, 4, [5, 45, 45, 55]],
-      [releaseYaml, 3, [35, 10, 10]],
-    ];
-
-    for (const [yaml, jobCount, expectedTimeouts] of expectedJobTimeouts) {
-      const runsOnCount = Array.from(yaml.matchAll(/^\s{4}runs-on:/gm)).length;
-      const timeouts = Array.from(yaml.matchAll(/^\s{4}timeout-minutes:\s*(\d+)\s*$/gm), (match) =>
-        Number(match[1]),
-      );
-      expect(runsOnCount).toBe(jobCount);
-      expect(timeouts).toEqual(expectedTimeouts);
-      expect(timeouts.every((minutes) => minutes > 0 && minutes < 360)).toBe(true);
+    function unwrapEntryNode(entry, aliasCtx) {
+      if (!entry) return null;
+      const rawNode = entry.valueWrapper?.children?.[0] ?? null;
+      if (!rawNode) return null;
+      const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+      return invalidAlias ? null : node;
     }
+
+    function extractTriggerNames(onNode, aliasCtx) {
+      if (!onNode) return new Set();
+      if (INLINE_SCALAR_NODE_TYPES.has(onNode.type) && typeof onNode.value === 'string') {
+        return new Set([onNode.value.trim()]);
+      }
+      if (isSequenceNode(onNode)) {
+        return new Set(
+          (onNode.children ?? [])
+            .map((item) => {
+              const rawItem = item.children?.[0] ?? null;
+              const { node } = unwrapNode(rawItem, aliasCtx);
+              return INLINE_SCALAR_NODE_TYPES.has(node?.type) ? node.value.trim() : '';
+            })
+            .filter(Boolean),
+        );
+      }
+      if (isMappingNode(onNode)) {
+        return new Set(getEntryMap(collectMappingEntries(onNode, aliasCtx)).keys());
+      }
+      return new Set();
+    }
+
+    function assertValidConcurrencyNode(concNode, aliasCtx, label, { hasPullRequestTrigger }) {
+      expect(concNode, `${label} must define concurrency`).toBeTruthy();
+      expect(isMappingNode(concNode)).toBe(true);
+      const concFields = getEntryMap(collectMappingEntries(concNode, aliasCtx));
+      const groupNode = unwrapEntryNode(concFields.get('group'), aliasCtx);
+      const cancelNode = unwrapEntryNode(concFields.get('cancel-in-progress'), aliasCtx);
+
+      expect(
+        Boolean(
+          groupNode &&
+          INLINE_SCALAR_NODE_TYPES.has(groupNode.type) &&
+          !isMultilineScalar(groupNode) &&
+          groupNode.value.trim().length > 0,
+        ),
+      ).toBe(true);
+      expect(
+        Boolean(
+          cancelNode &&
+          INLINE_SCALAR_NODE_TYPES.has(cancelNode.type) &&
+          !isMultilineScalar(cancelNode),
+        ),
+      ).toBe(true);
+
+      const cancelVal = cancelNode.value.trim();
+      if (hasPullRequestTrigger) {
+        expect(groupNode.value).toContain('pull_request.number');
+        expect(groupNode.value).toContain('github.run_id');
+        expect(cancelVal).toMatch(
+          /^\$\{\{[\s\S]*github\.event_name\s*==\s*'pull_request'[\s\S]*\}\}$/,
+        );
+      } else {
+        const isBool =
+          cancelNode.type === 'plain' && (cancelVal === 'true' || cancelVal === 'false');
+        const isExpr = /^\$\{\{\s*\S[\s\S]*\}\}$/.test(cancelVal);
+        expect(isBool || isExpr).toBe(true);
+      }
+    }
+
+    const pinRegistry = new Map();
+    let totalRunsOnJobs = 0;
+
+    for (const fileName of workflowFiles) {
+      const relPath = join('.github', 'workflows', fileName);
+      const source = await readFile(join(workflowsDir, fileName), 'utf8');
+      const audit = auditWorkflowContent(source, relPath, {
+        cwd: projectRoot,
+        pinRegistry,
+      });
+      expect(audit.violations, `${relPath} workflow audit violations`).toEqual([]);
+
+      const ast = parsers.yaml.parse(source);
+      expect(ast.children).toHaveLength(1);
+      const documentNode = ast.children[0];
+      const aliasViolations = [];
+      const aliasCtx = buildAliasContext(documentNode, relPath, aliasViolations);
+      expect(aliasViolations, `${relPath} alias violations`).toEqual([]);
+      expect(
+        auditDuplicateMappingKeys(documentNode, aliasCtx, relPath),
+        `${relPath} duplicate YAML keys`,
+      ).toEqual([]);
+
+      const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+      const rootNode = unwrapNode(bodyNode?.children?.[0] ?? null, aliasCtx).node;
+      const rootMap = getEntryMap(collectMappingEntries(rootNode, aliasCtx));
+
+      const triggers = extractTriggerNames(unwrapEntryNode(rootMap.get('on'), aliasCtx), aliasCtx);
+      const hasPullRequestTrigger = triggers.has('pull_request');
+      const rootConcurrency = unwrapEntryNode(rootMap.get('concurrency'), aliasCtx);
+
+      if (hasPullRequestTrigger || rootConcurrency) {
+        assertValidConcurrencyNode(rootConcurrency, aliasCtx, `${relPath} root`, {
+          hasPullRequestTrigger,
+        });
+      }
+
+      const jobsNode = unwrapEntryNode(rootMap.get('jobs'), aliasCtx);
+      const jobEntries = collectMappingEntries(jobsNode, aliasCtx);
+      expect(jobEntries.length, `${relPath} must define at least one job`).toBeGreaterThan(0);
+
+      for (const jobEntry of jobEntries) {
+        const jobId = jobEntry.keyName;
+        const jobNode = unwrapEntryNode(jobEntry, aliasCtx);
+        const jobFields = getEntryMap(collectMappingEntries(jobNode, aliasCtx));
+        const jobConcurrency = unwrapEntryNode(jobFields.get('concurrency'), aliasCtx);
+
+        if (!rootConcurrency || jobConcurrency) {
+          assertValidConcurrencyNode(jobConcurrency, aliasCtx, `${relPath} job "${jobId}"`, {
+            hasPullRequestTrigger: false,
+          });
+        }
+
+        if (jobFields.has('runs-on')) {
+          totalRunsOnJobs += 1;
+          const parsedTimeout = parseBoundedTimeoutMinutes(
+            jobFields.get('timeout-minutes'),
+            aliasCtx,
+          );
+          expect(
+            parsedTimeout.ok,
+            `${relPath} job "${jobId}" must set bounded integer timeout-minutes`,
+          ).toBe(true);
+          expect(parsedTimeout.minutes).toBeGreaterThanOrEqual(MIN_JOB_TIMEOUT_MINUTES);
+          expect(parsedTimeout.minutes).toBeLessThan(MAX_JOB_TIMEOUT_MINUTES);
+        }
+      }
+    }
+
+    expect(totalRunsOnJobs).toBeGreaterThanOrEqual(13);
 
     expect(capacitorOpenSource).not.toContain('timeoutMs');
   });

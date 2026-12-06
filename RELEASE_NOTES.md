@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: index cover slots and cache cover directory entries
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
