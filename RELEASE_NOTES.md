@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: focus chapter illustrations inline with compact viewer layout
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

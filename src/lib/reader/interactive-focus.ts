@@ -20,6 +20,8 @@ export const INTERACTIVE_READER_TARGET_SELECTOR = [
   '[role="switch"]',
   '[role="checkbox"]',
   '[role="menuitem"]',
+  'img[tabindex]:not([tabindex="-1"])',
+  'svg[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
 function isHiddenOrInertElement(element: Element): boolean {

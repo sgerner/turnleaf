@@ -1,5 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
-import { activeElement } from '../a11y/modal-focus';
+import { activeElement, type FocusRestoreTarget } from '../a11y/modal-focus';
+import { t } from '../i18n/index.svelte';
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -766,7 +767,12 @@ const LATE_LAYOUT_RESOURCE_TAGS = new Set([
 ]);
 const NATIVELY_FOCUSABLE_SELECTOR =
   'a[href], area[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"]';
+const INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR =
+  'a[href], area[href], button, input, select, textarea, audio, video, summary, [contenteditable="true"]';
 const SAVED_TABINDEX_ATTR = 'data-turnleaf-tabindex';
+const SAVED_ROLE_ATTR = 'data-turnleaf-role';
+const SAVED_ARIA_LABEL_ATTR = 'data-turnleaf-aria-label';
+const SAVED_FOCUSABLE_ATTR = 'data-turnleaf-focusable';
 const FONT_STYLE_ATTR = 'data-turnleaf-fonts';
 const INITIAL_FONT_READY_BUDGET_MS = 150;
 const DEFERRED_FONT_DECODE_BUDGET_MS = 1_000;
@@ -832,17 +838,28 @@ interface ViewportMetrics {
   scrollTop: number;
 }
 
+type FocusableContentElement = HTMLElement | SVGElement;
+
+interface FocusableContentItem {
+  element: FocusableContentElement;
+  kind: 'link' | 'illustration';
+}
+
 interface IndexedLink {
-  link: HTMLElement;
+  element: FocusableContentElement;
+  kind: 'link' | 'illustration';
   rects: DOMRect[];
 }
 
 interface ContentLinkState {
   links: HTMLElement[];
-  visibleLinks: Set<HTMLElement>;
+  items: FocusableContentItem[];
+  itemKinds: Map<FocusableContentElement, 'link' | 'illustration'>;
+  visibleLinks: Set<FocusableContentElement>;
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
+  syncedIllustrationFallback: string;
   layoutRevision: number;
   indexed: boolean;
   indexedLayoutGeneration: number;
@@ -3428,6 +3445,29 @@ function isLocalContentUrl(
   }
 }
 
+function readAuthorAriaLabel(element: Element): string | null {
+  if (element.hasAttribute(SAVED_ARIA_LABEL_ATTR)) {
+    const saved = element.getAttribute(SAVED_ARIA_LABEL_ATTR) ?? '';
+    return saved === '' ? null : saved;
+  }
+  return element.getAttribute('aria-label');
+}
+
+function restoreSavedElementAttr(element: Element, savedAttr: string, targetAttr: string): void {
+  if (!element.hasAttribute(savedAttr)) return;
+  const saved = element.getAttribute(savedAttr) ?? '';
+  element.removeAttribute(savedAttr);
+  if (saved === '') element.removeAttribute(targetAttr);
+  else element.setAttribute(targetAttr, saved);
+}
+
+function restoreIllustrationFocusAttributes(element: Element): void {
+  restoreSavedElementAttr(element, SAVED_TABINDEX_ATTR, 'tabindex');
+  restoreSavedElementAttr(element, SAVED_ROLE_ATTR, 'role');
+  restoreSavedElementAttr(element, SAVED_ARIA_LABEL_ATTR, 'aria-label');
+  restoreSavedElementAttr(element, SAVED_FOCUSABLE_ATTR, 'focusable');
+}
+
 function extractIllustrationText(element: Element): { alt: string; caption: string } {
   const resolveAriaLabelledBy = (): string => {
     const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
@@ -3440,10 +3480,9 @@ function extractIllustrationText(element: Element): { alt: string; caption: stri
   };
   let rawAlt = '';
   if (element.localName === 'img') {
-    rawAlt =
-      element.getAttribute('alt') ?? element.getAttribute('aria-label') ?? resolveAriaLabelledBy();
+    rawAlt = element.getAttribute('alt') ?? readAuthorAriaLabel(element) ?? resolveAriaLabelledBy();
   } else if (element.localName === 'svg') {
-    const ariaLabel = element.getAttribute('aria-label') ?? '';
+    const ariaLabel = readAuthorAriaLabel(element) ?? '';
     const labelledBy = resolveAriaLabelledBy();
     const titleText = element.querySelector('title')?.textContent ?? '';
     const descText = element.querySelector('desc')?.textContent ?? '';
@@ -3455,6 +3494,65 @@ function extractIllustrationText(element: Element): { alt: string; caption: stri
     alt: normalizePassageText(rawAlt),
     caption: normalizePassageText(rawCaption),
   };
+}
+
+function resolveIllustrationAccessibleName(element: Element): string {
+  const { alt, caption } = extractIllustrationText(element);
+  return alt || caption || t('reader.imageViewer.illustrationAlt');
+}
+
+function isFocusableContentElement(element: Element): element is FocusableContentElement {
+  const view = element.ownerDocument?.defaultView;
+  if (element instanceof HTMLElement || element instanceof SVGElement) return true;
+  if (view?.HTMLElement && element instanceof view.HTMLElement) return true;
+  if (view?.SVGElement && element instanceof view.SVGElement) return true;
+  return typeof (element as HTMLElement).focus === 'function';
+}
+
+function isStandaloneFocusableIllustration(
+  element: Element,
+  doc: Document,
+  win: Window | null,
+): element is FocusableContentElement {
+  const localName = element.localName?.toLowerCase();
+  if (localName !== 'img' && localName !== 'svg') return false;
+  if (!isFocusableContentElement(element)) return false;
+  if (localName === 'svg' && element.parentElement?.closest?.('svg')) return false;
+  if (element.classList?.contains('turnleaf-highlight-layer')) return false;
+  if (element.closest?.('[hidden], [inert], [aria-hidden="true"]')) return false;
+  if (element.closest?.(INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR)) return false;
+
+  if (localName === 'img') {
+    const img = element as HTMLImageElement;
+    const rawSrc = img.getAttribute('src')?.trim() ?? '';
+    const currentSrc = img.currentSrc?.trim() || '';
+    const chosen = currentSrc || rawSrc;
+    if (!chosen) return false;
+    const safeData = SAFE_DATA_IMAGE.test(chosen);
+    const safeLocal =
+      !safeData &&
+      isSafeEpubReference(rawSrc || chosen, 'resource') &&
+      isLocalContentUrl(chosen, doc, win);
+    if (!safeData && !safeLocal) return false;
+  }
+  return true;
+}
+
+function resolveStandaloneIllustrationTarget(
+  target: Element | null,
+  doc: Document,
+  win: Window | null,
+): FocusableContentElement | null {
+  if (!target || typeof target.closest !== 'function') return null;
+  if (target.closest(FOCUSABLE_LINK_SELECTOR)) return null;
+  let candidate: Element | null = target.closest('svg, img');
+  if (!candidate) return null;
+  if (candidate.localName?.toLowerCase() === 'svg') {
+    while (candidate.parentElement?.closest?.('svg')) {
+      candidate = candidate.parentElement.closest('svg')!;
+    }
+  }
+  return isStandaloneFocusableIllustration(candidate, doc, win) ? candidate : null;
 }
 
 function parseSvgPixelAttribute(value: string | null): number {
@@ -5534,8 +5632,10 @@ export class ReaderSession {
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
+  private readonly handledIllustrationEvents = new WeakSet<Event>();
+  private lastKeyboardIllustrationTarget: Element | null = null;
   private onIllustration:
-    ((illustration: ReaderIllustration, opener: HTMLElement | null) => void) | null = null;
+    ((illustration: ReaderIllustration, opener: FocusRestoreTarget | null) => void) | null = null;
 
   private onLocation:
     | ((
@@ -5873,7 +5973,7 @@ export class ReaderSession {
     onTap: (zone: 'previous' | 'center' | 'next') => void,
     onSelection?: (selection: ReaderSelection | null) => void,
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
-    onIllustration?: (illustration: ReaderIllustration, opener: HTMLElement | null) => void,
+    onIllustration?: (illustration: ReaderIllustration, opener: FocusRestoreTarget | null) => void,
     onContentFocusChange?: () => void,
   ): Promise<boolean> {
     try {
@@ -6621,12 +6721,34 @@ export class ReaderSession {
       }
       const media = eventTarget?.closest?.('svg, img') ?? null;
       if (media && this.onIllustration) {
+        let illustrationRoot: Element = media;
+        if (illustrationRoot.localName === 'svg') {
+          while (illustrationRoot.parentElement?.closest?.('svg')) {
+            illustrationRoot = illustrationRoot.parentElement.closest('svg')!;
+          }
+        }
+        const alreadyHandled =
+          (typeof event === 'object' &&
+            event !== null &&
+            this.handledIllustrationEvents.has(event as Event)) ||
+          (this.lastKeyboardIllustrationTarget === illustrationRoot && event.detail === 0);
+        this.lastKeyboardIllustrationTarget = null;
+        if (alreadyHandled) return;
+
+        const doc = contents.document ?? media.ownerDocument;
+        const focusableIllustration =
+          isFocusableContentElement(illustrationRoot) &&
+          (doc?.activeElement === illustrationRoot ||
+            illustrationRoot.getAttribute('tabindex') === '0')
+            ? illustrationRoot
+            : null;
         const frameElement = (contents.window?.frameElement as HTMLElement | null) ?? null;
         const active = activeElement();
-        const opener =
-          active && active !== document.body && active !== document.documentElement
+        const opener: FocusRestoreTarget | null =
+          focusableIllustration ??
+          (active && active !== document.body && active !== document.documentElement
             ? active
-            : frameElement;
+            : frameElement);
         void this.handleIllustrationTap(media, contents, opener);
         return;
       }
@@ -8667,8 +8789,8 @@ export class ReaderSession {
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     const preHardeningLinks = this.contentLinkStates.get(contents);
     if (preHardeningLinks) {
-      for (const link of preHardeningLinks.links) {
-        this.restoreSavedTabIndex(link);
+      for (const item of preHardeningLinks.items) {
+        this.restoreFocusableItemAttributes(item.element, item.kind);
       }
       this.contentLinkStates.delete(contents);
     }
@@ -10321,11 +10443,18 @@ export class ReaderSession {
       const container = this.bindEpubContainer(contents);
       this.restoreLockedScrollLeft(container);
 
-      const focusTarget =
-        (rawTarget.closest?.(
+      const focusCandidate =
+        rawTarget.closest?.(
           'a[href], area[href], button, input, select, textarea, audio, video, [tabindex]',
-        ) as HTMLElement | null) ?? (rawTarget as HTMLElement);
-      if (focusTarget === doc.documentElement || focusTarget === doc.body) return;
+        ) ?? rawTarget;
+      const focusTarget = isFocusableContentElement(focusCandidate) ? focusCandidate : null;
+      if (!focusTarget || focusTarget === doc.documentElement || focusTarget === doc.body) return;
+      if (focusTarget.hasAttribute(SAVED_ROLE_ATTR)) {
+        const label = resolveIllustrationAccessibleName(focusTarget);
+        if (focusTarget.getAttribute('aria-label') !== label) {
+          focusTarget.setAttribute('aria-label', label);
+        }
+      }
 
       const metrics = this.getViewportMetrics(contents);
       const enclosingTable = focusTarget.closest?.('table') ?? null;
@@ -10479,30 +10608,56 @@ export class ReaderSession {
     };
 
     const handleLinkKeydown = (event: KeyboardEvent) => {
-      if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return;
+      if (event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      const rawTarget = event.target as Element | null;
+      const isEnter = event.key === 'Enter';
+      const isSpace = event.key === ' ' || event.key === 'Spacebar';
+      if (!isEnter && !isSpace) return;
+
+      const rawTarget = (event.target as Element | null) ?? (doc.activeElement as Element | null);
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
-      if (!link) return;
-      if (this.hasNonCollapsedSelection(contents)) return;
-      const href = link.getAttribute('href') ?? '';
-      if (!isSafeEpubReference(href, 'link')) {
+      if (link) {
+        if (!isEnter) return;
+        if (this.hasNonCollapsedSelection(contents)) return;
+        const href = link.getAttribute('href') ?? '';
+        if (!isSafeEpubReference(href, 'link')) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
         event.preventDefault();
-        event.stopPropagation();
+        this.handledLinkEvents.add(event);
+        clearKeyboardActivation();
+        const token = { link };
+        lastKeyboardActivation = token;
+        keyboardActivationTimer = setTimeout(() => {
+          if (lastKeyboardActivation === token) {
+            lastKeyboardActivation = null;
+            keyboardActivationTimer = null;
+          }
+        }, 0);
+        this.activateContentLink(link, contents, true);
         return;
       }
+
+      const illustrationTarget = resolveStandaloneIllustrationTarget(
+        rawTarget,
+        doc,
+        contents.window ?? doc.defaultView,
+      );
+      if (!illustrationTarget) return;
+      if (this.hasNonCollapsedSelection(contents)) return;
       event.preventDefault();
-      this.handledLinkEvents.add(event);
-      clearKeyboardActivation();
-      const token = { link };
-      lastKeyboardActivation = token;
-      keyboardActivationTimer = setTimeout(() => {
-        if (lastKeyboardActivation === token) {
-          lastKeyboardActivation = null;
-          keyboardActivationTimer = null;
+      this.handledIllustrationEvents.add(event);
+      this.lastKeyboardIllustrationTarget = illustrationTarget;
+      setTimeout(() => {
+        if (this.lastKeyboardIllustrationTarget === illustrationTarget) {
+          this.lastKeyboardIllustrationTarget = null;
         }
       }, 0);
-      this.activateContentLink(link, contents, true);
+      if (this.onIllustration) {
+        void this.handleIllustrationTap(illustrationTarget, contents, illustrationTarget);
+      }
     };
 
     doc.addEventListener('click', handleCaptureClick, true);
@@ -10654,7 +10809,7 @@ export class ReaderSession {
   private async handleIllustrationTap(
     element: Element,
     contents: Contents,
-    opener: HTMLElement | null,
+    opener: FocusRestoreTarget | null,
   ): Promise<void> {
     const generation = ++this.illustrationGeneration;
     const wasConnected = element.isConnected;
@@ -10752,6 +10907,7 @@ export class ReaderSession {
         'application/xhtml+xml',
       );
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      restoreIllustrationFocusAttributes(clonedSvg);
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
       scratchDoc.body.appendChild(clonedSvg);
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
@@ -10802,8 +10958,8 @@ export class ReaderSession {
     }
     const linkState = this.contentLinkStates.get(contents);
     if (linkState) {
-      for (const link of linkState.links) {
-        this.restoreSavedTabIndex(link);
+      for (const item of linkState.items) {
+        this.restoreFocusableItemAttributes(item.element, item.kind);
       }
       this.contentLinkStates.delete(contents);
     }
@@ -10811,7 +10967,70 @@ export class ReaderSession {
     this.trackedContents.delete(contents);
   }
 
-  private disableOffscreenLink(element: HTMLElement): void {
+  private prepareStandaloneIllustration(element: FocusableContentElement): void {
+    if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
+      element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
+    }
+    if (!element.hasAttribute(SAVED_ROLE_ATTR)) {
+      element.setAttribute(SAVED_ROLE_ATTR, element.getAttribute('role') ?? '');
+    }
+    if (!element.hasAttribute(SAVED_ARIA_LABEL_ATTR)) {
+      element.setAttribute(SAVED_ARIA_LABEL_ATTR, element.getAttribute('aria-label') ?? '');
+    }
+    if (!element.hasAttribute(SAVED_FOCUSABLE_ATTR)) {
+      element.setAttribute(SAVED_FOCUSABLE_ATTR, element.getAttribute('focusable') ?? '');
+    }
+    if (element.getAttribute('role') !== 'button') {
+      element.setAttribute('role', 'button');
+    }
+    const label = resolveIllustrationAccessibleName(element);
+    if (element.getAttribute('aria-label') !== label) {
+      element.setAttribute('aria-label', label);
+    }
+    if (element.localName === 'svg' && element.getAttribute('focusable') === 'false') {
+      element.setAttribute('focusable', 'true');
+    }
+  }
+
+  private restoreFocusableItemAttributes(
+    element: FocusableContentElement,
+    kind: 'link' | 'illustration',
+  ): void {
+    if (kind === 'illustration') {
+      restoreIllustrationFocusAttributes(element);
+      return;
+    }
+    this.restoreSavedTabIndex(element);
+  }
+
+  private enableVisibleFocusableItem(
+    element: FocusableContentElement,
+    kind: 'link' | 'illustration',
+  ): void {
+    if (kind === 'illustration') {
+      this.prepareStandaloneIllustration(element);
+      const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
+      const parsed = saved.trim() !== '' ? Number.parseInt(saved, 10) : Number.NaN;
+      const visibleTabIndex = Number.isInteger(parsed) && parsed >= 0 ? String(parsed) : '0';
+      if (element.getAttribute('tabindex') !== visibleTabIndex) {
+        element.setAttribute('tabindex', visibleTabIndex);
+      }
+      return;
+    }
+    this.restoreSavedTabIndex(element);
+  }
+
+  private disableOffscreenFocusableItem(
+    element: FocusableContentElement,
+    kind: 'link' | 'illustration',
+  ): void {
+    if (kind === 'illustration') {
+      this.prepareStandaloneIllustration(element);
+    }
+    this.disableOffscreenLink(element);
+  }
+
+  private disableOffscreenLink(element: FocusableContentElement): void {
     if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) {
       element.setAttribute(SAVED_TABINDEX_ATTR, element.getAttribute('tabindex') ?? '');
     }
@@ -10820,7 +11039,7 @@ export class ReaderSession {
     }
   }
 
-  private restoreSavedTabIndex(element: HTMLElement): void {
+  private restoreSavedTabIndex(element: FocusableContentElement): void {
     if (!element.hasAttribute(SAVED_TABINDEX_ATTR)) return;
     const saved = element.getAttribute(SAVED_TABINDEX_ATTR) ?? '';
     element.removeAttribute(SAVED_TABINDEX_ATTR);
@@ -10837,18 +11056,33 @@ export class ReaderSession {
     if (!doc || typeof doc.querySelectorAll !== 'function') return null;
     let state = this.contentLinkStates.get(contents);
     if (!state) {
-      const queried = doc.querySelectorAll<HTMLElement>(FOCUSABLE_LINK_SELECTOR);
+      const win = contents.window ?? doc.defaultView ?? null;
+      const queried = doc.querySelectorAll(`${FOCUSABLE_LINK_SELECTOR}, img, svg`);
       const links: HTMLElement[] = [];
+      const items: FocusableContentItem[] = [];
+      const itemKinds = new Map<FocusableContentElement, 'link' | 'illustration'>();
       for (let i = 0; i < queried.length; i += 1) {
-        const link = queried[i];
-        if (link) links.push(link);
+        const candidate = queried[i];
+        if (!candidate) continue;
+        if (candidate.matches?.(FOCUSABLE_LINK_SELECTOR)) {
+          const link = candidate as HTMLElement;
+          links.push(link);
+          items.push({ element: link, kind: 'link' });
+          itemKinds.set(link, 'link');
+        } else if (isStandaloneFocusableIllustration(candidate, doc, win)) {
+          items.push({ element: candidate, kind: 'illustration' });
+          itemKinds.set(candidate, 'illustration');
+        }
       }
       state = {
         links,
+        items,
+        itemKinds,
         visibleLinks: new Set(),
         buckets: new Map(),
         wideLinks: [],
         bucketWidth,
+        syncedIllustrationFallback: t('reader.imageViewer.illustrationAlt'),
         layoutRevision: 0,
         indexed: false,
         indexedLayoutGeneration: -1,
@@ -10881,9 +11115,11 @@ export class ReaderSession {
     const metrics = this.getViewportMetrics(contents);
     if (!metrics) return;
 
+    const currentFallback = t('reader.imageViewer.illustrationAlt');
     let state = this.contentLinkStates.get(contents);
     if (
       state?.hasSynced &&
+      state.syncedIllustrationFallback === currentFallback &&
       state.syncedLayoutGeneration === this.layoutGeneration &&
       state.syncedLayoutRevision === state.layoutRevision &&
       state.syncedFrameWidth === metrics.frameWidth &&
@@ -10912,6 +11148,9 @@ export class ReaderSession {
 
     this.syncingColumnLinksDepth += 1;
     try {
+      const fallbackChanged = state.syncedIllustrationFallback !== currentFallback;
+      state.syncedIllustrationFallback = currentFallback;
+
       if (needsReindex) {
         const initialMeasurement = !state.indexed;
         this.indexContentLinks(state, metrics, initialMeasurement);
@@ -10920,17 +11159,26 @@ export class ReaderSession {
           this.sectionTextNodeCache.get(doc)?.drainMutations?.();
           return;
         }
+      } else if (fallbackChanged) {
+        for (let i = 0; i < state.items.length; i += 1) {
+          const item = state.items[i]!;
+          if (item.kind === 'illustration') {
+            this.prepareStandaloneIllustration(item.element);
+          }
+        }
       }
 
       const nextVisible = this.collectVisibleBucketLinks(state, metrics);
-      for (const link of state.visibleLinks) {
-        if (!nextVisible.has(link)) {
-          this.disableOffscreenLink(link);
+      for (const element of state.visibleLinks) {
+        if (!nextVisible.has(element)) {
+          const kind = state.itemKinds.get(element) ?? 'link';
+          this.disableOffscreenFocusableItem(element, kind);
         }
       }
-      for (const link of nextVisible) {
-        if (!state.visibleLinks.has(link)) {
-          this.restoreSavedTabIndex(link);
+      for (const element of nextVisible) {
+        if (!state.visibleLinks.has(element)) {
+          const kind = state.itemKinds.get(element) ?? 'link';
+          this.enableVisibleFocusableItem(element, kind);
         }
       }
       state.visibleLinks = nextVisible;
@@ -10952,11 +11200,11 @@ export class ReaderSession {
     state.bucketWidth = bucketWidth;
     if (initialMeasurement) state.visibleLinks.clear();
 
-    for (let i = 0; i < state.links.length; i += 1) {
-      const link = state.links[i]!;
-      const rects = this.getElementRects(link);
+    for (let i = 0; i < state.items.length; i += 1) {
+      const { element, kind } = state.items[i]!;
+      const rects = this.getElementRects(element);
       if (rects.length > 0) {
-        const entry: IndexedLink = { link, rects };
+        const entry: IndexedLink = { element, kind, rects };
         let placedWide = false;
         for (let r = 0; r < rects.length; r += 1) {
           const rect = rects[r]!;
@@ -10985,10 +11233,10 @@ export class ReaderSession {
 
       if (initialMeasurement) {
         if (this.areRectsVisibleInViewport(rects, metrics)) {
-          state.visibleLinks.add(link);
-          this.restoreSavedTabIndex(link);
+          state.visibleLinks.add(element);
+          this.enableVisibleFocusableItem(element, kind);
         } else {
-          this.disableOffscreenLink(link);
+          this.disableOffscreenFocusableItem(element, kind);
         }
       }
     }
@@ -11005,8 +11253,8 @@ export class ReaderSession {
   private collectVisibleBucketLinks(
     state: ContentLinkState,
     metrics: ViewportMetrics,
-  ): Set<HTMLElement> {
-    const nextVisible = new Set<HTMLElement>();
+  ): Set<FocusableContentElement> {
+    const nextVisible = new Set<FocusableContentElement>();
     const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
     const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
     const minX = Math.min(edgeA, edgeB);
@@ -11019,18 +11267,18 @@ export class ReaderSession {
       if (!entries) continue;
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!;
-        if (nextVisible.has(entry.link)) continue;
+        if (nextVisible.has(entry.element)) continue;
         if (this.areRectsVisibleInViewport(entry.rects, metrics)) {
-          nextVisible.add(entry.link);
+          nextVisible.add(entry.element);
         }
       }
     }
 
     for (let i = 0; i < state.wideLinks.length; i += 1) {
       const entry = state.wideLinks[i]!;
-      if (nextVisible.has(entry.link)) continue;
+      if (nextVisible.has(entry.element)) continue;
       if (this.areRectsVisibleInViewport(entry.rects, metrics)) {
-        nextVisible.add(entry.link);
+        nextVisible.add(entry.element);
       }
     }
 
@@ -11054,7 +11302,11 @@ export class ReaderSession {
   private cfiForElement(element: Element, contents: Contents): string | null {
     try {
       const range = contents.document.createRange();
-      range.selectNodeContents(element);
+      if (element.firstChild) {
+        range.selectNodeContents(element);
+      } else {
+        range.selectNode(element);
+      }
       const cfi = contents.cfiFromRange(range);
       if (cfi) return cfi;
     } catch {
@@ -11069,7 +11321,7 @@ export class ReaderSession {
 
   private async alignOffscreenFocus(
     cfi: string,
-    element: HTMLElement,
+    element: FocusableContentElement,
     contents: Contents,
   ): Promise<void> {
     if (!this.rendition) return;
@@ -14531,11 +14783,21 @@ export class ReaderSession {
         for (const record of records) {
           if (record.type === 'attributes') {
             const attr = record.attributeName?.toLowerCase() ?? '';
-            if (attr === SAVED_TABINDEX_ATTR) continue;
             if (
-              attr === 'tabindex' &&
+              attr === SAVED_TABINDEX_ATTR ||
+              attr === SAVED_ROLE_ATTR ||
+              attr === SAVED_ARIA_LABEL_ATTR ||
+              attr === SAVED_FOCUSABLE_ATTR
+            ) {
+              continue;
+            }
+            if (
+              (attr === 'tabindex' ||
+                attr === 'role' ||
+                attr === 'aria-label' ||
+                attr === 'focusable') &&
               this.syncingColumnLinksDepth > 0 &&
-              !documentStylesMentionTabIndex(doc)
+              (attr !== 'tabindex' || !documentStylesMentionTabIndex(doc))
             ) {
               continue;
             }

@@ -323,3 +323,67 @@ it('preserves focus on an available control when another view mounts', async () 
   await Promise.resolve();
   expect(document.activeElement).toBe(first);
 });
+
+it('skips aria-disabled controls during initial focus, Tab wrapping, and focus restoration', async () => {
+  first.setAttribute('aria-disabled', 'true');
+  expect(isFocusableElement(first)).toBe(false);
+  expect(isFocusableElement(last)).toBe(true);
+
+  focusFirstElement(dialog);
+  expect(document.activeElement).toBe(last);
+
+  const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  trapModalKeydown(forward, dialog, vi.fn());
+  expect(forward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+
+  first.focus();
+  const fromDisabledBackward = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(fromDisabledBackward, dialog, vi.fn());
+  expect(fromDisabledBackward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+
+  const fallback = document.createElement('button');
+  document.body.append(fallback);
+  restoreModalFocus(first, fallback);
+  await tick();
+  expect(document.activeElement).toBe(fallback);
+});
+
+it('restores modal focus across iframe boundaries to originating HTML and SVG elements', async () => {
+  const frame = document.createElement('iframe');
+  frame.tabIndex = 0;
+  document.body.append(frame);
+  const frameDoc = frame.contentDocument!;
+
+  const inlineImg = frameDoc.createElement('img');
+  inlineImg.setAttribute('tabindex', '0');
+  inlineImg.setAttribute('role', 'button');
+  const inlineSvg = frameDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  inlineSvg.setAttribute('tabindex', '0');
+  inlineSvg.setAttribute('role', 'button');
+  frameDoc.body.append(inlineImg, inlineSvg);
+
+  first.focus();
+  restoreModalFocus(inlineImg, frame);
+  await tick();
+  expect(frameDoc.activeElement).toBe(inlineImg);
+
+  first.focus();
+  restoreModalFocus(inlineSvg, frame);
+  await tick();
+  expect(frameDoc.activeElement).toBe(inlineSvg);
+
+  first.focus();
+  const fallback = document.createElement('button');
+  document.body.append(fallback);
+  frame.inert = true;
+  restoreModalFocus(inlineSvg, fallback);
+  await tick();
+  expect(document.activeElement).toBe(fallback);
+});
