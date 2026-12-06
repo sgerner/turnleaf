@@ -54,8 +54,18 @@ describe('workflow SHA pin verification', () => {
     expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
       ciWorkflow.indexOf('run: npm run android:debug'),
     );
+    const codeqlAndroidCheckStep = 'run: npm run android:check -- --no-daemon';
+    const codeqlInitStep = '- name: Initialize CodeQL';
+    const codeqlCompileJavaStep = 'run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon';
+    expect(codeqlWorkflow).toContain(codeqlAndroidCheckStep);
     expect(codeqlWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
-      codeqlWorkflow.indexOf('run: ./gradlew :app:compileDebugJavaWithJavac --no-daemon'),
+      codeqlWorkflow.indexOf(codeqlAndroidCheckStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlAndroidCheckStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlInitStep),
+    );
+    expect(codeqlWorkflow.indexOf(codeqlInitStep)).toBeLessThan(
+      codeqlWorkflow.indexOf(codeqlCompileJavaStep),
     );
     expect(releaseWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
       releaseWorkflow.indexOf('run: npm run android:debug'),
