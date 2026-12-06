@@ -2304,7 +2304,7 @@
         closeConflict,
         closeMenu,
         closeReader: () => void closeReader(),
-        cancelOpenProgress: () => openProgressProbe?.abort(),
+        cancelOpenProgress: cancelOpenProgressFromBack,
         cancelServerAddressEdit,
         closeSettings,
         closeCombobox: () => {
@@ -4247,6 +4247,38 @@
     resolvingOpenProgress = false;
   }
 
+  function hasUncommittedOpenDownload(excludingBookId?: string): boolean {
+    if (!resolvingOpenProgress || !openingBookId) return false;
+    if (excludingBookId !== undefined && openingBookId === excludingBookId) return false;
+    const openWaitingOnDownloadProbe =
+      !openingBookStartedDownloaded && !downloadingBookId && downloadProbeBookIds.length > 0;
+    if (openWaitingOnDownloadProbe) return true;
+    return (
+      downloadingBookId !== null &&
+      openingBookId === downloadingBookId &&
+      !downloadCommitting &&
+      !activeDownloadSession?.committed
+    );
+  }
+
+  function cancelOpenProgressFromBack(): void {
+    if (hasUncommittedOpenDownload()) {
+      const targetBookId = downloadingBookId ?? openingBookId;
+      const cancelledTitle =
+        activeDownloadBook?.title ??
+        (targetBookId ? books.find((item) => item.id === targetBookId)?.title : undefined);
+      activeDownloadController?.abort();
+      cancelActiveOpen();
+      if (cancelledTitle) {
+        message = t('library.msg.downloadCancelled', { title: cancelledTitle });
+      }
+      replayDeferredSync();
+      return;
+    }
+    cancelActiveOpen();
+    replayDeferredSync();
+  }
+
   onDestroy(() => {
     destroyed = true;
     deferredSync = null;
@@ -5771,7 +5803,7 @@
     downloadingBookId = book.id;
     downloadPercent = null;
     activeDownloadSession = null;
-    downloadCardCancellable = !openSignal && !reading;
+    downloadCardCancellable = !reading;
     downloadCommitting = false;
     downloadFailureBook = null;
     failedDownloadCleanupPath = null;
@@ -6215,7 +6247,13 @@
     ) {
       return;
     }
+    const cancellingOpenDownload =
+      downloadingBookId !== null && openingBookId === downloadingBookId;
     activeDownloadController?.abort();
+    if (cancellingOpenDownload) {
+      cancelActiveOpen();
+      replayDeferredSync();
+    }
     message = t('library.msg.downloadCancelled', { title });
   }
 
@@ -6701,11 +6739,15 @@
         !openingBookStartedDownloaded &&
         !downloadingBookId &&
         downloadProbeBookIds.length > 0;
+      const canPreemptUncommittedOpenDownload =
+        Boolean(book.downloadPath) && hasUncommittedOpenDownload(book.id);
       if (
         destroyed ||
         reading ||
         conflict ||
-        (resolvingOpenProgress && (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
+        (resolvingOpenProgress &&
+          !canPreemptUncommittedOpenDownload &&
+          (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
         deletingServer ||
         localAccessBlocked ||
         !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
@@ -6733,6 +6775,10 @@
         }
       } else if (cleanupInProgress) {
         return;
+      }
+      if (canPreemptUncommittedOpenDownload) {
+        activeDownloadController?.abort();
+        cancelActiveOpen();
       }
       const controller = new AbortController();
       openController = controller;

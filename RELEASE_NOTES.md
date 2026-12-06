@@ -7,6 +7,7 @@
 - fix: enforce subprocess timeouts across CLI scripts
 - fix: scope library shelves and reading list continuation to EPUB books
 - fix: improve combobox empty state and notes restore semantics
+- fix: restore open download cancel controls and Android Back dismissal priority
 - perf: scope SQLite queries for progressive catalog batches
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries
