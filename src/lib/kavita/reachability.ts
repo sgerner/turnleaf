@@ -146,7 +146,7 @@ export function isKavitaNetworkFailure(error: unknown): boolean {
     return error.kind === 'network' && !error.transportDenied;
   }
   if (error instanceof EpubTransferError || isCoverTransferError(error)) {
-    return Boolean(error.connectionFailed) && !error.transportDenied;
+    return Boolean(error.connectionFailed) && !error.transportDenied && !error.invalidUrl;
   }
   if (error instanceof AggregateError) {
     return error.errors.some((cause) => isKavitaNetworkFailure(cause));

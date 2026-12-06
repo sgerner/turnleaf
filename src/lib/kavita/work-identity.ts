@@ -4,6 +4,8 @@ export type CatalogWorkIdentityBook = Pick<
   BookRecord,
   'libraryId' | 'seriesId' | 'chapterId' | 'title' | 'author' | 'series' | 'chapterKey'
 > & {
+  fileId?: number | null | undefined;
+  multiFileChapter?: boolean | undefined;
   remoteAvailable?: boolean | undefined;
 };
 

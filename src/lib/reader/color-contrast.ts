@@ -16,6 +16,7 @@ export interface ResolvedReaderPalette {
   background: string;
   text: string;
   link: string;
+  border: string;
   selection: string;
   focusOuter: string;
   focusInner: string;
@@ -577,6 +578,12 @@ export function resolveReaderPalette(
   }
   const text = clampRgbContrastAgainstSurfaces(initialText, surfaces, 4.6);
   const link = clampRgbContrastAgainstSurfaces(rawLink, surfaces, 4.55);
+  const rawBorder = readTokenColor(
+    getPropertyValue,
+    mode === 'light' ? '--color-surface-600' : '--color-surface-400',
+    blendRgb(rawText, background, 0.5),
+  );
+  const border = clampRgbContrastAgainstSurfaces(rawBorder, surfaces, 3.1);
   const rawSearchAccent = readTokenColor(
     getPropertyValue,
     mode === 'light' ? '--color-warning-600' : '--color-warning-400',
@@ -599,6 +606,7 @@ export function resolveReaderPalette(
     background: formatHexColor(background),
     text: formatHexColor(text),
     link: formatHexColor(link),
+    border: formatHexColor(border),
     selection: formatHexColor(selection),
     focusOuter: formatHexColor(focusOuter),
     focusInner: formatHexColor(background),
