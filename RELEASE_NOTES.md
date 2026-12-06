@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Support untruncated passages and view-synced reader Markdown export
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
