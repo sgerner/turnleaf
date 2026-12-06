@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add portable v3 reading notes backup and native file export
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
