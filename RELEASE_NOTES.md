@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: stage unmatched reading notes in preferences during backup restore
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

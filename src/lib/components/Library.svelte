@@ -80,10 +80,12 @@
     createReadingNotesServerFingerprint,
     copyTextWithExecFallback,
     filterReadingNotesBackupForServer,
+    matchesReadingNotesServerFingerprint,
     parseReadingNotesBackup,
     READING_NOTE_PREFERENCE_PREFIXES,
     serializeReadingNotesBackup,
     type ReadingNotesBookBackup,
+    type ReadingNotesServerIdentity,
   } from '../reader/notes-backup';
   import {
     createSharedCoverLoader,
@@ -8774,9 +8776,9 @@
     );
   }
 
-  async function getNotesBackupServerFingerprint(
+  async function loadNotesBackupServerIdentity(
     session: NotesBackupSettingsSession,
-  ): Promise<string | null> {
+  ): Promise<{ identity: ReadingNotesServerIdentity | undefined } | null> {
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const preferences = await getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
@@ -8787,11 +8789,24 @@
     if (binding?.corrupted) {
       throw new Error(t('notesBackup.error.serverIdentityUnavailable'));
     }
-    const identity =
-      binding && (binding.accountKey || binding.libraryFingerprint.trim())
-        ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
+    const identity: ReadingNotesServerIdentity | undefined =
+      binding &&
+      (binding.accountKey || binding.libraryFingerprint.trim() || binding.libraries.length > 0)
+        ? {
+            accountKey: binding.accountKey,
+            libraryFingerprint: binding.libraryFingerprint,
+            libraries: binding.libraries,
+          }
         : undefined;
-    const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, identity);
+    return { identity };
+  }
+
+  async function getNotesBackupServerFingerprint(
+    session: NotesBackupSettingsSession,
+  ): Promise<string | null> {
+    const loaded = await loadNotesBackupServerIdentity(session);
+    if (!loaded || !isCurrentNotesBackupSettingsSession(session)) return null;
+    const fingerprint = await createReadingNotesServerFingerprint(session.baseUrl, loaded.identity);
     return isCurrentNotesBackupSettingsSession(session) ? fingerprint : null;
   }
 
@@ -8880,13 +8895,25 @@
         notesBackupMessage = t('notesBackup.emptyBackup');
         return;
       }
-      const currentServerFingerprint = await getNotesBackupServerFingerprint(session);
-      if (!currentServerFingerprint || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (backup.serverFingerprint !== currentServerFingerprint) {
+      const loadedIdentity = await loadNotesBackupServerIdentity(session);
+      if (!loadedIdentity || !isCurrentNotesBackupSettingsSession(session)) return;
+      const matchesServer = await matchesReadingNotesServerFingerprint(
+        backup.serverFingerprint,
+        session.baseUrl,
+        loadedIdentity.identity,
+      );
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      if (!matchesServer) {
         notesBackupError = t('notesBackup.error.serverMismatch');
         return;
       }
-      const serverBackup = filterReadingNotesBackupForServer(backup, session.serverId);
+      const catalogBooks = await getBooks(session.serverId, { includeDescription: false });
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      const serverBackup = filterReadingNotesBackupForServer(
+        backup,
+        session.serverId,
+        catalogBooks,
+      );
       if (serverBackup.books.length === 0) {
         notesBackupError = t('notesBackup.error.noMatchingBooks');
         return;
