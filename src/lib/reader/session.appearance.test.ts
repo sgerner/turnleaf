@@ -20,7 +20,7 @@ const createBookMock = vi.hoisted(() => vi.fn<(...args: unknown[]) => unknown>()
 vi.mock('epubjs', () => ({ default: (...args: unknown[]) => createBookMock(...args) }));
 
 import { createMockEpubHarness, stubResizeObserver } from './fixtures/session-test-helpers';
-import { ReaderSession } from './session';
+import { ReaderSession, syncDocumentFontStyles } from './session';
 
 let contentHooks: Array<(contents: Contents) => Promise<void> | void> = [];
 const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -577,6 +577,520 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       session.destroy();
       (mockRendition as unknown as { views?: unknown }).views = undefined;
       viewport.remove();
+    }
+  });
+
+  it('scans light publisher surfaces once on chapter open and skips unchanged surface scans across slider, font, column, and link tabindex updates', async () => {
+    const viewport = document.createElement('div');
+    const epubContainer = document.createElement('div');
+    epubContainer.className = 'epub-container';
+    Object.defineProperty(epubContainer, 'clientWidth', { value: 360, configurable: true });
+    Object.defineProperty(epubContainer, 'clientHeight', { value: 640, configurable: true });
+    viewport.appendChild(epubContainer);
+    document.body.appendChild(viewport);
+
+    type ManagedTestView = {
+      index: number;
+      section: { href: string; index: number };
+      displayed: boolean;
+      element: HTMLDivElement;
+      iframe: HTMLIFrameElement;
+      contents: {
+        document: Document;
+        window: Window;
+        content: HTMLElement;
+        sectionIndex: number;
+        columns: (w: number, h: number, colW: number, gap: number, dir: string) => void;
+        width: (w?: number) => number;
+        height: (h?: number) => number;
+        expand: () => void;
+        resizeCheck: () => void;
+        range: () => Range | null;
+        cfiFromRange: () => string;
+      };
+      load: (html: string) => Promise<ManagedTestView['contents']>;
+      expand: () => void;
+      destroy: () => void;
+      on: ReturnType<typeof vi.fn>;
+      off: ReturnType<typeof vi.fn>;
+    };
+
+    const activeViews: ManagedTestView[] = [];
+    const layout = {
+      name: 'reflowable',
+      _flow: 'paginated',
+      width: 360,
+      height: 640,
+      columnWidth: 312,
+      pageWidth: 360,
+      gap: 48,
+      divisor: 1,
+      delta: 360,
+      props: { divisor: 1, columnWidth: 312, delta: 360 },
+      calculate: vi.fn(),
+      format: vi.fn((contents: ManagedTestView['contents']) => {
+        contents.columns(360, 640, 312, 48, 'ltr');
+      }),
+    };
+    const manager = {
+      container: epubContainer,
+      stage: epubContainer,
+      isPaginated: true,
+      settings: { axis: 'horizontal', offset: 360, gap: 48, direction: 'ltr' },
+      layout,
+      views: {
+        forEach(cb: (view: ManagedTestView) => void) {
+          for (const view of activeViews) cb(view);
+        },
+      },
+      updateLayout: vi.fn(() => {
+        for (const view of activeViews) {
+          layout.format(view.contents);
+        }
+      }),
+      createView(section: { href: string; index: number }): ManagedTestView {
+        const viewElement = document.createElement('div');
+        viewElement.className = 'epub-view';
+        const frame = document.createElement('iframe');
+        Object.defineProperty(frame, 'clientWidth', { value: 720, configurable: true });
+        Object.defineProperty(frame, 'clientHeight', { value: 640, configurable: true });
+        vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 720, 640));
+        viewElement.appendChild(frame);
+        epubContainer.appendChild(viewElement);
+        mountedFrames.push(frame);
+
+        const view: ManagedTestView = {
+          index: section.index,
+          section,
+          displayed: false,
+          element: viewElement,
+          iframe: frame,
+          contents: null as unknown as ManagedTestView['contents'],
+          on: vi.fn(),
+          off: vi.fn(),
+          expand: vi.fn(),
+          destroy: vi.fn(() => {
+            view.displayed = false;
+            viewElement.remove();
+          }),
+          async load(html: string) {
+            const doc = frame.contentDocument!;
+            doc.open();
+            doc.write(html);
+            doc.close();
+            const win = frame.contentWindow!;
+            for (const link of doc.querySelectorAll<HTMLElement>('a[href]')) {
+              const left = link.id === 'offscreen-link' ? 420 : 24;
+              vi.spyOn(link, 'getClientRects').mockReturnValue([
+                new DOMRect(left, 20, 80, 18),
+              ] as unknown as DOMRectList);
+              vi.spyOn(link, 'getBoundingClientRect').mockReturnValue(
+                new DOMRect(left, 20, 80, 18),
+              );
+            }
+            const contents = {
+              document: doc,
+              window: win,
+              content: doc.body,
+              sectionIndex: section.index,
+              columns(w: number, h: number, colW: number, gap: number) {
+                doc.body.style.width = `${w}px`;
+                doc.body.style.height = `${h}px`;
+                doc.body.style.columnWidth = `${colW}px`;
+                doc.body.style.columnGap = `${gap}px`;
+              },
+              width(w?: number) {
+                if (w !== undefined) doc.body.style.width = `${w}px`;
+                return w ?? 360;
+              },
+              height(h?: number) {
+                if (h !== undefined) doc.body.style.height = `${h}px`;
+                return h ?? 640;
+              },
+              expand: vi.fn(),
+              resizeCheck: vi.fn(),
+              range: () => null,
+              cfiFromRange: () => 'epubcfi(/6/2!/4/2/2:0)',
+            } as unknown as ManagedTestView['contents'];
+            view.contents = contents;
+            return contents;
+          },
+        };
+        activeViews.push(view);
+        return view;
+      },
+    };
+
+    (mockRendition as unknown as { manager?: unknown; views?: () => unknown[] }).manager = manager;
+    (mockRendition as unknown as { views?: () => unknown[] }).views = () => activeViews;
+
+    const initialCfi = 'epubcfi(/6/2!/4/2/2:0)';
+    const cleanSection = { href: 'chapter-1.xhtml', index: 0 };
+    const countSurfaceComputedStyleReads = (
+      win: Window,
+      probeElement: Element,
+    ): { count: () => number; clear: () => void } => {
+      let reads = 0;
+      const orig = win.getComputedStyle.bind(win);
+      vi.spyOn(win, 'getComputedStyle').mockImplementation((elt, pseudoElt) => {
+        if (elt === probeElement) reads += 1;
+        return orig(elt, pseudoElt);
+      });
+      return {
+        count: () => reads,
+        clear: () => {
+          reads = 0;
+        },
+      };
+    };
+
+    let cleanView!: ManagedTestView;
+    let cleanCounter!: ReturnType<typeof countSurfaceComputedStyleReads>;
+    mockRendition.display.mockImplementation(async () => {
+      const existing = activeViews.find(
+        (candidate) => candidate.displayed && candidate.section.index === cleanSection.index,
+      );
+      if (existing) {
+        manager.layout.format(existing.contents);
+        mockRendition.emit('displayed', cleanSection, existing);
+        mockRendition.emit('relocated', makeLocation(initialCfi));
+        return;
+      }
+      cleanView = manager.createView(cleanSection);
+      const origCleanLoad = cleanView.load;
+      cleanView.load = async (html: string) => {
+        const origClose = cleanView.iframe.contentDocument!.close.bind(
+          cleanView.iframe.contentDocument!,
+        );
+        cleanView.iframe.contentDocument!.close = () => {
+          origClose();
+          cleanCounter = countSurfaceComputedStyleReads(
+            cleanView.iframe.contentWindow!,
+            cleanView.iframe.contentDocument!.getElementById('clean-para')!,
+          );
+        };
+        return origCleanLoad(html);
+      };
+      await cleanView.load(`<!doctype html><html><head></head><body>
+        <p id="clean-para">Clean prose paragraph without publisher callouts.</p>
+        <p><a id="visible-link" href="#fn-1">Visible note</a> <a id="offscreen-link" href="#fn-2">Offscreen note</a></p>
+      </body></html>`);
+      cleanView.displayed = true;
+      mockRendition.setContents(activeViews.map((v) => v.contents));
+      manager.layout.format(cleanView.contents);
+      await mockRendition.runContentHooks(cleanView.contents as unknown as Contents);
+      mockRendition.emit('rendered', cleanSection, cleanView);
+      mockRendition.emit('displayed', cleanSection, cleanView);
+      mockRendition.emit('relocated', makeLocation(initialCfi));
+    });
+
+    const session = new ReaderSession('book.epub');
+    try {
+      // 1. Clean prose chapter (savedLightInlineStyles stays empty) scans once across open (view.load + hooks.content + rendered + displayed)
+      await session.open(viewport, initialCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+      expect(cleanCounter.count()).toBe(1);
+      expect(
+        cleanView.contents.document.getElementById('offscreen-link')?.getAttribute('tabindex'),
+      ).toBe('-1');
+
+      // 2. Styled callout chapter also scans once across the full epub.js chapter open lifecycle
+      const styledSection = { href: 'chapter-2.xhtml', index: 1 };
+      const styledView = manager.createView(styledSection);
+      const origStyledLoad = styledView.load;
+      let styledCounter!: ReturnType<typeof countSurfaceComputedStyleReads>;
+      styledView.load = async (html: string) => {
+        const origClose = styledView.iframe.contentDocument!.close.bind(
+          styledView.iframe.contentDocument!,
+        );
+        styledView.iframe.contentDocument!.close = () => {
+          origClose();
+          styledCounter = countSurfaceComputedStyleReads(
+            styledView.iframe.contentWindow!,
+            styledView.iframe.contentDocument!.getElementById('callout-box')!,
+          );
+        };
+        return origStyledLoad(html);
+      };
+
+      await styledView.load(`<!doctype html><html><head><style>
+        .dark-callout { background-color: #111827; color: #f9fafb; }
+      </style></head><body>
+        <div id="callout-box" class="dark-callout" style="padding: 12px;">
+          <p id="callout-copy">Styled callout body</p>
+        </div>
+      </body></html>`);
+      styledView.displayed = true;
+      mockRendition.setContents([cleanView.contents, styledView.contents]);
+      manager.layout.format(styledView.contents);
+      await mockRendition.runContentHooks(styledView.contents as unknown as Contents);
+      mockRendition.emit('rendered', styledSection, styledView);
+      mockRendition.emit('displayed', styledSection, styledView);
+
+      expect(styledCounter.count()).toBe(1);
+      const calloutBox = styledView.contents.document.getElementById('callout-box')!;
+      expect(calloutBox.style.backgroundColor).toContain('rgba(');
+
+      // 3. 30 slider updates + internal font, column, and link tabindex writes cause zero surface re-scans
+      cleanCounter.clear();
+      styledCounter.clear();
+
+      for (let step = 1; step <= 30; step += 1) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          fontSize: 15 + (step % 16),
+          lineHeight: Number((1.3 + (step % 6) * 0.1).toFixed(1)),
+          paragraphSpacing: Number(((step % 8) * 0.15).toFixed(2)),
+          letterSpacing: Number(((step % 4) * 0.02).toFixed(2)),
+          wordSpacing: Number(((step % 5) * 0.03).toFixed(2)),
+          textIndent: step % 2 === 0 ? 1.2 : 0,
+          margin: 16 + step,
+          bottomMargin: (step % 6) * 4,
+          alignment: step % 2 === 0 ? 'justify' : 'start',
+          hyphenation: step % 2 === 1,
+        });
+      }
+      syncDocumentFontStyles(cleanView.contents.document, '@font-face { font-family: "Book"; }');
+      syncDocumentFontStyles(cleanView.contents.document, '');
+      cleanView.contents.columns(360, 640, 300, 60, 'ltr');
+      epubContainer.scrollLeft = 360;
+      mockRendition.emit('relocated', makeLocation(initialCfi, 2, 12));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(cleanCounter.count()).toBe(0);
+      expect(styledCounter.count()).toBe(0);
+      expect(calloutBox.style.backgroundColor).toContain('rgba(');
+
+      // 4. Unloading one view and destroying the session restores styles and disconnects observers
+      mockRendition.emit('removed', cleanSection, cleanView);
+      cleanView.contents.document.body.appendChild(
+        cleanView.contents.document.createElement('blockquote'),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(cleanCounter.count()).toBe(0);
+
+      session.destroy();
+      expect(calloutBox.getAttribute('style')).toBe('padding: 12px;');
+      styledView.contents.document.body.appendChild(
+        styledView.contents.document.createElement('blockquote'),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(styledCounter.count()).toBe(0);
+    } finally {
+      session.destroy();
+      delete (mockRendition as unknown as { manager?: unknown }).manager;
+      delete (mockRendition as unknown as { views?: unknown }).views;
+      viewport.remove();
+    }
+  });
+
+  it('re-syncs cached light surfaces when palette tokens, reading mode, or publisherStyles change', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const chapterDoc = frame.contentDocument!;
+    chapterDoc.open();
+    chapterDoc.write(`<!doctype html><html><head><style>
+      .callout { background-color: #111827; color: #f8fafc; }
+    </style></head><body>
+      <div id="callout" class="callout" style="padding: 10px;"><p id="callout-text">Callout note</p></div>
+    </body></html>`);
+    chapterDoc.close();
+
+    const contents = {
+      document: chapterDoc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    let surfaceScans = 0;
+    const calloutEl = chapterDoc.getElementById('callout')!;
+    const origGetComputedStyle = frame.contentWindow!.getComputedStyle.bind(frame.contentWindow!);
+    vi.spyOn(frame.contentWindow!, 'getComputedStyle').mockImplementation((elt, pseudoElt) => {
+      if (elt === calloutEl) surfaceScans += 1;
+      return origGetComputedStyle(elt, pseudoElt);
+    });
+
+    const viewport = document.createElement('div');
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      await mockRendition.runContentHooks(contents);
+      // Initial open scanned unsanitized doc once, then harden sanitized doc and re-synced once
+      const postOpenScans = surfaceScans;
+      expect(postOpenScans).toBeGreaterThanOrEqual(1);
+      const initialTint = calloutEl.style.backgroundColor;
+      expect(initialTint).toContain('rgba(');
+
+      // Re-running harden after sanitization is cached skips surface scanning
+      surfaceScans = 0;
+      await mockRendition.runContentHooks(contents);
+      expect(surfaceScans).toBe(0);
+
+      // Changing link/selection tokens that do not affect background/text/highlight skips surface scanning
+      document.documentElement.style.setProperty('--color-primary-700', '#1e3a8a');
+      document.documentElement.style.setProperty('--color-primary-200', '#dbeafe');
+      session.applyAppearance({ ...defaultAppearance });
+      expect(surfaceScans).toBe(0);
+
+      // Changing surface background token triggers exactly one re-scan and updates unmixed tint
+      document.documentElement.style.setProperty('--color-surface-50', '#eef2ff');
+      session.applyAppearance({ ...defaultAppearance });
+      expect(surfaceScans).toBe(1);
+      expect(calloutEl.style.backgroundColor).not.toBe(initialTint);
+
+      // Changing text or highlight accent token triggers a single re-scan
+      surfaceScans = 0;
+      document.documentElement.style.setProperty('--color-surface-950', '#09090b');
+      session.applyAppearance({ ...defaultAppearance });
+      expect(surfaceScans).toBe(1);
+
+      surfaceScans = 0;
+      document.documentElement.style.setProperty('--color-primary-600', '#0f766e');
+      session.applyAppearance({ ...defaultAppearance });
+      expect(surfaceScans).toBe(1);
+
+      // Switching light -> dark restores inline styles without scanning; dark -> light re-scans once
+      surfaceScans = 0;
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark' });
+      expect(surfaceScans).toBe(0);
+      expect(calloutEl.getAttribute('style')).toBe('padding: 10px;');
+
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark', fontSize: 22 });
+      expect(surfaceScans).toBe(0);
+
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', fontSize: 22 });
+      expect(surfaceScans).toBe(1);
+      expect(calloutEl.style.backgroundColor).toContain('rgba(');
+
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', fontSize: 24 });
+      expect(surfaceScans).toBe(1);
+
+      // Toggling publisherStyles off restores inline styles; toggling back on re-scans once
+      surfaceScans = 0;
+      session.applyAppearance({ ...defaultAppearance, publisherStyles: false });
+      expect(surfaceScans).toBe(0);
+      expect(calloutEl.hasAttribute('style')).toBe(false);
+
+      session.applyAppearance({ ...defaultAppearance, publisherStyles: true });
+      expect(surfaceScans).toBe(1);
+      expect(calloutEl.getAttribute('style')).toContain('padding: 10px;');
+      expect(calloutEl.style.backgroundColor).toContain('rgba(');
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('coalesces stylesheet and DOM edits into one microtask re-sync, drops externally edited inline styles from savedLightInlineStyles, and skips headless spine caching', async () => {
+    // 1. Headless spine document (defaultView === null) does not cache state or block iframe scan
+    const headlessDoc = new DOMParser().parseFromString(
+      `<!doctype html><html><head><style>.box { background-color: #111827; color: #f8fafc; }</style></head><body><div id="box" class="box">Headless</div></body></html>`,
+      'text/html',
+    );
+    expect(headlessDoc.defaultView).toBeNull();
+    mockRendition.setContents([{ document: headlessDoc }]);
+
+    const viewport = document.createElement('div');
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      await mockRendition.runContentHooks({
+        document: headlessDoc,
+        window: null,
+      } as unknown as Contents);
+      expect(headlessDoc.getElementById('box')?.hasAttribute('style')).toBe(false);
+
+      // Mounting the chapter in a live iframe still scans and normalizes once
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      mountedFrames.push(frame);
+      const liveDoc = frame.contentDocument!;
+      liveDoc.open();
+      liveDoc.write(`<!doctype html><html><head><style id="author-css">
+        .box { background-color: #111827; color: #f8fafc; }
+      </style></head><body>
+        <div id="box" class="box" style="padding: 8px;"><p id="box-text">Initial callout</p></div>
+      </body></html>`);
+      liveDoc.close();
+
+      const liveContents = {
+        document: liveDoc,
+        window: frame.contentWindow!,
+      } as unknown as Contents;
+      mockRendition.setContents([liveContents]);
+
+      let scans = 0;
+      const boxEl = liveDoc.getElementById('box')!;
+      const origGetComputedStyle = frame.contentWindow!.getComputedStyle.bind(frame.contentWindow!);
+      vi.spyOn(frame.contentWindow!, 'getComputedStyle').mockImplementation((elt, pseudoElt) => {
+        if (elt === boxEl) scans += 1;
+        return origGetComputedStyle(elt, pseudoElt);
+      });
+
+      await mockRendition.runContentHooks(liveContents);
+      expect(scans).toBe(1);
+      expect(boxEl.style.backgroundColor).toContain('rgba(');
+
+      // 2. Multiple synchronous stylesheet + DOM edits + stylesheet load coalesce into one microtask re-sync
+      scans = 0;
+      const authorCss = liveDoc.getElementById('author-css')!;
+      authorCss.textContent = `
+        .box { background-color: #111827; color: #f8fafc; }
+        .late-callout { background-color: #1e3a8a; color: #eff6ff; }
+      `;
+      const lateSheet = liveDoc.createElement('link');
+      lateSheet.id = 'late-sheet';
+      lateSheet.rel = 'stylesheet';
+      lateSheet.href = 'chapter.css';
+      liveDoc.head.appendChild(lateSheet);
+      const lateCallout = liveDoc.createElement('div');
+      lateCallout.id = 'late-callout';
+      lateCallout.className = 'late-callout';
+      lateCallout.innerHTML = '<p id="late-copy">Late callout text</p>';
+      liveDoc.body.appendChild(lateCallout);
+      lateSheet.dispatchEvent(new Event('load'));
+
+      expect(scans).toBe(0);
+      await Promise.resolve();
+      expect(scans).toBe(1);
+      expect(lateCallout.style.backgroundColor).toContain('rgba(');
+
+      // Standalone stylesheet load event on an existing <link rel="stylesheet"> also triggers one microtask re-sync
+      scans = 0;
+      lateSheet.dispatchEvent(new Event('load'));
+      expect(scans).toBe(0);
+      await Promise.resolve();
+      expect(scans).toBe(1);
+
+      // 3. Draining pending observer records before synchronous applyAppearance re-syncs once without duplicate microtask pass
+      scans = 0;
+      const inlineAdded = liveDoc.createElement('div');
+      inlineAdded.style.backgroundColor = '#0f172a';
+      inlineAdded.textContent = 'Synchronous mutation before slider update';
+      liveDoc.body.appendChild(inlineAdded);
+      session.applyAppearance({ ...defaultAppearance, fontSize: 21 });
+      expect(scans).toBe(1);
+      expect(inlineAdded.style.backgroundColor).toContain('rgba(');
+      await Promise.resolve();
+      expect(scans).toBe(1);
+
+      // 4. External style edit on a normalized element drops stale savedLightInlineStyles before re-sync
+      scans = 0;
+      boxEl.setAttribute('style', 'background-color: #7f1d1d; padding: 16px;');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(scans).toBe(1);
+      expect(boxEl.style.padding).toBe('16px');
+      expect(boxEl.style.backgroundColor).toContain('rgba(');
+
+      // Destroy restores the updated external inline style rather than the stale pre-edit style
+      session.destroy();
+      expect(boxEl.getAttribute('style')).toBe('background-color: #7f1d1d; padding: 16px;');
+    } finally {
+      session.destroy();
     }
   });
 });
