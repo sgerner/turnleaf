@@ -723,6 +723,7 @@ export const ja: PartialMessages = {
   'reader.bookmarks.recentTitle': '最近の履歴',
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
   'reader.bookmarks.currentPage': '現在のページ',
+  'reader.bookmarks.markdownHeading': '{title} のしおり',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',
@@ -750,7 +751,10 @@ export const ja: PartialMessages = {
   'reader.annotations.noMatches': '条件に一致するハイライトはありません。',
   'reader.annotations.clearFilters': '絞り込みを解除',
   'reader.annotations.exportMarkdown': 'Markdown を書き出す',
+  'reader.annotations.exportFilteredMarkdown': '絞り込んだ Markdown を書き出す ({count})',
   'reader.annotations.copyMarkdown': 'Markdown をコピー',
+  'reader.annotations.copyFilteredMarkdown': '絞り込んだ Markdown をコピー ({count})',
+  'reader.annotations.includeBookmarks': 'しおりを含める ({count})',
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
   'reader.annotations.empty': 'ハイライトはまだありません。',
   'reader.annotations.editNote': 'メモを編集',
@@ -768,6 +772,10 @@ export const ja: PartialMessages = {
   'reader.annotations.highlightAndNoteDeleted': 'ハイライトとメモを削除しました。',
   'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
   'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
+  'reader.annotations.highlightSavedTruncated':
+    'ハイライトを保存しました（{max} 文字で省略されました）。',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'ハイライトとメモを保存しました（{max} 文字で省略されました）。',
   'reader.annotations.limitReached':
     '1 冊につき最大 {max} 件のハイライトを保存できます。追加するには既存のハイライトを削除してください。',
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
@@ -777,6 +785,8 @@ export const ja: PartialMessages = {
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
+  'reader.annotations.markdownAuthor': '著者: {author}',
+  'reader.annotations.markdownSeries': 'シリーズ: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita の最新位置へ移動しますか？',

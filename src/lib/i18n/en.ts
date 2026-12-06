@@ -665,6 +665,7 @@ export const en = {
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
+  'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -692,7 +693,10 @@ export const en = {
   'reader.annotations.noMatches': 'No highlights match your filters.',
   'reader.annotations.clearFilters': 'Clear filters',
   'reader.annotations.exportMarkdown': 'Export Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Export filtered Markdown ({count})',
   'reader.annotations.copyMarkdown': 'Copy Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copy filtered Markdown ({count})',
+  'reader.annotations.includeBookmarks': 'Include bookmarks ({count})',
   'reader.annotations.exportedMarkdown': 'Exported Markdown',
   'reader.annotations.empty': 'No highlights yet.',
   'reader.annotations.editNote': 'Edit note',
@@ -710,7 +714,10 @@ export const en = {
   'reader.annotations.highlightDeleted': 'Highlight deleted.',
   'reader.annotations.highlightAndNoteDeleted': 'Highlight and note deleted.',
   'reader.annotations.highlightSaved': 'Highlight saved.',
+  'reader.annotations.highlightSavedTruncated': 'Highlight saved (shortened to {max} characters).',
   'reader.annotations.highlightAndNoteSaved': 'Highlight and note saved.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Highlight and note saved (shortened to {max} characters).',
   'reader.annotations.limitReached':
     'You can save up to {max} highlights per book. Delete a highlight to add another.',
   'reader.annotations.selectionCopied': 'Selected text copied.',
@@ -720,6 +727,8 @@ export const en = {
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
+  'reader.annotations.markdownAuthor': 'Author: {author}',
+  'reader.annotations.markdownSeries': 'Series: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',

@@ -21,6 +21,7 @@
 - refactor: share YAML AST resolvers across workflow scripts
 - test: replace deprecated toThrowError calls in Vitest tests
 - perf: index chapter search matches and materialize step CFIs lazily
+- feat(reader): export untruncated passages and view-synced Markdown
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0

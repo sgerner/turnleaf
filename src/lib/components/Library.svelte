@@ -10103,6 +10103,9 @@
         bookUrl={reading.url}
         bookId={reading.book.id}
         title={reading.book.title}
+        author={reading.book.author?.trim() || writersOfBook(reading.book).join(', ') || null}
+        writers={reading.book.writers}
+        series={distinctBookSeries(reading.book)}
         defaultMode={mode}
         initialCfi={reading.cfi}
         initialXPath={reading.xpath}

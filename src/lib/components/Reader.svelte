@@ -58,11 +58,15 @@
   } from '../reader/search';
   import {
     MAX_ANNOTATIONS,
+    MAX_ANNOTATION_EXCERPT_CODE_POINTS,
     addAnnotation,
     annotationChapters,
     annotationsMarkdown,
+    bookmarksMarkdown,
+    exceedsAnnotationExcerptLimit,
     filterAnnotations,
     formatAnnotationPercentage,
+    markdownExportFileStem,
     parseAnnotations,
     removeAnnotation,
     serializeAnnotations,
@@ -107,6 +111,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import { distinctBookSeries } from '../a11y/book-labels';
   import { scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
@@ -184,6 +189,9 @@
     bookUrl,
     bookId,
     title,
+    author = null,
+    writers = undefined,
+    series = null,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
     initialXPath = null,
@@ -200,6 +208,9 @@
     bookUrl: string;
     bookId: string;
     title: string;
+    author?: string | null | undefined;
+    writers?: readonly string[] | undefined;
+    series?: string | null | undefined;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
     initialXPath?: string | null;
@@ -291,6 +302,9 @@
   const nativeReader = Capacitor.isNativePlatform() || androidReader || platform === 'ios';
   let exportMessage = $state('');
   let exportFallback = $state('');
+  let bookmarkExportMessage = $state('');
+  let bookmarkExportFallback = $state('');
+  let includeBookmarksInExport = $state(false);
   let exporting = $state(false);
   let selectionMessage = $state('');
   let selectedText = $state<ReaderSelection | null>(null);
@@ -364,6 +378,22 @@
       noteFilter: annotationNoteFilter,
       sortOrder: annotationSortOrder,
     }),
+  );
+  const resolvedBookAuthor = $derived.by(() => {
+    const primary = author?.replace(/\s+/g, ' ').trim();
+    if (primary) return primary;
+    const joined = (writers ?? [])
+      .map((writer) => writer.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(', ');
+    return joined || null;
+  });
+  const resolvedBookSeries = $derived(distinctBookSeries({ title, series: series ?? null }));
+  const canExportAnnotations = $derived(
+    !exporting &&
+      (annotationFiltersActive
+        ? filteredAnnotations.length > 0
+        : filteredAnnotations.length > 0 || (includeBookmarksInExport && bookmarks.length > 0)),
   );
 
   function resetAnnotationsListScroll(): void {
@@ -479,6 +509,7 @@
   let queuedTurnGeneration = 0;
   let navigationGeneration = 0;
   let jumpOperationGeneration = 0;
+  let bookmarksPanelGeneration = 0;
   let annotationsPanelGeneration = 0;
   let hasCommittedPosition = false;
   let returningFromExcursion = false;
@@ -942,6 +973,11 @@
     const nextBookId = bookId;
     if (nextBookId === activeBookId) return;
     activeBookId = nextBookId;
+    includeBookmarksInExport = false;
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    exportMessage = '';
+    exportFallback = '';
     void syncReaderPreferencesForBook(nextBookId);
   });
 
@@ -1040,6 +1076,8 @@
   $effect(() => {
     if (!bookmarksVisible || !bookmarksScrollContainer) return;
     void bookmarkLimitMessage;
+    void bookmarkExportMessage;
+    void bookmarkExportFallback;
     void bookmarks.length;
     const scrollContainer = bookmarksScrollContainer;
     const listElement = bookmarksListElement;
@@ -1056,7 +1094,10 @@
     void selectedText;
     void visiblePassages.length;
     void annotationLimitMessage;
+    void exportMessage;
     void exportFallback;
+    void includeBookmarksInExport;
+    void bookmarks.length;
     void annotations.length;
     void filteredAnnotations.length;
     void annotationFiltersActive;
@@ -1486,6 +1527,7 @@
     settingsOpener = activeElement();
     resetTocDialogState();
     settingsVisible = true;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1521,6 +1563,7 @@
     tocOpener = opener;
     tocVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1554,6 +1597,9 @@
     bookmarksOpener = activeElement();
     resetTocDialogState();
     bookmarkMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    bookmarksPanelGeneration += 1;
     bookmarksVisible = true;
     settingsVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
@@ -1573,11 +1619,14 @@
   }
 
   function closeBookmarks(): void {
+    bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     focusedBookmarkIndex = -1;
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
     const opener = bookmarksOpener;
     bookmarksOpener = null;
     blurIfFocusedInside(bookmarksPanel);
@@ -1652,6 +1701,7 @@
     annotationsPanelGeneration += 1;
     annotationsVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     searchVisible = false;
     if (jumpVisible) jumpPanelGeneration += 1;
@@ -1711,6 +1761,7 @@
     resetTocDialogState();
     searchVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1752,6 +1803,7 @@
     jumpPanelGeneration += 1;
     jumpVisible = true;
     settingsVisible = false;
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1794,6 +1846,7 @@
     blurIfFocusedInside(jumpPanel);
     settingsVisible = false;
     resetTocDialogState();
+    if (bookmarksVisible) bookmarksPanelGeneration += 1;
     bookmarksVisible = false;
     if (annotationsVisible) annotationsPanelGeneration += 1;
     annotationsVisible = false;
@@ -1813,6 +1866,8 @@
     editingBookmarkId = null;
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
     if (!hasSelectionDraft()) {
       selectedText = null;
       annotationDraft = '';
@@ -3457,6 +3512,7 @@
     const trimmedExcerpt = target.text.trim();
     if (!trimmedCfi || !trimmedExcerpt) return null;
     const hadNote = Boolean(annotationDraft.trim());
+    const wasTruncated = exceedsAnnotationExcerptLimit(trimmedExcerpt);
     const next = addAnnotation(
       annotations,
       target.cfi,
@@ -3485,9 +3541,16 @@
       refreshVisiblePassages();
     }
     selectedPassage = visiblePassages[selectedPassageIndex] ?? visiblePassages[0] ?? null;
-    annotationMessage = hadNote
-      ? t('reader.annotations.highlightAndNoteSaved')
-      : t('reader.annotations.highlightSaved');
+    const formattedExcerptCap = new Intl.NumberFormat(getResolvedLocale()).format(
+      MAX_ANNOTATION_EXCERPT_CODE_POINTS,
+    );
+    annotationMessage = wasTruncated
+      ? hadNote
+        ? t('reader.annotations.highlightAndNoteSavedTruncated', { max: formattedExcerptCap })
+        : t('reader.annotations.highlightSavedTruncated', { max: formattedExcerptCap })
+      : hadNote
+        ? t('reader.annotations.highlightAndNoteSaved')
+        : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
     if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
@@ -3509,20 +3572,25 @@
       selectedTextGroup.contains(document.activeElement),
     );
     if (saveAnnotation(selectedText, true)) {
-      selectionMessage = t('reader.annotations.highlightSaved');
+      selectionMessage = annotationMessage;
       if (restoreFrameFocus) restoreViewportFrameFocus();
     }
   }
 
   function startSelectionNote(): void {
+    const wasTruncated = Boolean(selectedText && exceedsAnnotationExcerptLimit(selectedText.text));
     const saved = saveAnnotation(selectedText, true);
     if (!saved) return;
-    selectionMessage = t('reader.annotations.highlightSaved');
+    const savedAnnouncement = annotationMessage;
+    selectionMessage = savedAnnouncement;
     editingAnnotationId = saved.id;
     if (!annotationDrafts.has(saved.id)) {
       annotationDrafts.set(saved.id, saved.note);
     }
     openAnnotations(saved.id);
+    if (wasTruncated) {
+      annotationMessage = savedAnnouncement;
+    }
   }
 
   function editAnnotation(annotation: StoredAnnotation): void {
@@ -3688,70 +3756,183 @@
     }
   }
 
-  async function exportAnnotations(copy = false): Promise<void> {
-    if (!annotations.length || exporting) return;
-    exportMessage = '';
-    exportFallback = '';
-    exporting = true;
-    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
-    const markdown = annotationsMarkdown(title, annotations, {
-      locale: getResolvedLocale(),
-      defaultChapter: t('reader.annotations.savedTitle'),
-      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
-    });
-    const name = title.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'book';
+  function resolveBookmarkChapterForExport(bookmark: StoredReaderLocation): string | undefined {
+    const resolved =
+      session && typeof session.resolveAnnotationLocation === 'function'
+        ? session.resolveAnnotationLocation(bookmark.cfi, bookmark.href)
+        : null;
+    const href = bookmark.href.trim() || resolved?.href || '';
+    if (resolved) {
+      const label = sectionLabelForHref(
+        tocIndex.labels,
+        href || resolved.href,
+        resolved.spineIndex,
+        spineHrefs,
+        () => '',
+      ).trim();
+      if (label) return label;
+    }
+    if (href) {
+      const direct =
+        tocIndex.labels.get(href) ?? tocIndex.labels.get(canonicalSectionHref(href)) ?? '';
+      if (direct.trim()) return direct.trim();
+    }
+    return undefined;
+  }
+
+  async function deliverMarkdownExport(
+    markdown: string,
+    suffix: 'notes' | 'bookmarks',
+    copy: boolean,
+    isStillCurrent: () => boolean,
+    setStatus: (message: string, fallback?: string) => void,
+  ): Promise<void> {
+    const name = markdownExportFileStem(title);
     try {
       if (copy) {
         await navigator.clipboard.writeText(markdown);
-        exportMessage = t('reader.annotations.markdownCopied');
+        if (!isStillCurrent()) return;
+        setStatus(t('reader.annotations.markdownCopied'));
       } else if (Capacitor.isNativePlatform() && androidReader) {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         const result = await AppPrivateTransfer.exportMarkdown({
           fileName: filename,
           content: markdown,
         });
+        if (!isStillCurrent()) return;
         if (result.exported) {
-          exportMessage = t('reader.annotations.savedMarkdown', {
-            filename: result.fileName || filename,
-          });
+          setStatus(
+            t('reader.annotations.savedMarkdown', {
+              filename: result.fileName || filename,
+            }),
+          );
         }
       } else if (Capacitor.getPlatform() === 'ios') {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         const result = await IOSNoteExport.exportMarkdown({ filename, markdown });
+        if (!isStillCurrent()) return;
         if (result.exported) {
-          exportMessage = t('reader.annotations.savedMarkdown', {
-            filename: result.fileName || filename,
-          });
+          setStatus(
+            t('reader.annotations.savedMarkdown', {
+              filename: result.fileName || filename,
+            }),
+          );
         } else {
-          exportFallback = markdown;
-          exportMessage = t('reader.annotations.copyFallback');
+          setStatus(t('reader.annotations.copyFallback'), markdown);
         }
       } else if (Capacitor.isNativePlatform()) {
-        const filename = `${name}-notes-${Date.now()}.md`;
+        const filename = `${name}-${suffix}-${Date.now()}.md`;
         await Filesystem.writeFile({
           path: filename,
           data: markdown,
           directory: Directory.Documents,
           encoding: Encoding.UTF8,
         });
-        exportMessage = t('reader.annotations.savedToDocuments', { filename });
+        if (!isStillCurrent()) return;
+        setStatus(t('reader.annotations.savedToDocuments', { filename }));
       } else {
+        const webFilename = `${name}-${suffix}.md`;
         const blob = new Blob([markdown], { type: 'text/markdown' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.download = `${name}-notes.md`;
+        link.download = webFilename;
         document.body.append(link);
         link.click();
         link.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        if (isStillCurrent()) {
+          setStatus(t('reader.annotations.savedMarkdown', { filename: webFilename }));
+        }
       }
     } catch {
-      exportFallback = markdown;
-      exportMessage = t('reader.annotations.copyFallback');
+      if (!isStillCurrent()) return;
+      setStatus(t('reader.annotations.copyFallback'), markdown);
     } finally {
       exporting = false;
     }
+  }
+
+  async function exportAnnotations(copy = false): Promise<void> {
+    if (!canExportAnnotations) return;
+    exportMessage = '';
+    exportFallback = '';
+    exporting = true;
+    const panelGeneration = annotationsPanelGeneration;
+    const targetBookId = bookId;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
+    const exportBookmarksList =
+      includeBookmarksInExport && bookmarks.length > 0 ? bookmarks : undefined;
+    const markdown = annotationsMarkdown(title, filteredAnnotations, {
+      locale: getResolvedLocale(),
+      defaultChapter: t('reader.annotations.savedTitle'),
+      heading: t('reader.annotations.markdownHeading', { title: cleanExportTitle }),
+      author: resolvedBookAuthor,
+      series: resolvedBookSeries,
+      authorLine: resolvedBookAuthor
+        ? t('reader.annotations.markdownAuthor', { author: resolvedBookAuthor })
+        : undefined,
+      seriesLine: resolvedBookSeries
+        ? t('reader.annotations.markdownSeries', { series: resolvedBookSeries })
+        : undefined,
+      sortOrder: annotationSortOrder,
+      bookmarks: exportBookmarksList,
+      bookmarksHeading: t('reader.bookmarks.listTitle'),
+      highlightsHeading: t('reader.annotations.savedTitle'),
+      resolveBookmarkChapter: resolveBookmarkChapterForExport,
+    });
+    await deliverMarkdownExport(
+      markdown,
+      'notes',
+      copy,
+      () =>
+        !destroyed &&
+        bookId === targetBookId &&
+        annotationsVisible &&
+        annotationsPanelGeneration === panelGeneration,
+      (message, fallback = '') => {
+        exportMessage = message;
+        exportFallback = fallback;
+      },
+    );
+  }
+
+  async function exportBookmarks(copy = false): Promise<void> {
+    if (!bookmarks.length || exporting) return;
+    bookmarkExportMessage = '';
+    bookmarkExportFallback = '';
+    exporting = true;
+    const panelGeneration = bookmarksPanelGeneration;
+    const targetBookId = bookId;
+    const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
+    const markdown = bookmarksMarkdown(title, bookmarks, {
+      locale: getResolvedLocale(),
+      heading: t('reader.bookmarks.markdownHeading', { title: cleanExportTitle }),
+      author: resolvedBookAuthor,
+      series: resolvedBookSeries,
+      authorLine: resolvedBookAuthor
+        ? t('reader.annotations.markdownAuthor', { author: resolvedBookAuthor })
+        : undefined,
+      seriesLine: resolvedBookSeries
+        ? t('reader.annotations.markdownSeries', { series: resolvedBookSeries })
+        : undefined,
+      bookmarksHeading: t('reader.bookmarks.listTitle'),
+      resolveBookmarkChapter: resolveBookmarkChapterForExport,
+    });
+    await deliverMarkdownExport(
+      markdown,
+      'bookmarks',
+      copy,
+      () =>
+        !destroyed &&
+        bookId === targetBookId &&
+        bookmarksVisible &&
+        bookmarksPanelGeneration === panelGeneration,
+      (message, fallback = '') => {
+        bookmarkExportMessage = message;
+        bookmarkExportFallback = fallback;
+      },
+    );
   }
 
   function resultExcerptSegments(result: ReaderSearchResult): ReaderSearchExcerptSegment[] {
@@ -6944,12 +7125,38 @@
           <p class="sr-only" role="status">{bookmarkMessage}</p>
 
           <section class="mt-5" aria-labelledby="reader-bookmark-list-title">
-            <h3
-              id="reader-bookmark-list-title"
-              class="text-sm font-semibold uppercase tracking-wide"
-            >
-              {t('reader.bookmarks.listTitle')}
-            </h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3
+                id="reader-bookmark-list-title"
+                class="text-sm font-semibold uppercase tracking-wide"
+              >
+                {t('reader.bookmarks.listTitle')}
+              </h3>
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                onclick={() => void exportBookmarks()}
+                disabled={bookmarks.length === 0 || exporting}
+              >
+                {t('reader.annotations.exportMarkdown')}
+              </button>
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                onclick={() => void exportBookmarks(true)}
+                disabled={bookmarks.length === 0 || exporting}
+              >
+                {t('reader.annotations.copyMarkdown')}
+              </button>
+            </div>
+            <p class="break-words text-sm" role="status">{bookmarkExportMessage}</p>
+            {#if bookmarkExportFallback}
+              <label class="label mt-2">
+                <span class="label-text">{t('reader.annotations.exportedMarkdown')}</span>
+                <textarea class="textarea min-h-24" readonly value={bookmarkExportFallback}
+                ></textarea>
+              </label>
+            {/if}
             {#if bookmarks.length === 0}
               <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
             {:else}
@@ -7110,7 +7317,7 @@
               onsubmit={(event) => {
                 event.preventDefault();
                 if (saveAnnotation()) {
-                  selectionMessage = t('reader.annotations.highlightSaved');
+                  selectionMessage = annotationMessage;
                 }
               }}
             >
@@ -7211,18 +7418,38 @@
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations()}
-              disabled={annotations.length === 0 || exporting}
+              disabled={!canExportAnnotations}
             >
-              {t('reader.annotations.exportMarkdown')}
+              {annotationFiltersActive
+                ? t('reader.annotations.exportFilteredMarkdown', {
+                    count: filteredAnnotations.length,
+                  })
+                : t('reader.annotations.exportMarkdown')}
             </button>
             <button
               class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
               type="button"
               onclick={() => void exportAnnotations(true)}
-              disabled={annotations.length === 0 || exporting}
+              disabled={!canExportAnnotations}
             >
-              {t('reader.annotations.copyMarkdown')}
+              {annotationFiltersActive
+                ? t('reader.annotations.copyFilteredMarkdown', {
+                    count: filteredAnnotations.length,
+                  })
+                : t('reader.annotations.copyMarkdown')}
             </button>
+            {#if bookmarks.length > 0}
+              <button
+                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                type="button"
+                aria-pressed={includeBookmarksInExport}
+                onclick={() => {
+                  includeBookmarksInExport = !includeBookmarksInExport;
+                }}
+              >
+                {t('reader.annotations.includeBookmarks', { count: bookmarks.length })}
+              </button>
+            {/if}
           </div>
           <p class="break-words text-sm" role="status">{exportMessage}</p>
           {#if exportFallback}
