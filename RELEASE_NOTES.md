@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: harden recovery for file-backed upload receipts
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
