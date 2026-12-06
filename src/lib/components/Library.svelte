@@ -189,7 +189,11 @@
     type ReleaseCheckErrorReason,
     type ReleaseCheckResult,
   } from '../github/releases';
-  import { parseKavitaXPath, scopeKavitaXPath } from '../reader/kavita-xpath';
+  import {
+    deriveLocatorSpineIndex,
+    parseKavitaXPath,
+    scopeKavitaXPath,
+  } from '../reader/kavita-xpath';
   import { chooseOpenProgress, shouldPreferFurthest, toKavitaPageNumber } from '../sync/conflict';
   import { cancelProgressFlush, flushProgress } from '../sync/sync';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
@@ -396,13 +400,22 @@
   } = $props();
   type ReaderModule = { default: typeof ReaderComponent };
   let readerPromise: Promise<ReaderModule> | null = null;
+  let readerModuleReady = false;
 
   function preloadReader(): Promise<ReaderModule> {
     if (!readerPromise) {
-      const loading = import('./Reader.svelte').catch((error: unknown) => {
-        if (readerPromise === loading) readerPromise = null;
-        throw error;
-      });
+      const loading = import('./Reader.svelte')
+        .then((mod) => {
+          if (readerPromise === loading) readerModuleReady = true;
+          return mod;
+        })
+        .catch((error: unknown) => {
+          if (readerPromise === loading) {
+            readerPromise = null;
+            readerModuleReady = false;
+          }
+          throw error;
+        });
       readerPromise = loading;
     }
     return readerPromise;
@@ -926,12 +939,23 @@
     }
     return names;
   });
+  type InitialRemoteAdoption = {
+    fallback: {
+      cfi: string | null;
+      xpath: string | null;
+      percentage: number | null;
+    } | null;
+    accept: (resolvedCfi?: string) => Promise<boolean>;
+    abort?: () => void;
+  };
   let reading = $state<{
     book: BookRecord;
     url: string;
     cfi: string | null;
     xpath: string | null;
     percentage: number | null;
+    remoteAdoption?: InitialRemoteAdoption | null;
+    suppressCloseSync?: boolean;
   } | null>(null);
   let conflict = $state<{
     book: BookRecord;
@@ -3624,11 +3648,12 @@
 
   function isOpenBlockingSync(): boolean {
     return (
-      resolvingOpenProgress &&
-      (openingBookStartedDownloaded ||
-        downloadProbeBookIds.length === 0 ||
-        openProgressProbe !== null ||
-        downloadingBookId !== null)
+      Boolean(reading?.remoteAdoption) ||
+      (resolvingOpenProgress &&
+        (openingBookStartedDownloaded ||
+          downloadProbeBookIds.length === 0 ||
+          openProgressProbe !== null ||
+          downloadingBookId !== null))
     );
   }
 
@@ -6658,31 +6683,88 @@
         localDownloadedPagesForBook(resolvedBook),
       );
       if (openProgress === 'remote' && remote) {
-        let updatedBook: BookRecord;
-        try {
-          const savedRemote = await trackLocalProgressWrite(async () => {
-            if (isOpenCancelled()) return null;
-            return await saveRemoteProgress(resolvedBook, remote, local);
-          });
-          if (savedRemote === null || isOpenCancelled()) return;
-          if (!savedRemote) {
-            if (!isOpenCancelled()) {
-              message = t('library.msg.savedPositionChangedReopen');
-            }
-            return;
-          }
-          await setPreference(returnStackPreferenceKey(resolvedBook.id), '[]');
-          if (isOpenCancelled() || reading || conflict || deletingServer) return;
-          updatedBook = updateRemoteBookProgress(resolvedBook, remote);
-        } catch {
-          if (!isOpenCancelled()) {
-            message = t('library.msg.saveRemotePositionFailed');
-          }
-          return;
-        }
         if (isOpenCancelled() || reading || conflict || deletingServer) return;
-        readingSessionSeq += 1;
-        reading = buildRemoteReading(updatedBook, file.webViewUrl, remote);
+        const expectedReaderSession = readingSessionSeq + 1;
+        const localFallback = local
+          ? buildLocalReading(resolvedBook, file.webViewUrl, local)
+          : null;
+        const remoteAdoption: InitialRemoteAdoption = {
+          fallback: localFallback
+            ? {
+                cfi: localFallback.cfi,
+                xpath: localFallback.xpath,
+                percentage: localFallback.percentage,
+              }
+            : null,
+          accept: async (resolvedCfi) => {
+            try {
+              const savedRemote = await trackLocalProgressWrite(async () => {
+                if (
+                  localAccessBlocked ||
+                  deletingServer ||
+                  !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+                ) {
+                  return null;
+                }
+                return resolvedCfi !== undefined
+                  ? await saveRemoteProgress(resolvedBook, remote, local, resolvedCfi)
+                  : await saveRemoteProgress(resolvedBook, remote, local);
+              });
+              if (savedRemote === null) return false;
+              if (!savedRemote) {
+                if (
+                  !destroyed &&
+                  isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+                ) {
+                  message = t('library.msg.savedPositionChangedReopen');
+                }
+                return false;
+              }
+              if (
+                !destroyed &&
+                isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+              ) {
+                const updatedBook = updateRemoteBookProgress(resolvedBook, remote);
+                if (
+                  readingSessionSeq === expectedReaderSession &&
+                  reading?.book.id === updatedBook.id
+                ) {
+                  reading = {
+                    ...reading,
+                    book: updatedBook,
+                    remoteAdoption: null,
+                    suppressCloseSync: false,
+                  };
+                }
+                void refreshSyncStatus();
+                replayDeferredSync();
+              }
+              return true;
+            } catch {
+              if (
+                !destroyed &&
+                isCurrentConnection(openConnGeneration, openServerId, openCredentialRef)
+              ) {
+                message = t('library.msg.saveRemotePositionFailed');
+              }
+              return false;
+            }
+          },
+          abort: () => {
+            if (
+              readingSessionSeq === expectedReaderSession &&
+              reading?.book.id === resolvedBook.id
+            ) {
+              reading = { ...reading, remoteAdoption: null };
+            }
+            replayDeferredSync();
+          },
+        };
+        readingSessionSeq = expectedReaderSession;
+        reading = {
+          ...buildRemoteReading(resolvedBook, file.webViewUrl, remote),
+          remoteAdoption,
+        };
         return;
       }
       if (openProgress === 'local') {
@@ -6838,8 +6920,8 @@
     local: StoredReadingState,
     remote: KavitaProgress,
   ): boolean {
-    const localXPath = local.xpath?.trim() || null;
-    const remoteXPath = remote.bookScrollId?.trim() || null;
+    const localXPath = local.xpath?.trim().replace(/\/+$/, '') || null;
+    const remoteXPath = remote.bookScrollId?.trim().replace(/\/+$/, '') || null;
     if (!remoteXPath && remote.pageNum <= 0) return false;
     if (
       !localXPath &&
@@ -6850,15 +6932,19 @@
     ) {
       return true;
     }
+    if (localXPath !== remoteXPath || book.pages <= 0) return false;
+    const downloadedPages = localDownloadedPagesForBook(book);
+    const derivedSpineIndex = deriveLocatorSpineIndex(local.xpath, local.cfi);
+    if (
+      derivedSpineIndex !== undefined &&
+      toKavitaPageNumber(local.percentage, book.pages, derivedSpineIndex, downloadedPages) ===
+        remote.pageNum
+    ) {
+      return true;
+    }
     return (
-      localXPath === remoteXPath &&
-      book.pages > 0 &&
-      toKavitaPageNumber(
-        local.percentage,
-        book.pages,
-        undefined,
-        localDownloadedPagesForBook(book),
-      ) === remote.pageNum
+      toKavitaPageNumber(local.percentage, book.pages, undefined, downloadedPages) ===
+      remote.pageNum
     );
   }
 
@@ -7135,6 +7221,9 @@
       !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
     ) {
       return;
+    }
+    if (reading?.book.id === book.id && reading.suppressCloseSync) {
+      reading = { ...reading, suppressCloseSync: false };
     }
     localProgressWriteGeneration += 1;
     pendingRelocations[book.id] = {
@@ -7586,6 +7675,8 @@
     const closingServerId = activeServer.id;
     const closingCredentialRef = activeServer.credentialRef;
     const closingBook = reading.book;
+    const skipCloseSync =
+      !readerModuleReady || Boolean(reading.remoteAdoption || reading.suppressCloseSync);
     const previousClose = pendingReaderClose;
     const closeWork = (async (): Promise<string | null> => {
       if (previousClose) await previousClose;
@@ -7635,8 +7726,12 @@
       });
     pendingReaderClose = trackedClose;
     const bookId = await closeWork;
+    if (!skipCloseSync) {
+      replayDeferredSync();
+    }
     if (
       bookId &&
+      !skipCloseSync &&
       !destroyed &&
       !deletingServer &&
       !localAccessBlocked &&
@@ -7880,38 +7975,116 @@
     acceptingRemoteProgress = true;
     try {
       await waitForPendingLocalProgress();
-      const accepted = await trackLocalProgressWrite(async () => {
-        if (
-          localAccessBlocked ||
-          !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
-        ) {
-          return null;
-        }
-        return await acceptRemoteProgress(
-          current.book,
-          current.remote,
-          local.syncRevision!,
-          local.localUpdatedAt,
-        );
-      });
       if (
-        accepted === null ||
+        destroyed ||
         localAccessBlocked ||
+        deletingServer ||
         !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
       ) {
         return;
       }
-      if (!accepted) {
+      const latestLocal = await getReadingState(current.book.id);
+      if (
+        destroyed ||
+        localAccessBlocked ||
+        deletingServer ||
+        !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+      ) {
+        return;
+      }
+      if (
+        !latestLocal ||
+        !latestLocal.pendingSync ||
+        latestLocal.syncRevision !== local.syncRevision ||
+        latestLocal.localUpdatedAt !== local.localUpdatedAt
+      ) {
         const handoff = dismissConflictForHandoff();
         await open(current.book, { handoff });
         return;
       }
-      await setPreference(returnStackPreferenceKey(current.book.id), '[]');
 
-      const updatedBook = updateRemoteBookProgress(current.book, current.remote);
-      reading = buildRemoteReading(updatedBook, current.url, current.remote);
+      const expectedReaderSession = readingSessionSeq + 1;
+      const localFallback = buildLocalReading(current.book, current.url, latestLocal);
+      const remoteAdoption: InitialRemoteAdoption = {
+        fallback: {
+          cfi: localFallback.cfi,
+          xpath: localFallback.xpath,
+          percentage: localFallback.percentage,
+        },
+        accept: async (resolvedCfi) => {
+          acceptingRemoteProgress = true;
+          try {
+            await waitForPendingLocalProgress();
+            const accepted = await trackLocalProgressWrite(async () => {
+              if (
+                localAccessBlocked ||
+                deletingServer ||
+                !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+              ) {
+                return null;
+              }
+              return resolvedCfi !== undefined
+                ? await acceptRemoteProgress(
+                    current.book,
+                    current.remote,
+                    local.syncRevision!,
+                    local.localUpdatedAt,
+                    resolvedCfi,
+                  )
+                : await acceptRemoteProgress(
+                    current.book,
+                    current.remote,
+                    local.syncRevision!,
+                    local.localUpdatedAt,
+                  );
+            });
+            if (accepted === null || !accepted) return false;
+            if (
+              !destroyed &&
+              isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+            ) {
+              const updatedBook = updateRemoteBookProgress(current.book, current.remote);
+              if (
+                readingSessionSeq === expectedReaderSession &&
+                reading?.book.id === updatedBook.id
+              ) {
+                reading = {
+                  ...reading,
+                  book: updatedBook,
+                  remoteAdoption: null,
+                  suppressCloseSync: false,
+                };
+              }
+              void refreshSyncStatus();
+            }
+            return true;
+          } catch {
+            if (
+              !destroyed &&
+              isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+            ) {
+              message = t('conflict.confirmFailed');
+            }
+            return false;
+          } finally {
+            acceptingRemoteProgress = false;
+            replayDeferredSync();
+          }
+        },
+        abort: () => {
+          if (readingSessionSeq === expectedReaderSession && reading?.book.id === current.book.id) {
+            reading = { ...reading, remoteAdoption: null };
+          }
+        },
+      };
+
+      readingSessionSeq = expectedReaderSession;
+      reading = {
+        ...buildRemoteReading(current.book, current.url, current.remote),
+        remoteAdoption,
+        suppressCloseSync: true,
+      };
       dismissConflict({ restoreFocus: false });
-      void refreshSyncStatus();
     } catch {
       if (isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)) {
         conflictError = t('conflict.confirmFailed');
@@ -9855,6 +10028,7 @@
         initialCfi={reading.cfi}
         initialXPath={reading.xpath}
         initialPercentage={reading.percentage}
+        initialRemoteAdoption={reading.remoteAdoption ?? null}
         onBack={() => void closeReader()}
         localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={activeReaderCallbacks?.onRelocated ?? (() => {})}

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: derive legacy spine baselines and commit remote opens after restore
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

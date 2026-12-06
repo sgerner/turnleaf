@@ -199,6 +199,14 @@ interface CapturedReaderProps {
     percentage: number | null;
     accept?: () => Promise<void>;
   } | null>;
+  initialRemoteAdoption?: {
+    fallback: {
+      cfi: string | null;
+      xpath: string | null;
+      percentage: number | null;
+    };
+    accept: (resolvedCfi?: string) => Promise<void>;
+  } | null;
 }
 
 let latestReaderProps: CapturedReaderProps | null = null;
@@ -227,6 +235,7 @@ vi.mock('./Reader.svelte', async (importOriginal) => {
       };
       latestReaderProps = props;
       latestMockReaderProps = capturedMockProps;
+      void props.initialRemoteAdoption?.accept();
       const marker = document.createElement('div');
       marker.dataset.mockReader = 'true';
       anchor.before(marker);
@@ -5406,5 +5415,274 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pendingSync: true,
     });
     expect(await getPendingSync(server.id)).toHaveLength(1);
+  });
+
+  it('preserves 80% progress on unread rescanned chapters with Auto-sync furthest on or off and queues a replacement chapter upload without a 0% conflict dialog', async () => {
+    const savedCfi = 'epubcfi(/6/16!/4/4)';
+    const savedXPath = '//body/DocFragment[8]/body/p[2]';
+    const uploadedPayloads: Array<{ chapterId?: number; pageNum?: number; bookScrollId?: string }> =
+      [];
+    let catalogChapterId = 10;
+    let catalogVolumeId = 1;
+    let catalogLastChapterAdded = '2026-09-01T00:00:00Z';
+    let remotePageNum = 0;
+    let remoteScrollId: string | null = null;
+
+    await saveRemoteProgress(
+      seededBook,
+      {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        pageNum: 80,
+        bookScrollId: savedXPath,
+        lastModifiedUtc: '2026-09-08T10:00:00Z',
+      },
+      null,
+      savedCfi,
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        uploadedPayloads.push(body);
+        remotePageNum = body.pageNum ?? remotePageNum;
+        remoteScrollId = body.bookScrollId ?? remoteScrollId;
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: catalogVolumeId,
+          chapterId: catalogChapterId,
+          pageNum: remotePageNum,
+          bookScrollId: remoteScrollId,
+          lastModifiedUtc: '0001-01-01T00:00:00',
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            ...seriesListItem(0),
+            lastChapterAdded: catalogLastChapterAdded,
+            latestReadDate: '0001-01-01T00:00:00',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const detail = seriesDetailPayload(0);
+        return jsonResponse({
+          ...detail,
+          volumes: [
+            {
+              ...detail.volumes[0]!,
+              id: catalogVolumeId,
+              chapters: [
+                {
+                  ...detail.volumes[0]!.chapters[0]!,
+                  id: catalogChapterId,
+                  volumeId: catalogVolumeId,
+                  lastReadingProgressUtc: '0001-01-01T00:00:00',
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    // 1. Auto-sync furthest read OFF: opening when Kavita reports pagesRead = 0 preserves 80% and saved CFI
+    await setPreference('syncFurthest', 'false');
+    const firstMount = await mountLibrary();
+    await waitForCondition(() => Boolean(firstMount.target.querySelector('[data-book-open]')));
+
+    firstMount.target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(firstMount.target.querySelector('#sync-conflict-title')).toBeNull();
+    expect(latestMockReaderProps?.initialCfi).toBe(savedCfi);
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: savedCfi,
+      percentage: 0.8,
+    });
+    await unmount(firstMount.instance);
+    mountedInstances.pop();
+    firstMount.target.remove();
+    containers.pop();
+
+    // 2. Auto-sync furthest read ON: opening when Kavita reports pagesRead = 0 also preserves 80% and saved CFI
+    await setPreference('syncFurthest', 'true');
+    const secondMount = await mountLibrary();
+    await waitForCondition(() => Boolean(secondMount.target.querySelector('[data-book-open]')));
+
+    secondMount.target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(secondMount.target.querySelector('#sync-conflict-title')).toBeNull();
+    expect(latestMockReaderProps?.initialCfi).toBe(savedCfi);
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: savedCfi,
+      percentage: 0.8,
+    });
+    await unmount(secondMount.instance);
+    mountedInstances.pop();
+    secondMount.target.remove();
+    containers.pop();
+
+    // 3. Reconciling onto an unread replacement chapterId queues a sync_queue upload and opens at 80% without a 0% conflict dialog
+    catalogVolumeId = 2;
+    catalogChapterId = 22;
+    catalogLastChapterAdded = '2026-09-09T00:00:00Z';
+    uploadedPayloads.length = 0;
+
+    const thirdMount = await mountLibrary();
+    const remappedBookId = `${server.id}:1:22`;
+    await waitForCondition(() =>
+      Boolean(
+        thirdMount.target.querySelector(`[data-book-id="${remappedBookId}"] [data-book-open]`),
+      ),
+    );
+    await waitForCondition(() =>
+      uploadedPayloads.some((payload) => payload.chapterId === 22 && payload.pageNum === 80),
+    );
+
+    thirdMount.target
+      .querySelector<HTMLButtonElement>(`[data-book-id="${remappedBookId}"] [data-book-open]`)!
+      .click();
+    flushSync();
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(thirdMount.target.querySelector('#sync-conflict-title')).toBeNull();
+    expect(latestMockReaderProps?.initialCfi).toBe(savedCfi);
+    expect(await getReadingState(remappedBookId)).toMatchObject({
+      cfi: savedCfi,
+      percentage: 0.8,
+      pendingSync: false,
+      serverPageNum: 80,
+    });
+  });
+
+  it('matches pageNum = 3, preserves cfi, and runs bootstrapReadingBaseline when opening a legacy row at 21% in DocFragment[3] on a 10-chapter EPUB', async () => {
+    const tenChapterBook: BookRecord = {
+      ...seededBook,
+      pages: 10,
+      downloadedPages: 10,
+      pagesRead: 3,
+    };
+    await reconcileBooks(server.id, [tenChapterBook]);
+    await setPreference('syncFurthest', 'true');
+    {
+      const initialBrowserState = JSON.parse(
+        localStorage.getItem('turnleaf_browser_database_v1') ?? '{}',
+      ) as { books: Array<Record<string, unknown>> };
+      initialBrowserState.books[0]!.downloadedPages = 10;
+      localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(initialBrowserState));
+    }
+
+    const legacyXPath = '//body/DocFragment[3]/body/p[1]';
+    const legacyCfi = 'epubcfi(/6/6!/4/2/1:0)';
+    await saveRemoteProgress(
+      tenChapterBook,
+      {
+        libraryId: tenChapterBook.libraryId,
+        seriesId: tenChapterBook.seriesId,
+        volumeId: tenChapterBook.volumeId,
+        chapterId: tenChapterBook.chapterId,
+        pageNum: 3,
+        bookScrollId: legacyXPath,
+        lastModifiedUtc: '2026-09-08T12:00:00Z',
+      },
+      null,
+      legacyCfi,
+    );
+    const browserState = JSON.parse(
+      localStorage.getItem('turnleaf_browser_database_v1') ?? '{}',
+    ) as {
+      readingState: Record<string, Record<string, unknown>>;
+    };
+    browserState.readingState[tenChapterBook.id]!.percentage = 0.21;
+    delete browserState.readingState[tenChapterBook.id]!.serverPageNum;
+    delete browserState.readingState[tenChapterBook.id]!.serverXpath;
+    localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(browserState));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/progress') return new Response(null, { status: 204 });
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: tenChapterBook.libraryId,
+          seriesId: tenChapterBook.seriesId,
+          volumeId: tenChapterBook.volumeId,
+          chapterId: tenChapterBook.chapterId,
+          pageNum: 3,
+          bookScrollId: legacyXPath,
+          lastModifiedUtc: '2026-09-08T12:00:00Z',
+        });
+      }
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([{ ...seriesListItem(3), pages: 10 }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const detail = seriesDetailPayload(3);
+        return jsonResponse({
+          ...detail,
+          volumes: [
+            {
+              ...detail.volumes[0]!,
+              pages: 10,
+              chapters: [
+                {
+                  ...detail.volumes[0]!.chapters[0]!,
+                  pages: 10,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
+    expect(await getReadingState(tenChapterBook.id)).toMatchObject({
+      cfi: legacyCfi,
+      percentage: 0.21,
+      serverPageNum: null,
+      serverXpath: null,
+      pendingSync: false,
+    });
+
+    target.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(
+      async () => (await getReadingState(tenChapterBook.id))?.serverPageNum === 3,
+    );
+    await waitForCondition(() => latestMockReaderProps !== null);
+    expect(latestMockReaderProps?.initialCfi).toBe(legacyCfi);
+    expect(await getReadingState(tenChapterBook.id)).toMatchObject({
+      cfi: legacyCfi,
+      xpath: legacyXPath,
+      percentage: 0.21,
+      serverPageNum: 3,
+      serverXpath: legacyXPath,
+      pendingSync: false,
+    });
   });
 });

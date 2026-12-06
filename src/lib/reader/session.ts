@@ -34,7 +34,12 @@ import {
   type ReaderSearchStepDirection,
 } from './search';
 import { hasInteractiveReaderFocus } from './interactive-focus';
-import { parseKavitaXPath, resolveContentXPath, toKavitaXPath } from './kavita-xpath';
+import {
+  parseCfiSpineIndex,
+  parseKavitaXPath,
+  resolveContentXPath,
+  toKavitaXPath,
+} from './kavita-xpath';
 import {
   canonicalSectionHref,
   createSpineHrefLookup,
@@ -170,34 +175,12 @@ export interface ResolvedAnnotationLocation {
   percentage: number;
 }
 
-const CFI_STEP_PATTERN = /^(\d+)(?:\[.*\])?$/;
+export { parseCfiSpineIndex } from './kavita-xpath';
 
-export function parseCfiSpineIndex(cfi: string): number | null {
-  const trimmed = cfi.trim();
-  if (!trimmed.startsWith('epubcfi(/') || !trimmed.endsWith(')')) return null;
-  const inner = trimmed.slice(8, -1);
-  const bangIndex = inner.indexOf('!');
-  if (bangIndex <= 0) return null;
-  const base = inner.slice(0, bangIndex);
-  if (!base.startsWith('/')) return null;
-  const steps = base.slice(1).split('/');
-  if (steps.length !== 2) return null;
-  const spineStepMatch = CFI_STEP_PATTERN.exec(steps[0] ?? '');
-  const itemStepMatch = CFI_STEP_PATTERN.exec(steps[1] ?? '');
-  if (!spineStepMatch?.[1] || !itemStepMatch?.[1]) return null;
-  const spineStep = Number(spineStepMatch[1]);
-  const itemStep = Number(itemStepMatch[1]);
-  if (
-    !Number.isSafeInteger(spineStep) ||
-    !Number.isSafeInteger(itemStep) ||
-    spineStep < 2 ||
-    spineStep % 2 !== 0 ||
-    itemStep < 2 ||
-    itemStep % 2 !== 0
-  ) {
-    return null;
-  }
-  return itemStep / 2 - 1;
+export interface ReaderInitialRestoreFallback {
+  cfi: string | null;
+  xpath: string | null;
+  percentage: number | null;
 }
 
 export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
@@ -5447,6 +5430,9 @@ export class ReaderSession {
   private nextReportId = 0;
   private readonly pendingReports: PendingReportEntry[] = [];
   private initialRestoreReportedCfi: string | null = null;
+  private initialRestoreFallback: ReaderInitialRestoreFallback | null = null;
+  private initialRestoreFallbackUsed = false;
+  private initialRestoreFallbackRestored = false;
   private suppressUserReportBindingCount = 0;
   private nextLinkOperationId = 0;
   private pendingLinkOperation: PendingLinkOperation | null = null;
@@ -6728,6 +6714,20 @@ export class ReaderSession {
       clearTimeout(timer);
       this.detachBookOpenError();
     }
+  }
+
+  setInitialRestoreFallback(fallback: ReaderInitialRestoreFallback | null): void {
+    this.initialRestoreFallback = fallback;
+    this.initialRestoreFallbackUsed = false;
+    this.initialRestoreFallbackRestored = false;
+  }
+
+  didUseInitialRestoreFallback(): boolean {
+    return this.initialRestoreFallbackUsed;
+  }
+
+  didRestoreInitialFallbackPosition(): boolean {
+    return this.initialRestoreFallbackRestored;
   }
 
   private detachBookOpenError(): void {
@@ -11952,19 +11952,19 @@ export class ReaderSession {
     }
   }
 
-  private async restoreInitialLocation(
+  private async tryRestoreSavedTarget(
     cfi: string | null,
     serverXPath: string | null,
     serverPercentage: number | null,
     restoreGeneration: number,
-  ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
+  ): Promise<boolean> {
     if (cfi) {
       try {
         if (
           (await this.validateSavedCfi(cfi, restoreGeneration)) &&
           (await this.displayAtGeneration(cfi, restoreGeneration))
         ) {
-          return { displayed: true, restoredSaved: true };
+          return true;
         }
       } catch (error) {
         if (this.spineSanitizerError) throw this.spineSanitizerError;
@@ -11973,14 +11973,43 @@ export class ReaderSession {
       }
     }
     if (serverXPath && (await this.displayXPath(serverXPath, restoreGeneration))) {
-      return { displayed: true, restoredSaved: true };
+      return true;
     }
     if (
       serverPercentage &&
       serverPercentage > 0 &&
       (await this.displayPercentage(serverPercentage, restoreGeneration))
     ) {
+      return true;
+    }
+    return false;
+  }
+
+  private async restoreInitialLocation(
+    cfi: string | null,
+    serverXPath: string | null,
+    serverPercentage: number | null,
+    restoreGeneration: number,
+  ): Promise<{ displayed: boolean; restoredSaved: boolean }> {
+    this.initialRestoreFallbackUsed = false;
+    this.initialRestoreFallbackRestored = false;
+    if (await this.tryRestoreSavedTarget(cfi, serverXPath, serverPercentage, restoreGeneration)) {
       return { displayed: true, restoredSaved: true };
+    }
+    const fallback = this.initialRestoreFallback;
+    if (fallback && this.isCurrentLocationOperation(restoreGeneration)) {
+      this.initialRestoreFallbackUsed = true;
+      if (
+        await this.tryRestoreSavedTarget(
+          fallback.cfi,
+          fallback.xpath,
+          fallback.percentage,
+          restoreGeneration,
+        )
+      ) {
+        this.initialRestoreFallbackRestored = true;
+        return { displayed: true, restoredSaved: false };
+      }
     }
     return {
       displayed: await this.displayAtGeneration(undefined, restoreGeneration),

@@ -301,6 +301,80 @@ describe('reader open progress selection', () => {
       ),
     ).toBe('remote');
   });
+
+  it('preserves local progress across auto-sync modes when a rescanned server chapter has no remote location', () => {
+    const syncedAt80 = {
+      cfi: 'epubcfi(/6/16!/4/2/1:0)',
+      percentage: 0.8,
+      pendingSync: false,
+      xpath: '//body/DocFragment[8]/body/p[2]',
+      serverPageNum: 80,
+      serverXpath: '//body/DocFragment[8]/body/p[2]',
+    };
+    expect(chooseOpenProgress(syncedAt80, { pageNum: 0, bookScrollId: null }, 100, false)).toBe(
+      'local',
+    );
+    expect(chooseOpenProgress(syncedAt80, { pageNum: 0, bookScrollId: '   ' }, 100, true)).toBe(
+      'local',
+    );
+    expect(
+      chooseOpenProgress(
+        { ...syncedAt80, pendingSync: true },
+        { pageNum: 0, bookScrollId: null },
+        100,
+        false,
+      ),
+    ).toBe('local');
+
+    // Non-empty bookScrollId at pageNum = 0 remains a real remote reading position.
+    expect(
+      chooseOpenProgress(
+        syncedAt80,
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        100,
+        false,
+      ),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(
+        { ...syncedAt80, pendingSync: true },
+        { pageNum: 0, bookScrollId: '//body/DocFragment[1]/body/p[2]' },
+        100,
+        false,
+      ),
+    ).toBe('conflict');
+  });
+
+  it('matches legacy first-half-chapter uploads by deriving spineIndex from XPath or EPUB CFI', () => {
+    const legacyDocFragment3 = {
+      cfi: 'epubcfi(/6/6!/4/2/1:0)',
+      percentage: 0.21,
+      pendingSync: false,
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      serverPageNum: null,
+      serverXpath: null,
+    };
+    expect(
+      chooseOpenProgress(
+        legacyDocFragment3,
+        { pageNum: 3, bookScrollId: '//body/DocFragment[3]/body/p[1]' },
+        10,
+        true,
+      ),
+    ).toBe('local');
+
+    const legacyCfiOnly = {
+      cfi: 'epubcfi(/6/6!/4/2/1:0)',
+      percentage: 0.21,
+      pendingSync: false,
+      xpath: null,
+      serverPageNum: null,
+      serverXpath: null,
+    };
+    expect(chooseOpenProgress(legacyCfiOnly, { pageNum: 3, bookScrollId: null }, 10, true)).toBe(
+      'local',
+    );
+  });
 });
 
 describe('Kavita page updates', () => {
