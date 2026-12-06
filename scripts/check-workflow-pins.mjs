@@ -7,6 +7,17 @@ import {
   auditAndroidReleaseWorkflow,
   isAndroidReleaseWorkflowPath,
 } from './check-android-release-workflow.mjs';
+import {
+  BLOCK_SCALAR_NODE_TYPES,
+  INLINE_SCALAR_NODE_TYPES,
+  buildAliasContext,
+  collectMappingEntries,
+  getEntryLine,
+  getNodeLine,
+  isMappingNode,
+  isSequenceNode,
+  unwrapNode,
+} from './workflow-yaml-ast.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultWorkflowsDir = join(projectRoot, '.github', 'workflows');
@@ -19,8 +30,6 @@ const SHA256_DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 const YAML_FILE_PATTERN = /\.(?:yml|yaml)$/;
 const ACTION_MANIFEST_NAMES = new Set(['action.yml', 'action.yaml']);
 const LOCAL_ACTION_MANIFESTS = ['action.yml', 'action.yaml', 'Dockerfile'];
-const SCALAR_NODE_TYPES = new Set(['plain', 'quoteSingle', 'quoteDouble']);
-const BLOCK_SCALAR_NODE_TYPES = new Set(['blockLiteral', 'blockFolded']);
 const VALID_PERMISSION_SCOPES = new Set([
   'actions',
   'artifact-metadata',
@@ -374,170 +383,14 @@ function validateLocalTargetOnDisk(refPart, cwd, kind) {
   return { ok: true, referencedManifests };
 }
 
-function getNodeLine(node, fallback = 1) {
-  return node?.position?.start?.line ?? fallback;
-}
-
 function isMultilineScalar(node) {
   if (!node) return false;
   if (BLOCK_SCALAR_NODE_TYPES.has(node.type)) return true;
-  if (!SCALAR_NODE_TYPES.has(node.type)) return false;
+  if (!INLINE_SCALAR_NODE_TYPES.has(node.type)) return false;
   if (typeof node.value === 'string' && /[\r\n]/.test(node.value)) return true;
   const startLine = node.position?.start?.line;
   const endLine = node.position?.end?.line;
   return startLine !== undefined && endLine !== undefined && startLine !== endLine;
-}
-
-function buildDocumentAliasContext(documentNode, filePath, violations) {
-  const anchors = [];
-  const resolvedAliases = new Map();
-  const invalidAliases = new Set();
-
-  function walk(node) {
-    if (!node || typeof node !== 'object') return;
-
-    if (node.anchor?.value) {
-      const anchorStart = node.anchor.position?.start?.offset ?? node.position?.start?.offset ?? 0;
-      const nodeEnd = node.position?.end?.offset ?? anchorStart;
-      anchors.push({
-        name: node.anchor.value,
-        startOffset: anchorStart,
-        endOffset: nodeEnd,
-        node,
-      });
-    }
-
-    if (node.type === 'alias') {
-      const aliasOffset = node.position?.start?.offset ?? 0;
-      let matched = null;
-      for (let index = anchors.length - 1; index >= 0; index -= 1) {
-        const candidate = anchors[index];
-        if (candidate.name === node.value && candidate.endOffset <= aliasOffset) {
-          matched = candidate;
-          break;
-        }
-      }
-
-      if (!matched) {
-        invalidAliases.add(node);
-        violations.push({
-          filePath,
-          line: getNodeLine(node),
-          reason: `unresolved YAML alias "*${node.value}"`,
-        });
-      } else {
-        resolvedAliases.set(node, matched.node);
-      }
-    }
-
-    if (Array.isArray(node.children)) {
-      for (const child of node.children) {
-        walk(child);
-      }
-    }
-  }
-
-  walk(documentNode);
-
-  return { resolvedAliases, invalidAliases };
-}
-
-function unwrapNode(node, aliasCtx) {
-  let current = node;
-  const visited = new Set();
-
-  while (current?.type === 'alias') {
-    if (aliasCtx.invalidAliases.has(current) || visited.has(current)) {
-      return { node: null, invalidAlias: true };
-    }
-    visited.add(current);
-    current = aliasCtx.resolvedAliases.get(current) ?? null;
-  }
-
-  return { node: current ?? null, invalidAlias: false };
-}
-
-function getKeyName(mappingKeyNode, aliasCtx) {
-  const rawKey = mappingKeyNode?.children?.[0] ?? null;
-  if (!rawKey) return null;
-  const { node, invalidAlias } = unwrapNode(rawKey, aliasCtx);
-  if (invalidAlias || !node) return null;
-  if (SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
-    return node.value;
-  }
-  return null;
-}
-
-function isMappingNode(node) {
-  return node?.type === 'mapping' || node?.type === 'flowMapping';
-}
-
-function isSequenceNode(node) {
-  return node?.type === 'sequence' || node?.type === 'flowSequence';
-}
-
-function collectMappingEntries(mapNode, aliasCtx, originLine = null, visitedMaps = new Set()) {
-  if (!isMappingNode(mapNode) || visitedMaps.has(mapNode)) {
-    return [];
-  }
-  visitedMaps.add(mapNode);
-
-  const ownEntries = [];
-  const ownKeyNames = new Set();
-  const mergeSources = [];
-
-  for (const itemNode of mapNode.children ?? []) {
-    const keyWrapper = itemNode.children?.[0] ?? null;
-    const valueWrapper = itemNode.children?.[1] ?? null;
-    const rawKey = keyWrapper?.children?.[0] ?? null;
-
-    if (rawKey?.type === 'plain' && rawKey.value === '<<') {
-      const rawMergeVal = valueWrapper?.children?.[0] ?? null;
-      const mergeLine = originLine ?? getNodeLine(keyWrapper, getNodeLine(itemNode));
-      const unwrappedMerge = unwrapNode(rawMergeVal, aliasCtx);
-      if (!unwrappedMerge.invalidAlias && unwrappedMerge.node) {
-        if (isMappingNode(unwrappedMerge.node)) {
-          mergeSources.push({ map: unwrappedMerge.node, line: mergeLine });
-        } else if (isSequenceNode(unwrappedMerge.node)) {
-          for (const seqItem of unwrappedMerge.node.children ?? []) {
-            const rawItem = seqItem.children?.[0] ?? null;
-            const unwrappedItem = unwrapNode(rawItem, aliasCtx);
-            if (!unwrappedItem.invalidAlias && isMappingNode(unwrappedItem.node)) {
-              mergeSources.push({ map: unwrappedItem.node, line: mergeLine });
-            }
-          }
-        }
-      }
-      continue;
-    }
-
-    const keyName = getKeyName(keyWrapper, aliasCtx);
-    if (keyName === null) continue;
-
-    ownKeyNames.add(keyName);
-    ownEntries.push({
-      keyName,
-      keyWrapper,
-      valueWrapper,
-      itemNode,
-      mapNode,
-      originLine,
-    });
-  }
-
-  const mergedEntries = [];
-  const mergedKeyNames = new Set(ownKeyNames);
-  for (const source of mergeSources) {
-    const nested = collectMappingEntries(source.map, aliasCtx, source.line, new Set(visitedMaps));
-    for (const entry of nested) {
-      if (!mergedKeyNames.has(entry.keyName)) {
-        mergedKeyNames.add(entry.keyName);
-        mergedEntries.push(entry);
-      }
-    }
-  }
-
-  return [...ownEntries, ...mergedEntries];
 }
 
 function extractTrailingComment(
@@ -614,9 +467,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
   function auditUsesEntry(entry, aliasCtx, kind, commentOptions = {}) {
     checkedCount += 1;
-    const line =
-      entry.originLine ??
-      getNodeLine(entry.keyWrapper, getNodeLine(entry.valueWrapper, getNodeLine(entry.itemNode)));
+    const line = getEntryLine(entry);
     const rawValueNode = entry.valueWrapper?.children?.[0] ?? null;
 
     if (!rawValueNode || isMultilineScalar(rawValueNode)) {
@@ -643,7 +494,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     }
 
     if (
-      !SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
+      !INLINE_SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
       typeof resolvedValueNode.value !== 'string'
     ) {
       violations.push({
@@ -721,7 +572,10 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return;
     }
 
-    if (!SCALAR_NODE_TYPES.has(resolvedNode.type) || typeof resolvedNode.value !== 'string') {
+    if (
+      !INLINE_SCALAR_NODE_TYPES.has(resolvedNode.type) ||
+      typeof resolvedNode.value !== 'string'
+    ) {
       violations.push({
         filePath,
         line,
@@ -741,9 +595,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
   }
 
   function auditJobContainerEntry(containerEntry, aliasCtx) {
-    const line =
-      containerEntry.originLine ??
-      getNodeLine(containerEntry.keyWrapper, getNodeLine(containerEntry.itemNode));
+    const line = getEntryLine(containerEntry);
     const rawNode = containerEntry.valueWrapper?.children?.[0] ?? null;
 
     if (!rawNode || isMultilineScalar(rawNode)) {
@@ -781,9 +633,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
       for (const imageEntry of imageEntries) {
         checkedCount += 1;
-        const imageLine =
-          imageEntry.originLine ??
-          getNodeLine(imageEntry.keyWrapper, getNodeLine(imageEntry.itemNode, line));
+        const imageLine = getEntryLine(imageEntry, line);
         const rawImageNode = imageEntry.valueWrapper?.children?.[0] ?? null;
         if (!rawImageNode || isMultilineScalar(rawImageNode)) {
           violations.push({
@@ -805,9 +655,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
   }
 
   function auditJobServicesEntry(servicesEntry, aliasCtx) {
-    const servicesLine =
-      servicesEntry.originLine ??
-      getNodeLine(servicesEntry.keyWrapper, getNodeLine(servicesEntry.itemNode));
+    const servicesLine = getEntryLine(servicesEntry);
     const rawServicesNode = servicesEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawServicesNode) return;
 
@@ -821,9 +669,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     );
 
     for (const serviceEntry of serviceItems) {
-      const serviceLine =
-        serviceEntry.originLine ??
-        getNodeLine(serviceEntry.keyWrapper, getNodeLine(serviceEntry.itemNode, servicesLine));
+      const serviceLine = getEntryLine(serviceEntry, servicesLine);
       const rawServiceVal = serviceEntry.valueWrapper?.children?.[0] ?? null;
 
       if (!rawServiceVal || isMultilineScalar(rawServiceVal)) {
@@ -861,9 +707,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
         for (const imageEntry of imageEntries) {
           checkedCount += 1;
-          const imageLine =
-            imageEntry.originLine ??
-            getNodeLine(imageEntry.keyWrapper, getNodeLine(imageEntry.itemNode, serviceLine));
+          const imageLine = getEntryLine(imageEntry, serviceLine);
           const rawImageNode = imageEntry.valueWrapper?.children?.[0] ?? null;
           if (!rawImageNode || isMultilineScalar(rawImageNode)) {
             violations.push({
@@ -891,7 +735,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     const { node: resolvedValueNode, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
     if (invalidAlias || !resolvedValueNode || isMultilineScalar(resolvedValueNode)) return false;
     if (
-      !SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
+      !INLINE_SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
       typeof resolvedValueNode.value !== 'string'
     ) {
       return false;
@@ -900,12 +744,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
   }
 
   function auditCheckoutPersistCredentials(stepEntries, usesEntry, aliasCtx) {
-    const usesLine =
-      usesEntry.originLine ??
-      getNodeLine(
-        usesEntry.keyWrapper,
-        getNodeLine(usesEntry.valueWrapper, getNodeLine(usesEntry.itemNode)),
-      );
+    const usesLine = getEntryLine(usesEntry);
     const withEntry = stepEntries.find((candidate) => candidate.keyName === 'with');
     if (!withEntry) {
       violations.push({
@@ -916,9 +755,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return;
     }
 
-    const withLine =
-      withEntry.originLine ??
-      getNodeLine(withEntry.keyWrapper, getNodeLine(withEntry.itemNode, usesLine));
+    const withLine = getEntryLine(withEntry, usesLine);
     const rawWithNode = withEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawWithNode) {
       violations.push({
@@ -954,9 +791,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return;
     }
 
-    const persistLine =
-      persistEntry.originLine ??
-      getNodeLine(persistEntry.keyWrapper, getNodeLine(persistEntry.itemNode, withLine));
+    const persistLine = getEntryLine(persistEntry, withLine);
     const rawPersistNode = persistEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawPersistNode || isMultilineScalar(rawPersistNode)) {
       violations.push({
@@ -973,7 +808,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     if (
       !resolvedPersist ||
       isMultilineScalar(resolvedPersist) ||
-      !SCALAR_NODE_TYPES.has(resolvedPersist.type) ||
+      !INLINE_SCALAR_NODE_TYPES.has(resolvedPersist.type) ||
       typeof resolvedPersist.value !== 'string' ||
       resolvedPersist.value.trim() !== 'false'
     ) {
@@ -991,9 +826,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     { isRoot = false, jobId = null } = {},
   ) {
     const targetLabel = isRoot ? 'workflow root' : `job "${jobId}"`;
-    const permLine =
-      permissionsEntry.originLine ??
-      getNodeLine(permissionsEntry.keyWrapper, getNodeLine(permissionsEntry.itemNode));
+    const permLine = getEntryLine(permissionsEntry);
     const rawPermNode = permissionsEntry.valueWrapper?.children?.[0] ?? null;
 
     if (!rawPermNode || isMultilineScalar(rawPermNode)) {
@@ -1018,7 +851,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return;
     }
 
-    if (SCALAR_NODE_TYPES.has(resolvedPerm.type) && typeof resolvedPerm.value === 'string') {
+    if (INLINE_SCALAR_NODE_TYPES.has(resolvedPerm.type) && typeof resolvedPerm.value === 'string') {
       const scalarVal = resolvedPerm.value.trim();
       if (scalarVal === 'write-all' || scalarVal === 'read-all') {
         violations.push({
@@ -1049,9 +882,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     const scopeEntries = collectMappingEntries(resolvedPerm, aliasCtx, mapOriginLine);
 
     for (const scopeEntry of scopeEntries) {
-      const scopeLine =
-        scopeEntry.originLine ??
-        getNodeLine(scopeEntry.keyWrapper, getNodeLine(scopeEntry.itemNode, permLine));
+      const scopeLine = getEntryLine(scopeEntry, permLine);
       if (!VALID_PERMISSION_SCOPES.has(scopeEntry.keyName)) {
         violations.push({
           filePath,
@@ -1077,7 +908,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       if (
         !resolvedLevel ||
         isMultilineScalar(resolvedLevel) ||
-        !SCALAR_NODE_TYPES.has(resolvedLevel.type) ||
+        !INLINE_SCALAR_NODE_TYPES.has(resolvedLevel.type) ||
         typeof resolvedLevel.value !== 'string'
       ) {
         violations.push({
@@ -1156,8 +987,13 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     }
   }
 
-  for (const documentNode of ast?.children ?? []) {
-    const aliasCtx = buildDocumentAliasContext(documentNode, filePath, violations);
+  let primaryAliasContext = null;
+
+  for (const [docIndex, documentNode] of (ast?.children ?? []).entries()) {
+    const aliasCtx = buildAliasContext(documentNode, filePath, violations);
+    if (docIndex === 0) {
+      primaryAliasContext = aliasCtx;
+    }
     const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
     const rawRootContent = bodyNode?.children?.[0] ?? null;
     if (!rawRootContent) continue;
@@ -1190,8 +1026,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
           const unwrappedJob = unwrapNode(rawJobNode, aliasCtx);
           if (unwrappedJob.invalidAlias || !isMappingNode(unwrappedJob.node)) continue;
 
-          const jobLine =
-            jobEntry.originLine ?? getNodeLine(jobEntry.keyWrapper, getNodeLine(jobEntry.itemNode));
+          const jobLine = getEntryLine(jobEntry);
           const jobOriginLine =
             rawJobNode.type === 'alias' ? getNodeLine(rawJobNode) : jobEntry.originLine;
           const jobFields = collectMappingEntries(unwrappedJob.node, aliasCtx, jobOriginLine);
@@ -1247,7 +1082,11 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
   if (isAndroidReleaseWorkflowPath(filePath)) {
     violations.push(
-      ...auditAndroidReleaseWorkflow(content, filePath, { ast, skipAliasDiagnostics: true }),
+      ...auditAndroidReleaseWorkflow(content, filePath, {
+        ast,
+        aliasContext: primaryAliasContext,
+        skipAliasDiagnostics: true,
+      }),
     );
   }
 
