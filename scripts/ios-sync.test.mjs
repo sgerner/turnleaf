@@ -1601,9 +1601,49 @@ describe('iOS simulator build helpers', () => {
     );
   });
 
-  it('bounds runXcodeBuild with XCODE_SIMULATOR_BUILD_TIMEOUT_MS and escalates hung builds from SIGTERM to SIGKILL', async () => {
-    expect(XCODE_SIMULATOR_BUILD_TIMEOUT_MS).toBe(900_000);
+  it('bounds runXcodeBuild with XCODE_SIMULATOR_BUILD_TIMEOUT_MS above cold CodeQL Swift build durations and escalates hung builds from SIGTERM to SIGKILL', async () => {
+    expect(XCODE_SIMULATOR_BUILD_TIMEOUT_MS).toBe(2_100_000);
     expect(IOS_GIT_CLEAN_TIMEOUT_MS).toBe(15_000);
+
+    const codeqlWorkflow = readFileSync(
+      join(projectRoot, '.github', 'workflows', 'codeql.yml'),
+      'utf8',
+    );
+    const analyzeSwiftTimeoutMatch = codeqlWorkflow.match(
+      /analyze-swift:[\s\S]*?timeout-minutes:\s*(\d+)/,
+    );
+    expect(analyzeSwiftTimeoutMatch).not.toBeNull();
+    const analyzeSwiftJobTimeoutMs = Number(analyzeSwiftTimeoutMatch[1]) * 60_000;
+    expect(XCODE_SIMULATOR_BUILD_TIMEOUT_MS).toBeGreaterThanOrEqual(30 * 60_000);
+    expect(XCODE_SIMULATOR_BUILD_TIMEOUT_MS).toBeLessThan(analyzeSwiftJobTimeoutMs - 5 * 60_000);
+
+    vi.useFakeTimers();
+    try {
+      const slowTracedSpawnImpl = vi.fn(() => {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = vi.fn();
+        setTimeout(() => {
+          child.stdout.write('SwiftDriver App normal arm64 com.apple.xcode.tools.swift.compiler\n');
+          child.emit('close', 0, null);
+        }, 22 * 60_000);
+        return child;
+      });
+
+      const slowBuildPromise = runXcodeBuild(['build'], {
+        cwd: '/repo',
+        env: { GITHUB_ACTIONS: 'true' },
+        spawnImpl: slowTracedSpawnImpl,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+
+      await vi.advanceTimersByTimeAsync(22 * 60_000);
+      await expect(slowBuildPromise).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
 
     const killSignals = [];
     const annotations = [];
@@ -1615,7 +1655,9 @@ describe('iOS simulator build helpers', () => {
         killSignals.push(signal);
       });
       queueMicrotask(() => {
-        child.stderr.write('/repo/ios/App/App/AppDelegate.swift:10:5: error: hung swiftc\n');
+        child.stdout.write(
+          'SwiftDriver FileTransferPlugin normal arm64 com.apple.xcode.tools.swift.compiler\n',
+        );
       });
       return child;
     });
@@ -1639,7 +1681,36 @@ describe('iOS simulator build helpers', () => {
 
     expect(killSignals).toEqual(['SIGTERM', 'SIGKILL']);
     expect(annotations).toEqual([
-      '::error title=xcodebuild simulator build failed::/repo/ios/App/App/AppDelegate.swift:10:5: error: hung swiftc',
+      '::error title=xcodebuild simulator build failed::xcodebuild timed out after 25ms%0ASwiftDriver FileTransferPlugin normal arm64 com.apple.xcode.tools.swift.compiler',
+    ]);
+
+    const silentAnnotations = [];
+    const silentHungSpawnImpl = vi.fn(() => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.kill = vi.fn();
+      return child;
+    });
+
+    await expect(
+      runXcodeBuild(['build'], {
+        cwd: '/repo',
+        env: { GITHUB_ACTIONS: 'true' },
+        spawnImpl: silentHungSpawnImpl,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        timeoutMs: 20,
+        killGraceMs: 20,
+        onErrorAnnotation: (annotation) => silentAnnotations.push(annotation),
+      }),
+    ).rejects.toMatchObject({
+      message: 'xcodebuild timed out after 20ms',
+      code: 'ETIMEDOUT',
+      exitCode: 1,
+    });
+    expect(silentAnnotations).toEqual([
+      '::error title=xcodebuild simulator build failed::xcodebuild timed out after 20ms',
     ]);
   });
 });

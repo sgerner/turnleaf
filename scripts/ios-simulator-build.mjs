@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { syncIosProject } from './ios-sync.mjs';
 import { runPipedCommand } from './run-command.mjs';
 
-export const XCODE_SIMULATOR_BUILD_TIMEOUT_MS = 900_000;
+export const XCODE_SIMULATOR_BUILD_TIMEOUT_MS = 2_100_000;
 export const PLUTIL_TIMEOUT_MS = 15_000;
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
@@ -147,7 +147,11 @@ export async function runXcodeBuild(
     for (const trailing of pendingByStream.values()) {
       recordLine(trailing);
     }
-    const summaryLines = extractXcodeErrors(errorLines.length > 0 ? errorLines : recentLines);
+    const diagnosticLines = extractXcodeErrors(errorLines.length > 0 ? errorLines : recentLines);
+    const summaryLines =
+      error?.code === 'ETIMEDOUT' && typeof error.message === 'string' && error.message
+        ? [error.message, ...diagnosticLines]
+        : diagnosticLines;
     if (env.GITHUB_ACTIONS === 'true' && summaryLines.length > 0) {
       onErrorAnnotation(
         `::error title=xcodebuild simulator build failed::${formatActionsAnnotationMessage(summaryLines)}`,
