@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: scope library continuation to chapter parts, immediate volumes, and reading lists
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
