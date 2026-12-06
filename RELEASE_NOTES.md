@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: reconcile complete series batches atomically before saving fingerprints
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
