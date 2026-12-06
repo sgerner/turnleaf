@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add continuity recovery banner and reset guardrails
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
