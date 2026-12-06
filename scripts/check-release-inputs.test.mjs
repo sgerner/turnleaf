@@ -728,6 +728,31 @@ describe('check-release-inputs', () => {
       expect(fromAncestorTag.shouldRelease).toBe(false);
       expect(fromAncestorTag.baseRevision).toBe(firstSha);
 
+      // 3b. Hung gh api call times out with SIGTERM -> SIGKILL and still falls back to nearest v* ancestor (v0.1.0)
+      const hungGhSignals = [];
+      const hungGhSpawn = (command, args, options) => {
+        if (command === 'gh') {
+          const child = new EventEmitter();
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.kill = (signal) => {
+            hungGhSignals.push(signal);
+          };
+          return child;
+        }
+        return noReleaseSpawn.spawnImpl(command, args, options);
+      };
+      const fromHungGhFallback = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: { GITHUB_REPOSITORY: 'sgerner/turnleaf', TESTED_REVISION: docsSha },
+        spawnImpl: hungGhSpawn,
+        timeoutMs: 25,
+        killGraceMs: 25,
+      });
+      expect(hungGhSignals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(fromHungGhFallback.shouldRelease).toBe(false);
+      expect(fromHungGhFallback.baseRevision).toBe(firstSha);
+
       // 4. TESTED_REVISION equals base_revision -> should_release=false
       const sameRevision = await evaluateReleaseInputs({
         cwd: repoDir,
@@ -968,6 +993,40 @@ describe('check-release-inputs', () => {
         spawnImpl: snapshotsOnlyApiSpawn.spawnImpl,
       });
       expect(gitFallbackBaseline).toEqual({
+        baseRevision: v050Sha,
+        source: 'nearest ancestor tag v0.5.0',
+      });
+
+      // 2b. Hung paginated gh api call after +build releases/latest times out via runPipedCommand (SIGTERM -> SIGKILL) and falls back to clean v0.5.0 ancestor tag
+      const hungPaginateSignals = [];
+      const hungPaginateSpawn = (command, args, options) => {
+        if (
+          command === 'gh' &&
+          args[1] === '--paginate' &&
+          args[2] === 'repos/sgerner/turnleaf/releases?per_page=100'
+        ) {
+          const child = new EventEmitter();
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.kill = (signal) => {
+            hungPaginateSignals.push(signal);
+          };
+          return child;
+        }
+        return snapshotsOnlyApiSpawn.spawnImpl(command, args, options);
+      };
+
+      const hungPaginateBaseline = await resolveBaselineRevision({
+        headRevision: snapshotHeadSha,
+        explicitRepo: 'sgerner/turnleaf',
+        cwd: repoDir,
+        env: {},
+        spawnImpl: hungPaginateSpawn,
+        timeoutMs: 25,
+        killGraceMs: 25,
+      });
+      expect(hungPaginateSignals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(hungPaginateBaseline).toEqual({
         baseRevision: v050Sha,
         source: 'nearest ancestor tag v0.5.0',
       });

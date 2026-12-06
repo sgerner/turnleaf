@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runPipedCommand } from './run-command.mjs';
+
+export const RELEASE_INPUTS_COMMAND_TIMEOUT_MS = 30_000;
 
 export const EXACT_SHIPPING_PATHS = new Set([
   '.nvmrc',
@@ -544,42 +546,21 @@ export function parseCliArgs(argv = []) {
 export function runProcess(
   command,
   args,
-  { cwd = process.cwd(), env = process.env, spawnImpl = spawn } = {},
+  {
+    cwd = process.cwd(),
+    env = process.env,
+    spawnImpl,
+    timeoutMs = RELEASE_INPUTS_COMMAND_TIMEOUT_MS,
+    killGraceMs,
+  } = {},
 ) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawnImpl(command, args, {
-      cwd,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    const stdoutChunks = [];
-    const stderrChunks = [];
-
-    child.stdout?.on('data', (chunk) => {
-      stdoutChunks.push(Buffer.from(chunk));
-    });
-    child.stderr?.on('data', (chunk) => {
-      stderrChunks.push(Buffer.from(chunk));
-    });
-
-    child.once('error', rejectPromise);
-    child.once('close', (code, signal) => {
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const stderr = Buffer.concat(stderrChunks).toString('utf8');
-      if (code === 0) {
-        resolvePromise({ stdout, stderr });
-        return;
-      }
-      const detail = stderr.trim();
-      const summary = signal
-        ? `${command} ${args[0] ?? ''} terminated by ${signal}`.trim()
-        : `${command} ${args[0] ?? ''} exited with code ${code}`.trim();
-      const error = new Error(detail ? `${summary}: ${detail}` : summary);
-      error.exitCode = code ?? 1;
-      error.stderr = stderr;
-      rejectPromise(error);
-    });
+  return runPipedCommand(command, args, {
+    cwd,
+    env,
+    label: `${command} ${args[0] ?? ''}`.trim(),
+    timeoutMs,
+    ...(spawnImpl ? { spawnImpl } : {}),
+    ...(killGraceMs !== undefined ? { killGraceMs } : {}),
   });
 }
 
@@ -599,8 +580,8 @@ async function tryResolveCommit(revSpec, options) {
   }
 }
 
-async function resolveRepositorySlug({ explicitRepo, env, cwd, spawnImpl }) {
-  const candidate = (explicitRepo ?? env.GITHUB_REPOSITORY ?? '').trim();
+async function resolveRepositorySlug({ explicitRepo, ...execOptions }) {
+  const candidate = (explicitRepo ?? execOptions.env?.GITHUB_REPOSITORY ?? '').trim();
   if (candidate) {
     if (!REPOSITORY_SLUG_PATTERN.test(candidate)) {
       throw new Error(`Invalid GitHub repository slug "${candidate}".`);
@@ -609,11 +590,11 @@ async function resolveRepositorySlug({ explicitRepo, env, cwd, spawnImpl }) {
   }
 
   try {
-    const { stdout } = await runProcess('git', ['config', '--get', 'remote.origin.url'], {
-      cwd,
-      env,
-      spawnImpl,
-    });
+    const { stdout } = await runProcess(
+      'git',
+      ['config', '--get', 'remote.origin.url'],
+      execOptions,
+    );
     return parseGithubRepositoryFromRemote(stdout);
   } catch {
     return null;
@@ -707,16 +688,16 @@ export function parsePaginatedReleases(rawOutput) {
   return releases;
 }
 
-async function fetchCleanGithubReleases({ repository, env, cwd, spawnImpl }) {
+async function fetchCleanGithubReleases({ repository, ...execOptions }) {
   if (!repository) return [];
 
   let latestParsed;
   try {
-    const { stdout } = await runProcess('gh', ['api', `repos/${repository}/releases/latest`], {
-      cwd,
-      env,
-      spawnImpl,
-    });
+    const { stdout } = await runProcess(
+      'gh',
+      ['api', `repos/${repository}/releases/latest`],
+      execOptions,
+    );
     latestParsed = JSON.parse(stdout);
   } catch {
     return [];
@@ -734,11 +715,7 @@ async function fetchCleanGithubReleases({ repository, env, cwd, spawnImpl }) {
     const { stdout } = await runProcess(
       'gh',
       ['api', '--paginate', `repos/${repository}/releases?per_page=100`],
-      {
-        cwd,
-        env,
-        spawnImpl,
-      },
+      execOptions,
     );
     return parsePaginatedReleases(stdout).filter(isCleanGithubRelease);
   } catch {
@@ -746,10 +723,10 @@ async function fetchCleanGithubReleases({ repository, env, cwd, spawnImpl }) {
   }
 }
 
-async function findNearestVersionTagAncestor(headRevision, { env, cwd, spawnImpl }) {
+async function findNearestVersionTagAncestor(headRevision, execOptions) {
   const excludedPatterns = ['*+*', '*-*'];
-  const currentRefType = (env.GITHUB_REF_TYPE ?? '').trim();
-  const currentRefName = (env.GITHUB_REF_NAME ?? '').trim();
+  const currentRefType = (execOptions.env?.GITHUB_REF_TYPE ?? '').trim();
+  const currentRefName = (execOptions.env?.GITHUB_REF_NAME ?? '').trim();
   if (currentRefType === 'tag' && currentRefName) {
     excludedPatterns.push(currentRefName);
   }
@@ -763,7 +740,7 @@ async function findNearestVersionTagAncestor(headRevision, { env, cwd, spawnImpl
 
     let tagName;
     try {
-      const { stdout } = await runProcess('git', describeArgs, { cwd, env, spawnImpl });
+      const { stdout } = await runProcess('git', describeArgs, execOptions);
       tagName = stdout.trim();
     } catch {
       return null;
@@ -776,8 +753,8 @@ async function findNearestVersionTagAncestor(headRevision, { env, cwd, spawnImpl
     }
 
     const sha =
-      (await tryResolveCommit(`refs/tags/${tagName}`, { cwd, env, spawnImpl })) ??
-      (await tryResolveCommit(tagName, { cwd, env, spawnImpl }));
+      (await tryResolveCommit(`refs/tags/${tagName}`, execOptions)) ??
+      (await tryResolveCommit(tagName, execOptions));
     return sha ? { sha, tagName } : null;
   }
 
@@ -790,10 +767,13 @@ export async function resolveBaselineRevision({
   explicitRepo = null,
   env = process.env,
   cwd = process.cwd(),
-  spawnImpl = spawn,
+  spawnImpl,
+  timeoutMs = RELEASE_INPUTS_COMMAND_TIMEOUT_MS,
+  killGraceMs,
 }) {
+  const execOptions = { cwd, env, spawnImpl, timeoutMs, killGraceMs };
   if (explicitBase) {
-    const resolvedExplicit = await tryResolveCommit(explicitBase, { cwd, env, spawnImpl });
+    const resolvedExplicit = await tryResolveCommit(explicitBase, execOptions);
     if (!resolvedExplicit) {
       throw new Error(`Unable to resolve --base revision "${explicitBase}".`);
     }
@@ -803,14 +783,14 @@ export async function resolveBaselineRevision({
     };
   }
 
-  const repository = await resolveRepositorySlug({ explicitRepo, env, cwd, spawnImpl });
-  const candidateReleases = await fetchCleanGithubReleases({ repository, env, cwd, spawnImpl });
+  const repository = await resolveRepositorySlug({ explicitRepo, ...execOptions });
+  const candidateReleases = await fetchCleanGithubReleases({ repository, ...execOptions });
 
   for (const release of candidateReleases) {
     const releaseTag = String(release.tag_name ?? '').trim();
     const testedRevision = extractTestedRevision(release.body);
     if (testedRevision) {
-      const resolvedTested = await tryResolveCommit(testedRevision, { cwd, env, spawnImpl });
+      const resolvedTested = await tryResolveCommit(testedRevision, execOptions);
       if (resolvedTested) {
         return {
           baseRevision: resolvedTested,
@@ -821,8 +801,8 @@ export async function resolveBaselineRevision({
 
     if (releaseTag) {
       const resolvedTag =
-        (await tryResolveCommit(`refs/tags/${releaseTag}`, { cwd, env, spawnImpl })) ??
-        (await tryResolveCommit(releaseTag, { cwd, env, spawnImpl }));
+        (await tryResolveCommit(`refs/tags/${releaseTag}`, execOptions)) ??
+        (await tryResolveCommit(releaseTag, execOptions));
       if (resolvedTag) {
         return {
           baseRevision: resolvedTag,
@@ -832,7 +812,7 @@ export async function resolveBaselineRevision({
     }
   }
 
-  const ancestorTag = await findNearestVersionTagAncestor(headRevision, { env, cwd, spawnImpl });
+  const ancestorTag = await findNearestVersionTagAncestor(headRevision, execOptions);
   if (ancestorTag) {
     return {
       baseRevision: ancestorTag.sha,
@@ -875,12 +855,14 @@ export async function evaluateReleaseInputs({
   argv = [],
   env = process.env,
   cwd = process.cwd(),
-  spawnImpl = spawn,
+  spawnImpl,
+  timeoutMs = RELEASE_INPUTS_COMMAND_TIMEOUT_MS,
+  killGraceMs,
 } = {}) {
   const args = parseCliArgs(argv);
   const eventName = (args.event ?? env.GITHUB_EVENT_NAME ?? '').trim();
   const headSpec = (args.head ?? env.TESTED_REVISION ?? '').trim() || 'HEAD';
-  const execOptions = { cwd, env, spawnImpl };
+  const execOptions = { cwd, env, spawnImpl, timeoutMs, killGraceMs };
 
   const headRevision = await tryResolveCommit(headSpec, execOptions);
   if (!headRevision) {
@@ -900,9 +882,7 @@ export async function evaluateReleaseInputs({
         const baseline = await resolveBaselineRevision({
           headRevision,
           explicitRepo: args.repo,
-          env,
-          cwd,
-          spawnImpl,
+          ...execOptions,
         });
         baseRevision = baseline.baseRevision;
       } catch {
@@ -924,9 +904,7 @@ export async function evaluateReleaseInputs({
     headRevision,
     explicitBase: args.base,
     explicitRepo: args.repo,
-    env,
-    cwd,
-    spawnImpl,
+    ...execOptions,
   });
 
   if (!baseline.baseRevision) {
@@ -1045,10 +1023,19 @@ export async function runReleaseCheck({
   argv = process.argv.slice(2),
   env = process.env,
   cwd = process.cwd(),
-  spawnImpl = spawn,
+  spawnImpl,
+  timeoutMs = RELEASE_INPUTS_COMMAND_TIMEOUT_MS,
+  killGraceMs,
   log = console.log,
 } = {}) {
-  const result = await evaluateReleaseInputs({ argv, env, cwd, spawnImpl });
+  const result = await evaluateReleaseInputs({
+    argv,
+    env,
+    cwd,
+    spawnImpl,
+    timeoutMs,
+    killGraceMs,
+  });
   const formatted = formatReleaseCheckOutput(result);
 
   if (env.GITHUB_OUTPUT) {

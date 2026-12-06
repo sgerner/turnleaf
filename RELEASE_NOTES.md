@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci(release): isolate manual snapshot builds from SemVer releases
+- fix: enforce subprocess timeouts across CLI scripts
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
 

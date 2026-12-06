@@ -28,6 +28,12 @@ export const LOCKSTEP_CAPACITOR_PACKAGES = [
   '@capacitor/android',
   '@capacitor/ios',
 ];
+export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
+export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
+export const IOS_SPM_RESOLVE_TIMEOUT_MS = 180_000;
+export const IOS_GIT_LS_REMOTE_TIMEOUT_MS = 30_000;
+export const IOS_XCODE_VERSION_TIMEOUT_MS = 15_000;
+export const IOS_GIT_CLEAN_TIMEOUT_MS = 15_000;
 
 const LOWERCASE_SHA_PATTERN = /^[0-9a-f]{40}$/;
 const SEMVER_PATTERN =
@@ -721,6 +727,7 @@ export function resolvePackageResolvedPins({
 
     const lsRemoteOutput = execFileSyncImpl('git', ['ls-remote', '--tags', requiredPkg.location], {
       encoding: 'utf8',
+      timeout: IOS_GIT_LS_REMOTE_TIMEOUT_MS,
     });
     const matchingTags = parseGitLsRemoteTags(lsRemoteOutput).filter((tag) =>
       requiredPkg.requirements.every((requirement) =>
@@ -1578,6 +1585,7 @@ function syncPackageResolved({
           env,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: IOS_SPM_RESOLVE_TIMEOUT_MS,
         },
       );
       const afterXcodeState = readIosManifestState(rootDir);
@@ -1734,7 +1742,10 @@ function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
 }
 
 function readXcodeVersion(execFileSyncImpl = execFileSync) {
-  return execFileSyncImpl('xcodebuild', ['-version'], { encoding: 'utf8' }).trim();
+  return execFileSyncImpl('xcodebuild', ['-version'], {
+    encoding: 'utf8',
+    timeout: IOS_XCODE_VERSION_TIMEOUT_MS,
+  }).trim();
 }
 
 export function computeIosIntermediatesCacheKeys({
@@ -1837,6 +1848,7 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
+    timeout: IOS_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
 
   if (!status) {
@@ -1846,6 +1858,7 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
   const diff = execFileSyncImpl('git', ['--no-pager', 'diff', '--', 'ios'], {
     cwd,
     encoding: 'utf8',
+    timeout: IOS_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
   if (diff) {
     console.error(diff);
@@ -1854,9 +1867,6 @@ function verifyGitCleanIos({ cwd = projectRoot, execFileSyncImpl = execFileSync 
     `iOS project files have uncommitted or out-of-sync changes:\n${status}\nRun \`npm run ios:sync\` and commit the updated files in ios/.`,
   );
 }
-
-export const IOS_WEB_BUILD_TIMEOUT_MS = 300_000;
-export const IOS_CAP_SYNC_TIMEOUT_MS = 180_000;
 
 export async function syncIosProject({
   check = false,
