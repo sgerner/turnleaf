@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: normalize Kavita wire sync and project local progress
+
 - refactor: consolidate server rotation handlers in Library
 
 - test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests

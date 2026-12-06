@@ -1171,7 +1171,7 @@ it('preserves primary downloads and keeps sibling EPUB progress local across bro
   await reconcileBooks('server', [primaryUpgrade, siblingBook]);
   books = await getBooks('server');
   expect(books.find((item) => item.id === siblingBook.id)).toMatchObject({
-    pagesRead: 3,
+    pagesRead: 2,
     syncProgress: false,
   });
   expect(books.find((item) => item.id === siblingBook.id)?.lastReadAt).toBeTruthy();
@@ -1265,7 +1265,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadPath: 'books/file-2114.epub',
     downloadStatus: 'available',
     fileSize: 1955734,
-    pagesRead: 4,
+    pagesRead: 3,
     chapterEpubIndex: 0,
     syncProgress: false,
   });
@@ -1274,7 +1274,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     downloadPath: 'books/file-2115.epub',
     downloadStatus: 'available',
     fileSize: 2169759,
-    pagesRead: 2,
+    pagesRead: 1,
     chapterEpubIndex: 1,
     syncProgress: false,
   });
@@ -1302,7 +1302,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
   expect(collapsed2114).toMatchObject({
     id: 'server:82:1406',
     downloadPath: 'books/file-2114.epub',
-    pagesRead: 4,
+    pagesRead: 3,
   });
   await expect(getReadingState('server:82:1406')).resolves.toMatchObject({
     cfi: 'epubcfi(/6/2!/4/2)',
@@ -2932,8 +2932,8 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
   const livePending = await getPendingSync('primary');
   expect(JSON.parse(livePending[0]!.payload)).toMatchObject({
     chapterId: 100,
-    pageNum: 10,
-    bookScrollId: '//body/DocFragment[10]/body/p[1]',
+    pageNum: 9,
+    bookScrollId: '//body/p[1]',
   });
   await expect(
     getActivePendingSyncItem(
@@ -3047,11 +3047,11 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
   await reconcileBooks('primary', [
     { ...inProgressTen, pages: 25, fileSize: 220_000, remoteFileSize: 220_000 },
   ]);
-  expect((await getBooks('primary'))[0]!.pagesRead).toBe(13);
+  expect((await getBooks('primary'))[0]!.pagesRead).toBe(10);
   const inPlacePending = await getPendingSync('primary');
   expect(JSON.parse(inPlacePending[0]!.payload)).toMatchObject({
     chapterId: 130,
-    pageNum: 13,
+    pageNum: 10,
     bookScrollId: null,
   });
   await expect(
@@ -3062,7 +3062,7 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
       inPlacePending[0]!.updatedAt,
     ),
   ).resolves.toEqual(inPlacePending[0]);
-  // Subsequent lineage remap at 25 pages must not double-scale 13 -> 33
+  // Subsequent lineage remap at 25 pages must not scale pageNum 10 again
   await reconcileBooks('primary', [
     {
       ...inProgressTen,
@@ -3075,12 +3075,12 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
     },
   ]);
   const [remappedBook] = await getBooks('primary');
-  expect(remappedBook!.pagesRead).toBe(13);
+  expect(remappedBook!.pagesRead).toBe(10);
   const remappedPending = await getPendingSync('primary');
   expect(JSON.parse(remappedPending[0]!.payload)).toMatchObject({
     seriesId: 14,
     chapterId: 140,
-    pageNum: 13,
+    pageNum: 10,
     bookScrollId: null,
   });
   await expect(
@@ -3613,4 +3613,87 @@ it('clears stale server baselines and queues a replacement chapter upload on unr
     serverPageNum: 90,
   });
   await expect(getPendingSync('primary')).resolves.toEqual([]);
+});
+
+it('queues chapter-scoped bookScrollId with single-spine pageNum 1 and projects localPercentage and hasActiveLocator onto BookRecord', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+  const singleSpine = createTestBook({
+    id: 'primary:77:770',
+    serverId: 'primary',
+    seriesId: 77,
+    chapterId: 770,
+    pages: 1,
+    pagesRead: 0,
+  });
+  const multiSpine = createTestBook({
+    id: 'primary:78:780',
+    serverId: 'primary',
+    seriesId: 78,
+    chapterId: 780,
+    pages: 10,
+    pagesRead: 0,
+  });
+  await reconcileBooks('primary', [singleSpine, multiSpine]);
+
+  await saveLocalProgress(
+    singleSpine,
+    'epubcfi(/6/2!/4/10/1:0)',
+    '//body/DocFragment[1]/body/p[5]',
+    0.52,
+    0,
+  );
+  const [hydratedSingle] = await getBooks('primary', { ids: [singleSpine.id] });
+  expect(hydratedSingle).toMatchObject({
+    id: singleSpine.id,
+    pages: 1,
+    pagesRead: 1,
+    localPercentage: 0.52,
+    hasActiveLocator: true,
+  });
+  await expect(getReadingState(singleSpine.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/2!/4/10/1:0)',
+    xpath: '//body/DocFragment[1]/body/p[5]',
+    percentage: 0.52,
+  });
+
+  const pendingSingle = (await getPendingSync('primary')).find(
+    (item) => item.bookId === singleSpine.id,
+  )!;
+  expect(JSON.parse(pendingSingle.payload)).toMatchObject({
+    chapterId: 770,
+    pageNum: 1,
+    bookScrollId: '//body/p[5]',
+  });
+
+  // Chapters 0..8 on a 10-chapter EPUB upload zero-based spineIndex and chapter-scoped bookScrollId
+  for (let spineIndex = 0; spineIndex <= 8; spineIndex += 1) {
+    await saveLocalProgress(
+      multiSpine,
+      `epubcfi(/6/${(spineIndex + 1) * 2}!/4/4)`,
+      `//body/DocFragment[${spineIndex + 1}]/body/p[2]`,
+      (spineIndex + 0.3) / 10,
+      spineIndex,
+    );
+    const pendingMulti = (await getPendingSync('primary')).find(
+      (item) => item.bookId === multiSpine.id,
+    )!;
+    expect(JSON.parse(pendingMulti.payload)).toMatchObject({
+      chapterId: 780,
+      pageNum: spineIndex,
+      bookScrollId: '//body/p[2]',
+    });
+  }
+
+  await markBookCompleted(singleSpine);
+  const [completedSingle] = await getBooks('primary', { ids: [singleSpine.id] });
+  expect(completedSingle).toMatchObject({
+    id: singleSpine.id,
+    pagesRead: 1,
+    localPercentage: 1,
+  });
+  expect(completedSingle?.hasActiveLocator).toBeUndefined();
 });

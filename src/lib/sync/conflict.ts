@@ -1,4 +1,9 @@
-import { deriveLocatorSpineIndex, kavitaXPathSteps } from '../reader/kavita-xpath';
+import {
+  deriveLocatorSpineIndex,
+  kavitaXPathSteps,
+  parseKavitaXPath,
+  scopeKavitaXPath,
+} from '../reader/kavita-xpath';
 
 export function chooseFurthestProgress(
   localPercentage: number,
@@ -40,6 +45,9 @@ export function toKavitaPageNumber(
   downloadedPages?: number | null,
 ): number {
   if (!Number.isFinite(percentage) || totalPages <= 0) return 0;
+  if (totalPages === 1) {
+    return percentage > 0 ? 1 : 0;
+  }
   const hasSpine = Number.isInteger(spineIndex) && spineIndex !== undefined && spineIndex >= 0;
   const nearestPage = hasSpine
     ? downloadedPages && downloadedPages > 0 && downloadedPages !== totalPages
@@ -47,7 +55,7 @@ export function toKavitaPageNumber(
           spineIndex > 0 || percentage > 0 ? 1 : 0,
           Math.round(((spineIndex + 1) / downloadedPages) * totalPages),
         )
-      : spineIndex + 1
+      : spineIndex
     : Math.round(Math.max(0, percentage) * totalPages);
   return Math.min(Math.max(0, totalPages - 1), nearestPage);
 }
@@ -73,6 +81,17 @@ function normalizeLocatorXPath(xpath: string | null | undefined): string | null 
   return trimmed ? trimmed : null;
 }
 
+function normalizeScopedLocatorXPath(
+  xpath: string | null | undefined,
+  pageNum: number | null | undefined,
+  bookPages: number,
+  incompatibleSpine: boolean,
+): string | null {
+  const scoped =
+    !incompatibleSpine && bookPages > 0 ? scopeKavitaXPath(xpath, pageNum, bookPages) : xpath;
+  return normalizeLocatorXPath(scoped);
+}
+
 function localMatchesLegacyRemotePage(
   local: OpenLocalProgress,
   remotePageNum: number,
@@ -87,6 +106,16 @@ function localMatchesLegacyRemotePage(
   ) {
     return true;
   }
+  if (derivedSpineIndex !== undefined && bookPages > 1) {
+    const legacyPageNum =
+      downloadedPages && downloadedPages > 0 && downloadedPages !== bookPages
+        ? Math.max(
+            derivedSpineIndex > 0 || local.percentage > 0 ? 1 : 0,
+            Math.round(((derivedSpineIndex + 1) / downloadedPages) * bookPages),
+          )
+        : derivedSpineIndex + 1;
+    if (Math.min(Math.max(0, bookPages - 1), legacyPageNum) === remotePageNum) return true;
+  }
   return (
     toKavitaPageNumber(local.percentage, bookPages, undefined, downloadedPages) === remotePageNum
   );
@@ -95,16 +124,32 @@ function localMatchesLegacyRemotePage(
 function remoteMatchesServerBaseline(
   local: OpenLocalProgress,
   remote: OpenRemoteProgress,
+  bookPages: number,
+  incompatibleSpine: boolean,
 ): boolean {
   const baselinePageNum = local.serverPageNum ?? null;
-  const baselineXpath = normalizeLocatorXPath(local.serverXpath);
-  if (baselinePageNum === null && baselineXpath === null) {
+  const rawBaselineXpath = normalizeLocatorXPath(local.serverXpath);
+  if (baselinePageNum === null && rawBaselineXpath === null) {
     return false;
   }
-  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
   if (baselinePageNum !== null && remote.pageNum !== baselinePageNum) {
     return false;
   }
+  const remoteXpath = normalizeScopedLocatorXPath(
+    remote.bookScrollId,
+    remote.pageNum,
+    bookPages,
+    incompatibleSpine,
+  );
+  if (baselinePageNum === 0 && remote.pageNum === 0 && remoteXpath === null) {
+    return true;
+  }
+  const baselineXpath = normalizeScopedLocatorXPath(
+    local.serverXpath,
+    baselinePageNum,
+    bookPages,
+    incompatibleSpine,
+  );
   return remoteXpath === baselineXpath;
 }
 
@@ -119,7 +164,7 @@ export function chooseOpenProgress(
     normalizeLocatorXPath(remote?.bookScrollId) !== null || Boolean(remote && remote.pageNum > 0);
   if (!local && hasRemoteLocation) return 'remote';
   if (!local) return 'none';
-  if (!remote || !hasRemoteLocation) return 'local';
+  if (!remote) return 'local';
 
   const incompatibleSpine = Boolean(
     downloadedPages && downloadedPages > 0 && bookPages > 0 && downloadedPages !== bookPages,
@@ -127,7 +172,14 @@ export function chooseOpenProgress(
 
   const hasBaseline =
     typeof local.serverPageNum === 'number' && Number.isFinite(local.serverPageNum);
-  const remoteUnchanged = hasBaseline ? remoteMatchesServerBaseline(local, remote) : false;
+  const remoteUnchanged =
+    !hasRemoteLocation ||
+    (hasBaseline && remoteMatchesServerBaseline(local, remote, bookPages, incompatibleSpine));
+
+  const remoteCompleted =
+    bookPages > 1
+      ? remote.pageNum >= bookPages
+      : bookPages === 1 && remote.pageNum >= 1 && !normalizeLocatorXPath(remote.bookScrollId);
 
   if (local.pendingSync) {
     if (remoteUnchanged) return 'local';
@@ -135,8 +187,7 @@ export function chooseOpenProgress(
       !normalizeLocatorXPath(local.xpath) &&
       local.percentage >= 1 &&
       !normalizeLocatorXPath(remote.bookScrollId) &&
-      bookPages > 0 &&
-      remote.pageNum >= bookPages
+      remoteCompleted
     ) {
       return 'local';
     }
@@ -147,9 +198,9 @@ export function chooseOpenProgress(
     return remoteUnchanged ? 'local' : 'remote';
   }
 
-  if (!preferFurthest) return 'local';
+  if (!hasRemoteLocation || !preferFurthest) return 'local';
 
-  if (preferFurthest && remote && bookPages > 0 && remote.pageNum >= bookPages) {
+  if (preferFurthest && remote && remoteCompleted) {
     return local.percentage < 1 ? 'remote' : 'local';
   }
 
@@ -158,27 +209,56 @@ export function chooseOpenProgress(
     const normalizedLocalXPath = normalizeLocatorXPath(local.xpath);
     const normalizedRemoteXPath = normalizeLocatorXPath(remote.bookScrollId);
     if (!incompatibleSpine && normalizedLocalXPath && normalizedRemoteXPath) {
-      if (normalizedLocalXPath === normalizedRemoteXPath) {
-        if (localMatchesLegacyRemotePage(local, remote.pageNum, bookPages, downloadedPages)) {
+      const parsedInitialLocal = parseKavitaXPath(normalizedLocalXPath);
+      const fallbackLocalPageNum =
+        local.serverPageNum ??
+        toKavitaPageNumber(
+          local.percentage,
+          bookPages,
+          parsedInitialLocal?.spineIndex ?? deriveLocatorSpineIndex(local.xpath, local.cfi),
+          downloadedPages,
+        );
+      const scopedLocal =
+        (bookPages > 0
+          ? scopeKavitaXPath(normalizedLocalXPath, fallbackLocalPageNum, bookPages)
+          : normalizedLocalXPath) ?? normalizedLocalXPath;
+      const scopedRemote =
+        (bookPages > 0
+          ? scopeKavitaXPath(normalizedRemoteXPath, remote.pageNum, bookPages)
+          : normalizedRemoteXPath) ?? normalizedRemoteXPath;
+      if (normalizeLocatorXPath(scopedLocal) === normalizeLocatorXPath(scopedRemote)) {
+        if (
+          localMatchesLegacyRemotePage(
+            { ...local, xpath: scopedLocal },
+            remote.pageNum,
+            bookPages,
+            downloadedPages,
+          )
+        ) {
           return 'local';
         }
-        const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+        const remotePercentage = bookPages > 1 ? remote.pageNum / bookPages : 0;
         return chooseFurthestProgress(local.percentage, remotePercentage);
       }
-      const location = compareKavitaLocations(normalizedLocalXPath, normalizedRemoteXPath);
+      const location = compareKavitaLocations(scopedLocal, scopedRemote);
       return location === 'remote' ? 'remote' : 'local';
     }
-    if (!incompatibleSpine && !normalizedLocalXPath && !normalizedRemoteXPath) {
-      const derivedSpineIndex = deriveLocatorSpineIndex(local.xpath, local.cfi);
-      if (
-        derivedSpineIndex !== undefined &&
-        toKavitaPageNumber(local.percentage, bookPages, derivedSpineIndex, downloadedPages) ===
-          remote.pageNum
-      ) {
-        return 'local';
-      }
+    if (
+      !incompatibleSpine &&
+      !normalizedLocalXPath &&
+      !normalizedRemoteXPath &&
+      localMatchesLegacyRemotePage(local, remote.pageNum, bookPages, downloadedPages)
+    ) {
+      return 'local';
     }
-    const remotePercentage = bookPages > 0 ? remote.pageNum / bookPages : 0;
+    const remotePercentage =
+      bookPages > 1
+        ? remote.pageNum / bookPages
+        : bookPages === 1
+          ? normalizeLocatorXPath(remote.bookScrollId)
+            ? Number.EPSILON
+            : remote.pageNum
+          : 0;
     return chooseFurthestProgress(local.percentage, remotePercentage);
   }
 

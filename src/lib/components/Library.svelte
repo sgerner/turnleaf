@@ -909,7 +909,10 @@
   });
   const matchingBooks = $derived(
     shelfBooks.filter((book) => {
-      const completed = book.pages > 0 && book.pagesRead >= book.pages;
+      const completed =
+        book.pages > 0 &&
+        book.pagesRead >= book.pages &&
+        !(book.pages === 1 && Boolean(book.hasActiveLocator));
       return (
         queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
@@ -1443,8 +1446,37 @@
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
 
+  function hasBookReadingProgress(book: BookRecord): boolean {
+    return (
+      book.pagesRead > 0 ||
+      Boolean(book.hasActiveLocator) ||
+      (typeof book.localPercentage === 'number' && book.localPercentage > 0)
+    );
+  }
+
   function progressOf(book: BookRecord): number {
-    return book.pages ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
+    if (book.pages <= 0) return 0;
+    if (book.pages === 1) {
+      if (book.hasActiveLocator) {
+        return typeof book.localPercentage === 'number' && book.localPercentage > 0
+          ? Math.min(99, Math.max(0, book.localPercentage * 100))
+          : 0;
+      }
+      if (book.pagesRead >= 1) return 100;
+      return typeof book.localPercentage === 'number' && book.localPercentage > 0
+        ? Math.min(100, Math.max(0, book.localPercentage * 100))
+        : 0;
+    }
+    if (book.hasActiveLocator && typeof book.localPercentage === 'number') {
+      return Math.min(99, Math.max(0, book.localPercentage * 100));
+    }
+    if (book.pagesRead > 0) {
+      return Math.min(100, (book.pagesRead / book.pages) * 100);
+    }
+    if (typeof book.localPercentage === 'number' && book.localPercentage > 0) {
+      return Math.min(99, Math.max(0, book.localPercentage * 100));
+    }
+    return 0;
   }
 
   function fallbackShelfLabel(shelfKey: string): string {
@@ -7591,31 +7623,65 @@
     local: StoredReadingState,
     remote: KavitaProgress,
   ): boolean {
-    const localXPath = local.xpath?.trim().replace(/\/+$/, '') || null;
-    const remoteXPath = remote.bookScrollId?.trim().replace(/\/+$/, '') || null;
-    if (!remoteXPath && remote.pageNum <= 0) return false;
+    const outdated = hasOutdatedLocalCopy(book);
+    const rawLocalXPath = local.xpath?.trim().replace(/\/+$/, '') || null;
+    const rawRemoteXPath = remote.bookScrollId?.trim().replace(/\/+$/, '') || null;
+    if (!rawRemoteXPath && remote.pageNum <= 0) return false;
     if (
-      !localXPath &&
-      !remoteXPath &&
+      !rawLocalXPath &&
+      !rawRemoteXPath &&
       local.percentage >= 1 &&
       book.pages > 0 &&
       remote.pageNum >= book.pages
     ) {
       return true;
     }
-    if (localXPath !== remoteXPath || book.pages <= 0) return false;
+
     const downloadedPages = localDownloadedPagesForBook(book);
     const derivedSpineIndex = deriveLocatorSpineIndex(local.xpath, local.cfi);
-    if (
-      derivedSpineIndex !== undefined &&
-      toKavitaPageNumber(local.percentage, book.pages, derivedSpineIndex, downloadedPages) ===
-        remote.pageNum
-    ) {
-      return true;
-    }
+    const parsedInitialLocal = rawLocalXPath ? parseKavitaXPath(rawLocalXPath) : null;
+    const localSpineIndex = derivedSpineIndex ?? parsedInitialLocal?.spineIndex;
+    const localPageForScope =
+      local.serverPageNum ??
+      (book.pages > 0
+        ? toKavitaPageNumber(local.percentage, book.pages, localSpineIndex, downloadedPages)
+        : null);
+    const localXPath =
+      (!outdated && book.pages > 0
+        ? scopeKavitaXPath(rawLocalXPath, localPageForScope, book.pages)
+        : rawLocalXPath
+      )
+        ?.trim()
+        .replace(/\/+$/, '') || null;
+    const remoteXPath =
+      (!outdated && book.pages > 0
+        ? scopeKavitaXPath(rawRemoteXPath, remote.pageNum, book.pages)
+        : rawRemoteXPath
+      )
+        ?.trim()
+        .replace(/\/+$/, '') || null;
+    if (localXPath !== remoteXPath || book.pages <= 0) return false;
+
+    const parsedLocal = localXPath ? parseKavitaXPath(localXPath) : null;
+    const pageSpineIndex = parsedLocal?.spineIndex ?? derivedSpineIndex;
+    const spinePageNum =
+      pageSpineIndex !== undefined
+        ? toKavitaPageNumber(local.percentage, book.pages, pageSpineIndex, downloadedPages)
+        : null;
+    const percentPageNum = toKavitaPageNumber(
+      local.percentage,
+      book.pages,
+      undefined,
+      downloadedPages,
+    );
+    const legacySpinePageNum =
+      pageSpineIndex !== undefined && book.pages > 1
+        ? Math.min(Math.max(0, book.pages - 1), pageSpineIndex + 1)
+        : null;
     return (
-      toKavitaPageNumber(local.percentage, book.pages, undefined, downloadedPages) ===
-      remote.pageNum
+      spinePageNum === remote.pageNum ||
+      legacySpinePageNum === remote.pageNum ||
+      percentPageNum === remote.pageNum
     );
   }
 
@@ -7664,7 +7730,11 @@
   }
 
   function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
-    const parsed = remote.bookScrollId ? parseKavitaXPath(remote.bookScrollId) : null;
+    const scopedRemoteXPath =
+      !hasOutdatedLocalCopy(book) && book.pages > 0
+        ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
+        : (remote.bookScrollId ?? null);
+    const parsed = scopedRemoteXPath ? parseKavitaXPath(scopedRemoteXPath) : null;
     const rawSection = parsed
       ? Math.max(1, parsed.spineIndex + 1)
       : Math.max(1, Math.trunc(remote.pageNum) + 1);
@@ -7773,16 +7843,28 @@
       activeBook.downloadPath ? activeBook.downloadedPages : null,
     );
     const lastReadAt = new Date().toISOString();
+    const localPercentage = location.percentage;
+    const hasActiveLocator =
+      location.percentage < 1 && Boolean(location.cfi.trim() || location.xpath?.trim());
     replaceBookById(activeBook.id, (savedBook) => ({
       ...savedBook,
       pagesRead,
       lastReadAt,
       hasLocalData: true,
+      localPercentage,
+      hasActiveLocator,
     }));
     if (reading?.book.id === activeBook.id && expectedReaderGeneration === openGeneration) {
       reading = {
         ...reading,
-        book: { ...reading.book, pagesRead, lastReadAt, hasLocalData: true },
+        book: {
+          ...reading.book,
+          pagesRead,
+          lastReadAt,
+          hasLocalData: true,
+          localPercentage,
+          hasActiveLocator,
+        },
       };
     }
     if (destroyed) return;
@@ -8225,15 +8307,33 @@
     const lastReadAt =
       normalizeKavitaUtcTimestamp(remote.lastModifiedUtc) ??
       (hasRemoteProgress ? new Date().toISOString() : null);
+    const hasRemoteLocator = Boolean(remote.bookScrollId?.trim()) && !hasOutdatedLocalCopy(book);
+    const remoteCompleted =
+      book.pages > 1
+        ? pagesRead >= book.pages
+        : book.pages === 1 && pagesRead >= 1 && !remote.bookScrollId?.trim();
+    const hasActiveLocator = !remoteCompleted && hasRemoteLocator;
+    const localPercentage: number | null =
+      book.pages > 0
+        ? remoteCompleted
+          ? 0.999
+          : book.pages === 1 && hasRemoteLocator
+            ? null
+            : Math.min(0.999, pagesRead / book.pages)
+        : 0;
     return (
       replaceBookById(book.id, (savedBook) => ({
         ...savedBook,
         pagesRead,
         lastReadAt,
+        localPercentage,
+        hasActiveLocator,
       })) ?? {
         ...book,
         pagesRead,
         lastReadAt,
+        localPercentage,
+        hasActiveLocator,
       }
     );
   }
@@ -8311,6 +8411,8 @@
         ...savedBook,
         pagesRead: targetBook.pages,
         lastReadAt,
+        localPercentage: 1,
+        hasActiveLocator: false,
       }));
       void syncProgress(false);
       message = t('library.msg.markedAsRead', { title: targetBook.title });
@@ -11486,12 +11588,13 @@
           downloadingBookId === continueBook.id ||
           continueUnavailableOffline ||
           (!continueBook.downloadPath && continueBook.remoteAvailable === false)}
+        {@const continueUnread = !hasBookReadingProgress(continueBook)}
         {@const continueEyebrowKey =
-          continueSelection.source === 'reading-list' && continueBook.pagesRead === 0
+          continueSelection.source === 'reading-list' && continueUnread
             ? 'library.continueReadingNextInList'
-            : continueSelection.source === 'next-part' && continueBook.pagesRead === 0
+            : continueSelection.source === 'next-part' && continueUnread
               ? 'library.continueReadingNextPart'
-              : continueSelection.source === 'next-volume' && continueBook.pagesRead === 0
+              : continueSelection.source === 'next-volume' && continueUnread
                 ? 'library.continueReadingNextVolume'
                 : 'library.continueReading'}
         <button

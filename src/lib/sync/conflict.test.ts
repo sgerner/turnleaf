@@ -389,13 +389,102 @@ describe('Kavita page updates', () => {
   });
 
   it('uses the EPUB spine for Kavita page progress when available', () => {
-    expect(toKavitaPageNumber(0.94, 16, 8)).toBe(9);
+    expect(toKavitaPageNumber(0.94, 16, 8)).toBe(8);
     expect(toKavitaPageNumber(0.1, 16, 15)).toBe(15);
+    for (let spineIndex = 0; spineIndex <= 8; spineIndex += 1) {
+      expect(toKavitaPageNumber((spineIndex + 0.5) / 10, 10, spineIndex)).toBe(spineIndex);
+    }
+  });
+
+  it('returns 1 for in-progress positions on single-spine EPUBs and 0 at the start', () => {
+    expect(toKavitaPageNumber(0, 1, 0)).toBe(0);
+    expect(toKavitaPageNumber(0, 1)).toBe(0);
+    expect(toKavitaPageNumber(0.52, 1, 0)).toBe(1);
+    expect(toKavitaPageNumber(0.01, 1, 0)).toBe(1);
+    expect(toKavitaPageNumber(0.999, 1)).toBe(1);
   });
 
   it('scales spine progress against downloadedPages when a 10-page EPUB is upgraded to 25 pages', () => {
     expect(toKavitaPageNumber(0.98, 25, 9, 10)).toBe(24);
     expect(toKavitaPageNumber(0.5, 25, 4, 10)).toBe(13);
-    expect(toKavitaPageNumber(0.5, 10, 4, 10)).toBe(5);
+    expect(toKavitaPageNumber(0.5, 10, 4, 10)).toBe(4);
+  });
+
+  it('keeps single-spine pageNum === 1 with bookScrollId in-progress and treats null bookScrollId as completion', () => {
+    const singleSpineLocal = {
+      cfi: 'epubcfi(/6/2!/4/10)',
+      percentage: 0.52,
+      pendingSync: false,
+      xpath: '//body/DocFragment[1]/body/p[5]',
+      serverPageNum: 1,
+      serverXpath: '//body/p[5]',
+    };
+    expect(
+      chooseOpenProgress(singleSpineLocal, { pageNum: 1, bookScrollId: '//body/p[5]' }, 1, false),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(singleSpineLocal, { pageNum: 1, bookScrollId: '//body/p[5]' }, 1, true),
+    ).toBe('local');
+
+    const unbootstrappedSingleSpine = {
+      cfi: 'epubcfi(/6/2!/4/10)',
+      percentage: 0.52,
+      pendingSync: false,
+      xpath: '//body/DocFragment[1]/body/p[5]',
+    };
+    expect(
+      chooseOpenProgress(
+        unbootstrappedSingleSpine,
+        { pageNum: 1, bookScrollId: '//body/p[2]' },
+        1,
+        true,
+      ),
+    ).toBe('local');
+    expect(
+      chooseOpenProgress(
+        unbootstrappedSingleSpine,
+        { pageNum: 1, bookScrollId: '//body/p[20]' },
+        1,
+        true,
+      ),
+    ).toBe('remote');
+    expect(
+      chooseOpenProgress(unbootstrappedSingleSpine, { pageNum: 1, bookScrollId: null }, 1, true),
+    ).toBe('remote');
+  });
+
+  it('matches confirmed serverPageNum === 0 baselines against empty Kavita Chapter 1 responses and scopes Kavita Web paths', () => {
+    const syncedChapterOne = {
+      cfi: 'epubcfi(/6/2!/4/8)',
+      percentage: 0.08,
+      pendingSync: false,
+      xpath: '//body/DocFragment[1]/body/p[4]',
+      serverPageNum: 0,
+      serverXpath: '//body/p[4]',
+    };
+    expect(
+      chooseOpenProgress(syncedChapterOne, { pageNum: 0, bookScrollId: null }, 10, false),
+    ).toBe('local');
+    expect(chooseOpenProgress(syncedChapterOne, { pageNum: 0, bookScrollId: null }, 10, true)).toBe(
+      'local',
+    );
+    expect(
+      chooseOpenProgress(syncedChapterOne, { pageNum: 0, bookScrollId: '//body/p[12]' }, 10, false),
+    ).toBe('remote');
+
+    // Unscoped Kavita Web chapter 6 (pageNum: 5) beats local chapter 2 when preferFurthest is true
+    expect(
+      chooseOpenProgress(
+        {
+          cfi: 'epubcfi(/6/4!/4/8)',
+          percentage: 0.18,
+          pendingSync: false,
+          xpath: '//body/DocFragment[2]/body/p[4]',
+        },
+        { pageNum: 5, bookScrollId: '//body/p[2]' },
+        10,
+        true,
+      ),
+    ).toBe('remote');
   });
 });
