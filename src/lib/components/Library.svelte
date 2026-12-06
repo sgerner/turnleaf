@@ -4665,6 +4665,7 @@
         return false;
       }
 
+      const remoteSeriesIds = new Set(remoteSeries.map((item) => item.id));
       const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } = gateActiveAtStart
         ? {
             unchangedSeriesIds: new Set<number>(),
@@ -4675,11 +4676,14 @@
       if (!gateActiveAtStart && !pendingServerIdentityVerification) {
         startOptionalShelfFetch(allLocalSeriesUnchanged && unchangedSeriesIds.size > 0);
       }
-      const preSweepBookIds = new SvelteSet(books.map((book) => book.id));
       const progressiveRemapped = new SvelteMap<string, string>();
+      const progressivelyReconciledSeriesIds = new SvelteSet<number>();
       const allFetchedBooks: BookRecord[] = [];
       const allFetchedFingerprints: SeriesFingerprint[] = [];
+      const unpersistedBooks: BookRecord[] = [];
       const unpersistedFingerprints: SeriesFingerprint[] = [];
+      const unpersistedReconciledSeriesIds = new SvelteSet<number>();
+      const unpersistedMissingSeriesIds = new SvelteSet<number>();
       const sweep = createCatalogSweepTracker();
       let incomplete = false;
 
@@ -4706,6 +4710,8 @@
 
         const batchBooks: BookRecord[] = [];
         const batchFingerprints: SeriesFingerprint[] = [];
+        const batchReconciledSeriesIds = new SvelteSet<number>();
+        const batchMissingSeriesIds = new SvelteSet<number>();
 
         try {
           const batchResults = await Promise.all(
@@ -4777,6 +4783,7 @@
             if (result.kind === 'aborted') return false;
             if (result.kind === 'missing') {
               sweep.missingSeriesIds.add(result.seriesId);
+              batchMissingSeriesIds.add(result.seriesId);
               continue;
             }
             if (result.kind === 'failed') {
@@ -4785,7 +4792,11 @@
             }
             if (result.incomplete) {
               incomplete = true;
-            } else if (result.books.length > 0 && hasCompleteSeriesSummary(result.item)) {
+              continue;
+            }
+            batchReconciledSeriesIds.add(result.item.id);
+            sweep.reconciledSeriesIds.add(result.item.id);
+            if (result.books.length > 0 && hasCompleteSeriesSummary(result.item)) {
               const fingerprint = toSeriesFingerprint(result.item);
               batchFingerprints.push(fingerprint);
               allFetchedFingerprints.push(fingerprint);
@@ -4812,15 +4823,30 @@
         const persistBatchProgressively =
           hasMoreBatches || incomplete || sweep.failedSeriesIds.size > 0;
         if (
-          !gateActiveAtStart &&
-          !pendingServerIdentityVerification &&
-          (batchBooks.length > 0 || batchFingerprints.length > 0)
+          batchBooks.length > 0 ||
+          batchFingerprints.length > 0 ||
+          batchReconciledSeriesIds.size > 0 ||
+          batchMissingSeriesIds.size > 0
         ) {
-          if (!persistBatchProgressively) {
+          if (
+            gateActiveAtStart ||
+            pendingServerIdentityVerification ||
+            !persistBatchProgressively
+          ) {
+            unpersistedBooks.push(...batchBooks);
             unpersistedFingerprints.push(...batchFingerprints);
+            for (const seriesId of batchReconciledSeriesIds) {
+              unpersistedReconciledSeriesIds.add(seriesId);
+            }
+            for (const seriesId of batchMissingSeriesIds) {
+              unpersistedMissingSeriesIds.add(seriesId);
+            }
           } else {
             diagnosticEndpoint = '/api/unknown';
             let skippedBatchReconcile = false;
+            const batchFingerprintsCovered =
+              batchFingerprints.length > 0 &&
+              batchFingerprints.every((fp) => batchReconciledSeriesIds.has(fp.seriesId));
             const batchRemapped = await enqueueCatalogMutationWork(async () => {
               if (
                 controller.signal.aborted ||
@@ -4833,7 +4859,16 @@
               return reconcileBooks(targetServerId, batchBooks, {
                 preserveMissing: true,
                 snapshotStartedAt,
-                ...(batchFingerprints.length > 0 ? { seriesFingerprints: batchFingerprints } : {}),
+                ...(batchReconciledSeriesIds.size > 0
+                  ? {
+                      reconciledSeriesIds: batchReconciledSeriesIds,
+                      remoteSeriesIds,
+                    }
+                  : {}),
+                ...(batchFingerprintsCovered ? { seriesFingerprints: batchFingerprints } : {}),
+                ...(batchMissingSeriesIds.size > 0
+                  ? { missingSeriesIds: batchMissingSeriesIds }
+                  : {}),
               });
             });
             if (
@@ -4844,19 +4879,22 @@
             ) {
               return false;
             }
+            for (const seriesId of batchReconciledSeriesIds) {
+              progressivelyReconciledSeriesIds.add(seriesId);
+            }
             if (batchRemapped) {
               for (const [oldId, newId] of batchRemapped) {
                 progressiveRemapped.set(oldId, newId);
-                if (preSweepBookIds.has(oldId)) {
-                  preSweepBookIds.delete(oldId);
-                  preSweepBookIds.add(newId);
-                }
               }
             }
-            if (batchBooks.length > 0) {
+            const batchAffectedSeriesIds = new Set<number>([
+              ...batchReconciledSeriesIds,
+              ...batchMissingSeriesIds,
+            ]);
+            if (batchAffectedSeriesIds.size > 0) {
               const persistedBatch = await getBooks(targetServerId, {
                 includeDescription: false,
-                ids: batchBooks.map((book) => book.id),
+                seriesIds: [...batchAffectedSeriesIds],
               });
               if (
                 controller.signal.aborted ||
@@ -4865,15 +4903,18 @@
               ) {
                 return false;
               }
-              initialRefreshPending = false;
-              reachability = applyKavitaSuccess(reachability);
-              bannerCause = null;
-              offlineState = null;
+              if (batchBooks.length > 0 || batchReconciledSeriesIds.size > 0) {
+                initialRefreshPending = false;
+                reachability = applyKavitaSuccess(reachability);
+                bannerCause = null;
+                offlineState = null;
+              }
               const mergedBatch = mergeConcurrentDownloads(persistedBatch, batchRemapped);
-              const priorBooks =
-                batchRemapped && batchRemapped.size > 0
-                  ? books.filter((item) => !batchRemapped.has(item.id))
-                  : books;
+              const priorBooks = books.filter(
+                (item) =>
+                  !batchAffectedSeriesIds.has(item.seriesId) &&
+                  !(batchRemapped && batchRemapped.has(item.id)),
+              );
               books = mergeBooksBatch(priorBooks, mergedBatch);
               if (batchRemapped && batchRemapped.size > 0) {
                 const resolveBatchBook = (id: string) => {
@@ -5200,19 +5241,28 @@
           snapshotStartedAt,
           signal: controller.signal,
           deferShelfCleanup: true,
-          reconcileRun: () =>
-            reconcileBooks(targetServerId, allFetchedBooks, {
+          reconcileRun: () => {
+            const gateFingerprintsCovered =
+              allFetchedFingerprints.length > 0 &&
+              (!gateIncomplete ||
+                allFetchedFingerprints.every((fp) => sweep.reconciledSeriesIds.has(fp.seriesId)));
+            return reconcileBooks(targetServerId, allFetchedBooks, {
               preserveMissing: gateIncomplete,
               snapshotStartedAt,
-              ...(allFetchedFingerprints.length > 0
-                ? { seriesFingerprints: allFetchedFingerprints }
+              ...(gateIncomplete && sweep.reconciledSeriesIds.size > 0
+                ? {
+                    reconciledSeriesIds: sweep.reconciledSeriesIds,
+                    remoteSeriesIds,
+                  }
                 : {}),
+              ...(gateFingerprintsCovered ? { seriesFingerprints: allFetchedFingerprints } : {}),
               ...(!gateIncomplete
                 ? { keptFingerprintSeriesIds: sweep.keptFingerprintSeriesIds }
                 : sweep.missingSeriesIds.size > 0
                   ? { missingSeriesIds: sweep.missingSeriesIds }
                   : {}),
-            }),
+            });
+          },
         });
         if (!gateCatalogApplied) return false;
 
@@ -5345,23 +5395,48 @@
           deferShelfCleanup: true,
           reconcileRun: async () => {
             if (completeSweep && !unchangedCatalog) {
-              return reconcileBooks(targetServerId, allFetchedBooks, {
+              const finalRetainedSeriesIds =
+                progressivelyReconciledSeriesIds.size > 0
+                  ? new Set<number>([...unchangedSeriesIds, ...progressivelyReconciledSeriesIds])
+                  : unchangedSeriesIds;
+              const finalRetainedBookIds = new Set<string>(unpersistedBooks.map((book) => book.id));
+              return reconcileBooks(targetServerId, unpersistedBooks, {
                 preserveMissing: false,
                 snapshotStartedAt,
                 ...(unpersistedFingerprints.length > 0
                   ? { seriesFingerprints: unpersistedFingerprints }
                   : {}),
-                retainedSeriesIds: unchangedSeriesIds,
-                retainedBookIds: sweep.fetchedBookIds,
+                retainedSeriesIds: finalRetainedSeriesIds,
+                retainedBookIds: finalRetainedBookIds,
                 keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
-                preSweepBookIds,
               });
             }
-            if (!completeSweep && sweep.missingSeriesIds.size > 0) {
-              return reconcileBooks(targetServerId, [], {
+            if (
+              !completeSweep &&
+              (unpersistedBooks.length > 0 ||
+                unpersistedReconciledSeriesIds.size > 0 ||
+                unpersistedMissingSeriesIds.size > 0)
+            ) {
+              const unpersistedFingerprintsCovered =
+                unpersistedFingerprints.length > 0 &&
+                unpersistedFingerprints.every((fp) =>
+                  unpersistedReconciledSeriesIds.has(fp.seriesId),
+                );
+              return reconcileBooks(targetServerId, unpersistedBooks, {
                 preserveMissing: true,
                 snapshotStartedAt,
-                missingSeriesIds: sweep.missingSeriesIds,
+                ...(unpersistedReconciledSeriesIds.size > 0
+                  ? {
+                      reconciledSeriesIds: unpersistedReconciledSeriesIds,
+                      remoteSeriesIds,
+                    }
+                  : {}),
+                ...(unpersistedFingerprintsCovered
+                  ? { seriesFingerprints: unpersistedFingerprints }
+                  : {}),
+                ...(unpersistedMissingSeriesIds.size > 0
+                  ? { missingSeriesIds: unpersistedMissingSeriesIds }
+                  : {}),
               });
             }
             return undefined;

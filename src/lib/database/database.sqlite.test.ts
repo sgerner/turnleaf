@@ -15,7 +15,10 @@ import {
   replaceBooksInTransaction,
   type BookRecord,
   type SeriesFingerprint,
+  type SeriesSyncState,
 } from './database';
+import { partitionSeriesDelta, toSeriesFingerprint } from '../kavita/mapper';
+import type { KavitaSeries } from '../kavita/types';
 import { readingNotePreferencePrefixesForServer } from '../reader/notes-backup';
 import {
   GET_SERVER_LIBRARIES_SQL,
@@ -403,7 +406,7 @@ describe('native metadata transactions against SQLite', () => {
       fileSize: null,
     };
 
-    await replaceBooksInTransaction(adapter, 'server', [s1OldDownloaded]);
+    await replaceBooksInTransaction(adapter, 'server', [s1Active, s1OldDownloaded]);
     await reconcileBooksInTransaction(
       adapter,
       'server',
@@ -412,6 +415,7 @@ describe('native metadata transactions against SQLite', () => {
       true,
       null,
       {
+        reconciledSeriesIds: new Set([1, 2, 3]),
         seriesFingerprints: [fp1, fp2, fp3],
       },
     );
@@ -436,6 +440,7 @@ describe('native metadata transactions against SQLite', () => {
         true,
         null,
         {
+          reconciledSeriesIds: new Set([1]),
           seriesFingerprints: [{ ...fp1, pages: 999 }],
         },
       ),
@@ -584,7 +589,10 @@ describe('native metadata transactions against SQLite', () => {
       '2026-09-10T00:00:00.000Z',
       true,
       null,
-      { seriesFingerprints: [fp82] },
+      {
+        reconciledSeriesIds: new Set([82]),
+        seriesFingerprints: [fp82],
+      },
     );
     expect(batchRemap).toEqual(new Map([['server:82:1406', 'server:82:1406:2114']]));
     expect(readBook(db, legacyVol3.id)).toBeUndefined();
@@ -1796,6 +1804,653 @@ describe('native metadata transactions against SQLite', () => {
       { book_id: 'primary:43:102' },
     ]);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('reconciles complete progressive batches atomically on WAL SQLite, rolls back mid-batch failures, skips reconciled series on retry, and remaps cleanly after restart', async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'turnleaf-wal-batch-'));
+    const databasePath = join(tempDir, 'turnleafSQLite.db');
+    const state: SqliteTestConnectionState = {
+      databasePath,
+      database: null,
+      isOpen: false,
+    };
+    const adapter = createSqliteTestAdapter(state);
+
+    try {
+      await adapter.open();
+      await adapter.execute('PRAGMA journal_mode = WAL;', false);
+      await adapter.execute('PRAGMA foreign_keys = ON;', false);
+      await migrateDatabase(adapter);
+      expect((await adapter.getVersion()).version).toBe(V16_MIGRATION_VERSION);
+      expect(state.database!.prepare('PRAGMA journal_mode').get()).toEqual({
+        journal_mode: 'wal',
+      });
+
+      await adapter.run(
+        `INSERT INTO server_config
+          (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          'primary',
+          'Primary server',
+          'https://primary.example.com',
+          'primary-credential',
+          '0.8.4',
+          '2026-09-01T00:00:00.000Z',
+        ],
+      );
+
+      const makeRemoteSeries = (
+        id: number,
+        pages = 300,
+        lastAdded = '2026-09-10T00:00:00.000Z',
+      ): KavitaSeries => ({
+        id,
+        libraryId: 1,
+        name: `Series ${id}`,
+        format: 3,
+        pages,
+        pagesRead: 0,
+        created: '2026-09-01T00:00:00.000Z',
+        latestReadDate: '0001-01-01T00:00:00',
+        lastChapterAddedUtc: lastAdded,
+      });
+
+      const oldS1Rescanned: BookRecord = {
+        ...baseBook,
+        id: 'primary:1:10:f100',
+        serverId: 'primary',
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 10,
+        fileId: 100,
+        title: 'Hyperion',
+        author: 'Dan Simmons',
+        series: 'Series 1',
+        pages: 480,
+        pagesRead: 120,
+        lastReadAt: '2026-09-05T00:00:00.000Z',
+        downloadPath: 'epubs/hyperion.epub',
+        downloadStatus: 'available',
+        fileSize: 210_000,
+        remoteFileSize: 210_000,
+        downloadedBytes: 210_000,
+        downloadedPages: 480,
+      };
+      const oldS1DeletedDownloaded: BookRecord = {
+        ...baseBook,
+        id: 'primary:1:18:f180',
+        serverId: 'primary',
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 18,
+        fileId: 180,
+        title: 'Hyperion Appendix',
+        author: 'Dan Simmons',
+        series: 'Series 1',
+        pages: 40,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: 'epubs/hyperion-appendix.epub',
+        downloadStatus: 'available',
+        fileSize: 50_000,
+      };
+      const oldS1DeletedUnretained: BookRecord = {
+        ...baseBook,
+        id: 'primary:1:19:f190',
+        serverId: 'primary',
+        seriesId: 1,
+        volumeId: 100,
+        chapterId: 19,
+        fileId: 190,
+        title: 'Hyperion Preview',
+        author: 'Dan Simmons',
+        series: 'Series 1',
+        pages: 15,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      };
+      const oldRemovedSeriesMovedBook: BookRecord = {
+        ...baseBook,
+        id: 'primary:42:420:f420',
+        serverId: 'primary',
+        seriesId: 42,
+        volumeId: 420,
+        chapterId: 420,
+        fileId: 420,
+        title: 'Endymion',
+        author: 'Dan Simmons',
+        series: 'Old Series 42',
+        pages: 400,
+        pagesRead: 200,
+        lastReadAt: '2026-09-06T00:00:00.000Z',
+        downloadPath: 'epubs/endymion.epub',
+        downloadStatus: 'available',
+        fileSize: 190_000,
+        remoteFileSize: 190_000,
+        downloadedBytes: 190_000,
+        downloadedPages: 400,
+      };
+      const oldRemovedSeriesDeletedBook: BookRecord = {
+        ...baseBook,
+        id: 'primary:42:421:f421',
+        serverId: 'primary',
+        seriesId: 42,
+        volumeId: 420,
+        chapterId: 421,
+        fileId: 421,
+        title: 'Deleted Side Story',
+        author: 'Dan Simmons',
+        series: 'Old Series 42',
+        pages: 30,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      };
+      const oldSeries2To8Books: BookRecord[] = [2, 3, 4, 5, 6, 7, 8].map((seriesId) => ({
+        ...baseBook,
+        id: `primary:${seriesId}:${seriesId * 10}:f${seriesId * 100}`,
+        serverId: 'primary',
+        seriesId,
+        volumeId: seriesId * 10,
+        chapterId: seriesId * 10,
+        fileId: seriesId * 100,
+        title: `Series ${seriesId} Main Book`,
+        author: 'Dan Simmons',
+        series: `Series ${seriesId}`,
+        pages: 300,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+      }));
+      const oldSeries9Book: BookRecord = {
+        ...baseBook,
+        id: 'primary:9:90:f900',
+        serverId: 'primary',
+        seriesId: 9,
+        volumeId: 90,
+        chapterId: 90,
+        fileId: 900,
+        title: 'Series 9 Untouched Book',
+        author: 'Dan Simmons',
+        series: 'Series 9',
+        pages: 310,
+        pagesRead: 31,
+        lastReadAt: '2026-09-04T00:00:00.000Z',
+        downloadPath: 'epubs/series-9.epub',
+        downloadStatus: 'available',
+        fileSize: 160_000,
+      };
+
+      const oldSeries9Summary = makeRemoteSeries(9, 310, '2026-09-01T00:00:00.000Z');
+      const oldSeries42Summary = makeRemoteSeries(42, 430, '2026-09-01T00:00:00.000Z');
+
+      await reconcileBooksInTransaction(
+        adapter,
+        'primary',
+        [
+          oldS1Rescanned,
+          oldS1DeletedDownloaded,
+          oldS1DeletedUnretained,
+          ...oldSeries2To8Books,
+          oldSeries9Book,
+          oldRemovedSeriesMovedBook,
+          oldRemovedSeriesDeletedBook,
+        ],
+        '2026-09-05T00:00:00.000Z',
+        false,
+        '2026-09-05T00:00:00.000Z',
+        {
+          seriesFingerprints: [
+            toSeriesFingerprint(oldSeries9Summary),
+            toSeriesFingerprint(oldSeries42Summary),
+          ],
+        },
+      );
+
+      const db = state.database!;
+      db.prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, server_updated_at, pending_sync, sync_revision)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, 1, 3)`,
+      ).run(
+        oldS1Rescanned.id,
+        'epubcfi(/6/8!/4/2)',
+        '//body/DocFragment[4]/body/p[2]',
+        0.25,
+        '2026-09-07T00:00:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, attempt_count, created_at, updated_at)
+         VALUES (?, ?, 1, '2026-09-07T00:00:00.000Z', '2026-09-07T00:00:00.000Z')`,
+      ).run(
+        oldS1Rescanned.id,
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 100,
+          chapterId: 10,
+          pageNum: 120,
+          bookScrollId: '//body/DocFragment[4]/body/p[2]',
+        }),
+      );
+      db.prepare(
+        `INSERT INTO bookmarks (id, book_id, cfi, href, label, excerpt, saved_at, updated_at)
+         VALUES ('bm-s1', ?, 'epubcfi(/6/8!/4/2)', 'ch4.xhtml', 'Chapter 4', 'Shrike passage', '2026-09-07T00:00:00.000Z', '2026-09-07T00:00:00.000Z')`,
+      ).run(oldS1Rescanned.id);
+      db.prepare(
+        `INSERT INTO annotations (id, book_id, cfi, excerpt, note, created_at, updated_at)
+         VALUES ('ann-s1', ?, 'epubcfi(/6/8!/4/4)', 'Highlighted', 'Important note', '2026-09-07T00:00:00.000Z', '2026-09-07T00:00:00.000Z')`,
+      ).run(oldS1Rescanned.id);
+      db.prepare(
+        `INSERT INTO reading_history (book_id, id, cfi, href, percentage, label, saved_at)
+         VALUES (?, 'hist-s1', 'epubcfi(/6/8!/4/2)', 'ch4.xhtml', 0.25, 'Jump 1', '2026-09-07T00:00:00.000Z')`,
+      ).run(oldS1Rescanned.id);
+      for (const [key, val] of [
+        [`readerBookmarks:${oldS1Rescanned.id}`, '[{"id":"bm-s1"}]'],
+        [`readerAnnotations:${oldS1Rescanned.id}`, '[{"id":"ann-s1"}]'],
+        [`readerHistory:${oldS1Rescanned.id}`, '[{"cfi":"epubcfi(/6/8!/4/2)"}]'],
+        [`readerReturnStack:${oldS1Rescanned.id}`, '["epubcfi(/6/2!/4/2)"]'],
+        [`readerHistory:${oldS1DeletedUnretained.id}`, '[]'],
+        [`readerReturnStack:${oldS1DeletedUnretained.id}`, '[]'],
+        [`readerBookmarks:${oldRemovedSeriesMovedBook.id}`, '[{"id":"bm-42"}]'],
+        [`readerAnnotations:${oldRemovedSeriesMovedBook.id}`, '[{"id":"ann-42"}]'],
+      ] as const) {
+        db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+          key,
+          val,
+          '2026-09-07T00:00:00.000Z',
+        );
+      }
+
+      db.prepare(
+        `INSERT INTO reading_state
+          (book_id, cfi, kavita_xpath, percentage, local_updated_at, synced_local_updated_at, server_updated_at, pending_sync, sync_revision)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, 1, 2)`,
+      ).run(
+        oldRemovedSeriesMovedBook.id,
+        'epubcfi(/6/12!/4/6)',
+        '//body/DocFragment[6]/body/p[3]',
+        0.5,
+        '2026-09-07T01:00:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO sync_queue
+          (book_id, payload_json, attempt_count, created_at, updated_at)
+         VALUES (?, ?, 0, '2026-09-07T01:00:00.000Z', '2026-09-07T01:00:00.000Z')`,
+      ).run(
+        oldRemovedSeriesMovedBook.id,
+        JSON.stringify({
+          libraryId: 1,
+          seriesId: 42,
+          volumeId: 420,
+          chapterId: 420,
+          pageNum: 200,
+          bookScrollId: '//body/DocFragment[6]/body/p[3]',
+        }),
+      );
+
+      // Remote 9-series catalog after Kavita rescans Series 1 and moves Endymion from removed Series 42 into Series 3
+      const remoteSeries = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) =>
+        makeRemoteSeries(id, id === 1 ? 500 : id === 3 ? 720 : 350, '2026-09-10T00:00:00.000Z'),
+      );
+      const remoteSeriesIds = new Set(remoteSeries.map((item) => item.id));
+      const batch1SeriesIds = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+      const batch1Fingerprints = remoteSeries
+        .filter((item) => batch1SeriesIds.has(item.id))
+        .map((item) => toSeriesFingerprint(item));
+
+      const incomingS1Rescanned: BookRecord = {
+        ...oldS1Rescanned,
+        id: 'primary:1:11:f101',
+        chapterId: 11,
+        fileId: 101,
+        pages: 500,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 230_000,
+        remoteFileSize: 230_000,
+        downloadedBytes: null,
+        downloadedPages: null,
+      };
+      const incomingMovedIntoS3: BookRecord = {
+        ...oldRemovedSeriesMovedBook,
+        id: 'primary:3:320:f320',
+        seriesId: 3,
+        volumeId: 30,
+        chapterId: 320,
+        fileId: 320,
+        series: 'Series 3',
+        pages: 420,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 195_000,
+        remoteFileSize: 195_000,
+        downloadedBytes: null,
+        downloadedPages: null,
+      };
+      const batch1Books: BookRecord[] = [
+        incomingS1Rescanned,
+        ...oldSeries2To8Books,
+        incomingMovedIntoS3,
+      ];
+
+      // Guardrail: preserveMissing=true without covering reconciledSeriesIds must NOT save fingerprints
+      await reconcileBooksInTransaction(
+        adapter,
+        'primary',
+        [],
+        '2026-09-10T00:00:00.000Z',
+        true,
+        '2026-09-10T00:00:00.000Z',
+        {
+          seriesFingerprints: batch1Fingerprints,
+        },
+      );
+      expect(
+        db
+          .prepare(
+            "SELECT series_id FROM series_fingerprints WHERE server_id='primary' ORDER BY series_id",
+          )
+          .all(),
+      ).toEqual([{ series_id: 9 }, { series_id: 42 }]);
+
+      // Failure injection: crashing right before fingerprint upsert rolls back Batch 1 atomically
+      state.failStatementMatching = 'INSERT INTO series_fingerprints';
+      await expect(
+        reconcileBooksInTransaction(
+          adapter,
+          'primary',
+          batch1Books,
+          '2026-09-10T00:00:00.000Z',
+          true,
+          '2026-09-10T00:00:00.000Z',
+          {
+            reconciledSeriesIds: batch1SeriesIds,
+            remoteSeriesIds,
+            seriesFingerprints: batch1Fingerprints,
+          },
+        ),
+      ).rejects.toThrow('SQLITE_IOERR: INSERT INTO series_fingerprints');
+
+      expect(readBook(state.database!, oldS1Rescanned.id)).toBeDefined();
+      expect(readBook(state.database!, incomingS1Rescanned.id)).toBeUndefined();
+      expect(readBook(state.database!, oldS1DeletedUnretained.id)).toBeDefined();
+      expect(readBook(state.database!, oldRemovedSeriesMovedBook.id)).toBeDefined();
+      expect(
+        state
+          .database!.prepare(
+            "SELECT series_id FROM series_fingerprints WHERE server_id='primary' ORDER BY series_id",
+          )
+          .all(),
+      ).toEqual([{ series_id: 9 }, { series_id: 42 }]);
+
+      // Commit Batch 1 (Series 1..8) and verify missing-chapter sweeps execute BEFORE fingerprint upserts
+      const executedStatements: string[] = [];
+      const recordingAdapter = {
+        ...adapter,
+        executeSet(tasks: capSQLiteSet[], transaction?: boolean) {
+          for (const task of tasks) {
+            executedStatements.push(task.statement ?? '');
+          }
+          return adapter.executeSet(tasks, transaction);
+        },
+      };
+
+      const batch1Remap = await reconcileBooksInTransaction(
+        recordingAdapter,
+        'primary',
+        batch1Books,
+        '2026-09-10T00:00:00.000Z',
+        true,
+        '2026-09-10T00:00:00.000Z',
+        {
+          reconciledSeriesIds: batch1SeriesIds,
+          remoteSeriesIds,
+          seriesFingerprints: batch1Fingerprints,
+        },
+      );
+
+      expect(batch1Remap).toEqual(
+        new Map([
+          [oldS1Rescanned.id, incomingS1Rescanned.id],
+          [oldRemovedSeriesMovedBook.id, incomingMovedIntoS3.id],
+        ]),
+      );
+
+      let lastDeleteUnretainedIndex = -1;
+      executedStatements.forEach((sql, idx) => {
+        if (sql.includes('DELETE FROM books WHERE server_id=? AND remote_available=0')) {
+          lastDeleteUnretainedIndex = idx;
+        }
+      });
+      const firstFingerprintInsertIndex = executedStatements.findIndex((sql) =>
+        sql.includes('INSERT INTO series_fingerprints'),
+      );
+      expect(lastDeleteUnretainedIndex).toBeGreaterThan(-1);
+      expect(firstFingerprintInsertIndex).toBeGreaterThan(lastDeleteUnretainedIndex);
+
+      // Interrupted after Batch 1: Series 1 & moved Series 42->3 data transferred, deleted S1 chapters swept, Series 9 untouched
+      expect(readBook(state.database!, oldS1Rescanned.id)).toBeUndefined();
+      expect(readBook(state.database!, incomingS1Rescanned.id)).toMatchObject({
+        remote_available: 1,
+        download_path: 'epubs/hyperion.epub',
+        download_status: 'available',
+        pages: 500,
+        pages_read: 125,
+      });
+      expect(readBook(state.database!, oldS1DeletedDownloaded.id)).toMatchObject({
+        remote_available: 0,
+      });
+      expect(readBook(state.database!, oldS1DeletedUnretained.id)).toBeUndefined();
+      expect(
+        state
+          .database!.prepare('SELECT key FROM preferences WHERE key LIKE ?')
+          .all(`%${oldS1DeletedUnretained.id}`),
+      ).toEqual([]);
+
+      expect(readBook(state.database!, oldRemovedSeriesMovedBook.id)).toBeUndefined();
+      expect(readBook(state.database!, incomingMovedIntoS3.id)).toMatchObject({
+        series_id: 3,
+        remote_available: 1,
+        download_path: 'epubs/endymion.epub',
+        download_status: 'available',
+        pages: 420,
+        pages_read: 210,
+      });
+      // Unfetched Series 9 local book and prior fingerprint remain untouched across the Batch 1 interruption
+      expect(readBook(state.database!, oldSeries9Book.id)).toMatchObject({
+        remote_available: 1,
+        pages_read: 31,
+      });
+
+      expect(state.database!.prepare('SELECT book_id FROM bookmarks ORDER BY id').all()).toEqual([
+        { book_id: incomingS1Rescanned.id },
+      ]);
+      expect(state.database!.prepare('SELECT book_id FROM annotations ORDER BY id').all()).toEqual([
+        { book_id: incomingS1Rescanned.id },
+      ]);
+      expect(
+        state.database!.prepare('SELECT book_id FROM reading_history ORDER BY id').all(),
+      ).toEqual([{ book_id: incomingS1Rescanned.id }]);
+      expect(
+        state
+          .database!.prepare('SELECT value FROM preferences WHERE key=?')
+          .get(`readerReturnStack:${incomingS1Rescanned.id}`),
+      ).toEqual({ value: '["epubcfi(/6/2!/4/2)"]' });
+      expect(
+        state
+          .database!.prepare('SELECT value FROM preferences WHERE key=?')
+          .get(`readerBookmarks:${incomingMovedIntoS3.id}`),
+      ).toEqual({ value: '[{"id":"bm-42"}]' });
+
+      // Simulate force-stop / cold app restart on WAL SQLite after interrupted Batch 1
+      await adapter.close();
+      expect(state.database).toBeNull();
+      await adapter.open();
+      await adapter.execute('PRAGMA journal_mode = WAL;', false);
+      await adapter.execute('PRAGMA foreign_keys = ON;', false);
+      expect((await adapter.getVersion()).version).toBe(V16_MIGRATION_VERSION);
+
+      const reopenedDb = state.database!;
+      const savedFingerprintRows = reopenedDb
+        .prepare("SELECT * FROM series_fingerprints WHERE server_id='primary'")
+        .all() as Array<Record<string, unknown>>;
+      const fingerprints = new Map<number, SeriesFingerprint>();
+      for (const row of savedFingerprintRows) {
+        const coverToken = row.cover_token ? String(row.cover_token) : '';
+        fingerprints.set(Number(row.series_id), {
+          seriesId: Number(row.series_id),
+          libraryId: Number(row.library_id),
+          name: row.name == null ? null : String(row.name),
+          format: Number(row.format),
+          pages: Number(row.pages),
+          pagesRead: row.pages_read == null ? null : Number(row.pages_read),
+          created: String(row.created),
+          latestReadDate: String(row.latest_read_date),
+          lastChapterAddedUtc: String(row.last_chapter_added_utc),
+          ...(coverToken ? { coverToken } : {}),
+        });
+      }
+      const activeSeriesRows = reopenedDb
+        .prepare(
+          "SELECT DISTINCT series_id FROM books WHERE server_id='primary' AND remote_available=1",
+        )
+        .all() as Array<{ series_id: number }>;
+      const syncStateAfterRestart: SeriesSyncState = {
+        fingerprints,
+        seriesIdsWithBooks: new Set(activeSeriesRows.map((row) => Number(row.series_id))),
+      };
+
+      // Retrying without further Kavita changes skips reconciled Batch 1 series (1..8) and fetches only Series 9
+      const retryPartition = partitionSeriesDelta(remoteSeries, syncStateAfterRestart);
+      expect(retryPartition.unchangedSeriesIds).toEqual(batch1SeriesIds);
+      expect(retryPartition.seriesToFetch.map((item) => item.id)).toEqual([9]);
+
+      // Now simulate another Kavita edit to Series 1 & Series 3 after the restart before completing the refresh
+      const editedSeries1Summary = makeRemoteSeries(1, 520, '2026-09-11T00:00:00.000Z');
+      const editedSeries3Summary = makeRemoteSeries(3, 720, '2026-09-11T00:00:00.000Z');
+      const editedS1Book: BookRecord = {
+        ...incomingS1Rescanned,
+        id: 'primary:1:12:f102',
+        chapterId: 12,
+        fileId: 102,
+        pages: 520,
+        fileSize: 235_000,
+        remoteFileSize: 235_000,
+      };
+      const editedS3MovedBook: BookRecord = {
+        ...incomingMovedIntoS3,
+        id: 'primary:3:321:f320',
+        chapterId: 321,
+        fileId: 320,
+      };
+      const postRestartEditRemap = await reconcileBooksInTransaction(
+        adapter,
+        'primary',
+        [editedS1Book, oldSeries2To8Books[1]!, editedS3MovedBook],
+        '2026-09-11T00:00:00.000Z',
+        true,
+        '2026-09-11T00:00:00.000Z',
+        {
+          reconciledSeriesIds: new Set([1, 3]),
+          remoteSeriesIds,
+          seriesFingerprints: [
+            toSeriesFingerprint(editedSeries1Summary),
+            toSeriesFingerprint(editedSeries3Summary),
+          ],
+        },
+      );
+      expect(postRestartEditRemap).toEqual(
+        new Map([
+          [incomingS1Rescanned.id, editedS1Book.id],
+          [incomingMovedIntoS3.id, editedS3MovedBook.id],
+        ]),
+      );
+
+      // No duplicate rows exist in Series 1 or Series 3, and queued uploads stay joined to remote_available = 1 books
+      expect(
+        reopenedDb
+          .prepare(
+            "SELECT id FROM books WHERE server_id='primary' AND series_id IN (1, 3) AND remote_available=1 ORDER BY id",
+          )
+          .all(),
+      ).toEqual([
+        { id: editedS1Book.id },
+        { id: oldSeries2To8Books[1]!.id },
+        { id: editedS3MovedBook.id },
+      ]);
+      const activeQueuedUploads = reopenedDb
+        .prepare(
+          `SELECT sync_queue.book_id, sync_queue.payload_json
+           FROM sync_queue
+           INNER JOIN books ON books.id = sync_queue.book_id
+           WHERE books.server_id='primary' AND books.remote_available=1
+           ORDER BY sync_queue.book_id`,
+        )
+        .all() as Array<{ book_id: string; payload_json: string }>;
+      expect(activeQueuedUploads.map((row) => row.book_id)).toEqual([
+        editedS1Book.id,
+        editedS3MovedBook.id,
+      ]);
+      expect(JSON.parse(activeQueuedUploads[0]!.payload_json)).toMatchObject({
+        seriesId: 1,
+        chapterId: 12,
+      });
+      expect(JSON.parse(activeQueuedUploads[1]!.payload_json)).toMatchObject({
+        seriesId: 3,
+        chapterId: 321,
+      });
+
+      // Complete the remaining Series 9 refresh & final sweep without preSweepBookIds
+      const refreshedSeries9Book: BookRecord = {
+        ...oldSeries9Book,
+        pages: 350,
+      };
+      await reconcileBooksInTransaction(
+        adapter,
+        'primary',
+        [refreshedSeries9Book],
+        '2026-09-11T00:01:00.000Z',
+        false,
+        '2026-09-11T00:01:00.000Z',
+        {
+          retainedSeriesIds: batch1SeriesIds,
+          retainedBookIds: new Set([refreshedSeries9Book.id]),
+          seriesFingerprints: [toSeriesFingerprint(remoteSeries[8]!)],
+          keptFingerprintSeriesIds: remoteSeriesIds,
+        },
+      );
+
+      // Remaining removed Series 42 unretained book & stale fingerprint are pruned cleanly
+      expect(readBook(reopenedDb, oldRemovedSeriesDeletedBook.id)).toBeUndefined();
+      expect(
+        reopenedDb
+          .prepare(
+            "SELECT series_id FROM series_fingerprints WHERE server_id='primary' ORDER BY series_id",
+          )
+          .all(),
+      ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((series_id) => ({ series_id })));
+      expect(reopenedDb.prepare('PRAGMA user_version').get()).toEqual({
+        user_version: V16_MIGRATION_VERSION,
+      });
+      expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      await adapter.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('adds a server-scoped title index for ordered library reads', async () => {
@@ -4797,10 +5452,12 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       'primary',
       [],
       '2026-08-03T00:00:00.000Z',
-      true,
+      false,
       null,
       {
+        retainedSeriesIds: new Set([42, 77, 88]),
         seriesFingerprints: [fp77],
+        keptFingerprintSeriesIds: new Set([77]),
       },
     );
 

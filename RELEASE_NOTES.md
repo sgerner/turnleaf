@@ -25,6 +25,8 @@
 - fix: harden recovery for file-backed upload receipts
 - test: keep Android reading journey mid-chapter checkpoint before final page
 - feat(reader): complete linear EPUBs automatically on final linear pages
+- test: extend Vitest timeout for full-component compiler and workflow gate checks
+- fix: reconcile complete series batches atomically before saving fingerprints
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0

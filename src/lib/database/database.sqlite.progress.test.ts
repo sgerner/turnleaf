@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { KavitaClient } from '../kavita/client';
-import { mapSeriesToBooks } from '../kavita/mapper';
+import { mapSeriesToBooks, partitionSeriesDelta, toSeriesFingerprint } from '../kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
+import type { KavitaSeries } from '../kavita/types';
 import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
@@ -6259,6 +6260,206 @@ describe('native progress transactions against SQLite', () => {
         ?.prepare('SELECT COUNT(*) AS count FROM annotations WHERE book_id=?')
         .get(orphanBookId),
     ).toEqual({ count: 0 });
+    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('preserves getPendingSync and getSyncStatus across interrupted progressive batches, WAL restart, retry, and subsequent Kavita edits', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+
+    const makeSeries = (
+      id: number,
+      pages = 200,
+      added = '2026-09-10T00:00:00.000Z',
+    ): KavitaSeries => ({
+      id,
+      libraryId: 1,
+      name: `Series ${id}`,
+      format: 3,
+      pages,
+      pagesRead: 0,
+      created: '2026-09-01T00:00:00.000Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: added,
+    });
+
+    const oldS1Book = createTestBook({
+      id: 'server:1:10:f100',
+      serverId: server.id,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      fileId: 100,
+      title: 'Foundation',
+      author: 'Isaac Asimov',
+      series: 'Series 1',
+      pages: 240,
+      pagesRead: 60,
+      downloadPath: 'books/foundation.epub',
+      downloadStatus: 'available',
+      fileSize: 120_000,
+    });
+    const oldS1DeletedRetained = createTestBook({
+      id: 'server:1:15:f150',
+      serverId: server.id,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 15,
+      fileId: 150,
+      title: 'Foundation Deleted Notes',
+      author: 'Isaac Asimov',
+      series: 'Series 1',
+      downloadPath: 'books/foundation-notes.epub',
+      downloadStatus: 'available',
+      fileSize: 40_000,
+    });
+    const oldS1DeletedUnretained = createTestBook({
+      id: 'server:1:16:f160',
+      serverId: server.id,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 16,
+      fileId: 160,
+      title: 'Foundation Ephemeral',
+      author: 'Isaac Asimov',
+      series: 'Series 1',
+    });
+    const oldSeries2To8 = [2, 3, 4, 5, 6, 7, 8].map((seriesId) =>
+      createTestBook({
+        id: `server:${seriesId}:${seriesId * 10}:f${seriesId * 100}`,
+        serverId: server.id,
+        seriesId,
+        volumeId: seriesId * 10,
+        chapterId: seriesId * 10,
+        fileId: seriesId * 100,
+        title: `Series ${seriesId} Book`,
+        author: 'Isaac Asimov',
+        series: `Series ${seriesId}`,
+      }),
+    );
+    const oldSeries9 = createTestBook({
+      id: 'server:9:90:f900',
+      serverId: server.id,
+      seriesId: 9,
+      volumeId: 90,
+      chapterId: 90,
+      fileId: 900,
+      title: 'Series 9 Book',
+      author: 'Isaac Asimov',
+      series: 'Series 9',
+    });
+
+    await database.reconcileBooks(server.id, [
+      oldS1Book,
+      oldS1DeletedRetained,
+      oldS1DeletedUnretained,
+      ...oldSeries2To8,
+      oldSeries9,
+    ]);
+    await database.saveLocalProgress(
+      oldS1Book,
+      'epubcfi(/6/6!/4/2)',
+      '//body/DocFragment[3]/body/p[1]',
+      0.5,
+    );
+    await database.setPreferences(
+      new Map([
+        [`readerBookmarks:${oldS1Book.id}`, '[{"id":"bm-1"}]'],
+        [`readerAnnotations:${oldS1Book.id}`, '[{"id":"ann-1"}]'],
+      ]),
+    );
+
+    const remoteSeries = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => makeSeries(id));
+    const remoteSeriesIds = new Set(remoteSeries.map((item) => item.id));
+    const batch1Ids = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+    const rescannedS1Book = {
+      ...oldS1Book,
+      id: 'server:1:11:f101',
+      chapterId: 11,
+      fileId: 101,
+      pages: 260,
+      pagesRead: 0,
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none' as const,
+      fileSize: 125_000,
+    };
+
+    const batchRemap = await database.reconcileBooks(
+      server.id,
+      [rescannedS1Book, ...oldSeries2To8],
+      {
+        preserveMissing: true,
+        snapshotStartedAt: '2026-09-10T00:00:00.000Z',
+        reconciledSeriesIds: batch1Ids,
+        remoteSeriesIds,
+        seriesFingerprints: remoteSeries
+          .filter((item) => batch1Ids.has(item.id))
+          .map((item) => toSeriesFingerprint(item)),
+      },
+    );
+    expect(batchRemap).toEqual(new Map([[oldS1Book.id, rescannedS1Book.id]]));
+
+    // Interrupted after Batch 1: getPendingSync and getSyncStatus surface the remapped chapter immediately
+    const pendingAfterBatch1 = await database.getPendingSync(server.id);
+    expect(pendingAfterBatch1).toHaveLength(1);
+    expect(pendingAfterBatch1[0]?.bookId).toBe(rescannedS1Book.id);
+    expect(JSON.parse(pendingAfterBatch1[0]!.payload)).toMatchObject({
+      seriesId: 1,
+      chapterId: 11,
+    });
+    await expect(database.getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 1,
+    });
+    await expect(database.getBookById(oldS1DeletedRetained.id)).resolves.toMatchObject({
+      remoteAvailable: false,
+    });
+    await expect(database.getBookById(oldS1DeletedUnretained.id)).resolves.toBeNull();
+    await expect(database.getBookById(oldSeries9.id)).resolves.toMatchObject({
+      remoteAvailable: true,
+    });
+
+    // Reopen WAL SQLite database (simulated restart), verify delta skip and subsequent Kavita edit
+    const reopened = await reopenDatabase(database);
+    const syncState = await reopened.getSeriesSyncState(server.id);
+    const delta = partitionSeriesDelta(remoteSeries, syncState);
+    expect(delta.unchangedSeriesIds).toEqual(batch1Ids);
+    expect(delta.seriesToFetch.map((item) => item.id)).toEqual([9]);
+
+    const secondEditS1Book = {
+      ...rescannedS1Book,
+      id: 'server:1:12:f102',
+      chapterId: 12,
+      fileId: 102,
+      pages: 280,
+    };
+    const editRemap = await reopened.reconcileBooks(server.id, [secondEditS1Book], {
+      preserveMissing: true,
+      snapshotStartedAt: '2026-09-11T00:00:00.000Z',
+      reconciledSeriesIds: new Set([1]),
+      remoteSeriesIds,
+      seriesFingerprints: [toSeriesFingerprint(makeSeries(1, 280, '2026-09-11T00:00:00.000Z'))],
+    });
+    expect(editRemap).toEqual(new Map([[rescannedS1Book.id, secondEditS1Book.id]]));
+
+    const pendingAfterSecondEdit = await reopened.getPendingSync(server.id);
+    expect(pendingAfterSecondEdit).toHaveLength(1);
+    expect(pendingAfterSecondEdit[0]?.bookId).toBe(secondEditS1Book.id);
+    expect(JSON.parse(pendingAfterSecondEdit[0]!.payload)).toMatchObject({
+      seriesId: 1,
+      chapterId: 12,
+    });
+    await expect(reopened.getSyncStatus(server.id)).resolves.toMatchObject({
+      pendingCount: 1,
+    });
+    const prefsAfterRestart = await reopened.getPreferences([
+      `readerBookmarks:${secondEditS1Book.id}`,
+      `readerAnnotations:${secondEditS1Book.id}`,
+    ]);
+    expect(prefsAfterRestart.get(`readerBookmarks:${secondEditS1Book.id}`)).toBe('[{"id":"bm-1"}]');
+    expect(prefsAfterRestart.get(`readerAnnotations:${secondEditS1Book.id}`)).toBe(
+      '[{"id":"ann-1"}]',
+    );
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

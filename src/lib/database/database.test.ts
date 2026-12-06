@@ -32,8 +32,9 @@ import {
   type SeriesFingerprint,
 } from './database';
 import { BOOT_THEME_STORAGE_KEY, themeTokens } from '../themes/themes';
-import { mapSeriesToBooks } from '../kavita/mapper';
+import { mapSeriesToBooks, partitionSeriesDelta, toSeriesFingerprint } from '../kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
+import type { KavitaSeries } from '../kavita/types';
 import { createTestBook, testServer } from './fixtures/test-records';
 
 const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
@@ -2000,6 +2001,7 @@ it('persists browser progressive batches and fingerprints atomically, cleans up 
   // Progressive batch persistence for series 2 & 3
   await reconcileBooks('server', [bookS2Unretained, bookS2Downloaded, bookS3Unretained], {
     preserveMissing: true,
+    reconciledSeriesIds: new Set([2, 3]),
     seriesFingerprints: [fp2, fp3],
   });
 
@@ -3696,4 +3698,308 @@ it('queues chapter-scoped bookScrollId with single-spine pageNum 1 and projects 
     localPercentage: 1,
   });
   expect(completedSingle?.hasActiveLocator).toBeUndefined();
+});
+
+it('reconciles complete progressive batches atomically in browser storage, guards fingerprints, skips reconciled series on retry, and remaps cleanly after restart', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await saveServer({ ...testServer, id: 'primary' });
+
+  const makeRemoteSeries = (
+    id: number,
+    pages = 250,
+    added = '2026-09-10T00:00:00.000Z',
+  ): KavitaSeries => ({
+    id,
+    libraryId: 1,
+    name: `Series ${id}`,
+    format: 3,
+    pages,
+    pagesRead: 0,
+    created: '2026-09-01T00:00:00.000Z',
+    latestReadDate: '0001-01-01T00:00:00',
+    lastChapterAddedUtc: added,
+  });
+
+  const oldS1Book = createTestBook({
+    id: 'primary:1:10:f100',
+    serverId: 'primary',
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 10,
+    fileId: 100,
+    title: 'Solaris',
+    author: 'Stanislaw Lem',
+    series: 'Series 1',
+    pages: 220,
+    pagesRead: 55,
+    downloadPath: 'books/solaris.epub',
+    downloadStatus: 'available',
+    fileSize: 140_000,
+  });
+  const oldS1DeletedDownloaded = createTestBook({
+    id: 'primary:1:18:f180',
+    serverId: 'primary',
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 18,
+    fileId: 180,
+    title: 'Solaris Appendix',
+    author: 'Stanislaw Lem',
+    series: 'Series 1',
+    downloadPath: 'books/solaris-appendix.epub',
+    downloadStatus: 'available',
+    fileSize: 30_000,
+  });
+  const oldS1DeletedUnretained = createTestBook({
+    id: 'primary:1:19:f190',
+    serverId: 'primary',
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 19,
+    fileId: 190,
+    title: 'Solaris Sample',
+    author: 'Stanislaw Lem',
+    series: 'Series 1',
+  });
+  const oldRemovedSeriesMovedBook = createTestBook({
+    id: 'primary:42:420:f420',
+    serverId: 'primary',
+    seriesId: 42,
+    volumeId: 420,
+    chapterId: 420,
+    fileId: 420,
+    title: 'The Invincible',
+    author: 'Stanislaw Lem',
+    series: 'Old Series 42',
+    pages: 200,
+    pagesRead: 100,
+    downloadPath: 'books/invincible.epub',
+    downloadStatus: 'available',
+    fileSize: 110_000,
+  });
+  const oldSeries2To8 = [2, 3, 4, 5, 6, 7, 8].map((seriesId) =>
+    createTestBook({
+      id: `primary:${seriesId}:${seriesId * 10}:f${seriesId * 100}`,
+      serverId: 'primary',
+      seriesId,
+      volumeId: seriesId * 10,
+      chapterId: seriesId * 10,
+      fileId: seriesId * 100,
+      title: `Series ${seriesId} Novel`,
+      author: 'Stanislaw Lem',
+      series: `Series ${seriesId}`,
+    }),
+  );
+  const oldSeries9 = createTestBook({
+    id: 'primary:9:90:f900',
+    serverId: 'primary',
+    seriesId: 9,
+    volumeId: 90,
+    chapterId: 90,
+    fileId: 900,
+    title: 'Series 9 Novel',
+    author: 'Stanislaw Lem',
+    series: 'Series 9',
+  });
+
+  await reconcileBooks(
+    'primary',
+    [
+      oldS1Book,
+      oldS1DeletedDownloaded,
+      oldS1DeletedUnretained,
+      ...oldSeries2To8,
+      oldSeries9,
+      oldRemovedSeriesMovedBook,
+    ],
+    {
+      preserveMissing: false,
+      seriesFingerprints: [
+        toSeriesFingerprint(makeRemoteSeries(9, 250, '2026-09-01T00:00:00.000Z')),
+        toSeriesFingerprint(makeRemoteSeries(42, 200, '2026-09-01T00:00:00.000Z')),
+      ],
+    },
+  );
+
+  await saveLocalProgress(oldS1Book, 'epubcfi(/6/4!/4/2)', '//body/DocFragment[2]/body/p[1]', 0.5);
+  await saveLocalProgress(
+    oldRemovedSeriesMovedBook,
+    'epubcfi(/6/8!/4/2)',
+    '//body/DocFragment[4]/body/p[2]',
+    0.5,
+  );
+  await setPreferences(
+    new Map([
+      [`readerBookmarks:${oldS1Book.id}`, '[{"id":"bm-s1"}]'],
+      [`readerAnnotations:${oldS1Book.id}`, '[{"id":"ann-s1"}]'],
+      [`readerHistory:${oldS1Book.id}`, '[{"cfi":"epubcfi(/6/4!/4/2)"}]'],
+      [`readerReturnStack:${oldS1Book.id}`, '["epubcfi(/6/2!/4/2)"]'],
+      [`readerHistory:${oldS1DeletedUnretained.id}`, '[]'],
+      [`readerReturnStack:${oldS1DeletedUnretained.id}`, '[]'],
+      [`readerBookmarks:${oldRemovedSeriesMovedBook.id}`, '[{"id":"bm-42"}]'],
+    ]),
+  );
+
+  const remoteSeries = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => makeRemoteSeries(id));
+  const remoteSeriesIds = new Set(remoteSeries.map((item) => item.id));
+  const batch1Ids = new Set([1, 2, 3, 4, 5, 6, 7, 8]);
+  const batch1Fingerprints = remoteSeries
+    .filter((item) => batch1Ids.has(item.id))
+    .map((item) => toSeriesFingerprint(item));
+
+  // Guardrail: preserveMissing=true without reconciledSeriesIds coverage ignores seriesFingerprints
+  await reconcileBooks('primary', [], {
+    preserveMissing: true,
+    seriesFingerprints: batch1Fingerprints,
+  });
+  expect(
+    [...(await getSeriesSyncState('primary')).fingerprints.keys()].sort((a, b) => a - b),
+  ).toEqual([9, 42]);
+
+  const rescannedS1Book: BookRecord = {
+    ...oldS1Book,
+    id: 'primary:1:11:f101',
+    chapterId: 11,
+    fileId: 101,
+    pages: 240,
+    pagesRead: 0,
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 145_000,
+  };
+  const movedIntoS3Book: BookRecord = {
+    ...oldRemovedSeriesMovedBook,
+    id: 'primary:3:320:f320',
+    seriesId: 3,
+    volumeId: 30,
+    chapterId: 320,
+    fileId: 320,
+    series: 'Series 3',
+    pages: 210,
+    pagesRead: 0,
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 112_000,
+  };
+
+  const batch1Remap = await reconcileBooks(
+    'primary',
+    [rescannedS1Book, ...oldSeries2To8, movedIntoS3Book],
+    {
+      preserveMissing: true,
+      snapshotStartedAt: '2026-09-10T00:00:00.000Z',
+      reconciledSeriesIds: batch1Ids,
+      remoteSeriesIds,
+      seriesFingerprints: batch1Fingerprints,
+    },
+  );
+  expect(batch1Remap).toEqual(
+    new Map([
+      [oldS1Book.id, rescannedS1Book.id],
+      [oldRemovedSeriesMovedBook.id, movedIntoS3Book.id],
+    ]),
+  );
+
+  // Interrupted after Batch 1: state transferred, deleted chapters swept, Series 9 untouched
+  await expect(getBookById(oldS1Book.id)).resolves.toBeNull();
+  await expect(getBookById(rescannedS1Book.id)).resolves.toMatchObject({
+    remoteAvailable: true,
+    downloadPath: 'books/solaris.epub',
+    downloadStatus: 'available',
+    pagesRead: 120,
+  });
+  await expect(getBookById(oldS1DeletedDownloaded.id)).resolves.toMatchObject({
+    remoteAvailable: false,
+  });
+  await expect(getBookById(oldS1DeletedUnretained.id)).resolves.toBeNull();
+  await expect(getBookById(movedIntoS3Book.id)).resolves.toMatchObject({
+    seriesId: 3,
+    remoteAvailable: true,
+    downloadPath: 'books/invincible.epub',
+  });
+  await expect(getBookById(oldSeries9.id)).resolves.toMatchObject({
+    remoteAvailable: true,
+  });
+
+  const pendingAfterBatch1 = await getPendingSync('primary');
+  expect(pendingAfterBatch1.map((item) => item.bookId).sort()).toEqual([
+    rescannedS1Book.id,
+    movedIntoS3Book.id,
+  ]);
+  await expect(getSyncStatus('primary')).resolves.toMatchObject({ pendingCount: 2 });
+
+  const prefs = await getPreferences([
+    `readerBookmarks:${rescannedS1Book.id}`,
+    `readerAnnotations:${rescannedS1Book.id}`,
+    `readerHistory:${rescannedS1Book.id}`,
+    `readerReturnStack:${rescannedS1Book.id}`,
+    `readerHistory:${oldS1DeletedUnretained.id}`,
+    `readerReturnStack:${oldS1DeletedUnretained.id}`,
+    `readerBookmarks:${movedIntoS3Book.id}`,
+  ]);
+  expect(prefs.get(`readerBookmarks:${rescannedS1Book.id}`)).toBe('[{"id":"bm-s1"}]');
+  expect(prefs.get(`readerAnnotations:${rescannedS1Book.id}`)).toBe('[{"id":"ann-s1"}]');
+  expect(prefs.get(`readerHistory:${rescannedS1Book.id}`)).toBe('[{"cfi":"epubcfi(/6/4!/4/2)"}]');
+  expect(prefs.get(`readerReturnStack:${rescannedS1Book.id}`)).toBe('["epubcfi(/6/2!/4/2)"]');
+  expect(prefs.has(`readerHistory:${oldS1DeletedUnretained.id}`)).toBe(false);
+  expect(prefs.has(`readerReturnStack:${oldS1DeletedUnretained.id}`)).toBe(false);
+  expect(prefs.get(`readerBookmarks:${movedIntoS3Book.id}`)).toBe('[{"id":"bm-42"}]');
+
+  // Retry after interruption skips Batch 1 series (1..8) and fetches only Series 9
+  const syncStateAfterBatch1 = await getSeriesSyncState('primary');
+  const retryDelta = partitionSeriesDelta(remoteSeries, syncStateAfterBatch1);
+  expect(retryDelta.unchangedSeriesIds).toEqual(batch1Ids);
+  expect(retryDelta.seriesToFetch.map((item) => item.id)).toEqual([9]);
+
+  // Simulate app restart (new Storage instance hydrated with persisted JSON) + subsequent Kavita edit
+  const restartedStorage = new MemoryStorage();
+  restartedStorage.setItem(BROWSER_STORAGE_KEY, storage.getItem(BROWSER_STORAGE_KEY)!);
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: restartedStorage,
+  });
+
+  const editedS1Book: BookRecord = {
+    ...rescannedS1Book,
+    id: 'primary:1:12:f102',
+    chapterId: 12,
+    fileId: 102,
+    pages: 260,
+  };
+  const postRestartRemap = await reconcileBooks('primary', [editedS1Book], {
+    preserveMissing: true,
+    snapshotStartedAt: '2026-09-11T00:00:00.000Z',
+    reconciledSeriesIds: new Set([1]),
+    remoteSeriesIds,
+    seriesFingerprints: [toSeriesFingerprint(makeRemoteSeries(1, 260, '2026-09-11T00:00:00.000Z'))],
+  });
+  expect(postRestartRemap).toEqual(new Map([[rescannedS1Book.id, editedS1Book.id]]));
+
+  // Finish final sweep for Series 9 without preSweepBookIds
+  await reconcileBooks('primary', [oldSeries9], {
+    preserveMissing: false,
+    snapshotStartedAt: '2026-09-11T00:01:00.000Z',
+    retainedSeriesIds: batch1Ids,
+    retainedBookIds: new Set([oldSeries9.id]),
+    seriesFingerprints: [toSeriesFingerprint(remoteSeries[8]!)],
+    keptFingerprintSeriesIds: remoteSeriesIds,
+  });
+
+  const finalSyncState = await getSeriesSyncState('primary');
+  expect([...finalSyncState.fingerprints.keys()].sort((a, b) => a - b)).toEqual([
+    1, 2, 3, 4, 5, 6, 7, 8, 9,
+  ]);
+  const finalPending = await getPendingSync('primary');
+  expect(finalPending.map((item) => item.bookId).sort()).toEqual([
+    editedS1Book.id,
+    movedIntoS3Book.id,
+  ]);
+  await expect(getSyncStatus('primary')).resolves.toMatchObject({ pendingCount: 2 });
 });

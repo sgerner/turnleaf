@@ -124,6 +124,7 @@ export function partitionSeriesDelta(
 
 export interface CatalogSweepTracker {
   readonly fetchedBookIds: Set<string>;
+  readonly reconciledSeriesIds: Set<number>;
   readonly keptFingerprintSeriesIds: Set<number>;
   readonly missingSeriesIds: Set<number>;
   readonly failedSeriesIds: Set<number>;
@@ -132,11 +133,13 @@ export interface CatalogSweepTracker {
 
 export function createCatalogSweepTracker(): CatalogSweepTracker {
   const fetchedBookIds = new Set<string>();
+  const reconciledSeriesIds = new Set<number>();
   const keptFingerprintSeriesIds = new Set<number>();
   const missingSeriesIds = new Set<number>();
   const failedSeriesIds = new Set<number>();
   return {
     fetchedBookIds,
+    reconciledSeriesIds,
     keptFingerprintSeriesIds,
     missingSeriesIds,
     failedSeriesIds,
