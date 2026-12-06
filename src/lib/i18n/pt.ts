@@ -141,7 +141,10 @@ export const pt: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     'A conexão funcionou, mas a configuração local não pôde ser salva e a chave não pôde ser removida. Tente novamente ou remova o servidor nas configurações.',
   'onboarding.error.setupFailed': 'O Turnleaf não conseguiu concluir a configuração.',
+  'onboarding.error.emptyServerUrl': 'Insira o endereço do seu servidor Kavita.',
   'onboarding.error.invalidServerUrl': 'Insira uma URL de servidor Kavita HTTP ou HTTPS válida.',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'Remova as credenciais e os parâmetros de consulta do endereço do servidor.',
   'onboarding.error.credentialSaveFailed':
     'O Turnleaf não conseguiu salvar a chave do Kavita no armazenamento seguro.',
   'kavita.error.authRejected': 'O Kavita rejeitou esta chave de autenticação.',
@@ -861,4 +864,15 @@ export const pt: PartialMessages = {
   'continuity.keepingAction': 'Mantendo biblioteca…',
   'continuity.resetAction': 'Redefinir dados locais',
   'continuity.resettingAction': 'Redefinindo…',
+  'continuity.detail.server': 'Servidor',
+  'continuity.detail.account': 'Conta do Kavita',
+  'continuity.detail.accountUnverified': 'Não verificada',
+  'continuity.detail.libraries': 'Bibliotecas',
+  'continuity.detail.localData': 'Neste dispositivo',
+  'continuity.detail.booksOne': '{count} livro salvo',
+  'continuity.detail.booksOther': '{count} livros salvos',
+  'continuity.detail.downloadsOne': '{count} arquivo baixado',
+  'continuity.detail.downloadsOther': '{count} arquivos baixados',
+  'continuity.detail.pendingSyncOne': '{count} sincronização pendente',
+  'continuity.detail.pendingSyncOther': '{count} sincronizações pendentes',
 };

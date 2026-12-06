@@ -89,7 +89,10 @@ export const en = {
   'onboarding.error.setupCleanupFailed':
     'The connection worked, but local setup could not be saved and the auth key could not be cleaned up. Retry setup or remove the server from settings.',
   'onboarding.error.setupFailed': 'Turnleaf could not complete setup.',
+  'onboarding.error.emptyServerUrl': 'Enter your Kavita server address.',
   'onboarding.error.invalidServerUrl': 'Enter a valid HTTP or HTTPS Kavita server URL.',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'Remove credentials and query parameters from the server address.',
   'onboarding.error.credentialSaveFailed':
     'Turnleaf could not save the Kavita auth key in secure storage.',
   'kavita.error.authRejected': 'Kavita rejected this auth key.',
@@ -842,6 +845,17 @@ export const en = {
   'continuity.keepingAction': 'Keeping library…',
   'continuity.resetAction': 'Reset local data',
   'continuity.resettingAction': 'Resetting…',
+  'continuity.detail.server': 'Server',
+  'continuity.detail.account': 'Kavita account',
+  'continuity.detail.accountUnverified': 'Unverified',
+  'continuity.detail.libraries': 'Libraries',
+  'continuity.detail.localData': 'On this device',
+  'continuity.detail.booksOne': '{count} saved book',
+  'continuity.detail.booksOther': '{count} saved books',
+  'continuity.detail.downloadsOne': '{count} download',
+  'continuity.detail.downloadsOther': '{count} downloads',
+  'continuity.detail.pendingSyncOne': '{count} pending sync',
+  'continuity.detail.pendingSyncOther': '{count} pending syncs',
 } as const satisfies Record<string, string>;
 
 export type MessageKey = keyof typeof en;

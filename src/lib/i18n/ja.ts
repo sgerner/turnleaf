@@ -138,8 +138,11 @@ export const ja: PartialMessages = {
   'onboarding.error.setupCleanupFailed':
     '接続は成功しましたが、ローカル設定の保存および認証キーの削除に失敗しました。設定を再試行するか、設定からサーバーを削除してください。',
   'onboarding.error.setupFailed': 'Turnleaf のセットアップを完了できませんでした。',
+  'onboarding.error.emptyServerUrl': 'Kavita サーバーアドレスを入力してください。',
   'onboarding.error.invalidServerUrl':
     '有効な HTTP または HTTPS の Kavita サーバー URL を入力してください。',
+  'onboarding.error.serverUrlCredentialsOrQuery':
+    'サーバーアドレスから認証情報とクエリパラメータを削除してください。',
   'onboarding.error.credentialSaveFailed':
     'Kavita の認証キーを安全なストレージに保存できませんでした。',
   'kavita.error.authRejected': 'Kavita がこの認証キーを拒否しました。',
@@ -858,4 +861,15 @@ export const ja: PartialMessages = {
   'continuity.keepingAction': '保持しています…',
   'continuity.resetAction': 'ローカルデータをリセット',
   'continuity.resettingAction': 'リセット中…',
+  'continuity.detail.server': 'サーバー',
+  'continuity.detail.account': 'Kavita アカウント',
+  'continuity.detail.accountUnverified': '未確認',
+  'continuity.detail.libraries': 'ライブラリ',
+  'continuity.detail.localData': 'この端末のデータ',
+  'continuity.detail.booksOne': '保存済み {count} 冊',
+  'continuity.detail.booksOther': '保存済み {count} 冊',
+  'continuity.detail.downloadsOne': 'ダウンロード {count} 件',
+  'continuity.detail.downloadsOther': 'ダウンロード {count} 件',
+  'continuity.detail.pendingSyncOne': '未同期 {count} 件',
+  'continuity.detail.pendingSyncOther': '未同期 {count} 件',
 };
