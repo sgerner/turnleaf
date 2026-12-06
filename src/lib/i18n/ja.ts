@@ -11,6 +11,8 @@ export const ja: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
   'notesBackup.hidePasteRestore': '貼り付けた JSON の復元を隠す',
   'notesBackup.pasteJsonLabel': 'Turnleaf の読書メモ JSON を貼り付け',
+  'notesBackup.pasteJsonHint':
+    'この Kavita サーバーからエクスポートしたバージョン 2 の Turnleaf バックアップ JSON オブジェクト（serverFingerprint と books を含む）を貼り付けてください。',
   'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
   'notesBackup.exportedReadingNotes': 'エクスポートした読書メモ',
   'notesBackup.selectAll': 'すべて選択',
@@ -188,8 +190,7 @@ export const ja: PartialMessages = {
   'diagnostics.copied': '診断情報をコピーしました。共有前に確認してください。',
   'diagnostics.copyUnavailable':
     'ここではコピーできません。下のログを開いて選択・コピーするか、ダウンロードしてください。',
-  'diagnostics.savedToDocuments':
-    'ドキュメントに {filename} として保存しました。共有前に確認してください。',
+  'diagnostics.savedToDocuments': '{filename} として保存しました。共有前に確認してください。',
   'diagnostics.downloadReviewHint':
     '共有前にログを確認してください。ダウンロードされない場合は下で選択してコピーしてください。',
   'diagnostics.downloadUnavailable':
@@ -197,6 +198,7 @@ export const ja: PartialMessages = {
   'diagnostics.cleared': '診断情報を消去しました。',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'ライブラリ検索へスキップ',
   'library.skipToBooks': 'ライブラリの書籍へスキップ',
   'library.openingReader': 'リーダーを開いています…',
   'library.readerLoadError':
@@ -210,7 +212,10 @@ export const ja: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'ライブラリを更新',
   'library.refreshTitle': '更新',
   'library.continueReadingNextVolume': '続きを読む · 次の巻',
+  'library.continueReadingNextPart': '続きを読む · 次のパート',
+  'library.continueReadingNextInList': '続きを読む · リストの次',
   'library.downloadToResumeSuffix': '· ダウンロードして再開',
+  'library.unavailableOfflineSuffix': '· オフラインでは利用不可',
   'library.continueReading': '続きを読む',
   'library.unknownAuthor': '著者不明',
   'library.complete': '完了',
@@ -242,17 +247,18 @@ export const ja: PartialMessages = {
   'library.shelfReadingListLabel': 'リスト: {title}',
   'library.shelfCollectionLabel': 'コレクション: {title}',
   'library.fallbackLibraryName': 'ライブラリ {id}',
+  'library.moreShelvesAriaLabel': 'その他のライブラリ棚',
+  'library.moreShelvesPlaceholder': 'その他の棚 ({count})',
   'library.author': '著者',
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
-  'library.activeAuthorChip': '著者: {author}',
   'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
-  'library.activeSeriesChip': 'シリーズ: {series}',
   'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterMatchesTruncated': '{total} 件中 {shown} 件の候補を表示中。入力して絞り込めます。',
   'library.filterNoMatches': '一致する候補がありません。',
   'library.activeFiltersAriaLabel': '適用中のフィルター',
   'library.activeFiltersCountNone': '適用中のフィルターはありません。',
@@ -263,9 +269,7 @@ export const ja: PartialMessages = {
   'library.chipSort': '並び順: {sort}',
   'library.removeSortFilter': '並び順を解除: {sort}',
   'library.chipAuthor': '著者: {author}',
-  'library.removeAuthorFilter': '著者フィルターを解除: {author}',
   'library.chipSeries': 'シリーズ: {series}',
-  'library.removeSeriesFilter': 'シリーズフィルターを解除: {series}',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -392,11 +396,6 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
-  'library.msg.removedBook': '{title} をこの端末から削除しました。',
-  'library.msg.removeAllConfirmOne':
-    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
-  'library.msg.removeAllConfirmOther':
-    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
   'library.msg.removedAllOne':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
@@ -432,6 +431,8 @@ export const ja: PartialMessages = {
   'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
+  'bookActions.showMoreSynopsis': 'あらすじをすべて表示',
+  'bookActions.showLessSynopsis': 'あらすじを折りたたむ',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
@@ -601,10 +602,6 @@ export const ja: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': '前の読書位置に戻る ({count})',
   'reader.excursionStay': 'とどまる',
   'reader.excursionStayAriaLabel': 'このページにとどまり読書位置を保存',
-  'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
-  'reader.returnToLink': 'リンク前に戻る',
-  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
-  'reader.returnToPreviousPage': '前のページに戻る',
   'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
   'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
@@ -737,6 +734,7 @@ export const ja: PartialMessages = {
   'reader.bookmarks.recentTitle': '最近の履歴',
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
   'reader.bookmarks.currentPage': '現在のページ',
+  'reader.bookmarks.markdownHeading': '{title} のしおり',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',
@@ -764,7 +762,10 @@ export const ja: PartialMessages = {
   'reader.annotations.noMatches': '条件に一致するハイライトはありません。',
   'reader.annotations.clearFilters': '絞り込みを解除',
   'reader.annotations.exportMarkdown': 'Markdown を書き出す',
+  'reader.annotations.exportFilteredMarkdown': '絞り込んだ Markdown を書き出す ({count})',
   'reader.annotations.copyMarkdown': 'Markdown をコピー',
+  'reader.annotations.copyFilteredMarkdown': '絞り込んだ Markdown をコピー ({count})',
+  'reader.annotations.includeBookmarks': 'しおりを含める ({count})',
   'reader.annotations.exportedMarkdown': '書き出された Markdown',
   'reader.annotations.empty': 'ハイライトはまだありません。',
   'reader.annotations.editNote': 'メモを編集',
@@ -782,6 +783,10 @@ export const ja: PartialMessages = {
   'reader.annotations.highlightAndNoteDeleted': 'ハイライトとメモを削除しました。',
   'reader.annotations.highlightSaved': 'ハイライトを保存しました。',
   'reader.annotations.highlightAndNoteSaved': 'ハイライトとメモを保存しました。',
+  'reader.annotations.highlightSavedTruncated':
+    'ハイライトを保存しました（{max} 文字で省略されました）。',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'ハイライトとメモを保存しました（{max} 文字で省略されました）。',
   'reader.annotations.limitReached':
     '1 冊につき最大 {max} 件のハイライトを保存できます。追加するには既存のハイライトを削除してください。',
   'reader.annotations.selectionCopied': '選択テキストをコピーしました。',
@@ -791,6 +796,8 @@ export const ja: PartialMessages = {
   'reader.annotations.savedToDocuments': 'ドキュメントに {filename} として保存しました。',
   'reader.annotations.copyFallback': '下の欄から Markdown をコピーしてください。',
   'reader.annotations.markdownHeading': '{title} のメモ',
+  'reader.annotations.markdownAuthor': '著者: {author}',
+  'reader.annotations.markdownSeries': 'シリーズ: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita の最新位置へ移動しますか？',
@@ -810,8 +817,6 @@ export const ja: PartialMessages = {
   'reader.error.retryDownload': 'ダウンロードを再試行',
   'reader.error.savedLocationUnavailable':
     'この保存位置は現在の EPUB では利用できなくなっています。',
-  'reader.error.linkLocationUnavailable':
-    'リンク前の位置は現在の EPUB では利用できなくなっています。',
   'reader.error.previousLocationUnavailable':
     '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
@@ -827,9 +832,13 @@ export const ja: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '挿絵を 100% の原寸で表示',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': '左へ移動',
+  'reader.imageViewer.panUp': '上へ移動',
+  'reader.imageViewer.panDown': '下へ移動',
+  'reader.imageViewer.panRight': '右へ移動',
   'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
   'reader.imageViewer.keyboardHelp':
-    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キーまたはドラッグで移動、Escape キーで閉じます。',
+    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
   'reader.imageViewer.illustrationAlt': '書籍の挿絵',
 
   // Book accessibility labels

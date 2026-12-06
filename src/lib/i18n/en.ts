@@ -136,7 +136,7 @@ export const en = {
   'diagnostics.copied': 'Diagnostics copied. Review them before sharing.',
   'diagnostics.copyUnavailable':
     'Copy is unavailable here. Open the log below to select and copy it, or download it.',
-  'diagnostics.savedToDocuments': 'Saved to Documents as {filename}. Review it before sharing.',
+  'diagnostics.savedToDocuments': 'Saved as {filename}. Review it before sharing.',
   'diagnostics.downloadReviewHint':
     'Review the log before sharing. If the file did not download, select and copy it below.',
   'diagnostics.downloadUnavailable':
@@ -144,6 +144,7 @@ export const en = {
   'diagnostics.cleared': 'Diagnostics cleared.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Skip to library search',
   'library.skipToBooks': 'Skip to library books',
   'library.openingReader': 'Opening reader…',
   'library.readerLoadError': 'Turnleaf could not load the reader. Reload the app to try again.',
@@ -156,7 +157,10 @@ export const en = {
   'library.refreshLibraryAriaLabel': 'Refresh library',
   'library.refreshTitle': 'Refresh',
   'library.continueReadingNextVolume': 'Continue reading · Next volume',
+  'library.continueReadingNextPart': 'Continue reading · Next part',
+  'library.continueReadingNextInList': 'Continue reading · Next in list',
   'library.downloadToResumeSuffix': '· Download to resume',
+  'library.unavailableOfflineSuffix': '· Unavailable offline',
   'library.continueReading': 'Continue reading',
   'library.unknownAuthor': 'Unknown author',
   'library.complete': 'complete',
@@ -188,17 +192,18 @@ export const en = {
   'library.shelfReadingListLabel': 'List: {title}',
   'library.shelfCollectionLabel': 'Collection: {title}',
   'library.fallbackLibraryName': 'Library {id}',
+  'library.moreShelvesAriaLabel': 'More library shelves',
+  'library.moreShelvesPlaceholder': 'More shelves ({count})',
   'library.author': 'Author',
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
-  'library.activeAuthorChip': 'Author: {author}',
   'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
-  'library.activeSeriesChip': 'Series: {series}',
   'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
+  'library.filterMatchesTruncated': 'Showing {shown} of {total} options. Type to narrow.',
   'library.filterNoMatches': 'No matching options.',
   'library.activeFiltersAriaLabel': 'Active filters',
   'library.activeFiltersCountNone': 'No active filters.',
@@ -209,9 +214,7 @@ export const en = {
   'library.chipSort': 'Sort: {sort}',
   'library.removeSortFilter': 'Remove sort order: {sort}',
   'library.chipAuthor': 'Author: {author}',
-  'library.removeAuthorFilter': 'Remove author filter: {author}',
   'library.chipSeries': 'Series: {series}',
-  'library.removeSeriesFilter': 'Remove series filter: {series}',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -332,9 +335,6 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
-  'library.msg.removedBook': '{title} removed from this device.',
-  'library.msg.removeAllConfirmOne': 'Remove {count} downloaded book from this device?',
-  'library.msg.removeAllConfirmOther': 'Remove {count} downloaded books from this device?',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
   'library.msg.removedPartialOne':
@@ -368,6 +368,8 @@ export const en = {
   'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
+  'bookActions.showMoreSynopsis': 'Show full synopsis',
+  'bookActions.showLessSynopsis': 'Show less synopsis',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
@@ -540,10 +542,6 @@ export const en = {
   'reader.excursionReturnCountAriaLabel': 'Return ({count}) to previous reading location',
   'reader.excursionStay': 'Stay',
   'reader.excursionStayAriaLabel': 'Stay at this page and save reading position',
-  'reader.returnToLinkAriaLabel': 'Return to link origin',
-  'reader.returnToLink': 'Return to link',
-  'reader.returnToPreviousAriaLabel': 'Return to previous reading position',
-  'reader.returnToPreviousPage': 'Return to previous page',
   'reader.pageOfProgress': 'Page {page} of {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Scrub book reading progress',
   'reader.bookProgressAriaLabel': 'Book reading progress',
@@ -678,6 +676,7 @@ export const en = {
   'reader.bookmarks.recentTitle': 'Recent locations',
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
+  'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -705,7 +704,10 @@ export const en = {
   'reader.annotations.noMatches': 'No highlights match your filters.',
   'reader.annotations.clearFilters': 'Clear filters',
   'reader.annotations.exportMarkdown': 'Export Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Export filtered Markdown ({count})',
   'reader.annotations.copyMarkdown': 'Copy Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copy filtered Markdown ({count})',
+  'reader.annotations.includeBookmarks': 'Include bookmarks ({count})',
   'reader.annotations.exportedMarkdown': 'Exported Markdown',
   'reader.annotations.empty': 'No highlights yet.',
   'reader.annotations.editNote': 'Edit note',
@@ -723,7 +725,10 @@ export const en = {
   'reader.annotations.highlightDeleted': 'Highlight deleted.',
   'reader.annotations.highlightAndNoteDeleted': 'Highlight and note deleted.',
   'reader.annotations.highlightSaved': 'Highlight saved.',
+  'reader.annotations.highlightSavedTruncated': 'Highlight saved (shortened to {max} characters).',
   'reader.annotations.highlightAndNoteSaved': 'Highlight and note saved.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Highlight and note saved (shortened to {max} characters).',
   'reader.annotations.limitReached':
     'You can save up to {max} highlights per book. Delete a highlight to add another.',
   'reader.annotations.selectionCopied': 'Selected text copied.',
@@ -733,6 +738,8 @@ export const en = {
   'reader.annotations.savedToDocuments': 'Saved to Documents as {filename}.',
   'reader.annotations.copyFallback': 'Copy the Markdown from the field below.',
   'reader.annotations.markdownHeading': 'Notes for {title}',
+  'reader.annotations.markdownAuthor': 'Author: {author}',
+  'reader.annotations.markdownSeries': 'Series: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Move to Kavita’s latest position?',
@@ -752,8 +759,6 @@ export const en = {
   'reader.error.retryDownload': 'Retry download',
   'reader.error.savedLocationUnavailable':
     'This saved location is no longer available in the current EPUB.',
-  'reader.error.linkLocationUnavailable':
-    'The location before this link is no longer available in the current EPUB.',
   'reader.error.previousLocationUnavailable':
     'The previous reading location is no longer available in the current EPUB.',
   'reader.error.pageDisplayFailed': 'This page could not be displayed. Try reopening the book.',
@@ -768,9 +773,13 @@ export const en = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Pan left',
+  'reader.imageViewer.panUp': 'Pan up',
+  'reader.imageViewer.panDown': 'Pan down',
+  'reader.imageViewer.panRight': 'Pan right',
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels
@@ -794,6 +803,8 @@ export const en = {
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
+  'notesBackup.pasteJsonHint':
+    'Paste a version 2 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',

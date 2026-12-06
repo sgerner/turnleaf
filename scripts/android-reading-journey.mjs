@@ -19,6 +19,7 @@ import {
 
 const packageName = process.env.ANDROID_PACKAGE_NAME || 'app.turnleaf.reader.debug';
 const title = 'Turnleaf CI EPUB';
+const secondaryTitle = 'Zz Pending EPUB';
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -394,17 +395,29 @@ async function connectWebView() {
   }
 }
 
-export async function startFixture({ crossOriginRedirects = false } = {}) {
+export async function startFixture({
+  crossOriginRedirects = false,
+  sameOriginRedirects = true,
+  gateDownloads = false,
+} = {}) {
   const uploads = [];
   let downloads = 0;
+  let gatedDownloads = 0;
+  let cancelledDownloads = 0;
   let covers = 0;
   let coverRedirects = 0;
   let downloadRedirects = 0;
+  let sameOriginCoverRedirects = 0;
+  let sameOriginDownloadRedirects = 0;
   let foreignAuthHeaders = 0;
   let requestCount = 0;
   let inFlightRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
+  let redirectSameOrigin = sameOriginRedirects;
+  let holdDownloads = gateDownloads;
+  let secondaryBook = false;
+  const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
   const offlineRequests = [];
   const hostileRequests = [];
@@ -473,29 +486,39 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
         body = [];
         break;
       case '/api/Series/v2':
-        body = [{ id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead }];
+        body = [
+          { id: 1, libraryId: 1, name: title, format: 3, pages: 2, pagesRead },
+          ...(secondaryBook
+            ? [{ id: 2, libraryId: 1, name: secondaryTitle, format: 3, pages: 2, pagesRead: 0 }]
+            : []),
+        ];
         break;
-      case '/api/Series/series-detail':
+      case '/api/Series/series-detail': {
+        const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
+        const isSecondary = secondaryBook && seriesId === 2;
+        const activeId = isSecondary ? 2 : 1;
+        const activeTitle = isSecondary ? secondaryTitle : title;
         body = {
           volumes: [
             {
-              id: 1,
+              id: activeId,
               chapters: [
                 {
-                  id: 1,
-                  volumeId: 1,
-                  title,
-                  titleName,
+                  id: activeId,
+                  volumeId: activeId,
+                  title: activeTitle,
+                  titleName: activeTitle,
                   pages: 2,
-                  pagesRead,
+                  pagesRead: isSecondary ? 0 : pagesRead,
                   format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                  files: [{ id: activeId, format: 3, extension: '.epub', bytes: epub.length }],
                 },
               ],
             },
           ],
         };
         break;
+      }
       case '/api/Image/chapter-cover':
       case '/api/Image/volume-cover':
       case '/api/Image/series-cover':
@@ -506,6 +529,29 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
               Location: `${foreignOrigin}${path}${requestUrl.search}`,
             })
             .end();
+          return;
+        }
+        if (redirectSameOrigin) {
+          sameOriginCoverRedirects += 1;
+          response
+            .writeHead(302, {
+              Location: '/cdn/Cover%20[Vol.1].png?edition={abc-123}',
+            })
+            .end();
+          return;
+        }
+        covers += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'image/png',
+            'Content-Length': coverPng.length,
+          })
+          .end(coverPng);
+        return;
+      case '/cdn/Cover%20[Vol.1].png':
+        if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
           return;
         }
         covers += 1;
@@ -526,6 +572,81 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
             .end();
           return;
         }
+        if (holdDownloads) {
+          gatedDownloads += 1;
+          const prefixLength = Math.min(64, Math.max(1, Math.floor(epub.length / 4)));
+          response.writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': epub.length,
+          });
+          response.write(epub.subarray(0, prefixLength));
+          await new Promise((resolveGate) => {
+            let nextByteOffset = prefixLength;
+            let finished = false;
+            const trickleTimer = setInterval(() => {
+              if (response.destroyed || response.writableEnded) {
+                finish(true);
+                return;
+              }
+              if (nextByteOffset < epub.length - 1) {
+                response.write(epub.subarray(nextByteOffset, nextByteOffset + 1));
+                nextByteOffset += 1;
+              }
+            }, 1_000);
+            const onClose = () => {
+              if (!response.writableFinished) finish(true);
+            };
+            const gate = {
+              release: () => finish(false),
+              abort: () => finish(true),
+            };
+            function finish(cancelled) {
+              if (finished) return;
+              finished = true;
+              clearInterval(trickleTimer);
+              response.off('close', onClose);
+              request.socket?.off('close', onClose);
+              pendingDownloadGates.delete(gate);
+              if (cancelled || response.destroyed) {
+                cancelledDownloads += 1;
+                if (!response.destroyed && !response.writableEnded) {
+                  response.destroy();
+                }
+              } else if (!response.writableEnded) {
+                downloads += 1;
+                response.end(epub.subarray(nextByteOffset));
+              }
+              resolveGate();
+            }
+            pendingDownloadGates.add(gate);
+            response.once('close', onClose);
+            request.socket?.once('close', onClose);
+          });
+          return;
+        }
+        if (redirectSameOrigin) {
+          sameOriginDownloadRedirects += 1;
+          response
+            .writeHead(302, {
+              Location: '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+            })
+            .end();
+          return;
+        }
+        downloads += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'application/epub+zip',
+            'Content-Length': epub.length,
+          })
+          .end(epub);
+        return;
+      case '/cdn/Book%20[Vol.1].epub':
+        if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
+          return;
+        }
         downloads += 1;
         response
           .writeHead(200, {
@@ -535,7 +656,10 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
           .end(epub);
         return;
       case '/api/Reader/get-progress':
-        body = uploads.at(-1) ?? emptyProgress;
+        body =
+          Number(requestUrl.searchParams.get('chapterId') || '1') === 2
+            ? { libraryId: 1, seriesId: 2, volumeId: 2, chapterId: 2, pageNum: 0 }
+            : (uploads.at(-1) ?? emptyProgress);
         break;
       case '/api/Reader/progress': {
         let json = '';
@@ -556,7 +680,6 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     }
     response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   });
-  const titleName = title;
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = server.address().port;
@@ -568,6 +691,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     get downloads() {
       return downloads;
     },
+    get gatedDownloads() {
+      return gatedDownloads;
+    },
+    get cancelledDownloads() {
+      return cancelledDownloads;
+    },
     get covers() {
       return covers;
     },
@@ -576,6 +705,12 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     },
     get downloadRedirects() {
       return downloadRedirects;
+    },
+    get sameOriginCoverRedirects() {
+      return sameOriginCoverRedirects;
+    },
+    get sameOriginDownloadRedirects() {
+      return sameOriginDownloadRedirects;
     },
     get foreignAuthHeaders() {
       return foreignAuthHeaders;
@@ -596,7 +731,20 @@ export async function startFixture({ crossOriginRedirects = false } = {}) {
     setCrossOriginRedirects(value) {
       redirectCrossOrigin = value;
     },
+    setSameOriginRedirects(value) {
+      redirectSameOrigin = value;
+    },
+    setGateDownloads(value) {
+      holdDownloads = value;
+    },
+    setSecondaryBook(value) {
+      secondaryBook = value;
+    },
+    releaseDownloads() {
+      for (const gate of [...pendingDownloadGates]) gate.release();
+    },
     close() {
+      for (const gate of [...pendingDownloadGates]) gate.abort();
       server.close();
       foreignServer.close();
     },
@@ -992,13 +1140,150 @@ async function run() {
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
     await waitFor('rendered online cover', () => web.evaluate(renderedCover));
+    if (fixture.sameOriginCoverRedirects < 1) {
+      throw new Error('Expected followed same-origin cover redirect.');
+    }
     if (fixture.covers !== 1) throw new Error('Expected one cached cover transfer.');
+
+    fixture.setGateDownloads(true);
+    await waitFor('start gated open download', () => web.evaluate(click('[data-book-open]')));
+    await waitFor(
+      'gated open download cancel controls',
+      async () =>
+        fixture.gatedDownloads === 1 &&
+        (await web.evaluate(
+          "Boolean(document.querySelector('[data-download-cancel]') && document.querySelector('[data-banner=\"active-download\"] button'))",
+        )),
+    );
+    await waitFor('open settings during gated download', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('settings dialog visible during gated download', () =>
+      web.evaluate("Boolean(document.querySelector('#library-settings-title'))"),
+    );
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor('Android Back closes settings before cancelling open download', () =>
+      web.evaluate(
+        "Boolean(!document.querySelector('#library-settings-title') && document.querySelector('[data-download-cancel]'))",
+      ),
+    );
+    if (fixture.cancelledDownloads !== 0) {
+      throw new Error('Expected Android Back to close Settings without cancelling EPUB transfer.');
+    }
+
+    await waitFor('open More filters during gated download', () =>
+      web.evaluate(click('[aria-controls="library-filter-panel"]')),
+    );
+    await waitFor('open author combobox during gated download', () =>
+      web.evaluate(`(() => {
+        const input = document.querySelector('#library-author-filter');
+        if (!input) return false;
+        input.click();
+        return document.querySelector('#library-author-filter-listbox')?.hidden === false;
+      })()`),
+    );
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor('Android Back closes combobox before More filters', () =>
+      web.evaluate(
+        "Boolean(document.querySelector('#library-author-filter-listbox')?.hidden === true && document.querySelector('#library-filter-panel') && document.querySelector('[data-download-cancel]'))",
+      ),
+    );
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor('Android Back closes More filters before open download', () =>
+      web.evaluate(
+        "Boolean(!document.querySelector('#library-filter-panel') && document.querySelector('[data-download-cancel]'))",
+      ),
+    );
+    if (fixture.cancelledDownloads !== 0) {
+      throw new Error('Expected Android Back to close filters without cancelling EPUB transfer.');
+    }
+
+    await waitFor('cancel open download from card button', () =>
+      web.evaluate(click('[data-download-cancel]')),
+    );
+    await waitFor(
+      'open download cancelled via button',
+      async () =>
+        fixture.cancelledDownloads === 1 &&
+        (await web.evaluate(
+          `Boolean(!document.querySelector('[data-download-cancel]') && document.querySelector('[data-banner="status-message"]')?.textContent?.includes(${JSON.stringify(`Download cancelled for ${title}.`)}))`,
+        )),
+    );
+
+    await waitFor('restart gated open download for Back cancel', () =>
+      web.evaluate(click('[data-book-open]')),
+    );
+    await waitFor(
+      'second gated open download active',
+      async () =>
+        fixture.gatedDownloads === 2 &&
+        (await web.evaluate("Boolean(document.querySelector('[data-download-cancel]'))")),
+    );
+    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor(
+      'Android Back cancels active open download on bare library',
+      async () =>
+        fixture.cancelledDownloads === 2 &&
+        (await web.evaluate("Boolean(!document.querySelector('[data-download-cancel]'))")),
+    );
+    if (!(await readPid(adb, packageName))) {
+      throw new Error('Expected Turnleaf to remain open when Back cancels an active transfer.');
+    }
+
+    fixture.setGateDownloads(false);
     await waitFor('catalog book', () => web.evaluate(click('[data-book-open]')));
     await waitFor('downloaded first chapter', () => web.evaluate(chapter(1)));
     await waitFor('isolated first chapter markup', () => web.evaluate(chapterIsolated(1)));
     await waitFor('manifest stylesheet and embedded font', () => web.evaluate(styledChapter(1)));
+    if (fixture.sameOriginDownloadRedirects !== 1) {
+      throw new Error('Expected one followed same-origin EPUB redirect.');
+    }
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
+
+    await waitFor('return to library for offline preemption check', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    fixture.setSecondaryBook(true);
+    await waitFor('refresh library for secondary book', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor(
+      'secondary catalog book card and cover settled',
+      async () =>
+        fixture.inFlightRequests === 0 &&
+        (await web.evaluate(`(() => {
+          const secondaryOpen = document.querySelector(${JSON.stringify(`[aria-label^="Open ${secondaryTitle}"]`)});
+          const secondaryCover = secondaryOpen?.parentElement?.querySelector('img');
+          return Boolean(secondaryOpen && secondaryCover?.complete && secondaryCover.naturalWidth > 0);
+        })()`)),
+    );
+    fixture.setGateDownloads(true);
+    await waitFor('start secondary gated open download', () =>
+      web.evaluate(click(`[aria-label^="Open ${secondaryTitle}"]`)),
+    );
+    await waitFor(
+      'secondary gated open download active',
+      async () =>
+        fixture.gatedDownloads === 3 &&
+        (await web.evaluate("Boolean(document.querySelector('[data-download-cancel]'))")),
+    );
+    await waitFor('open saved offline book during uncommitted open transfer', () =>
+      web.evaluate(click(`[aria-label^="Open ${title}, downloaded for offline reading"]`)),
+    );
+    await waitFor(
+      'preempted secondary transfer and mounted Reader for offline book',
+      async () => fixture.cancelledDownloads === 3 && (await web.evaluate(chapter(1))),
+    );
+    await waitFor('isolated first chapter after offline preemption', () =>
+      web.evaluate(chapterIsolated(1)),
+    );
+    await waitFor('styled first chapter after offline preemption', () =>
+      web.evaluate(styledChapter(1)),
+    );
+    fixture.setGateDownloads(false);
 
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');

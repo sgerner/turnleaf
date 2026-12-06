@@ -195,6 +195,7 @@ import { KavitaError } from '../kavita/client';
 import { assertSafeTransferTarget, redirectTarget } from '../kavita/redirects';
 import { EpubValidationError } from '../downloads/epub-validation';
 import { EpubTransferError } from '../downloads/native-download';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { ServerUrlError } from '../kavita/url';
 import {
   clearBootLocaleCache,
@@ -681,6 +682,10 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
         expectedKey: 'library.msg.downloadInvalidUrl',
       },
       {
+        error: new EpubTransferError(undefined, false, false, true),
+        expectedKey: 'library.msg.downloadInvalidUrl',
+      },
+      {
         error: new KavitaError('Kavita returned an unexpected response.', 'invalid-response'),
         expectedKey: 'library.msg.downloadInvalidResponse',
       },
@@ -698,6 +703,7 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
 
     for (const item of downloadErrors) {
       for (const locale of NON_ENGLISH_LOCALES) {
+        await clearDiagnostics();
         await setLocalePreference(locale);
         flushSync();
         downloadEpubMock.mockRejectedValueOnce(item.error);
@@ -726,6 +732,11 @@ describe('i18n pre-login selectors, UI error boundaries, and formatters', () => 
             expect(alertText).not.toContain(fragment);
           }
         });
+        if (item.expectedKey === 'library.msg.downloadInvalidUrl') {
+          expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
+            'download endpoint=/api/Download/chapter detail=download-invalid-url',
+          );
+        }
       }
     }
 

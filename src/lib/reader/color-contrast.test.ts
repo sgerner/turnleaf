@@ -128,6 +128,7 @@ describe('color-contrast utilities', () => {
         const bg = parseCssColor(palette.background)!;
         const text = parseCssColor(palette.text)!;
         const link = parseCssColor(palette.link)!;
+        const border = parseCssColor(palette.border)!;
         const focusOuter = parseCssColor(palette.focusOuter)!;
         const focusInner = parseCssColor(palette.focusInner)!;
         const stroke = parseCssColor(palette.highlight.stroke)!;
@@ -148,6 +149,14 @@ describe('color-contrast utilities', () => {
           contrastRatio(link, compositedPage),
           `${theme} (${mode}) highlighted inline link contrast`,
         ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(border, bg),
+          `${theme} (${mode}) page border contrast`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(border, compositedPage),
+          `${theme} (${mode}) highlighted page border contrast`,
+        ).toBeGreaterThanOrEqual(3);
         if (mode === 'dark') {
           expect(palette.calloutTint).not.toBeNull();
           const calloutRgb: readonly [number, number, number] = palette.calloutTint!.startsWith(
@@ -170,6 +179,14 @@ describe('color-contrast utilities', () => {
             contrastRatio(link, compositedCalloutHighlight),
             `${theme} (${mode}) highlighted callout link contrast`,
           ).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrastRatio(border, compositedCallout),
+            `${theme} (${mode}) callout border contrast`,
+          ).toBeGreaterThanOrEqual(3);
+          expect(
+            contrastRatio(border, compositedCalloutHighlight),
+            `${theme} (${mode}) highlighted callout border contrast`,
+          ).toBeGreaterThanOrEqual(3);
         } else {
           expect(palette.calloutTint).toBeNull();
           for (const authorSurface of [
@@ -212,6 +229,10 @@ describe('color-contrast utilities', () => {
             expect(
               contrastRatio(fill, compositedCallout),
               `${theme} (${mode}) light callout highlight fill contrast`,
+            ).toBeGreaterThanOrEqual(3);
+            expect(
+              contrastRatio(border, compositedCallout),
+              `${theme} (${mode}) light callout border contrast`,
             ).toBeGreaterThanOrEqual(3);
           }
         }

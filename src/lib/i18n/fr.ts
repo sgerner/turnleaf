@@ -11,6 +11,8 @@ export const fr: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'Coller la sauvegarde JSON',
   'notesBackup.hidePasteRestore': 'Masquer la restauration du JSON collé',
   'notesBackup.pasteJsonLabel': 'Coller le JSON des notes de lecture Turnleaf',
+  'notesBackup.pasteJsonHint':
+    'Collez un objet JSON de sauvegarde Turnleaf version 2 exporté depuis ce serveur Kavita (incluant serverFingerprint et books).',
   'notesBackup.restorePastedJson': 'Restaurer le JSON collé',
   'notesBackup.exportedReadingNotes': 'Notes de lecture exportées',
   'notesBackup.selectAll': 'Tout sélectionner',
@@ -193,8 +195,7 @@ export const fr: PartialMessages = {
   'diagnostics.copied': 'Diagnostics copiés. Vérifiez-les avant de les partager.',
   'diagnostics.copyUnavailable':
     'La copie n’est pas disponible ici. Ouvrez le journal ci-dessous pour le sélectionner et le copier, ou téléchargez-le.',
-  'diagnostics.savedToDocuments':
-    'Enregistré dans Documents sous {filename}. Vérifiez-le avant de le partager.',
+  'diagnostics.savedToDocuments': 'Enregistré sous {filename}. Vérifiez-le avant de le partager.',
   'diagnostics.downloadReviewHint':
     'Vérifiez le journal avant de le partager. Si le fichier ne s’est pas téléchargé, sélectionnez-le et copiez-le ci-dessous.',
   'diagnostics.downloadUnavailable':
@@ -202,6 +203,7 @@ export const fr: PartialMessages = {
   'diagnostics.cleared': 'Diagnostics effacés.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Aller à la recherche de la bibliothèque',
   'library.skipToBooks': 'Aller aux livres de la bibliothèque',
   'library.openingReader': 'Ouverture du lecteur…',
   'library.readerLoadError':
@@ -215,7 +217,10 @@ export const fr: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Actualiser la bibliothèque',
   'library.refreshTitle': 'Actualiser',
   'library.continueReadingNextVolume': 'Reprendre la lecture · Tome suivant',
+  'library.continueReadingNextPart': 'Reprendre la lecture · Partie suivante',
+  'library.continueReadingNextInList': 'Reprendre la lecture · Suivant dans la liste',
   'library.downloadToResumeSuffix': '· Télécharger pour reprendre',
+  'library.unavailableOfflineSuffix': '· Indisponible hors ligne',
   'library.continueReading': 'Reprendre la lecture',
   'library.unknownAuthor': 'Auteur inconnu',
   'library.complete': 'terminé',
@@ -247,17 +252,19 @@ export const fr: PartialMessages = {
   'library.shelfReadingListLabel': 'Liste : {title}',
   'library.shelfCollectionLabel': 'Collection : {title}',
   'library.fallbackLibraryName': 'Bibliothèque {id}',
+  'library.moreShelvesAriaLabel': 'Autres étagères de la bibliothèque',
+  'library.moreShelvesPlaceholder': 'Autres étagères ({count})',
   'library.author': 'Auteur',
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
   'library.allSeries': 'Toutes les séries',
-  'library.activeAuthorChip': 'Auteur : {author}',
   'library.clearAuthorChipAriaLabel': 'Auteur : {author}, effacer le filtre',
-  'library.activeSeriesChip': 'Série : {series}',
   'library.clearSeriesChipAriaLabel': 'Série : {series}, effacer le filtre',
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
+  'library.filterMatchesTruncated':
+    'Affichage de {shown} options sur {total}. Saisissez pour affiner.',
   'library.filterNoMatches': 'Aucune option correspondante.',
   'library.activeFiltersAriaLabel': 'Filtres actifs',
   'library.activeFiltersCountNone': 'Aucun filtre actif.',
@@ -268,9 +275,7 @@ export const fr: PartialMessages = {
   'library.chipSort': 'Tri : {sort}',
   'library.removeSortFilter': 'Retirer l’ordre de tri : {sort}',
   'library.chipAuthor': 'Auteur : {author}',
-  'library.removeAuthorFilter': 'Retirer le filtre d’auteur : {author}',
   'library.chipSeries': 'Série : {series}',
-  'library.removeSeriesFilter': 'Retirer le filtre de série : {series}',
   'library.viewAriaLabel': 'Vue de la bibliothèque',
   'library.viewGrid': 'Grille',
   'library.viewList': 'Liste',
@@ -401,9 +406,6 @@ export const fr: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La position de lecture enregistrée a changé. Synchronisez à nouveau pour réessayer.',
   'library.msg.markedAsRead': '{title} marqué comme lu.',
-  'library.msg.removedBook': '{title} supprimé de cet appareil.',
-  'library.msg.removeAllConfirmOne': 'Supprimer {count} livre téléchargé de cet appareil ?',
-  'library.msg.removeAllConfirmOther': 'Supprimer {count} livres téléchargés de cet appareil ?',
   'library.msg.removedAllOne': '{count} livre téléchargé supprimé. Kavita n’a pas été modifié.',
   'library.msg.removedAllOther':
     '{count} livres téléchargés supprimés. Kavita n’a pas été modifié.',
@@ -440,6 +442,8 @@ export const fr: PartialMessages = {
   'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
+  'bookActions.showMoreSynopsis': 'Afficher le résumé complet',
+  'bookActions.showLessSynopsis': 'Réduire le résumé',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marquer « {title} » comme lu ?',
@@ -608,10 +612,6 @@ export const fr: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': 'Revenir ({count}) à l’emplacement de lecture précédent',
   'reader.excursionStay': 'Rester',
   'reader.excursionStayAriaLabel': 'Rester sur cette page et enregistrer la position de lecture',
-  'reader.returnToLinkAriaLabel': 'Revenir au lien d’origine',
-  'reader.returnToLink': 'Revenir au lien',
-  'reader.returnToPreviousAriaLabel': 'Revenir à la position de lecture précédente',
-  'reader.returnToPreviousPage': 'Revenir à la page précédente',
   'reader.pageOfProgress': 'Page {page} sur {total} · {progress}',
   'reader.scrubBookProgressAriaLabel': 'Parcourir la progression de lecture du livre',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
@@ -746,6 +746,7 @@ export const fr: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Emplacements récents',
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
   'reader.bookmarks.currentPage': 'page actuelle',
+  'reader.bookmarks.markdownHeading': 'Marque-pages pour {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',
@@ -773,7 +774,10 @@ export const fr: PartialMessages = {
   'reader.annotations.noMatches': 'Aucun surlignage ne correspond à vos filtres.',
   'reader.annotations.clearFilters': 'Effacer les filtres',
   'reader.annotations.exportMarkdown': 'Exporter en Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Exporter le Markdown filtré ({count})',
   'reader.annotations.copyMarkdown': 'Copier le Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copier le Markdown filtré ({count})',
+  'reader.annotations.includeBookmarks': 'Inclure les marque-pages ({count})',
   'reader.annotations.exportedMarkdown': 'Markdown exporté',
   'reader.annotations.empty': 'Aucun surlignage pour le moment.',
   'reader.annotations.editNote': 'Modifier la note',
@@ -791,7 +795,11 @@ export const fr: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Surlignage supprimé.',
   'reader.annotations.highlightAndNoteDeleted': 'Surlignage et note supprimés.',
   'reader.annotations.highlightSaved': 'Surlignage enregistré.',
+  'reader.annotations.highlightSavedTruncated':
+    'Surlignage enregistré (raccourci à {max} caractères).',
   'reader.annotations.highlightAndNoteSaved': 'Surlignage et note enregistrés.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Surlignage et note enregistrés (raccourcis à {max} caractères).',
   'reader.annotations.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} surlignages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.annotations.selectionCopied': 'Texte sélectionné copié.',
@@ -801,6 +809,8 @@ export const fr: PartialMessages = {
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
   'reader.annotations.markdownHeading': 'Notes pour {title}',
+  'reader.annotations.markdownAuthor': 'Auteur : {author}',
+  'reader.annotations.markdownSeries': 'Série : {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Aller à la dernière position de Kavita ?',
@@ -821,8 +831,6 @@ export const fr: PartialMessages = {
   'reader.error.retryDownload': 'Réessayer le téléchargement',
   'reader.error.savedLocationUnavailable':
     'Cet emplacement enregistré n’est plus disponible dans l’EPUB actuel.',
-  'reader.error.linkLocationUnavailable':
-    'L’emplacement avant ce lien n’est plus disponible dans l’EPUB actuel.',
   'reader.error.previousLocationUnavailable':
     'L’emplacement de lecture précédent n’est plus disponible dans l’EPUB actuel.',
   'reader.error.pageDisplayFailed':
@@ -838,9 +846,13 @@ export const fr: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Afficher l’illustration à 100 % de sa taille réelle',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Déplacer vers la gauche',
+  'reader.imageViewer.panUp': 'Déplacer vers le haut',
+  'reader.imageViewer.panDown': 'Déplacer vers le bas',
+  'reader.imageViewer.panRight': 'Déplacer vers la droite',
   'reader.imageViewer.canvasAriaLabel': 'Zone d’illustration interactive',
   'reader.imageViewer.keyboardHelp':
-    'Utilisez plus et moins ou les boutons pour zoomer, les flèches ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
+    'Utilisez plus et moins ou les boutons pour zoomer, les flèches, les boutons de déplacement ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
   'reader.imageViewer.illustrationAlt': 'Illustration du livre',
 
   // Book accessibility labels
