@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it } from 'vitest';
 import {
+  auditDockerfileContent,
   auditWorkflowContent,
   checkWorkflowPins,
   deriveRepoRoot,
@@ -15,6 +16,16 @@ import {
   validateContainerImage,
   validateUsesReference,
 } from './check-workflow-pins.mjs';
+import {
+  auditDuplicateMappingKeys,
+  auditJobTimeoutMinutes,
+  buildAliasContext,
+  collectMappingEntries,
+  getEntryMap,
+  MAX_JOB_TIMEOUT_MINUTES,
+  MIN_JOB_TIMEOUT_MINUTES,
+  parseBoundedTimeoutMinutes,
+} from './workflow-yaml-ast.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
@@ -537,9 +548,11 @@ describe('workflow SHA pin verification', () => {
   it('allows local ./ actions and reusable workflows without commit SHAs', () => {
     const workflow = [
       'name: Local action check',
+      'concurrency: { group: local-check, cancel-in-progress: false }',
       'jobs:',
       '  local-check:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - uses: ./.github/actions/local-setup',
@@ -554,9 +567,11 @@ describe('workflow SHA pin verification', () => {
   it('flags mutable tags, branch refs, uppercase SHAs, and missing version comments with line numbers', () => {
     const workflow = [
       'name: Invalid pins',
+      'concurrency: { group: ci, cancel-in-progress: true }',
       'jobs:',
       '  build:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - uses: actions/checkout@v7',
@@ -568,17 +583,19 @@ describe('workflow SHA pin verification', () => {
 
     const result = auditWorkflowContent(workflow, '.github/workflows/ci.yml');
     expect(result.checkedCount).toBe(5);
-    expect(result.violations.map((item) => item.line)).toEqual([7, 8, 9, 10, 11]);
-    expect(formatPinViolations(result.violations)).toContain('.github/workflows/ci.yml:7');
-    expect(formatPinViolations(result.violations)).toContain('.github/workflows/ci.yml:8');
+    expect(result.violations.map((item) => item.line)).toEqual([9, 10, 11, 12, 13]);
+    expect(formatPinViolations(result.violations)).toContain('.github/workflows/ci.yml:9');
+    expect(formatPinViolations(result.violations)).toContain('.github/workflows/ci.yml:10');
   });
 
   it('ignores uses strings inside YAML block scalars and comments while rejecting multiline uses', () => {
     const workflow = [
       'name: Block scalar check',
+      'concurrency: { group: scalar, cancel-in-progress: false }',
       'jobs:',
       '  test:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      # uses: actions/checkout@v7',
@@ -595,7 +612,7 @@ describe('workflow SHA pin verification', () => {
     expect(result.violations).toEqual([
       {
         filePath: '.github/workflows/scalar.yml',
-        line: 12,
+        line: 14,
         reason: 'empty or multiline uses reference is not allowed',
       },
     ]);
@@ -636,12 +653,14 @@ describe('workflow SHA pin verification', () => {
       '  checkout: &checkout_pin actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
       '  base-step: &base_step',
       '    "uses": "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1" # v7.1.0',
+      'concurrency: { group: variants, cancel-in-progress: true }',
       'jobs:',
       '  reusable:',
       '    permissions: {}',
       "    'uses': org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111 # v1.2.0",
       '  build:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 15',
       '    permissions: { contents: read }',
       '    steps: [',
       '      { uses: *checkout_pin, with: { persist-credentials: false } },',
@@ -661,10 +680,12 @@ describe('workflow SHA pin verification', () => {
     const unpinnedVariants = [
       'x-bad: &bad_step',
       '  uses: actions/checkout@v7',
+      'concurrency: { group: bad-flow, cancel-in-progress: false }',
       'jobs:',
       '  call: { "uses": "org/shared/.github/workflows/ci.yml@main", permissions: {} }',
       '  build:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - { uses: "actions/setup-node@v7" }',
@@ -673,7 +694,7 @@ describe('workflow SHA pin verification', () => {
 
     const invalidResult = auditWorkflowContent(unpinnedVariants, '.github/workflows/bad-flow.yml');
     expect(invalidResult.checkedCount).toBe(3);
-    expect(invalidResult.violations.map((item) => item.line)).toEqual([4, 9, 10]);
+    expect(invalidResult.violations.map((item) => item.line)).toEqual([5, 11, 12]);
   });
 
   it('reports YAML syntax errors and unresolved or circular aliases with file and line numbers', () => {
@@ -686,9 +707,11 @@ describe('workflow SHA pin verification', () => {
     expect(syntaxResult.violations[0].reason).toContain('YAML syntax error');
 
     const unresolvedAliases = [
+      'concurrency: { group: aliases, cancel-in-progress: false }',
       'jobs:',
       '  build:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - uses: *missing_pin',
@@ -702,12 +725,12 @@ describe('workflow SHA pin verification', () => {
     expect(aliasResult.violations).toEqual([
       {
         filePath: '.github/workflows/aliases.yml',
-        line: 6,
+        line: 8,
         reason: 'unresolved YAML alias "*missing_pin"',
       },
       {
         filePath: '.github/workflows/aliases.yml',
-        line: 8,
+        line: 10,
         reason: 'unresolved YAML alias "*self_cycle"',
       },
     ]);
@@ -726,15 +749,18 @@ describe('workflow SHA pin verification', () => {
     expect(validateContainerImage(`node:22-alpine@sha256:${digestA.toUpperCase()}`).ok).toBe(false);
 
     const pinnedContainers = [
+      'concurrency: { group: containers, cancel-in-progress: false }',
       'jobs:',
       '  shorthand:',
       `    container: node:22-alpine@sha256:${digestA}`,
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - run: node -v',
       '  mapped:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    container:',
       `      image: ghcr.io/org/runner:1.0@sha256:${digestA}`,
@@ -752,9 +778,11 @@ describe('workflow SHA pin verification', () => {
     expect(okResult.violations).toEqual([]);
 
     const mutableContainers = [
+      'concurrency: { group: bad-containers, cancel-in-progress: false }',
       'jobs:',
       '  bad-job:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    container: node:22-alpine',
       '    services:',
@@ -774,15 +802,17 @@ describe('workflow SHA pin verification', () => {
       '.github/workflows/bad-containers.yml',
     );
     expect(badResult.checkedCount).toBe(4);
-    expect(badResult.violations.map((item) => item.line)).toEqual([5, 8, 9, 12]);
+    expect(badResult.violations.map((item) => item.line)).toEqual([7, 10, 11, 14]);
   });
 
   it('rejects split CodeQL sub-action SHAs and mismatched version comments across steps and workflows', async () => {
     const splitCodeql = [
       'name: CodeQL',
+      'concurrency: { group: codeql, cancel-in-progress: false }',
       'jobs:',
       '  analyze:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 45',
       '    permissions: { contents: read, security-events: write }',
       '    steps:',
       '      - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.4',
@@ -792,13 +822,15 @@ describe('workflow SHA pin verification', () => {
     const splitResult = auditWorkflowContent(splitCodeql, '.github/workflows/codeql.yml');
     expect(splitResult.checkedCount).toBe(2);
     expect(splitResult.violations).toHaveLength(1);
-    expect(splitResult.violations[0].line).toBe(8);
+    expect(splitResult.violations[0].line).toBe(10);
     expect(splitResult.violations[0].reason).toContain('mismatches');
 
     const mismatchedComment = [
+      'concurrency: { group: codeql, cancel-in-progress: false }',
       'jobs:',
       '  analyze:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 45',
       '    permissions: { contents: read, security-events: write }',
       '    steps:',
       '      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.4',
@@ -810,7 +842,7 @@ describe('workflow SHA pin verification', () => {
       '.github/workflows/codeql.yml',
     );
     expect(commentMismatchResult.violations).toHaveLength(1);
-    expect(commentMismatchResult.violations[0].line).toBe(7);
+    expect(commentMismatchResult.violations[0].line).toBe(9);
 
     const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-cross-workflow-'));
     try {
@@ -818,18 +850,18 @@ describe('workflow SHA pin verification', () => {
       await mkdir(workflowsDir, { recursive: true });
       await writeFile(
         join(workflowsDir, 'a.yml'),
-        'jobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions: { contents: read }\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with: { persist-credentials: false }\n',
+        'concurrency: { group: a, cancel-in-progress: false }\njobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    permissions: { contents: read }\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with: { persist-credentials: false }\n',
       );
       await writeFile(
         join(workflowsDir, 'b.yml'),
-        'jobs:\n  b:\n    runs-on: ubuntu-latest\n    permissions: { contents: read }\n    steps:\n      - uses: actions/checkout@1111111111111111111111111111111111111111 # v7.0.0\n        with: { persist-credentials: false }\n',
+        'concurrency: { group: b, cancel-in-progress: false }\njobs:\n  b:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    permissions: { contents: read }\n    steps:\n      - uses: actions/checkout@1111111111111111111111111111111111111111 # v7.0.0\n        with: { persist-credentials: false }\n',
       );
 
       const crossResult = await checkWorkflowPins({ workflowsDir, cwd: tempRepo });
       expect(crossResult.ok).toBe(false);
       expect(crossResult.violations).toHaveLength(1);
       expect(crossResult.violations[0].filePath).toBe(join('.github', 'workflows', 'b.yml'));
-      expect(crossResult.violations[0].line).toBe(6);
+      expect(crossResult.violations[0].line).toBe(8);
     } finally {
       await rm(tempRepo, { recursive: true, force: true });
     }
@@ -853,9 +885,11 @@ describe('workflow SHA pin verification', () => {
         [
           'on:',
           '  workflow_call:',
+          'concurrency: { group: reusable, cancel-in-progress: false }',
           'jobs:',
           '  verify:',
           '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
           '    permissions: { contents: read }',
           '    steps:',
           '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
@@ -888,12 +922,14 @@ describe('workflow SHA pin verification', () => {
       await writeFile(
         join(workflowsDir, 'ci.yml'),
         [
+          'concurrency: { group: ci, cancel-in-progress: false }',
           'jobs:',
           '  call-reusable:',
           '    permissions: {}',
           '    uses: ./.github/workflows/reusable.yaml',
           '  build:',
           '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
           '    permissions: { contents: read }',
           '    steps:',
           '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
@@ -921,12 +957,14 @@ describe('workflow SHA pin verification', () => {
       await writeFile(
         join(workflowsDir, 'ci.yml'),
         [
+          'concurrency: { group: ci, cancel-in-progress: false }',
           'jobs:',
           '  missing-reusable:',
           '    permissions: {}',
           '    uses: ./.github/workflows/missing.yml',
           '  build:',
           '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
           '    permissions: {}',
           '    steps:',
           '      - uses: ./../escape-outside',
@@ -946,24 +984,24 @@ describe('workflow SHA pin verification', () => {
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 4,
+          line: 5,
           reason:
             'local action path "./.github/workflows/missing.yml" does not exist in repository',
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 9,
+          line: 11,
           reason: 'local action path "./../escape-outside" escapes repository root',
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 10,
+          line: 12,
           reason:
             'local action path "./.github/actions/does-not-exist" does not exist in repository',
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 11,
+          line: 13,
           reason: 'local action "./tools/empty" is missing action.yml, action.yaml, or Dockerfile',
         },
       ]);
@@ -1035,9 +1073,11 @@ describe('workflow SHA pin verification', () => {
       await writeFile(
         join(workflowsDir, 'ci.yml'),
         [
+          'concurrency: { group: ci, cancel-in-progress: false }',
           'jobs:',
           '  build:',
           '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
           '    permissions: { contents: read }',
           '    steps:',
           '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
@@ -1112,13 +1152,13 @@ describe('workflow SHA pin verification', () => {
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 8,
+          line: 10,
           reason:
             'local action "./.github/actions/linked-setup" manifest "action.yml" escapes repository root',
         },
         {
           filePath: join('.github', 'workflows', 'ci.yml'),
-          line: 9,
+          line: 11,
           reason:
             'local action "./tools/linked-helper" manifest "action.yaml" escapes repository root',
         },
@@ -1202,6 +1242,7 @@ describe('workflow SHA pin verification', () => {
 
     // Rejects write-all, read-all, root write scopes, root actions: read, omitted job permissions, and persisted credentials
     const badSecurityYaml = [
+      'concurrency: { group: ci, cancel-in-progress: true }',
       'permissions:',
       '  contents: read',
       '  security-events: write',
@@ -1209,10 +1250,12 @@ describe('workflow SHA pin verification', () => {
       'jobs:',
       '  missing-perms:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
       '  broad-perms:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: write-all',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
@@ -1220,6 +1263,7 @@ describe('workflow SHA pin verification', () => {
       '          persist-credentials: true',
       '  read-all-job:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: read-all',
       '    steps:',
       '      - run: echo ok',
@@ -1229,40 +1273,40 @@ describe('workflow SHA pin verification', () => {
     expect(badSecurityResult.violations).toEqual([
       {
         filePath: '.github/workflows/ci.yml',
-        line: 3,
+        line: 4,
         reason:
           'workflow root permissions must not grant write scope "security-events: write"; scope write permissions to the specific job',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 4,
+        line: 5,
         reason:
           'workflow root permissions must not grant "actions: read"; scope actions: read to the specific job',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 6,
+        line: 7,
         reason: 'job "missing-perms" must declare an explicit permissions block',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 9,
+        line: 11,
         reason: 'actions/checkout step must set with.persist-credentials: false',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 12,
+        line: 15,
         reason:
           'job "broad-perms" permissions must not use "write-all"; declare explicit least-privilege scopes',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 16,
+        line: 19,
         reason: 'actions/checkout persist-credentials must be false',
       },
       {
         filePath: '.github/workflows/ci.yml',
-        line: 19,
+        line: 23,
         reason:
           'job "read-all-job" permissions must not use "read-all"; declare explicit least-privilege scopes',
       },
@@ -1342,6 +1386,7 @@ describe('workflow SHA pin verification', () => {
       "      github.event.action != 'closed' &&",
       "      !(github.event.action == 'edited' && !github.event.changes.base.ref.from)",
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions:',
       '      contents: read',
       '    steps:',
@@ -1350,6 +1395,7 @@ describe('workflow SHA pin verification', () => {
       '    needs: scan',
       "    if: always() && github.event.action != 'closed'",
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions:',
       '      actions: read',
       '    steps:',
@@ -1371,12 +1417,14 @@ describe('workflow SHA pin verification', () => {
       'jobs:',
       '  unconditional-job:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - run: echo ok',
       '  or-bypass-gate:',
       "    if: always() || github.event.action != 'closed'",
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: {}',
       '    steps:',
       '      - run: echo bypass',
@@ -1455,12 +1503,327 @@ describe('workflow SHA pin verification', () => {
     );
   });
 
+  it('rejects duplicate YAML keys across mappings and flow mappings while preserving plain << anchor overrides', () => {
+    const validAnchorOverride = [
+      'x-defaults: &job_defaults',
+      '  runs-on: ubuntu-latest',
+      '  timeout-minutes: 10',
+      '  permissions: { contents: read }',
+      'concurrency: { group: overrides, cancel-in-progress: false }',
+      'jobs:',
+      '  build:',
+      '    <<: *job_defaults',
+      "    '<<': explicit-quoted-key",
+      '    timeout-minutes: 25',
+      '    steps:',
+      '      - run: echo ok',
+    ].join('\n');
+
+    expect(auditWorkflowContent(validAnchorOverride, '.github/workflows/override.yml')).toEqual({
+      checkedCount: 0,
+      violations: [],
+    });
+
+    const duplicateKeysYaml = [
+      'concurrency: { group: dup, cancel-in-progress: false }',
+      'x-meta: { alpha: 1, "alpha": 2, \'<<\': 3, "<<": 4 }',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with:',
+      '          persist-credentials: false',
+      '          "\\u0070ersist-credentials": true',
+    ].join('\n');
+
+    const dupResult = auditWorkflowContent(duplicateKeysYaml, '.github/workflows/dup.yml');
+    expect(dupResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/dup.yml',
+        line: 2,
+        reason: 'duplicate YAML key "alpha"',
+      },
+      {
+        filePath: '.github/workflows/dup.yml',
+        line: 2,
+        reason: 'duplicate YAML key "<<"',
+      },
+      {
+        filePath: '.github/workflows/dup.yml',
+        line: 12,
+        reason: 'duplicate YAML key "persist-credentials"',
+      },
+      {
+        filePath: '.github/workflows/dup.yml',
+        line: 12,
+        reason: 'actions/checkout persist-credentials must be false',
+      },
+    ]);
+  });
+
+  it('audits Docker action runs.image, local Dockerfiles, multi-stage FROM aliases/scratch, and pinRegistry container digest alignment', async () => {
+    const digestNodeA = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const digestNodeB = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    const digestAlpine = 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+
+    expect(
+      auditWorkflowContent(
+        [
+          'name: Valid Docker Image Action',
+          'runs:',
+          '  using: docker',
+          `  image: docker://alpine:3.20@sha256:${digestAlpine}`,
+        ].join('\n'),
+        '.github/actions/docker-inline/action.yml',
+      ),
+    ).toEqual({
+      checkedCount: 1,
+      violations: [],
+    });
+
+    expect(
+      auditWorkflowContent(
+        ['name: Missing Image Docker Action', 'runs:', '  using: docker'].join('\n'),
+        '.github/actions/docker-missing/action.yml',
+      ).violations,
+    ).toEqual([
+      {
+        filePath: '.github/actions/docker-missing/action.yml',
+        line: 3,
+        reason: 'docker action runs mapping must specify runs.image',
+      },
+    ]);
+
+    expect(
+      auditWorkflowContent(
+        [
+          'name: Unpinned Docker Image Action',
+          'runs:',
+          '  using: docker',
+          '  image: docker://alpine:3.20',
+        ].join('\n'),
+        '.github/actions/docker-unpinned/action.yml',
+      ).violations,
+    ).toEqual([
+      {
+        filePath: '.github/actions/docker-unpinned/action.yml',
+        line: 4,
+        reason: 'container image "alpine:3.20" must pin an immutable @sha256:<64-hex> digest',
+      },
+    ]);
+
+    const multiStageDockerfile = [
+      '# syntax=docker/dockerfile:1',
+      `FROM --platform=linux/amd64 node:22-alpine@sha256:${digestNodeA} AS builder`,
+      'RUN echo "building"',
+      'FROM builder AS verifier',
+      'FROM scratch',
+      'COPY --from=verifier /bin/echo /echo',
+    ].join('\n');
+    expect(auditDockerfileContent(multiStageDockerfile, 'Dockerfile')).toEqual({
+      checkedCount: 3,
+      violations: [],
+    });
+
+    const badDockerfile = ['FROM forward_stage', 'FROM alpine:3.20 AS forward_stage'].join('\n');
+    expect(
+      auditDockerfileContent(badDockerfile, 'Dockerfile').violations.map((v) => v.line),
+    ).toEqual([1, 2]);
+
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-docker-actions-'));
+    try {
+      const workflowsDir = join(tempRepo, '.github', 'workflows');
+      const dockerActionDir = join(tempRepo, '.github', 'actions', 'docker-helper');
+      const dockerfileOnlyDir = join(tempRepo, 'tools', 'raw-docker');
+
+      await mkdir(workflowsDir, { recursive: true });
+      await mkdir(dockerActionDir, { recursive: true });
+      await mkdir(dockerfileOnlyDir, { recursive: true });
+
+      await writeFile(
+        join(dockerActionDir, 'action.yml'),
+        ['name: Docker Helper', 'runs:', '  using: docker', '  image: Dockerfile'].join('\n'),
+      );
+      await writeFile(
+        join(dockerActionDir, 'Dockerfile'),
+        [`FROM node:22-alpine@sha256:${digestNodeA} AS build`, 'FROM build', 'FROM scratch'].join(
+          '\n',
+        ),
+      );
+      await writeFile(
+        join(dockerfileOnlyDir, 'Dockerfile'),
+        `FROM alpine:3.20@sha256:${digestAlpine}\n`,
+      );
+      await writeFile(
+        join(workflowsDir, 'ci.yml'),
+        [
+          'concurrency: { group: ci, cancel-in-progress: false }',
+          'jobs:',
+          '  test:',
+          `    container: node:22-alpine@sha256:${digestNodeA}`,
+          '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 15',
+          '    permissions: { contents: read }',
+          '    steps:',
+          '      - uses: ./.github/actions/docker-helper',
+          '      - uses: ./tools/raw-docker',
+        ].join('\n'),
+      );
+
+      const alignedResult = await checkWorkflowPins({ workflowsDir, cwd: tempRepo });
+      expect(alignedResult.ok).toBe(true);
+      expect(alignedResult.workflowCount).toBe(4);
+      expect(alignedResult.checkedCount).toBe(8);
+      expect(alignedResult.violations).toEqual([]);
+
+      await writeFile(
+        join(dockerfileOnlyDir, 'Dockerfile'),
+        `FROM node:22-alpine@sha256:${digestNodeB}\n`,
+      );
+
+      const driftedDigestResult = await checkWorkflowPins({ workflowsDir, cwd: tempRepo });
+      expect(driftedDigestResult.ok).toBe(false);
+      expect(driftedDigestResult.violations).toEqual([
+        {
+          filePath: join('tools', 'raw-docker', 'Dockerfile'),
+          line: 1,
+          reason: `container image "node:22-alpine@sha256:${digestNodeB}" mismatches "node:22-alpine@sha256:${digestNodeA}" at ${join('.github', 'actions', 'docker-helper', 'Dockerfile')}:1`,
+        },
+      ]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces workflow/job concurrency and integer timeout-minutes (1..360) on runs-on jobs while skipping concurrency on action.yml', () => {
+    const perJobConcurrencyAndReusable = [
+      'jobs:',
+      '  delegate:',
+      '    concurrency:',
+      '      group: delegate-${{ github.run_id }}',
+      "      cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+      '    permissions: {}',
+      '    uses: ./.github/workflows/reusable.yml',
+      '  min-timeout:',
+      '    concurrency: { group: min, cancel-in-progress: true }',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 1',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo min',
+      '  max-timeout:',
+      '    concurrency: { group: max, cancel-in-progress: false }',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 360',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo max',
+    ].join('\n');
+
+    expect(
+      auditWorkflowContent(perJobConcurrencyAndReusable, '.github/workflows/bounds.yml').violations,
+    ).toEqual([]);
+
+    expect(
+      auditWorkflowContent(
+        [
+          'name: Composite Action Without Concurrency',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - run: echo hi',
+          '      shell: bash',
+        ].join('\n'),
+        'action.yml',
+      ).violations,
+    ).toEqual([]);
+
+    const invalidConcurrencyAndTimeouts = [
+      'concurrency: shorthand-group-only',
+      'jobs:',
+      '  zero-timeout:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 0',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo zero',
+      '  over-max-timeout:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 361',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo over',
+      '  string-timeout:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: "10"',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo str',
+      '  missing-timeout:',
+      '    concurrency: { group: "", cancel-in-progress: "false" }',
+      '    runs-on: ubuntu-latest',
+      '    permissions: {}',
+      '    steps:',
+      '      - run: echo missing',
+    ].join('\n');
+
+    const invalidResult = auditWorkflowContent(
+      invalidConcurrencyAndTimeouts,
+      '.github/workflows/invalid-guards.yml',
+    );
+    expect(invalidResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 1,
+        reason:
+          'workflow root concurrency must be an explicit mapping with group and cancel-in-progress',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 5,
+        reason: 'job "zero-timeout" timeout-minutes must be an integer between 1 and 360',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 11,
+        reason: 'job "over-max-timeout" timeout-minutes must be an integer between 1 and 360',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 17,
+        reason: 'job "string-timeout" timeout-minutes must be an integer between 1 and 360',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 22,
+        reason: 'job "missing-timeout" concurrency group must be a non-empty single-line string',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 22,
+        reason:
+          'job "missing-timeout" concurrency cancel-in-progress must be a boolean or ${{ ... }} expression',
+      },
+      {
+        filePath: '.github/workflows/invalid-guards.yml',
+        line: 21,
+        reason:
+          'job "missing-timeout" must set an explicit integer timeout-minutes between 1 and 360',
+      },
+    ]);
+  });
+
   it('preserves flowMapping trailing comments, rejects block scalars in inline-only fields, and reuses primary aliasContext for android-release.yml', async () => {
     const flowMapCommentsYaml = [
+      'concurrency: { group: flow-ci, cancel-in-progress: false }',
       'jobs:',
       '  reusable-flow: { uses: "org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111", permissions: {} } # v1.2.0',
       '  build:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: { contents: read }',
       '    steps:',
       '      - { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { persist-credentials: false } } # v7.0.1',
@@ -1472,18 +1835,20 @@ describe('workflow SHA pin verification', () => {
     expect(flowResult.violations).toEqual([
       {
         filePath: '.github/workflows/flow-map.yml',
-        line: 8,
+        line: 10,
         reason:
           'external action "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" must include a "# vX.Y.Z" version comment',
       },
     ]);
 
     const blockScalarBypassYaml = [
+      'concurrency: { group: block-scalars, cancel-in-progress: false }',
       'permissions: |-',
       '  contents: read',
       'jobs:',
       '  bad-scalars:',
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions:',
       '      contents: >-',
       '        read',
@@ -1506,28 +1871,28 @@ describe('workflow SHA pin verification', () => {
     expect(blockScalarResult.violations).toEqual([
       {
         filePath: '.github/workflows/block-scalars.yml',
-        line: 1,
+        line: 2,
         reason:
           'workflow root permissions must be an explicit mapping (or {} for zero permissions)',
       },
       {
         filePath: '.github/workflows/block-scalars.yml',
-        line: 7,
+        line: 9,
         reason: 'permission "contents" in job "bad-scalars" must specify read, write, or none',
       },
       {
         filePath: '.github/workflows/block-scalars.yml',
-        line: 9,
+        line: 11,
         reason: 'empty or multiline container image reference is not allowed',
       },
       {
         filePath: '.github/workflows/block-scalars.yml',
-        line: 12,
+        line: 14,
         reason: 'empty or multiline uses reference is not allowed',
       },
       {
         filePath: '.github/workflows/block-scalars.yml',
-        line: 16,
+        line: 18,
         reason: 'actions/checkout persist-credentials must be false',
       },
     ]);
@@ -1557,5 +1922,73 @@ describe('workflow SHA pin verification', () => {
         violation.reason.includes('unresolved YAML alias "*missing_perms"'),
       ),
     ).toHaveLength(1);
+  });
+
+  it('exposes shared duplicate-key and bounded timeout helpers in workflow-yaml-ast.mjs', () => {
+    expect(MIN_JOB_TIMEOUT_MINUTES).toBe(1);
+    expect(MAX_JOB_TIMEOUT_MINUTES).toBe(360);
+
+    const ast = parsers.yaml.parse(
+      [
+        'x-timeout: &valid_timeout 25',
+        'jobs:',
+        '  anchored:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: *valid_timeout',
+        '  block-timeout:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: |-',
+        '      10',
+        '  duplicate:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 15',
+        '    "timeout-minutes": 0',
+      ].join('\n'),
+    );
+    const documentNode = ast.children[0];
+    const aliasCtx = buildAliasContext(documentNode, 'shared-helpers.yml', [], false);
+    const dupViolations = auditDuplicateMappingKeys(documentNode, aliasCtx, 'shared-helpers.yml');
+    expect(dupViolations).toEqual([
+      {
+        filePath: 'shared-helpers.yml',
+        line: 13,
+        reason: 'duplicate YAML key "timeout-minutes"',
+      },
+    ]);
+
+    const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+    const rootEntries = getEntryMap(collectMappingEntries(bodyNode.children[0], aliasCtx));
+    const jobsNode = rootEntries.get('jobs').valueWrapper.children[0];
+    const jobEntries = collectMappingEntries(jobsNode, aliasCtx);
+
+    const anchoredJob = jobEntries.find((entry) => entry.keyName === 'anchored');
+    const anchoredFields = collectMappingEntries(anchoredJob.valueWrapper.children[0], aliasCtx);
+    expect(
+      parseBoundedTimeoutMinutes(getEntryMap(anchoredFields).get('timeout-minutes'), aliasCtx),
+    ).toEqual({
+      ok: true,
+      missing: false,
+      invalidAlias: false,
+      minutes: 25,
+      line: 5,
+    });
+
+    const timeoutViolations = [];
+    for (const jobEntry of jobEntries) {
+      const fields = collectMappingEntries(jobEntry.valueWrapper.children[0], aliasCtx);
+      auditJobTimeoutMinutes(jobEntry, fields, aliasCtx, 'shared-helpers.yml', timeoutViolations);
+    }
+    expect(timeoutViolations).toEqual([
+      {
+        filePath: 'shared-helpers.yml',
+        line: 8,
+        reason: 'job "block-timeout" timeout-minutes must be an integer between 1 and 360',
+      },
+      {
+        filePath: 'shared-helpers.yml',
+        line: 13,
+        reason: 'job "duplicate" timeout-minutes must be an integer between 1 and 360',
+      },
+    ]);
   });
 });

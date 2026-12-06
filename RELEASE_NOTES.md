@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
