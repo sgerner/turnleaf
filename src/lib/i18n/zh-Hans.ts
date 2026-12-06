@@ -174,6 +174,7 @@ export const zhHans: PartialMessages = {
   'diagnostics.cleared': '已清除诊断信息。',
 
   // Library header, search, filters & views
+  'library.skipToSearch': '跳至书库搜索',
   'library.skipToBooks': '跳至书库书籍',
   'library.openingReader': '正在打开阅读器…',
   'library.readerLoadError': 'Turnleaf 无法加载阅读器。请重新加载应用后重试。',
@@ -221,6 +222,8 @@ export const zhHans: PartialMessages = {
   'library.shelfReadingListLabel': '书单：{title}',
   'library.shelfCollectionLabel': '合集：{title}',
   'library.fallbackLibraryName': '书库 {id}',
+  'library.moreShelvesAriaLabel': '更多书库书架',
+  'library.moreShelvesPlaceholder': '更多书架（{count}）',
   'library.author': '作者',
   'library.allAuthors': '全部作者',
   'library.series': '系列',
@@ -230,6 +233,7 @@ export const zhHans: PartialMessages = {
   'library.clearFilterValue': '清除{label}筛选',
   'library.filterSelectedAnnouncement': '{label}：{value}',
   'library.filterMatchesShown': '有 {shown} 个可选项。',
+  'library.filterMatchesTruncated': '显示 {total} 个选项中的 {shown} 个。输入关键字可缩小范围。',
   'library.filterNoMatches': '没有匹配的选项。',
   'library.activeFiltersAriaLabel': '当前筛选条件',
   'library.activeFiltersCountNone': '无筛选条件。',
@@ -370,6 +374,8 @@ export const zhHans: PartialMessages = {
   'bookActions.filterByAuthor': '按作者筛选：{author}',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
+  'bookActions.showMoreSynopsis': '展开完整简介',
+  'bookActions.showLessSynopsis': '收起简介',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '将《{title}》标记为已读？',

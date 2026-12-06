@@ -754,6 +754,7 @@
       hideCompleted ||
       advancedFiltersActive,
   );
+  const MAX_INLINE_SHELVES = 5;
   const shelfCatalog = $derived(deriveShelfCatalog(effectiveShelves, displayableBooks));
   const shelfCountFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
@@ -804,6 +805,11 @@
     }
     return options;
   });
+  const inlineShelfOptions = $derived(shelfOptions.slice(0, MAX_INLINE_SHELVES));
+  const overflowShelfOptions = $derived(shelfOptions.slice(MAX_INLINE_SHELVES));
+  const overflowShelfActive = $derived(
+    overflowShelfOptions.some((option) => option.key === activeShelf),
+  );
   const activeShelfLabel = $derived.by(() => {
     const matched = shelfOptions.find((option) => option.key === activeShelf)?.label;
     if (matched) return matched;
@@ -948,6 +954,14 @@
     }
     return chips;
   });
+  const activeFilterCount = $derived(
+    (activeShelf !== 'all' ? 1 : 0) +
+      (sortOrder !== defaultSort ? 1 : 0) +
+      (authorFilter ? 1 : 0) +
+      (seriesFilter ? 1 : 0) +
+      (downloadedOnly ? 1 : 0) +
+      (hideCompleted ? 1 : 0),
+  );
   const activeFilterSummaryNames = $derived.by(() => {
     const names: string[] = [];
     if (activeShelf !== 'all') {
@@ -1230,7 +1244,39 @@
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
   let actionMenuSynopsis = $state('');
+  let actionMenuSynopsisExpanded = $state(false);
+  let actionMenuSynopsisEl = $state<HTMLParagraphElement | null>(null);
+  let actionMenuSynopsisOverflows = $state(false);
+  const actionMenuSynopsisCollapsible = $derived.by(() => {
+    const trimmed = actionMenuSynopsis.trim();
+    if (!trimmed) return false;
+    if (actionMenuSynopsisOverflows) return true;
+    if (trimmed.split(/\r?\n/).length > 4) return true;
+    const wordCount = trimmed.split(/\s+/).length;
+    return wordCount > 36 || trimmed.length > 220;
+  });
   let actionMenuDialog = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    const el = actionMenuSynopsisEl;
+    const text = actionMenuSynopsis;
+    const expanded = actionMenuSynopsisExpanded;
+    if (!el || !text.trim()) {
+      actionMenuSynopsisOverflows = false;
+      return;
+    }
+    if (expanded) return;
+    const measure = (): void => {
+      if (!actionMenuSynopsisExpanded && el.clientHeight > 0) {
+        actionMenuSynopsisOverflows = el.scrollHeight > el.clientHeight + 1;
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
   let conflictDialog = $state<HTMLElement | null>(null);
   let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
   let pendingChipDismissFocus = false;
@@ -8232,6 +8278,8 @@
     pendingMenuCloseFilterFocus = null;
     actionMenuError = '';
     actionMenuSynopsis = '';
+    actionMenuSynopsisExpanded = false;
+    actionMenuSynopsisOverflows = false;
     actionMenuOpener = activeElement();
     actionMenuBook = book;
     focusModal(() => actionMenuDialog);
@@ -8248,6 +8296,8 @@
     actionMenuSequence += 1;
     actionMenuError = '';
     actionMenuSynopsis = '';
+    actionMenuSynopsisExpanded = false;
+    actionMenuSynopsisOverflows = false;
     actionMenuBook = null;
     actionMenuOpener = null;
     return handoff;
@@ -10633,8 +10683,30 @@
 
     <div bind:this={libraryChrome}>
       <a
+        href="#library-search"
+        class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
+        onclick={(event) => {
+          const searchEl =
+            libraryMain?.querySelector<HTMLElement>('#library-search') ??
+            libraryMain?.querySelector<HTMLElement>('#library-results');
+          if (searchEl) {
+            event.preventDefault();
+            searchEl.focus();
+          }
+        }}
+      >
+        {t('library.skipToSearch')}
+      </a>
+      <a
         href="#library-results"
         class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:p-3 preset-filled-surface-50-950"
+        onclick={(event) => {
+          const resultsEl = libraryMain?.querySelector<HTMLElement>('#library-results');
+          if (resultsEl) {
+            event.preventDefault();
+            resultsEl.focus();
+          }
+        }}
       >
         {t('library.skipToBooks')}
       </a>
@@ -10648,21 +10720,21 @@
         {/if}
       </p>
       <p class="sr-only" data-active-filters-status role="status" aria-live="polite">
-        {activeChips.length === 0
+        {activeFilterCount === 0
           ? t('library.activeFiltersCountNone')
           : t(
-              activeChips.length === 1
+              activeFilterCount === 1
                 ? 'library.activeFiltersCountOne'
                 : 'library.activeFiltersCountOther',
-              { count: activeChips.length },
+              { count: activeFilterCount },
             )}
       </p>
-      <header class="flex items-center justify-between gap-4">
-        <div class="flex min-w-0 items-center gap-3">
+      <header class="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <div class="flex min-w-0 items-center gap-2.5 sm:gap-3">
           <TurnleafLogo size={36} wordmark={false} />
           <div class="min-w-0 leading-tight">
             <h1
-              class="truncate font-serif text-3xl text-primary-950-50"
+              class="break-words font-serif text-2xl text-primary-950-50 sm:text-3xl"
               tabindex="-1"
               data-view-focus
               use:focusViewEntry
@@ -10710,124 +10782,6 @@
         </div>
       </header>
 
-      {#if !loading && displayableBooks.length > 0}
-        <div
-          class="mt-5 flex flex-wrap gap-2"
-          role="group"
-          aria-label={t('library.shelvesAriaLabel')}
-        >
-          {#each shelfOptions as shelf (shelf.key)}
-            <button
-              class="btn btn-sm btn-multiline min-h-11 max-w-full px-3 py-2 text-left text-xs sm:text-sm {activeShelf ===
-              shelf.key
-                ? 'preset-filled-primary-700-300'
-                : 'preset-tonal-surface'}"
-              type="button"
-              aria-pressed={activeShelf === shelf.key}
-              onclick={() => selectShelf(shelf.key)}
-            >
-              <span>
-                {shelf.label}{#if shelf.count !== undefined}
-                  <span class="tabular-nums">
-                    {` (${shelfCountFormatter.format(shelf.count)})`}
-                  </span>
-                {/if}
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-
-      {#if continueBook && continueSelection}
-        {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
-        {@const continueSeries = distinctBookSeries(continueBook)}
-        {@const continueUnavailableOffline =
-          !continueBook.downloadPath && (offline || serverTransferBlocked)}
-        {@const continueOpenDisabled =
-          downloadingBookId === continueBook.id ||
-          continueUnavailableOffline ||
-          (!continueBook.downloadPath && continueBook.remoteAvailable === false)}
-        {@const continueEyebrowKey =
-          continueSelection.source === 'reading-list' && continueBook.pagesRead === 0
-            ? 'library.continueReadingNextInList'
-            : continueSelection.source === 'next-part' && continueBook.pagesRead === 0
-              ? 'library.continueReadingNextPart'
-              : continueSelection.source === 'next-volume' && continueBook.pagesRead === 0
-                ? 'library.continueReadingNextVolume'
-                : 'library.continueReading'}
-        <button
-          class="card preset-tonal-surface mt-4 flex min-h-11 w-full flex-wrap items-center gap-4 p-3 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5 sm:p-4"
-          type="button"
-          data-continue-reading
-          disabled={continueOpenDisabled}
-          onclick={() => {
-            if (!continueOpenDisabled) void open(continueBook);
-          }}
-          transition:fade
-        >
-          {#if continueCover}
-            <img
-              class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-              src={continueCover}
-              loading="lazy"
-              decoding="async"
-              alt=""
-            />
-          {:else}
-            <div
-              class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
-              aria-hidden="true"
-            ></div>
-          {/if}
-          <div class="min-w-[min(100%,10rem)] flex-1">
-            <p
-              class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
-            >
-              <span>{t(continueEyebrowKey)}</span>
-              {#if continueUnavailableOffline}
-                <span
-                  class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
-                >
-                  {t('library.unavailableOfflineSuffix')}
-                </span>
-              {:else if !continueBook.downloadPath}
-                <span>{t('library.downloadToResumeSuffix')}</span>
-              {/if}
-            </p>
-            <h2
-              class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
-            >
-              {continueBook.title}
-            </h2>
-            <p class="mt-0.5 truncate text-sm text-surface-700-300">
-              {continueBook.author ?? t('library.unknownAuthor')}
-            </p>
-            {#if continueSeries}
-              <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
-            {/if}
-            <div class="mt-2 flex items-center gap-2">
-              <div
-                class="progress-track h-2 flex-1 overflow-hidden rounded-full"
-                aria-hidden="true"
-              >
-                <div
-                  class="progress-fill h-full"
-                  style:width={`${progressOf(continueBook)}%`}
-                ></div>
-              </div>
-              <span class="text-xs tabular-nums text-surface-700-300">
-                {Math.round(progressOf(continueBook))}%
-                <span class="sr-only">
-                  {continueBook.remoteAvailable === false
-                    ? t('library.completeRemovedFromServer')
-                    : t('library.complete')}
-                </span>
-              </span>
-            </div>
-          </div>
-        </button>
-      {/if}
-
       <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <div class="relative min-w-[min(100%,14rem)] flex-1">
           <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
@@ -10843,7 +10797,9 @@
           </svg>
           <input
             id="library-search"
-            class="input preset-tonal-surface min-h-11 pl-10 pr-14 text-sm"
+            class="input preset-tonal-surface min-h-11 min-w-0 w-full pl-10 {query
+              ? 'pr-14'
+              : 'pr-3'} text-sm"
             type="search"
             placeholder={t('library.searchPlaceholder')}
             value={query}
@@ -10949,6 +10905,154 @@
           {/if}
         </div>
       </div>
+
+      {#if !loading && displayableBooks.length > 0}
+        <div
+          class="mt-3 flex flex-wrap items-center gap-2"
+          role="group"
+          aria-label={t('library.shelvesAriaLabel')}
+        >
+          {#each inlineShelfOptions as shelf (shelf.key)}
+            <button
+              class="btn btn-sm btn-multiline min-h-11 max-w-full px-3 py-2 text-left text-xs sm:text-sm {activeShelf ===
+              shelf.key
+                ? 'preset-filled-primary-700-300'
+                : 'preset-tonal-surface'}"
+              type="button"
+              aria-pressed={activeShelf === shelf.key}
+              onclick={() => selectShelf(shelf.key)}
+            >
+              <span>
+                {shelf.label}{#if shelf.count !== undefined}
+                  <span class="tabular-nums">
+                    {` (${shelfCountFormatter.format(shelf.count)})`}
+                  </span>
+                {/if}
+              </span>
+            </button>
+          {/each}
+          {#if overflowShelfOptions.length > 0}
+            <div class="min-w-0 max-w-full">
+              <label class="sr-only" for="library-shelf-picker">
+                {t('library.moreShelvesAriaLabel')}
+              </label>
+              <select
+                id="library-shelf-picker"
+                data-shelf-picker
+                class="select min-h-11 min-w-0 max-w-full py-2 pr-9 text-xs sm:text-sm {overflowShelfActive
+                  ? 'preset-filled-primary-700-300 font-medium'
+                  : 'preset-tonal-surface'}"
+                value={overflowShelfActive ? activeShelf : ''}
+                onchange={(event) => {
+                  const nextKey = event.currentTarget.value;
+                  if (nextKey) selectShelf(nextKey);
+                }}
+              >
+                <option value="" disabled>
+                  {t('library.moreShelvesPlaceholder', { count: overflowShelfOptions.length })}
+                </option>
+                {#each overflowShelfOptions as shelf (shelf.key)}
+                  <option value={shelf.key}>
+                    {shelf.count !== undefined
+                      ? `${shelf.label} (${shelfCountFormatter.format(shelf.count)})`
+                      : shelf.label}
+                  </option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+        </div>
+      {/if}
+      {#if continueBook && continueSelection}
+        {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
+        {@const continueSeries = distinctBookSeries(continueBook)}
+        {@const continueUnavailableOffline =
+          !continueBook.downloadPath && (offline || serverTransferBlocked)}
+        {@const continueOpenDisabled =
+          downloadingBookId === continueBook.id ||
+          continueUnavailableOffline ||
+          (!continueBook.downloadPath && continueBook.remoteAvailable === false)}
+        {@const continueEyebrowKey =
+          continueSelection.source === 'reading-list' && continueBook.pagesRead === 0
+            ? 'library.continueReadingNextInList'
+            : continueSelection.source === 'next-part' && continueBook.pagesRead === 0
+              ? 'library.continueReadingNextPart'
+              : continueSelection.source === 'next-volume' && continueBook.pagesRead === 0
+                ? 'library.continueReadingNextVolume'
+                : 'library.continueReading'}
+        <button
+          class="card preset-tonal-surface mt-4 flex min-h-11 w-full flex-wrap items-center gap-4 p-3 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:mt-6 sm:gap-5 sm:p-4"
+          type="button"
+          data-continue-reading
+          disabled={continueOpenDisabled}
+          onclick={() => {
+            if (!continueOpenDisabled) void open(continueBook);
+          }}
+          transition:fade
+        >
+          {#if continueCover}
+            <img
+              class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
+              src={continueCover}
+              loading="lazy"
+              decoding="async"
+              alt=""
+            />
+          {:else}
+            <div
+              class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
+              aria-hidden="true"
+            ></div>
+          {/if}
+          <div class="min-w-[min(100%,10rem)] flex-1">
+            <p
+              class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
+            >
+              <span>{t(continueEyebrowKey)}</span>
+              {#if continueUnavailableOffline}
+                <span
+                  class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
+                >
+                  {t('library.unavailableOfflineSuffix')}
+                </span>
+              {:else if !continueBook.downloadPath}
+                <span>{t('library.downloadToResumeSuffix')}</span>
+              {/if}
+            </p>
+            <h2
+              class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
+            >
+              {continueBook.title}
+            </h2>
+            <p class="mt-0.5 truncate text-sm text-surface-700-300">
+              {continueBook.author ?? t('library.unknownAuthor')}
+            </p>
+            {#if continueSeries}
+              <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
+            {/if}
+            <div class="mt-2 flex items-center gap-2">
+              <div
+                class="progress-track h-2 flex-1 overflow-hidden rounded-full"
+                aria-hidden="true"
+              >
+                <div
+                  class="progress-fill h-full"
+                  style:width={`${progressOf(continueBook)}%`}
+                ></div>
+              </div>
+              <span class="text-xs tabular-nums text-surface-700-300">
+                {Math.round(progressOf(continueBook))}%
+                <span class="sr-only">
+                  {continueBook.remoteAvailable === false
+                    ? t('library.completeRemovedFromServer')
+                    : t('library.complete')}
+                </span>
+              </span>
+            </div>
+          </div>
+        </button>
+      {/if}
+
       {#if activeChips.length > 0}
         <div
           class="mt-3 flex flex-wrap items-center gap-2"
@@ -11614,10 +11718,6 @@
       </div>
     {/snippet}
 
-    {#if actionMenuSynopsis}
-      <p class="mb-4 break-words whitespace-pre-line text-sm">{actionMenuSynopsis}</p>
-    {/if}
-
     {#if actionMenuBook.remoteAvailable === false}
       <div
         id="book-actions-removed-warning"
@@ -11821,6 +11921,36 @@
         </button>
       {/if}
     </div>
+
+    {#if actionMenuSynopsis}
+      <div class="mt-4 border-t border-surface-300-700/60 pt-3">
+        <p
+          id="book-actions-synopsis"
+          bind:this={actionMenuSynopsisEl}
+          class="break-words whitespace-pre-line text-sm text-surface-800-200 {actionMenuSynopsisExpanded
+            ? ''
+            : 'line-clamp-4'}"
+        >
+          {actionMenuSynopsis}
+        </p>
+        {#if actionMenuSynopsisCollapsible}
+          <button
+            type="button"
+            class="btn btn-sm btn-multiline preset-tonal-surface mt-2 min-h-11 justify-start px-3 text-left text-xs sm:text-sm"
+            data-book-synopsis-toggle
+            aria-expanded={actionMenuSynopsisExpanded}
+            aria-controls="book-actions-synopsis"
+            onclick={() => {
+              actionMenuSynopsisExpanded = !actionMenuSynopsisExpanded;
+            }}
+          >
+            {actionMenuSynopsisExpanded
+              ? t('bookActions.showLessSynopsis')
+              : t('bookActions.showMoreSynopsis')}
+          </button>
+        {/if}
+      </div>
+    {/if}
   </DialogShell>
 {/if}
 
@@ -11972,11 +12102,14 @@
       </div>
     {/snippet}
 
-    <section class="mt-3" aria-labelledby="library-settings-appearance-title">
-      <h3 id="library-settings-appearance-title" class="text-lg font-medium">
+    <section class="mt-3 min-w-0" aria-labelledby="library-settings-appearance-title">
+      <h3
+        id="library-settings-appearance-title"
+        class="break-words text-lg font-medium [overflow-wrap:anywhere]"
+      >
         {t('settings.appearanceTitle')}
       </h3>
-      <p class="mt-1 text-sm text-surface-700-300">
+      <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.appearanceDescription')}
       </p>
       <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -12014,7 +12147,9 @@
         </button>
       </div>
 
-      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+      <p
+        class="mt-6 break-words text-xs uppercase tracking-wider text-surface-700-300 [overflow-wrap:anywhere]"
+      >
         {t('settings.themePalette')}
       </p>
       <div class="mt-3 flex flex-wrap gap-2" role="group" aria-label={t('settings.themePalette')}>
@@ -12061,23 +12196,27 @@
         </div>
       {/if}
 
-      <div class="mt-6">
+      <div class="mt-6 min-w-0">
         <LanguageSelect
           id="library-settings-language"
           onchange={(event) => void updateLocale(event)}
         />
       </div>
 
-      <p class="mt-6 text-xs uppercase tracking-wider text-surface-700-300">
+      <p
+        class="mt-6 break-words text-xs uppercase tracking-wider text-surface-700-300 [overflow-wrap:anywhere]"
+      >
         {t('settings.syncSectionTitle')}
       </p>
-      <p class="mt-1 text-sm text-surface-700-300">
+      <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.syncDescription')}
       </p>
       <div
-        class="mt-2 flex min-h-12 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+        class="mt-2 flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
       >
-        <span class="min-w-0 flex-1 font-medium text-surface-950-50">
+        <span
+          class="min-w-0 flex-1 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]"
+        >
           {t('settings.autoSyncFurthest')}
         </span>
         <button
@@ -12098,35 +12237,40 @@
       </div>
     </section>
 
-    <section class="mt-7" aria-labelledby="library-settings-connection-title">
-      <h3 id="library-settings-connection-title" class="text-lg font-medium">
+    <section class="mt-7 min-w-0" aria-labelledby="library-settings-connection-title">
+      <h3
+        id="library-settings-connection-title"
+        class="break-words text-lg font-medium [overflow-wrap:anywhere]"
+      >
         {t('settings.connectionTitle')}
       </h3>
-      <p class="mt-1 text-sm text-surface-700-300">
+      <p class="mt-1 break-words text-sm text-surface-700-300">
         {t('settings.connectionDescription')}
       </p>
-      <dl class="mt-3 space-y-2 text-sm">
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <dt class="text-surface-700-300">{t('settings.serverLabel')}</dt>
-          <dd class="break-url sm:text-right">{activeServer.displayName}</dd>
+      <dl class="mt-3 min-w-0 space-y-2 text-sm">
+        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <dt class="min-w-0 break-words text-surface-700-300">{t('settings.serverLabel')}</dt>
+          <dd class="min-w-0 break-url sm:text-right">{activeServer.displayName}</dd>
         </div>
-        <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <dt class="text-surface-700-300">{t('settings.addressLabel')}</dt>
-          <dd class="break-url sm:text-right">{activeServer.baseUrl}</dd>
+        <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <dt class="min-w-0 break-words text-surface-700-300">{t('settings.addressLabel')}</dt>
+          <dd class="min-w-0 break-url sm:text-right">{activeServer.baseUrl}</dd>
         </div>
       </dl>
       {#if editingServerAddress}
         <form
           bind:this={serverAddressEditor}
-          class="mt-3 grid gap-3 rounded-xl preset-tonal-surface p-4"
+          class="mt-3 grid min-w-0 gap-3 rounded-xl preset-tonal-surface p-4"
           novalidate
           onsubmit={updateServerAddress}
         >
-          <label class="label">
-            <span class="label-text">{t('onboarding.newServerAddressLabel')}</span>
+          <label class="label min-w-0">
+            <span class="label-text min-w-0 break-words [overflow-wrap:anywhere]">
+              {t('onboarding.newServerAddressLabel')}
+            </span>
             <input
               id="settings-server-url"
-              class="input min-h-11"
+              class="input min-h-11 min-w-0 w-full"
               type="url"
               inputmode="url"
               autocomplete="url"
@@ -12142,35 +12286,35 @@
               required
             />
           </label>
-          <p class="text-xs text-surface-700-300">
+          <p class="min-w-0 break-words text-xs text-surface-700-300">
             {t('settings.changeAddressHelp')}
           </p>
           {#if nextServerUrl.trim().toLowerCase().startsWith('http://')}
             <label
-              class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
+              class="card preset-tonal-warning flex min-h-12 min-w-0 items-start gap-3 p-3 text-sm"
               transition:fade
             >
               <input
-                class="checkbox mt-0.5"
+                class="checkbox mt-0.5 shrink-0"
                 type="checkbox"
                 bind:checked={allowInsecureServerUrl}
                 disabled={savingServerAddress}
               />
-              <span>{t('onboarding.allowHttp')}</span>
+              <span class="min-w-0 break-words">{t('onboarding.allowHttp')}</span>
             </label>
           {/if}
           <div
             id="settings-address-error"
             role="alert"
-            class="break-words"
+            class="min-w-0 break-words"
             class:alert={addressError}
             class:preset-tonal-error={addressError}
           >
             {addressError}
           </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex min-w-0 flex-wrap gap-2">
             <button
-              class="btn btn-multiline preset-filled-primary-700-300 min-h-11"
+              class="btn btn-multiline preset-filled-primary-700-300 min-h-11 min-w-0"
               type="submit"
               disabled={savingServerAddress ||
                 replacingApiKey ||
@@ -12180,7 +12324,7 @@
               {savingServerAddress ? t('settings.testing') : t('settings.saveAddress')}
             </button>
             <button
-              class="btn btn-multiline preset-tonal-surface min-h-11"
+              class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0"
               type="button"
               onclick={cancelServerAddressEdit}
               disabled={savingServerAddress || replacingApiKey || transitioningConnection}
@@ -12192,7 +12336,7 @@
       {:else}
         <button
           bind:this={changeServerAddressButton}
-          class="btn btn-multiline min-h-11 preset-tonal-surface mt-3"
+          class="btn btn-multiline min-h-11 min-w-0 preset-tonal-surface mt-3"
           type="button"
           disabled={downloadActive ||
             cleanupInProgress ||
@@ -12239,9 +12383,14 @@
         </div>
       {/if}
 
-      <form class="mt-4 grid gap-3" novalidate onsubmit={updateApiKey}>
-        <div class="label">
-          <label for="replacement-api-key" class="label-text">{t('settings.replaceApiKey')}</label>
+      <form class="mt-4 grid min-w-0 gap-3" novalidate onsubmit={updateApiKey}>
+        <div class="label min-w-0">
+          <label
+            for="replacement-api-key"
+            class="label-text min-w-0 break-words [overflow-wrap:anywhere]"
+          >
+            {t('settings.replaceApiKey')}
+          </label>
           <div class="responsive-input-row">
             <input
               id="replacement-api-key"
@@ -12317,11 +12466,14 @@
       </form>
     </section>
 
-    <section class="mt-7" aria-labelledby="library-settings-storage-title">
-      <h3 id="library-settings-storage-title" class="text-lg font-medium">
+    <section class="mt-7 min-w-0" aria-labelledby="library-settings-storage-title">
+      <h3
+        id="library-settings-storage-title"
+        class="break-words text-lg font-medium [overflow-wrap:anywhere]"
+      >
         {t('settings.storageTitle')}
       </h3>
-      <p class="mt-1 text-sm text-surface-700-300">
+      <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.storageDescription')}
       </p>
       <div class="mt-3 grid grid-cols-1 gap-2">
@@ -12361,11 +12513,14 @@
         </div>
       </dl>
     </section>
-    <section class="mt-7" aria-labelledby="library-settings-notes-backup-title">
-      <h3 id="library-settings-notes-backup-title" class="text-lg font-medium">
+    <section class="mt-7 min-w-0" aria-labelledby="library-settings-notes-backup-title">
+      <h3
+        id="library-settings-notes-backup-title"
+        class="break-words text-lg font-medium [overflow-wrap:anywhere]"
+      >
         {t('settings.notesBackupTitle')}
       </h3>
-      <p class="mt-1 text-sm text-surface-700-300">
+      <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.notesBackupDescription')}
       </p>
       <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -12423,11 +12578,11 @@
         hidden={!showPasteRestore}
       >
         {#if showPasteRestore}
-          <div class="label">
-            <label for="settings-notes-paste-input" class="label-text text-xs">
+          <div class="label min-w-0">
+            <label for="settings-notes-paste-input" class="label-text break-words text-xs">
               {t('notesBackup.pasteJsonLabel')}
             </label>
-            <p id="settings-notes-paste-hint" class="mt-1 text-xs text-surface-700-300">
+            <p id="settings-notes-paste-hint" class="mt-1 break-words text-xs text-surface-700-300">
               {t('notesBackup.pasteJsonHint')}
             </p>
             <textarea

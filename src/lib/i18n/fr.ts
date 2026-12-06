@@ -203,6 +203,7 @@ export const fr: PartialMessages = {
   'diagnostics.cleared': 'Diagnostics effacés.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Aller à la recherche de la bibliothèque',
   'library.skipToBooks': 'Aller aux livres de la bibliothèque',
   'library.openingReader': 'Ouverture du lecteur…',
   'library.readerLoadError':
@@ -251,6 +252,8 @@ export const fr: PartialMessages = {
   'library.shelfReadingListLabel': 'Liste : {title}',
   'library.shelfCollectionLabel': 'Collection : {title}',
   'library.fallbackLibraryName': 'Bibliothèque {id}',
+  'library.moreShelvesAriaLabel': 'Autres étagères de la bibliothèque',
+  'library.moreShelvesPlaceholder': 'Autres étagères ({count})',
   'library.author': 'Auteur',
   'library.allAuthors': 'Tous les auteurs',
   'library.series': 'Série',
@@ -260,6 +263,8 @@ export const fr: PartialMessages = {
   'library.clearFilterValue': 'Effacer le filtre {label}',
   'library.filterSelectedAnnouncement': '{label} : {value}',
   'library.filterMatchesShown': '{shown} options disponibles.',
+  'library.filterMatchesTruncated':
+    'Affichage de {shown} options sur {total}. Saisissez pour affiner.',
   'library.filterNoMatches': 'Aucune option correspondante.',
   'library.activeFiltersAriaLabel': 'Filtres actifs',
   'library.activeFiltersCountNone': 'Aucun filtre actif.',
@@ -437,6 +442,8 @@ export const fr: PartialMessages = {
   'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
   'bookActions.markAsRead': 'Marquer comme lu',
   'bookActions.removeDownload': 'Supprimer le téléchargement',
+  'bookActions.showMoreSynopsis': 'Afficher le résumé complet',
+  'bookActions.showLessSynopsis': 'Réduire le résumé',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marquer « {title} » comme lu ?',

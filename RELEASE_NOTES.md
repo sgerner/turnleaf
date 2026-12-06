@@ -32,6 +32,7 @@
 - fix: scope library continuation to chapter parts, immediate volumes, and reading lists
 - perf: overlap shelf fetches and diff SQLite shelf writes
 - perf: scope preference reads and optimize notes backup parsing
+- fix: bound inline shelves, comboboxes, and book dialogs
 
 ## 0.5.0
 
