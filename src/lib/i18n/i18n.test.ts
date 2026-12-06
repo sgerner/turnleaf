@@ -360,6 +360,13 @@ describe('i18n locale resolution and fallback', () => {
         seriesChipAria.startsWith(seriesChip),
         `WCAG 2.5.3 Series chip prefix mismatch for ${locale}: "${seriesChipAria}" vs "${seriesChip}"`,
       ).toBe(true);
+
+      const paperBtn = messages['reader.imageViewer.paper']!;
+      const paperBtnAria = messages['reader.imageViewer.paperAriaLabel']!;
+      expect(
+        paperBtnAria.startsWith(paperBtn),
+        `WCAG 2.5.3 Paper toggle prefix mismatch for ${locale}: "${paperBtnAria}" vs "${paperBtn}"`,
+      ).toBe(true);
     }
   });
 

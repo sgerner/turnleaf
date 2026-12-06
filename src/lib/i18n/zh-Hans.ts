@@ -741,6 +741,8 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': '将插图适应屏幕大小',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '按 100% 原始尺寸显示插图',
+  'reader.imageViewer.paper': '纸面',
+  'reader.imageViewer.paperAriaLabel': '纸面浅色背景（适用于透明插图）',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
   'reader.imageViewer.keyboardHelp':

@@ -10,6 +10,10 @@
   const KEYBOARD_PAN_FAST_STEP_PX = 160;
   const FALLBACK_STAGE_WIDTH = 390;
   const FALLBACK_STAGE_HEIGHT = 700;
+  const TAP_SLOP_PX = 10;
+  const DOUBLE_TAP_MAX_DELAY_MS = 320;
+  const DOUBLE_TAP_MAX_DISTANCE_PX = 32;
+  const TOUCH_DBLCLICK_SUPPRESS_MS = 400;
 
   type ActivePointer = {
     id: number;
@@ -26,6 +30,16 @@
     startPanY: number;
   };
 
+  type SingleTapCandidate = {
+    pointerId: number;
+    pointerType: string;
+    startX: number;
+    startY: number;
+    startedInsideImage: boolean;
+    maxTravel: number;
+    invalidated: boolean;
+  };
+
   let {
     illustration,
     inert = false,
@@ -39,16 +53,25 @@
   } = $props();
 
   let stageElement = $state<HTMLDivElement | null>(null);
+  let imageElement = $state<HTMLImageElement | null>(null);
+  let zoomOutButton = $state<HTMLButtonElement | null>(null);
+  let zoomInButton = $state<HTMLButtonElement | null>(null);
   let stageWidth = $state(FALLBACK_STAGE_WIDTH);
   let stageHeight = $state(FALLBACK_STAGE_HEIGHT);
   let loadedDimensions = $state<{ src: string; width: number; height: number } | null>(null);
   let userScale = $state<{ src: string; value: number } | null>(null);
   let userPan = $state<{ src: string; x: number; y: number }>({ src: '', x: 0, y: 0 });
+  let surfaceOverride = $state<{ src: string; initial: boolean; value: boolean } | null>(null);
   let isDragging = $state(false);
 
   let activePointers: ActivePointer[] = [];
   let dragLastPoint: { x: number; y: number } | null = null;
   let pinchGesture: PinchGesture | null = null;
+  let singleTapCandidate: SingleTapCandidate | null = null;
+  let lastTouchTap: { time: number; x: number; y: number } | null = null;
+  let lastTouchDoubleTapAt = 0;
+  let lastPointerDragAt = 0;
+  let backdropClosedByPointerAt = 0;
 
   const naturalWidth = $derived(
     loadedDimensions?.src === illustration.src && loadedDimensions.width > 0
@@ -104,6 +127,12 @@
   const canZoomOut = $derived(scale > minScale + 0.002);
   const canZoomIn = $derived(scale < maxScale - 0.002);
   const zoomPercent = $derived(Math.max(1, Math.round(scale * 100)));
+  const defaultLightSurface = $derived(Boolean(illustration.preferLightSurface));
+  const lightSurface = $derived(
+    surfaceOverride?.src === illustration.src && surfaceOverride.initial === defaultLightSurface
+      ? surfaceOverride.value
+      : defaultLightSurface,
+  );
 
   const primaryCaption = $derived(illustration.caption || illustration.alt);
   const secondaryDescription = $derived(
@@ -134,12 +163,16 @@
 
   onMount(() => {
     measureStage();
-    if (stageElement && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(() => measureStage());
-      observer.observe(stageElement);
-      return () => observer.disconnect();
-    }
-    return undefined;
+    const el = stageElement;
+    if (!el) return undefined;
+    el.addEventListener('click', handleStageClick);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => measureStage()) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('click', handleStageClick);
+      observer?.disconnect();
+    };
   });
 
   function handleImageLoad(event: Event): void {
@@ -155,6 +188,20 @@
     measureStage();
   }
 
+  function captureZoomButtonFocus(): { outFocused: boolean; inFocused: boolean } {
+    const focused = typeof document !== 'undefined' ? document.activeElement : null;
+    return {
+      outFocused: Boolean(zoomOutButton && focused === zoomOutButton),
+      inFocused: Boolean(zoomInButton && focused === zoomInButton),
+    };
+  }
+
+  function syncDisabledZoomFocus(focusState: { outFocused: boolean; inFocused: boolean }): void {
+    if ((focusState.outFocused && !canZoomOut) || (focusState.inFocused && !canZoomIn)) {
+      stageElement?.focus({ preventScroll: true });
+    }
+  }
+
   function applyScaleAtOffset(
     targetScale: number,
     focusOffsetX = 0,
@@ -163,6 +210,7 @@
     basePanX = panX,
     basePanY = panY,
   ): void {
+    const focusState = captureZoomButtonFocus();
     const nextScale = clampScaleValue(targetScale);
     const nextMaxPanX = maxPanFor(naturalWidth * nextScale, stageWidth);
     const nextMaxPanY = maxPanFor(naturalHeight * nextScale, stageHeight);
@@ -175,6 +223,7 @@
       x: clampPanValue(rawNextPanX, nextMaxPanX),
       y: clampPanValue(rawNextPanY, nextMaxPanY),
     };
+    syncDisabledZoomFocus(focusState);
   }
 
   function zoomIn(): void {
@@ -188,13 +237,25 @@
   }
 
   function resetToFit(): void {
+    const focusState = captureZoomButtonFocus();
     userScale = null;
     userPan = { src: illustration.src, x: 0, y: 0 };
+    syncDisabledZoomFocus(focusState);
   }
 
   function resetToActualSize(): void {
+    const focusState = captureZoomButtonFocus();
     userScale = { src: illustration.src, value: 1 };
     userPan = { src: illustration.src, x: 0, y: 0 };
+    syncDisabledZoomFocus(focusState);
+  }
+
+  function toggleLightSurface(): void {
+    surfaceOverride = {
+      src: illustration.src,
+      initial: defaultLightSurface,
+      value: !lightSurface,
+    };
   }
 
   function panBy(deltaX: number, deltaY: number): void {
@@ -227,6 +288,66 @@
     };
   }
 
+  function resolveStageBounds(): { left: number; top: number; width: number; height: number } {
+    const rect = stageElement?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+    return { left: 0, top: 0, width: Math.max(1, stageWidth), height: Math.max(1, stageHeight) };
+  }
+
+  function isPointInsideStage(clientX: number, clientY: number): boolean {
+    const stage = resolveStageBounds();
+    return (
+      clientX >= stage.left &&
+      clientX <= stage.left + stage.width &&
+      clientY >= stage.top &&
+      clientY <= stage.top + stage.height
+    );
+  }
+
+  function isPointInsideImage(
+    clientX: number,
+    clientY: number,
+    target: EventTarget | null,
+  ): boolean {
+    if (target instanceof Node && imageElement && imageElement.contains(target)) {
+      return true;
+    }
+    const imgRect = imageElement?.getBoundingClientRect();
+    if (imgRect && imgRect.width > 0 && imgRect.height > 0) {
+      return (
+        clientX >= imgRect.left &&
+        clientX <= imgRect.right &&
+        clientY >= imgRect.top &&
+        clientY <= imgRect.bottom
+      );
+    }
+    const stage = resolveStageBounds();
+    const centerX = stage.left + stage.width / 2 + panX;
+    const centerY = stage.top + stage.height / 2 + panY;
+    const halfWidth = renderedWidth / 2;
+    const halfHeight = renderedHeight / 2;
+    return (
+      clientX >= centerX - halfWidth &&
+      clientX <= centerX + halfWidth &&
+      clientY >= centerY - halfHeight &&
+      clientY <= centerY + halfHeight
+    );
+  }
+
+  function toggleStageZoomAt(clientX: number, clientY: number): void {
+    measureStage();
+    if (!isFit) {
+      resetToFit();
+      return;
+    }
+    const offset = isPointInsideStage(clientX, clientY)
+      ? stageFocusOffset(clientX, clientY)
+      : { x: 0, y: 0 };
+    applyScaleAtOffset(clampScaleValue(Math.max(1, fitScale * 2)), offset.x, offset.y);
+  }
+
   function handleStagePointerDown(event: PointerEvent): void {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     measureStage();
@@ -244,7 +365,20 @@
       dragLastPoint = { x: event.clientX, y: event.clientY };
       pinchGesture = null;
       isDragging = canPan;
+      singleTapCandidate = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        startX: event.clientX,
+        startY: event.clientY,
+        startedInsideImage: isPointInsideImage(event.clientX, event.clientY, event.target),
+        maxTravel: 0,
+        invalidated: false,
+      };
     } else if (activePointers.length >= 2) {
+      if (singleTapCandidate) {
+        singleTapCandidate.invalidated = true;
+      }
+      lastTouchTap = null;
       const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
       pinchGesture = {
         startDistance: metrics.distance,
@@ -268,7 +402,22 @@
       y: event.clientY,
     };
 
+    if (singleTapCandidate && singleTapCandidate.pointerId === event.pointerId) {
+      const travel = Math.hypot(
+        event.clientX - singleTapCandidate.startX,
+        event.clientY - singleTapCandidate.startY,
+      );
+      if (travel > singleTapCandidate.maxTravel) {
+        singleTapCandidate.maxTravel = travel;
+      }
+      if (travel > TAP_SLOP_PX) {
+        singleTapCandidate.invalidated = true;
+        lastPointerDragAt = Date.now();
+      }
+    }
+
     if (activePointers.length >= 2 && pinchGesture) {
+      const focusState = captureZoomButtonFocus();
       const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
       const targetScale = pinchGesture.startScale * (metrics.distance / pinchGesture.startDistance);
       const startOffset = stageFocusOffset(pinchGesture.startMidX, pinchGesture.startMidY);
@@ -286,6 +435,7 @@
         x: clampPanValue(rawPanX, nextMaxPanX),
         y: clampPanValue(rawPanY, nextMaxPanY),
       };
+      syncDisabledZoomFocus(focusState);
       return;
     }
 
@@ -301,6 +451,14 @@
   }
 
   function handleStagePointerEnd(event: PointerEvent): void {
+    const candidate =
+      singleTapCandidate && singleTapCandidate.pointerId === event.pointerId
+        ? singleTapCandidate
+        : null;
+    if (candidate) {
+      singleTapCandidate = null;
+    }
+
     activePointers = activePointers.filter((entry) => entry.id !== event.pointerId);
     if (stageElement?.hasPointerCapture?.(event.pointerId)) {
       stageElement.releasePointerCapture(event.pointerId);
@@ -315,6 +473,70 @@
       pinchGesture = null;
       isDragging = false;
     }
+
+    if (event.type === 'pointercancel') {
+      lastTouchTap = null;
+      return;
+    }
+    if (
+      event.type !== 'pointerup' ||
+      !candidate ||
+      candidate.invalidated ||
+      activePointers.length > 0
+    ) {
+      return;
+    }
+
+    const totalTravel = Math.max(
+      candidate.maxTravel,
+      Math.hypot(event.clientX - candidate.startX, event.clientY - candidate.startY),
+    );
+    if (totalTravel > TAP_SLOP_PX) return;
+
+    const endedInsideImage = isPointInsideImage(event.clientX, event.clientY, event.target);
+    if (
+      !candidate.startedInsideImage &&
+      !endedInsideImage &&
+      isPointInsideStage(event.clientX, event.clientY)
+    ) {
+      lastTouchTap = null;
+      backdropClosedByPointerAt = Date.now();
+      onClose();
+      return;
+    }
+
+    if (candidate.startedInsideImage && endedInsideImage && candidate.pointerType !== 'mouse') {
+      const now = Date.now();
+      if (
+        lastTouchTap &&
+        now - lastTouchTap.time <= DOUBLE_TAP_MAX_DELAY_MS &&
+        Math.hypot(event.clientX - lastTouchTap.x, event.clientY - lastTouchTap.y) <=
+          DOUBLE_TAP_MAX_DISTANCE_PX
+      ) {
+        lastTouchTap = null;
+        lastTouchDoubleTapAt = now;
+        toggleStageZoomAt(event.clientX, event.clientY);
+      } else {
+        lastTouchTap = { time: now, x: event.clientX, y: event.clientY };
+      }
+    }
+  }
+
+  function handleStageClick(event: MouseEvent): void {
+    const now = Date.now();
+    if (
+      now - backdropClosedByPointerAt < TOUCH_DBLCLICK_SUPPRESS_MS ||
+      now - lastPointerDragAt < TOUCH_DBLCLICK_SUPPRESS_MS
+    ) {
+      return;
+    }
+    measureStage();
+    if (
+      isPointInsideStage(event.clientX, event.clientY) &&
+      !isPointInsideImage(event.clientX, event.clientY, event.target)
+    ) {
+      onClose();
+    }
   }
 
   function handleStageWheel(event: WheelEvent): void {
@@ -326,13 +548,15 @@
   }
 
   function handleStageDoubleClick(event: MouseEvent): void {
+    if (Date.now() - lastTouchDoubleTapAt < TOUCH_DBLCLICK_SUPPRESS_MS) return;
     measureStage();
-    if (isActualSize) {
-      resetToFit();
+    if (
+      isPointInsideStage(event.clientX, event.clientY) &&
+      !isPointInsideImage(event.clientX, event.clientY, event.target)
+    ) {
       return;
     }
-    const offset = stageFocusOffset(event.clientX, event.clientY);
-    applyScaleAtOffset(1, offset.x, offset.y);
+    toggleStageZoomAt(event.clientX, event.clientY);
   }
 
   function handleDialogKeydown(event: KeyboardEvent): void {
@@ -396,11 +620,11 @@
   <header class="viewer-toolbar">
     <div class="viewer-controls">
       <button
+        bind:this={zoomOutButton}
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
-        class:viewer-btn-limit={!canZoomOut}
         type="button"
+        disabled={!canZoomOut}
         aria-label={t('reader.imageViewer.zoomOut')}
-        aria-disabled={!canZoomOut}
         title={t('reader.imageViewer.zoomOut')}
         onclick={zoomOut}
       >
@@ -414,11 +638,11 @@
       </span>
 
       <button
+        bind:this={zoomInButton}
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
-        class:viewer-btn-limit={!canZoomIn}
         type="button"
+        disabled={!canZoomIn}
         aria-label={t('reader.imageViewer.zoomIn')}
-        aria-disabled={!canZoomIn}
         title={t('reader.imageViewer.zoomIn')}
         onclick={zoomIn}
       >
@@ -428,9 +652,11 @@
       </button>
 
       <button
-        class:active-mode={isFit}
-        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
+        class="btn viewer-btn viewer-text-btn {isFit
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
         type="button"
+        data-pressed-indicator
         aria-label={t('reader.imageViewer.fitAriaLabel')}
         aria-pressed={isFit}
         title={t('reader.imageViewer.fitAriaLabel')}
@@ -440,15 +666,31 @@
       </button>
 
       <button
-        class:active-mode={isActualSize}
-        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
+        class="btn viewer-btn viewer-text-btn {isActualSize
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
         type="button"
+        data-pressed-indicator
         aria-label={t('reader.imageViewer.actualSizeAriaLabel')}
         aria-pressed={isActualSize}
         title={t('reader.imageViewer.actualSizeAriaLabel')}
         onclick={resetToActualSize}
       >
         {t('reader.imageViewer.actualSize')}
+      </button>
+
+      <button
+        class="btn viewer-btn viewer-text-btn {lightSurface
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
+        type="button"
+        data-pressed-indicator
+        aria-label={t('reader.imageViewer.paperAriaLabel')}
+        aria-pressed={lightSurface}
+        title={t('reader.imageViewer.paperAriaLabel')}
+        onclick={toggleLightSurface}
+      >
+        {t('reader.imageViewer.paper')}
       </button>
     </div>
 
@@ -486,13 +728,18 @@
     ondblclick={handleStageDoubleClick}
   >
     <img
+      bind:this={imageElement}
       class="viewer-image"
+      class:viewer-image-light-surface={lightSurface}
       src={illustration.src}
       alt={illustration.alt || illustration.caption || t('reader.imageViewer.illustrationAlt')}
       draggable="false"
       onload={handleImageLoad}
       style:width={`${renderedWidth}px`}
       style:height={`${renderedHeight}px`}
+      style:background-color={lightSurface
+        ? 'color-mix(in oklab, var(--color-surface-50, #ffffff) 35%, #ffffff)'
+        : undefined}
       style:transform={`translate3d(calc(-50% + ${panX}px), calc(-50% + ${panY}px), 0)`}
     />
   </div>
@@ -544,9 +791,9 @@
   }
 
   .viewer-btn {
-    min-width: 3rem;
-    min-height: 3rem;
-    padding-inline: 0.625rem;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    padding-inline: 0.5rem;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -557,13 +804,9 @@
     font-weight: 600;
   }
 
-  .viewer-btn-limit {
+  .viewer-btn:disabled {
     opacity: 0.45;
-  }
-
-  .active-mode {
-    border: 2px solid currentColor;
-    font-weight: 600;
+    cursor: default;
   }
 
   .viewer-icon {
@@ -573,7 +816,7 @@
   }
 
   .viewer-zoom-readout {
-    min-width: 3.25rem;
+    min-width: 2.75rem;
     text-align: center;
     font-size: 0.875rem;
     font-weight: 600;
@@ -607,6 +850,11 @@
     pointer-events: none;
     user-select: none;
     -webkit-user-drag: none;
+  }
+
+  .viewer-image-light-surface {
+    background-color: #f8fafc;
+    background-color: color-mix(in oklab, var(--color-surface-50, #ffffff) 35%, #ffffff);
   }
 
   .viewer-caption {

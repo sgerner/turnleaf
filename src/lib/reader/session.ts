@@ -162,6 +162,7 @@ export interface ReaderIllustration {
   naturalWidth: number;
   naturalHeight: number;
   revokeOnClose: boolean;
+  preferLightSurface?: boolean;
 }
 
 export interface ResolvedAnnotationLocation {
@@ -3495,6 +3496,250 @@ function measureSvgDimensions(svg: Element): { naturalWidth: number; naturalHeig
   };
 }
 
+const SVG_CURRENT_COLOR_ATTRS = [
+  'fill',
+  'stroke',
+  'stop-color',
+  'flood-color',
+  'lighting-color',
+  'color',
+] as const;
+
+const SVG_PAINTED_TAGS = new Set([
+  'path',
+  'rect',
+  'circle',
+  'ellipse',
+  'line',
+  'polyline',
+  'polygon',
+  'text',
+  'tspan',
+  'use',
+]);
+
+const SVG_NON_RENDERED_ANCESTOR_TAGS = new Set([
+  'defs',
+  'clippath',
+  'mask',
+  'pattern',
+  'symbol',
+  'metadata',
+  'title',
+  'desc',
+  'script',
+  'style',
+]);
+
+const NAMED_SVG_COLORS: Readonly<Record<string, RgbColor>> = {
+  black: [0, 0, 0],
+  white: [255, 255, 255],
+  dimgray: [105, 105, 105],
+  dimgrey: [105, 105, 105],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  darkgray: [169, 169, 169],
+  darkgrey: [169, 169, 169],
+  silver: [192, 192, 192],
+  lightgray: [211, 211, 211],
+  lightgrey: [211, 211, 211],
+  darkslategray: [47, 79, 79],
+  darkslategrey: [47, 79, 79],
+  slategray: [112, 128, 144],
+  slategrey: [112, 128, 144],
+  navy: [0, 0, 128],
+  darkblue: [0, 0, 139],
+  midnightblue: [25, 25, 112],
+  maroon: [128, 0, 0],
+  darkred: [139, 0, 0],
+  darkgreen: [0, 100, 0],
+  indigo: [75, 0, 130],
+  purple: [128, 0, 128],
+  brown: [165, 42, 42],
+  red: [255, 0, 0],
+  blue: [0, 0, 255],
+  green: [0, 128, 0],
+  yellow: [255, 255, 0],
+  orange: [255, 165, 0],
+  cyan: [0, 255, 255],
+  magenta: [255, 0, 255],
+};
+
+function parseNamedOrCssColor(raw: string): RgbColor | null {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized === 'none' || normalized === 'transparent') return null;
+  if (Object.hasOwn(NAMED_SVG_COLORS, normalized)) {
+    return NAMED_SVG_COLORS[normalized]!;
+  }
+  const withAlpha = parseCssColorWithAlpha(raw);
+  if (!withAlpha || withAlpha.alpha <= 0.05) return null;
+  return withAlpha.rgb;
+}
+
+function resolveSvgElementColor(
+  element: Element,
+  rootSvg: Element,
+  document: Document,
+  win: Window | null,
+  fallbackRgb: RgbColor,
+): RgbColor {
+  const hasThemeStyle = Boolean(document.getElementById(TURNLEAF_STYLE_ID));
+  const hasAuthorStylesheet = Boolean(document.querySelector('style, link[rel~="stylesheet" i]'));
+  if ((hasThemeStyle || hasAuthorStylesheet) && win && typeof win.getComputedStyle === 'function') {
+    const computedColor = win.getComputedStyle(element).color?.trim() ?? '';
+    const parsedComputed = computedColor ? parseNamedOrCssColor(computedColor) : null;
+    if (parsedComputed) {
+      if (hasThemeStyle) return parsedComputed;
+      // Without TURNLEAF_STYLE_ID, only use computed color if an explicit color rule/attr was set
+      if (computedColor !== 'rgb(0, 0, 0)') return parsedComputed;
+    }
+  }
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    const inlineColor =
+      (current as Element & { style?: CSSStyleDeclaration }).style
+        ?.getPropertyValue('color')
+        ?.trim() ?? '';
+    if (
+      inlineColor &&
+      inlineColor.toLowerCase() !== 'inherit' &&
+      !/^currentcolor$/i.test(inlineColor)
+    ) {
+      const parsedInline = parseNamedOrCssColor(inlineColor);
+      if (parsedInline) return parsedInline;
+    }
+    const attrColor = current.getAttribute('color')?.trim() ?? '';
+    if (attrColor && attrColor.toLowerCase() !== 'inherit' && !/^currentcolor$/i.test(attrColor)) {
+      const parsedAttr = parseNamedOrCssColor(attrColor);
+      if (parsedAttr) return parsedAttr;
+    }
+    if (current === rootSvg || current === document.body) break;
+  }
+  return fallbackRgb;
+}
+
+function resolveSvgPaintToken(
+  element: Element,
+  rootSvg: Element,
+  prop: 'stroke' | 'fill',
+  win: Window | null,
+): string | null {
+  for (let current: Element | null = element; current; current = current.parentElement) {
+    const inlineVal =
+      (current as Element & { style?: CSSStyleDeclaration }).style
+        ?.getPropertyValue(prop)
+        ?.trim() ?? '';
+    if (inlineVal && inlineVal.toLowerCase() !== 'inherit') {
+      return inlineVal;
+    }
+    const attrVal = current.getAttribute(prop)?.trim() ?? '';
+    if (win && typeof win.getComputedStyle === 'function') {
+      const csVal = win.getComputedStyle(current).getPropertyValue(prop)?.trim() ?? '';
+      const isJsdomDefault =
+        (prop === 'stroke' && csVal === 'none') || (prop === 'fill' && csVal === 'rgb(0, 0, 0)');
+      if (csVal && csVal.toLowerCase() !== 'inherit' && !isJsdomDefault) {
+        return csVal;
+      }
+    }
+    if (attrVal && attrVal.toLowerCase() !== 'inherit') {
+      return attrVal;
+    }
+    if (current === rootSvg) break;
+  }
+  return prop === 'fill' && element.localName.toLowerCase() !== 'line' ? '#000000' : null;
+}
+
+function svgUsesCurrentColor(rootSvg: Element): boolean {
+  for (const node of [rootSvg, ...rootSvg.querySelectorAll('*')]) {
+    for (const attr of SVG_CURRENT_COLOR_ATTRS) {
+      if (/^currentcolor$/i.test(node.getAttribute(attr)?.trim() ?? '')) return true;
+    }
+    if (/\bcurrentcolor\b/i.test(node.getAttribute('style') ?? '')) return true;
+    if (
+      node.localName.toLowerCase() === 'style' &&
+      /\bcurrentcolor\b/i.test(node.textContent ?? '')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function svgNeedsLightSurface(
+  rootSvg: Element,
+  document: Document,
+  win: Window | null,
+  darkBgRgb: RgbColor,
+  fallbackTextRgb: RgbColor,
+): boolean {
+  const isInsideNonRendered = (node: Element): boolean => {
+    for (let cur = node.parentElement; cur && cur !== rootSvg; cur = cur.parentElement) {
+      if (SVG_NON_RENDERED_ANCESTOR_TAGS.has(cur.localName.toLowerCase())) return true;
+    }
+    return false;
+  };
+
+  for (const stop of rootSvg.querySelectorAll('stop')) {
+    const rawStop =
+      (stop as Element & { style?: CSSStyleDeclaration }).style
+        ?.getPropertyValue('stop-color')
+        ?.trim() ||
+      stop.getAttribute('stop-color')?.trim() ||
+      '';
+    if (!rawStop) continue;
+    const stopRgb = /^currentcolor$/i.test(rawStop)
+      ? resolveSvgElementColor(stop, rootSvg, document, win, fallbackTextRgb)
+      : parseNamedOrCssColor(rawStop);
+    if (stopRgb && contrastRatio(stopRgb, darkBgRgb) < 3) {
+      return true;
+    }
+  }
+
+  for (const node of [rootSvg, ...rootSvg.querySelectorAll('*')]) {
+    const tag = node.localName.toLowerCase();
+    if (!SVG_PAINTED_TAGS.has(tag) || isInsideNonRendered(node)) continue;
+    const inlineDisplay = node.getAttribute('display')?.trim().toLowerCase();
+    const inlineVisibility = node.getAttribute('visibility')?.trim().toLowerCase();
+    if (inlineDisplay === 'none' || inlineVisibility === 'hidden') continue;
+    const opacityAttr = node.getAttribute('opacity')?.trim();
+    if (opacityAttr !== undefined && opacityAttr !== null && Number(opacityAttr) === 0) continue;
+
+    const currentColorRgb = resolveSvgElementColor(node, rootSvg, document, win, fallbackTextRgb);
+
+    for (const prop of ['stroke', 'fill'] as const) {
+      const opacityToken = node.getAttribute(`${prop}-opacity`)?.trim();
+      if (opacityToken !== undefined && opacityToken !== null && Number(opacityToken) === 0) {
+        continue;
+      }
+      if (prop === 'stroke') {
+        const widthToken = node.getAttribute('stroke-width')?.trim();
+        if (
+          widthToken !== undefined &&
+          widthToken !== null &&
+          parseSvgPixelAttribute(widthToken) === 0 &&
+          widthToken.startsWith('0')
+        ) {
+          continue;
+        }
+      }
+      const token = resolveSvgPaintToken(node, rootSvg, prop, win);
+      if (!token) continue;
+      const lower = token.trim().toLowerCase();
+      if (lower === 'none' || lower === 'transparent' || lower.startsWith('url(')) continue;
+      const paintRgb = lower === 'currentcolor' ? currentColorRgb : parseNamedOrCssColor(token);
+      if (paintRgb && contrastRatio(paintRgb, darkBgRgb) < 3) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function resolveLightDiagramPlateHex(lightPalette: ResolvedReaderPalette): string {
+  const lightBgRgb = parseCssColor(lightPalette.background) ?? [255, 255, 255];
+  return formatHexColor(blendRgb([255, 255, 255], lightBgRgb, 0.65));
+}
+
 function blobToDataUrl(blob: Blob): Promise<string | null> {
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -5530,7 +5775,7 @@ export class ReaderSession {
   private readonly pendingSelectionCancels = new Set<() => void>();
   private readonly unloadedContents = new WeakSet<Contents>();
   private readonly contentsFrames = new WeakMap<Contents, Node>();
-  private readonly savedLightInlineStyles = new Map<Document, Map<HTMLElement, string | null>>();
+  private readonly savedLightInlineStyles = new Map<Document, Map<Element, string | null>>();
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
@@ -8453,13 +8698,17 @@ export class ReaderSession {
     }
     if (!view || !this.isViewAlive(view)) return;
     const doc = view.contents?.document;
-    if (
-      doc &&
-      !this.savedLightInlineStyles.has(doc) &&
-      (this.appearance?.mode ?? 'light') === 'light' &&
-      this.appearance?.publisherStyles !== false
-    ) {
-      this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    if (doc && !this.savedLightInlineStyles.has(doc)) {
+      const mode = this.appearance?.mode ?? 'light';
+      if (mode === 'light' && this.appearance?.publisherStyles !== false) {
+        this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+      } else if (mode === 'dark') {
+        this.syncDarkDiagramSurfaces(
+          doc,
+          this.resolvePalette('dark'),
+          this.resolvePalette('light'),
+        );
+      }
     }
     const state = this.registerHighlightView(view, section);
     this.syncViewHighlights(view, state, true);
@@ -8763,8 +9012,11 @@ export class ReaderSession {
     const publisherStyles = this.appearance?.publisherStyles !== false;
     this.restoreLightPublisherSurfaces(doc);
     this.syncPublisherStyles(doc, publisherStyles);
-    if ((this.appearance?.mode ?? 'light') === 'light' && publisherStyles) {
+    const activeMode = this.appearance?.mode ?? 'light';
+    if (activeMode === 'light' && publisherStyles) {
       this.syncLightPublisherSurfaces(doc, this.resolvePalette('light'));
+    } else if (activeMode === 'dark') {
+      this.syncDarkDiagramSurfaces(doc, this.resolvePalette('dark'), this.resolvePalette('light'));
     }
     syncDocumentWritingMode(doc);
     if (!publisherStyles) {
@@ -10018,6 +10270,50 @@ export class ReaderSession {
     if (savedStyles.size > 0) this.savedLightInlineStyles.set(document, savedStyles);
   }
 
+  private syncDarkDiagramSurfaces(
+    document: Document,
+    darkPalette: ResolvedReaderPalette,
+    lightPalette: ResolvedReaderPalette,
+  ): void {
+    const body = document.body;
+    if (!body?.querySelectorAll) return;
+    const win = document.defaultView;
+    const darkBgRgb = parseCssColor(darkPalette.background) ?? [9, 9, 11];
+    const fallbackTextRgb = parseCssColor(darkPalette.text) ?? [244, 244, 245];
+    const lightPlate = resolveLightDiagramPlateHex(lightPalette);
+    const savedStyles = new Map<Element, string | null>();
+
+    for (const svg of body.querySelectorAll('svg')) {
+      if (svg.parentElement?.closest?.('svg')) continue;
+      if (svg.closest('a[href]')) continue;
+      const styledSvg = svg as Element & { style?: CSSStyleDeclaration };
+      const inlineBg =
+        styledSvg.style?.getPropertyValue('background-color')?.trim() ||
+        styledSvg.style?.getPropertyValue('background')?.trim() ||
+        '';
+      if (inlineBg) continue;
+      if (!svgNeedsLightSurface(svg, document, win, darkBgRgb, fallbackTextRgb)) continue;
+
+      const existing = svg.getAttribute('style');
+      if (existing === null || this.sanitizedDocuments.has(document)) {
+        savedStyles.set(svg, existing);
+      } else {
+        const cleaned = sanitizeCss(existing, document.baseURI);
+        savedStyles.set(svg, cleaned || null);
+        if (cleaned) svg.setAttribute('style', cleaned);
+        else svg.removeAttribute('style');
+      }
+      styledSvg.style?.setProperty('background-color', lightPlate);
+      if (svgUsesCurrentColor(svg) && !styledSvg.style?.getPropertyValue('color')?.trim()) {
+        styledSvg.style?.setProperty('color', lightPalette.text);
+      }
+    }
+
+    if (savedStyles.size > 0) {
+      this.savedLightInlineStyles.set(document, savedStyles);
+    }
+  }
+
   private getContentReadiness(contents: Contents): ContentReadiness {
     const existing = this.contentReadiness.get(contents);
     if (existing) return existing;
@@ -10729,6 +11025,7 @@ export class ReaderSession {
         Math.round(img.naturalHeight || attrHeight || rect?.height || 600),
       );
       const { alt, caption } = extractIllustrationText(img);
+      const isDarkMode = this.appearance?.mode === 'dark';
       return {
         src: resolvedSrc,
         alt,
@@ -10736,6 +11033,7 @@ export class ReaderSession {
         naturalWidth,
         naturalHeight,
         revokeOnClose: false,
+        ...(isDarkMode ? { preferLightSurface: true } : {}),
       };
     }
 
@@ -10747,17 +11045,73 @@ export class ReaderSession {
       const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
       const { alt, caption } = extractIllustrationText(rootSvg);
 
+      const activeMode = this.appearance?.mode ?? 'light';
+      const isDarkMode = activeMode === 'dark';
+      const activePalette = this.resolvePalette(activeMode);
+      const fallbackTextRgb =
+        parseCssColor(activePalette.text) ??
+        (isDarkMode ? ([244, 244, 245] as RgbColor) : ([17, 24, 39] as RgbColor));
+      const darkBgRgb = parseCssColor(activePalette.background) ?? ([9, 9, 11] as RgbColor);
+
+      const savedDocStyles = this.savedLightInlineStyles.get(doc);
+      const hadSyntheticPlate = Boolean(savedDocStyles?.has(rootSvg));
+
       const scratchDoc = new DOMParser().parseFromString(
         '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body></body></html>',
         'application/xhtml+xml',
       );
       const clonedSvg = scratchDoc.importNode(rootSvg, true) as Element;
+      if (hadSyntheticPlate && savedDocStyles) {
+        const originalRootStyle = savedDocStyles.get(rootSvg) ?? null;
+        if (originalRootStyle === null) clonedSvg.removeAttribute('style');
+        else clonedSvg.setAttribute('style', originalRootStyle);
+      }
+
+      const sourceNodes = [rootSvg, ...rootSvg.querySelectorAll('*')];
+      const clonedNodes = [clonedSvg, ...clonedSvg.querySelectorAll('*')];
+      const resolvedNodeColors = new WeakMap<Element, string>();
+      for (let idx = 0; idx < sourceNodes.length; idx += 1) {
+        const srcNode = sourceNodes[idx];
+        const dstNode = clonedNodes[idx];
+        if (!srcNode || !dstNode) continue;
+        const resolvedRgb = resolveSvgElementColor(srcNode, rootSvg, doc, win, fallbackTextRgb);
+        resolvedNodeColors.set(dstNode, formatHexColor(resolvedRgb));
+      }
+      const rootResolvedColor =
+        resolvedNodeColors.get(clonedSvg) ?? formatHexColor(fallbackTextRgb);
+
+      const preferLightSurface = isDarkMode
+        ? hadSyntheticPlate || svgNeedsLightSurface(rootSvg, doc, win, darkBgRgb, fallbackTextRgb)
+        : false;
+
       clonedSvg.querySelectorAll('foreignObject').forEach((node) => node.remove());
+      for (const node of [clonedSvg, ...clonedSvg.querySelectorAll('*')]) {
+        const resolvedHex = resolvedNodeColors.get(node) ?? rootResolvedColor;
+        for (const attr of SVG_CURRENT_COLOR_ATTRS) {
+          const rawAttr = node.getAttribute(attr);
+          if (rawAttr && /^currentcolor$/i.test(rawAttr.trim())) {
+            node.setAttribute(attr, resolvedHex);
+          }
+        }
+        const rawStyle = node.getAttribute('style');
+        if (rawStyle && /\bcurrentcolor\b/i.test(rawStyle)) {
+          node.setAttribute('style', rawStyle.replace(/\bcurrentcolor\b/gi, resolvedHex));
+        }
+        if (
+          node.localName.toLowerCase() === 'style' &&
+          node.textContent &&
+          /\bcurrentcolor\b/i.test(node.textContent)
+        ) {
+          node.textContent = node.textContent.replace(/\bcurrentcolor\b/gi, rootResolvedColor);
+        }
+      }
       scratchDoc.body.appendChild(clonedSvg);
       await sanitizeEpubDocument(scratchDoc, this.stylesheetCache);
       await inlineLocalSvgImages(clonedSvg, doc, win);
 
-      clonedSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      if (!clonedSvg.hasAttribute('xmlns') && clonedSvg.namespaceURI !== SVG_NAMESPACE) {
+        clonedSvg.setAttribute('xmlns', SVG_NAMESPACE);
+      }
       const hasXlinkHref =
         clonedSvg.hasAttribute('xlink:href') ||
         [...clonedSvg.querySelectorAll('*')].some((node) => node.hasAttribute('xlink:href'));
@@ -10783,6 +11137,7 @@ export class ReaderSession {
         naturalWidth,
         naturalHeight,
         revokeOnClose: true,
+        ...(isDarkMode ? { preferLightSurface } : {}),
       };
     }
 
@@ -14905,13 +15260,17 @@ export class ReaderSession {
     if (darkCalloutTint) {
       rules.push(`blockquote, aside, pre, th { background-color: ${darkCalloutTint} !important; }`);
     }
+    const darkImgPlate =
+      value.mode === 'dark'
+        ? ` background-color: ${resolveLightDiagramPlateHex(this.resolvePalette('light'))};`
+        : '';
     rules.push(
       'img, svg, video, canvas, figure, table, pre, blockquote { max-width: 100% !important; box-sizing: border-box !important; }',
       'img, svg, video, canvas, figure { max-height: 100% !important; object-fit: contain; }',
       'pre { white-space: pre-wrap !important; overflow-wrap: anywhere !important; }',
       'pre code { white-space: inherit !important; }',
       'table { display: block !important; overflow-x: auto !important; -webkit-overflow-scrolling: touch; touch-action: pan-x pan-y; }',
-      'img { width: auto; height: auto !important; cursor: zoom-in; }',
+      `img { width: auto; height: auto !important; cursor: zoom-in;${darkImgPlate} }`,
       'svg { cursor: zoom-in; }',
       'svg[viewBox] { height: auto !important; }',
       'a[href] img, a[href] svg { cursor: pointer; }',
@@ -14932,9 +15291,11 @@ export class ReaderSession {
   ): void {
     const documents = new Set<Document>();
     const expanded = new Set<object>();
-    const shouldNormalizeLightSurfaces =
-      (this.appearance?.mode ?? 'light') === 'light' && publisherStyles;
-    const lightPalette = shouldNormalizeLightSurfaces ? this.resolvePalette('light') : null;
+    const activeMode = this.appearance?.mode ?? 'light';
+    const shouldNormalizeLightSurfaces = activeMode === 'light' && publisherStyles;
+    const lightPalette =
+      shouldNormalizeLightSurfaces || activeMode === 'dark' ? this.resolvePalette('light') : null;
+    const darkPalette = activeMode === 'dark' ? this.resolvePalette('dark') : null;
     const apply = (item: Contents | undefined, doc: Document | null | undefined) => {
       if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
       if (doc && !documents.has(doc)) {
@@ -14942,8 +15303,10 @@ export class ReaderSession {
         this.applyThemeCssToDocument(doc, css);
         this.restoreLightPublisherSurfaces(doc);
         this.syncPublisherStyles(doc, publisherStyles);
-        if (lightPalette) {
+        if (shouldNormalizeLightSurfaces && lightPalette) {
           this.syncLightPublisherSurfaces(doc, lightPalette);
+        } else if (darkPalette && lightPalette) {
+          this.syncDarkDiagramSurfaces(doc, darkPalette, lightPalette);
         }
       }
       if (expandContents && item && typeof item === 'object' && !expanded.has(item)) {
@@ -15074,10 +15437,20 @@ export class ReaderSession {
     const cached = this.paletteCache.get(cacheKey);
     if (cached) return cached;
     const computed = getComputedStyle(root);
-    const resolved = resolveReaderPalette(mode, (token) => computed.getPropertyValue(token), {
+    const readToken = (token: string) => computed.getPropertyValue(token);
+    const resolved = resolveReaderPalette(mode, readToken, {
       eink: theme === 'eink',
     });
     this.paletteCache.set(cacheKey, resolved);
+    if (mode === 'dark') {
+      const lightKey = `light\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
+      if (!this.paletteCache.has(lightKey)) {
+        this.paletteCache.set(
+          lightKey,
+          resolveReaderPalette('light', readToken, { eink: theme === 'eink' }),
+        );
+      }
+    }
     return resolved;
   }
 

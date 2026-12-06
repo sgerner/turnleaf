@@ -834,6 +834,9 @@ export const fr: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': 'Ajuster l’illustration à l’écran',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Afficher l’illustration à 100 % de sa taille réelle',
+  'reader.imageViewer.paper': 'Papier',
+  'reader.imageViewer.paperAriaLabel':
+    'Papier clair en arrière-plan pour les illustrations transparentes',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.canvasAriaLabel': 'Zone d’illustration interactive',
   'reader.imageViewer.keyboardHelp':

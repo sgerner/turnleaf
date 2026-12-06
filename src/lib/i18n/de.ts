@@ -840,6 +840,8 @@ export const de: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': 'Abbildung an Bildschirm anpassen',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
+  'reader.imageViewer.paper': 'Papier',
+  'reader.imageViewer.paperAriaLabel': 'Papier-Hintergrund für transparente Abbildungen',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
   'reader.imageViewer.keyboardHelp':

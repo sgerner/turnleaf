@@ -1767,6 +1767,278 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
+  it('backs dark-mode img and dark-stroke svg diagrams across all 23 themes, preserves figcaption text, and serializes currentColor SVGs on extraction', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { cssColorToHex, skeletonThemes } = await import('../themes/themes');
+    const { contrastRatio, parseCssColor } = await import('./color-contrast');
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const originalThemes = mockRendition.themes;
+    const prevDatasetTheme = document.documentElement.dataset.theme;
+    const rootStyle = document.documentElement.style;
+    const createdBlobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlobs.push(obj as Blob);
+      return `blob:diagram-${createdBlobs.length}`;
+    });
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style>
+        figure { background-color: #ffffff; padding: 8px; }
+        .axis-stroke { stroke: #1e293b; fill: none; }
+        .theme-stroke { stroke: currentColor; fill: none; }
+      </style></head><body>
+        <figure id="raster-fig">
+          <img id="raster-diagram" src="charts/gearbox.png" alt="Gearbox diagram" width="640" height="480" />
+          <figcaption id="raster-caption">Figure 1.1: Gearbox cross-section.</figcaption>
+        </figure>
+        <figure id="dark-svg-fig">
+          <svg id="dark-svg" viewBox="0 0 200 120">
+            <title>Pressure curve</title>
+            <path id="dark-svg-path" stroke="#111827" fill="none" d="M10 100 L190 20" />
+          </svg>
+          <figcaption id="dark-svg-caption">Figure 1.2: Pressure curve.</figcaption>
+        </figure>
+        <figure id="css-dark-svg-fig">
+          <svg id="css-dark-svg" viewBox="0 0 200 120">
+            <title>Velocity profile</title>
+            <path id="css-dark-svg-path" class="axis-stroke" d="M10 60 L190 60" />
+          </svg>
+        </figure>
+        <figure id="current-color-svg-fig">
+          <svg id="current-color-svg" viewBox="0 0 200 120" stroke="currentColor" fill="none">
+            <title>Theme-adaptive waveform</title>
+            <style>.inner-label { fill: currentColor; }</style>
+            <path id="current-color-path" style="stroke: currentColor;" d="M10 60 Q100 10 190 60" />
+            <text id="current-color-text" class="inner-label" fill="currentColor" x="20" y="30">f(t)</text>
+          </svg>
+          <figcaption id="current-color-caption">Figure 1.3: Adaptive waveform.</figcaption>
+        </figure>
+      </body></html>`);
+      chapterDoc.close();
+      Object.defineProperty(chapterDoc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        window: frame.contentWindow,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const applyThemeCssVars = (theme: string) => {
+        const cssPath =
+          theme === 'eink'
+            ? join(process.cwd(), 'src/lib/themes/eink.css')
+            : join(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
+        const css = readFileSync(cssPath, 'utf8');
+        document.documentElement.dataset.theme = theme;
+        for (const token of [
+          '--color-surface-50',
+          '--color-surface-950',
+          '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
+          '--color-primary-700',
+          '--color-primary-200',
+          '--color-primary-800',
+        ]) {
+          const match = css.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+          rootStyle.setProperty(token, match?.[1]?.trim() ?? '');
+        }
+      };
+
+      const onIllustration = vi.fn();
+      applyThemeCssVars('fennec');
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        viewport,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'dark', publisherStyles: true },
+        vi.fn(),
+        vi.fn(),
+        undefined,
+        undefined,
+        onIllustration,
+      );
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+      const darkInk: [number, number, number] = [17, 24, 39];
+
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+
+        const darkPageBg = parseCssColor(
+          viewport.style.backgroundColor || viewport.style.background,
+        )!;
+        const imgPlate = parseCssColor(styleOf('raster-diagram').backgroundColor);
+        const svgPlate = parseCssColor(styleOf('dark-svg').backgroundColor);
+        const cssSvgPlate = parseCssColor(styleOf('css-dark-svg').backgroundColor);
+        expect(imgPlate, `${theme} img light plate`).not.toBeNull();
+        expect(svgPlate, `${theme} dark-stroke svg light plate`).not.toBeNull();
+        expect(cssSvgPlate, `${theme} css dark-stroke svg light plate`).not.toBeNull();
+
+        expect(
+          contrastRatio(darkInk, imgPlate!),
+          `${theme} dark-ink on img plate`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(darkInk, svgPlate!),
+          `${theme} dark-ink on svg plate`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(darkInk, cssSvgPlate!),
+          `${theme} dark-ink on css svg plate`,
+        ).toBeGreaterThanOrEqual(3);
+        if (theme === 'eink') {
+          expect(cssColorToHex(styleOf('raster-diagram').backgroundColor)).toBe('#ffffff');
+          expect(cssColorToHex(styleOf('dark-svg').backgroundColor)).toBe('#ffffff');
+        }
+
+        // Pure currentColor SVG stays transparent on the dark backdrop
+        const currentColorBg = styleOf('current-color-svg').backgroundColor.trim().toLowerCase();
+        expect(
+          currentColorBg === 'transparent' || currentColorBg === 'rgba(0, 0, 0, 0)',
+          `${theme} pure currentColor svg background: ${currentColorBg}`,
+        ).toBe(true);
+
+        // Figcaption stays on the dark page surface with >= 4.5:1 light text contrast
+        for (const captionId of ['raster-caption', 'dark-svg-caption', 'current-color-caption']) {
+          const capBg = styleOf(captionId).backgroundColor.trim().toLowerCase();
+          expect(capBg === 'transparent' || capBg === 'rgba(0, 0, 0, 0)').toBe(true);
+          const capFg = parseCssColor(styleOf(captionId).color)!;
+          expect(
+            contrastRatio(capFg, darkPageBg),
+            `${theme} ${captionId} text contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      // Extract illustrations in dark mode
+      applyThemeCssVars('fennec');
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+      const darkPageBg = parseCssColor(
+        viewport.style.backgroundColor || viewport.style.background,
+      )!;
+
+      const clickCall = (mockRendition.on as Mock).mock.calls.find(([event]) => event === 'click');
+      const clickListener = clickCall?.[1] as
+        ((event: Partial<MouseEvent>, c: Contents) => void) | undefined;
+      expect(clickListener).toBeTypeOf('function');
+
+      // 1) Raster <img> gets preferLightSurface: true
+      clickListener!(
+        { target: chapterDoc.getElementById('raster-diagram')!, clientX: 180, clientY: 200 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(1));
+      expect(onIllustration.mock.calls[0]?.[0]).toMatchObject({
+        src: 'http://localhost/epub/OEBPS/charts/gearbox.png',
+        caption: 'Figure 1.1: Gearbox cross-section.',
+        preferLightSurface: true,
+      });
+
+      // 2) Dark-stroke <svg> gets preferLightSurface: true without baking background-color into serialized SVG
+      clickListener!(
+        { target: chapterDoc.getElementById('dark-svg-path')!, clientX: 180, clientY: 320 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(2));
+      expect(onIllustration.mock.calls[1]?.[0]).toMatchObject({
+        src: 'blob:diagram-1',
+        alt: 'Pressure curve',
+        caption: 'Figure 1.2: Pressure curve.',
+        preferLightSurface: true,
+      });
+      const darkSvgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[0]!);
+      });
+      expect(darkSvgText).not.toContain('background-color');
+
+      // 3) Pure currentColor <svg> resolves currentColor to light computed hex and keeps preferLightSurface: false
+      clickListener!(
+        { target: chapterDoc.getElementById('current-color-path')!, clientX: 180, clientY: 460 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(3));
+      expect(onIllustration.mock.calls[2]?.[0]).toMatchObject({
+        src: 'blob:diagram-2',
+        alt: 'Theme-adaptive waveform',
+        caption: 'Figure 1.3: Adaptive waveform.',
+        preferLightSurface: false,
+      });
+      const currentColorSvgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[1]!);
+      });
+      expect(currentColorSvgText.toLowerCase()).not.toContain('currentcolor');
+      const serializedSvgDoc = new DOMParser().parseFromString(
+        currentColorSvgText,
+        'image/svg+xml',
+      );
+      const serializedStroke = serializedSvgDoc.documentElement.getAttribute('stroke') ?? '';
+      const serializedStrokeRgb = parseCssColor(serializedStroke);
+      expect(serializedStrokeRgb).not.toBeNull();
+      expect(contrastRatio(serializedStrokeRgb!, darkPageBg)).toBeGreaterThanOrEqual(3);
+
+      // Switching back to light mode and destroying restores clean inline styles
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      expect(chapterDoc.getElementById('dark-svg')!.hasAttribute('style')).toBe(false);
+      expect(chapterDoc.getElementById('css-dark-svg')!.hasAttribute('style')).toBe(false);
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      for (const token of [
+        '--color-surface-50',
+        '--color-surface-950',
+        '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
+        '--color-primary-700',
+        '--color-primary-200',
+        '--color-primary-800',
+      ]) {
+        rootStyle.removeProperty(token);
+      }
+      if (prevDatasetTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevDatasetTheme;
+      }
+      viewport.remove();
+    }
+  });
+
   it('mounts post-theme SVG highlights as mode-aware underlays with >= 4.5:1 contrast across all 23 themes', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');

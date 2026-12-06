@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

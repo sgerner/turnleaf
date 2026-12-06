@@ -764,6 +764,8 @@ export const en = {
   'reader.imageViewer.fitAriaLabel': 'Fit illustration to screen',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
+  'reader.imageViewer.paper': 'Paper',
+  'reader.imageViewer.paperAriaLabel': 'Paper background for transparent illustrations',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.keyboardHelp':
