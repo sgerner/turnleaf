@@ -244,9 +244,7 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
-  'library.activeAuthorChip': '著者: {author}',
   'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
-  'library.activeSeriesChip': 'シリーズ: {series}',
   'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
@@ -261,9 +259,7 @@ export const ja: PartialMessages = {
   'library.chipSort': '並び順: {sort}',
   'library.removeSortFilter': '並び順を解除: {sort}',
   'library.chipAuthor': '著者: {author}',
-  'library.removeAuthorFilter': '著者フィルターを解除: {author}',
   'library.chipSeries': 'シリーズ: {series}',
-  'library.removeSeriesFilter': 'シリーズフィルターを解除: {series}',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -390,11 +386,6 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
-  'library.msg.removedBook': '{title} をこの端末から削除しました。',
-  'library.msg.removeAllConfirmOne':
-    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
-  'library.msg.removeAllConfirmOther':
-    'ダウンロード済みの書籍 {count} 冊をこの端末から削除しますか？',
   'library.msg.removedAllOne':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
@@ -599,10 +590,6 @@ export const ja: PartialMessages = {
   'reader.excursionReturnCountAriaLabel': '前の読書位置に戻る ({count})',
   'reader.excursionStay': 'とどまる',
   'reader.excursionStayAriaLabel': 'このページにとどまり読書位置を保存',
-  'reader.returnToLinkAriaLabel': 'リンク前に戻る、元の位置',
-  'reader.returnToLink': 'リンク前に戻る',
-  'reader.returnToPreviousAriaLabel': '前の読書位置に戻る',
-  'reader.returnToPreviousPage': '前のページに戻る',
   'reader.pageOfProgress': '{page} / {total} ページ · {progress}',
   'reader.scrubBookProgressAriaLabel': '書籍の読書進捗をスクラブ',
   'reader.bookProgressAriaLabel': '書籍の読書進捗',
@@ -808,8 +795,6 @@ export const ja: PartialMessages = {
   'reader.error.retryDownload': 'ダウンロードを再試行',
   'reader.error.savedLocationUnavailable':
     'この保存位置は現在の EPUB では利用できなくなっています。',
-  'reader.error.linkLocationUnavailable':
-    'リンク前の位置は現在の EPUB では利用できなくなっています。',
   'reader.error.previousLocationUnavailable':
     '前の読書位置は現在の EPUB では利用できなくなっています。',
   'reader.error.pageDisplayFailed':
