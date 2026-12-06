@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: stage unmatched reading notes in preferences during backup restore
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
