@@ -346,7 +346,6 @@ export function normalizeSeriesPage(
     const idValue = id(row.id, '$', index, 'id');
     const hasCoverImage = optionalBoolean(row.hasCoverImage);
     const coverImageLocked = optionalBoolean(row.coverImageLocked);
-    const lastModifiedUtc = optionalDate(row.lastModifiedUtc);
     const lastFolderScanned = optionalDate(row.lastFolderScanned);
     const pages = count(row.pages, endpoint, '$', index, 'pages');
     const pagesRead = progress(row.pagesRead, endpoint, '$', index, 'pagesRead');
@@ -372,7 +371,6 @@ export function normalizeSeriesPage(
     if (lastChapterAddedUtc) series.lastChapterAddedUtc = lastChapterAddedUtc;
     if (hasCoverImage !== undefined) series.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) series.coverImageLocked = coverImageLocked;
-    if (lastModifiedUtc !== undefined) series.lastModifiedUtc = lastModifiedUtc;
     if (lastFolderScanned !== undefined) series.lastFolderScanned = lastFolderScanned;
     result.push(series);
   }

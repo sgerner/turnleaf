@@ -146,6 +146,7 @@ export interface ReconcileBooksOptions {
   retainedBookIds?: ReadonlySet<string>;
   keptFingerprintSeriesIds?: ReadonlySet<number>;
   missingSeriesIds?: ReadonlySet<number>;
+  scopedSeriesIds?: ReadonlySet<number>;
   preSweepBookIds?: ReadonlySet<string>;
 }
 
@@ -2888,6 +2889,34 @@ export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncSt
   return { fingerprints, seriesIdsWithBooks };
 }
 
+export async function deleteSeriesFingerprint(serverId: string, seriesId: number): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      const key = `${serverId}:${seriesId}`;
+      if (!state.seriesFingerprints || !(key in state.seriesFingerprints)) return false;
+      delete state.seriesFingerprints[key];
+    });
+    return;
+  }
+  await runNativeWriteStatement(
+    'DELETE FROM series_fingerprints WHERE server_id = ? AND series_id = ?',
+    [serverId, seriesId],
+  );
+}
+
+export async function reconcileSeriesBooks(
+  serverId: string,
+  seriesId: number,
+  books: BookRecord[],
+  options: Omit<ReconcileBooksOptions, 'preserveMissing' | 'scopedSeriesIds'> = {},
+): Promise<Map<string, string>> {
+  return reconcileBooks(serverId, books, {
+    ...options,
+    preserveMissing: false,
+    scopedSeriesIds: new Set([seriesId]),
+  });
+}
+
 /**
  * Reconcile a successful Kavita metadata snapshot. Complete snapshots remove
  * books that are gone remotely unless local state retains them; partial
@@ -2906,14 +2935,22 @@ export async function reconcileBooks(
     retainedBookIds,
     keptFingerprintSeriesIds,
     missingSeriesIds,
+    scopedSeriesIds,
     preSweepBookIds,
   } = options;
+  const hasScopedSeries = Boolean(scopedSeriesIds && scopedSeriesIds.size > 0);
+  const effectiveSweepScope = hasScopedSeries || !preserveMissing;
   if (!Capacitor.isNativePlatform()) {
     let remapped = new Map<string, string>();
     updateBrowserState((state) => {
       const nextFingerprints: Record<string, BrowserSeriesFingerprintRow> = {
         ...(state.seriesFingerprints ?? {}),
       };
+      if (hasScopedSeries) {
+        for (const seriesId of scopedSeriesIds!) {
+          delete nextFingerprints[`${serverId}:${seriesId}`];
+        }
+      }
       if (seriesFingerprints) {
         for (const fingerprint of seriesFingerprints) {
           nextFingerprints[`${serverId}:${fingerprint.seriesId}`] = {
@@ -2941,11 +2978,14 @@ export async function reconcileBooks(
       const incomingList = [...incoming.values()];
       const existing = state.books.filter((book) => book.serverId === serverId);
       const existingById = new Map(existing.map((book) => [book.id, book]));
-      const lineageExisting = preSweepBookIds
+      const baseLineageExisting = preSweepBookIds
         ? existing.filter((book) => preSweepBookIds.has(book.id))
         : existing;
+      const lineageExisting = hasScopedSeries
+        ? baseLineageExisting.filter((book) => scopedSeriesIds!.has(book.seriesId))
+        : baseLineageExisting;
       const plan = planBookFileReconciliation(serverId, lineageExisting, incomingList, {
-        verifyWorkIdentity: !preserveMissing,
+        verifyWorkIdentity: effectiveSweepScope,
       });
       const preMatchedOldIds = new Set<string>([...plan.claimedExistingIds, ...plan.evictedIds]);
       const preMatchedNewIds = new Set<string>([
@@ -2953,7 +2993,7 @@ export async function reconcileBooks(
         ...plan.evictedIds,
       ]);
       const unchangedActiveBooks =
-        !preserveMissing && retainedSeriesIds
+        !hasScopedSeries && !preserveMissing && retainedSeriesIds
           ? lineageExisting.filter(
               (book) =>
                 book.remoteAvailable !== false &&
@@ -2962,7 +3002,7 @@ export async function reconcileBooks(
                 !preMatchedOldIds.has(book.id),
             )
           : [];
-      const lineageResult = preserveMissing
+      const lineageResult = !effectiveSweepScope
         ? { remapped: new Map<string, string>(), sameIdMatchedIds: new Set<string>() }
         : matchBookLineage(
             lineageExisting,
@@ -3000,7 +3040,7 @@ export async function reconcileBooks(
       const displacedRetainedMoves = new Map<string, string>();
       const displacedRetainedBooks: BookRecord[] = [];
       const displacedEvictedIds: string[] = [];
-      if (!preserveMissing) {
+      if (effectiveSweepScope) {
         const occupiedIds = new Set<string>([...existingById.keys(), ...incoming.keys()]);
         for (const book of lineageExisting) {
           if (
@@ -3149,7 +3189,30 @@ export async function reconcileBooks(
           !plan.claimedExistingIds.has(book.id) && !incoming.has(book.id) && !remapped.has(book.id),
       );
       let retained: BookRecord[];
-      if (preserveMissing) {
+      if (hasScopedSeries) {
+        retained = [...displacedRetainedBooks];
+        for (const book of unmatched) {
+          if (!scopedSeriesIds!.has(book.seriesId)) {
+            retained.push(book);
+          } else if (
+            (book.remoteAvailable !== false && retainedSeriesIds?.has(book.seriesId)) ||
+            (book.remoteAvailable !== false && retainedBookIds?.has(book.id))
+          ) {
+            retained.push(book);
+          } else if (hasBrowserLocalData(snapshotStateForLocalCheck, book)) {
+            retained.push({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false });
+          } else {
+            for (const prefix of READER_PREFERENCE_PREFIXES) {
+              delete state.preferences[`${prefix}${book.id}`];
+            }
+          }
+        }
+        if (missingSeriesIds && missingSeriesIds.size > 0) {
+          for (const seriesId of missingSeriesIds) {
+            delete nextFingerprints[`${serverId}:${seriesId}`];
+          }
+        }
+      } else if (preserveMissing) {
         if (missingSeriesIds && missingSeriesIds.size > 0) {
           retained = [];
           for (const book of unmatched) {
@@ -3378,6 +3441,7 @@ export async function reconcileBooks(
   }
   if (
     preserveMissing &&
+    !hasScopedSeries &&
     books.length === 0 &&
     !seriesFingerprints?.length &&
     !missingSeriesIds?.size
@@ -3400,6 +3464,7 @@ export async function reconcileBooks(
       retainedBookIds,
       keptFingerprintSeriesIds,
       missingSeriesIds,
+      scopedSeriesIds,
       preSweepBookIds,
     },
     targetEpoch,
@@ -3992,6 +4057,7 @@ export interface NativeReconcileSweepOptions {
   retainedBookIds?: ReadonlySet<string> | undefined;
   keptFingerprintSeriesIds?: ReadonlySet<number> | undefined;
   missingSeriesIds?: ReadonlySet<number> | undefined;
+  scopedSeriesIds?: ReadonlySet<number> | undefined;
   preSweepBookIds?: ReadonlySet<string> | undefined;
 }
 
@@ -4012,10 +4078,14 @@ export async function reconcileBooksInTransaction(
     retainedBookIds,
     keptFingerprintSeriesIds,
     missingSeriesIds,
+    scopedSeriesIds,
     preSweepBookIds,
   } = sweepOptions;
+  const hasScopedSeries = Boolean(scopedSeriesIds && scopedSeriesIds.size > 0);
+  const effectiveSweepScope = hasScopedSeries || !preserveMissing;
   if (
     preserveMissing &&
+    !hasScopedSeries &&
     books.length === 0 &&
     !seriesFingerprints?.length &&
     !missingSeriesIds?.size
@@ -4027,7 +4097,9 @@ export async function reconcileBooksInTransaction(
   const reconcileGeneration = targetEpoch ?? databaseResetGeneration;
   const normalizedSnapshotStartedAt = normalizeKavitaUtcTimestamp(snapshotStartedAt);
   const useDeltaRetention =
-    !preserveMissing && (retainedSeriesIds !== undefined || retainedBookIds !== undefined);
+    !hasScopedSeries &&
+    !preserveMissing &&
+    (retainedSeriesIds !== undefined || retainedBookIds !== undefined);
 
   return enqueueNativeWrite(async () => {
     if (
@@ -4112,18 +4184,21 @@ export async function reconcileBooksInTransaction(
       }
 
       const existingSnapshots = [...existingById.values()];
-      const lineageExisting = preSweepBookIds
+      const baseLineageExisting = preSweepBookIds
         ? existingSnapshots.filter((row) => preSweepBookIds.has(row.id))
         : existingSnapshots;
+      const lineageExisting = hasScopedSeries
+        ? baseLineageExisting.filter((row) => scopedSeriesIds!.has(row.seriesId))
+        : baseLineageExisting;
       const plan =
-        !preserveMissing || hasFileIds
+        effectiveSweepScope || hasFileIds
           ? planBookFileReconciliation(serverId, lineageExisting, books, {
-              verifyWorkIdentity: !preserveMissing,
+              verifyWorkIdentity: effectiveSweepScope,
             })
           : null;
       if (
         (plan && plan.rekeys.length > 0) ||
-        !preserveMissing ||
+        effectiveSweepScope ||
         (missingSeriesIds !== undefined && missingSeriesIds.size > 0)
       ) {
         schema = await queryIdentityMigrationSchema(queryDb);
@@ -4136,7 +4211,7 @@ export async function reconcileBooksInTransaction(
         }
       }
 
-      if (!preserveMissing || books.length > 0 || hasFileIds) {
+      if (effectiveSweepScope || books.length > 0 || hasFileIds) {
         const incomingIds = new Set(books.map((book) => book.id));
         const preMatchedOldIds = plan
           ? new Set<string>([...plan.claimedExistingIds, ...plan.evictedIds])
@@ -4145,7 +4220,7 @@ export async function reconcileBooksInTransaction(
           ? new Set<string>([...plan.matchedOldIdByIncomingId.keys(), ...plan.evictedIds])
           : new Set<string>();
         const unchangedActiveBooks =
-          !preserveMissing && retainedSeriesIds
+          !hasScopedSeries && !preserveMissing && retainedSeriesIds
             ? lineageExisting.filter(
                 (row) =>
                   row.remoteAvailable &&
@@ -4155,7 +4230,7 @@ export async function reconcileBooksInTransaction(
               )
             : [];
         const lineageResult =
-          preserveMissing || books.length === 0
+          !effectiveSweepScope || books.length === 0
             ? { remapped: new Map<string, string>(), sameIdMatchedIds: new Set<string>() }
             : matchBookLineage(
                 lineageExisting,
@@ -4169,7 +4244,7 @@ export async function reconcileBooksInTransaction(
         }
 
         const evictedSet = new Set(evictedIds);
-        const displacedCandidates = preserveMissing
+        const displacedCandidates = !effectiveSweepScope
           ? []
           : lineageExisting.filter(
               (row) =>
@@ -4334,7 +4409,21 @@ export async function reconcileBooksInTransaction(
     const began = normalizedSnapshotStartedAt ? Date.parse(normalizedSnapshotStartedAt) : Infinity;
 
     const tasks: capTask[] = [];
-    if (!preserveMissing) {
+    if (hasScopedSeries) {
+      for (const chunk of chunkValues(scopedSeriesIds!, 200)) {
+        const list = placeholders(chunk.length);
+        tasks.push({
+          statement: `UPDATE books SET remote_available=0
+            WHERE server_id=? AND remote_available=1 AND series_id IN (${list})`,
+          values: [serverId, ...chunk],
+        });
+        tasks.push({
+          statement: `DELETE FROM series_fingerprints
+            WHERE server_id=? AND series_id IN (${list})`,
+          values: [serverId, ...chunk],
+        });
+      }
+    } else if (!preserveMissing) {
       if (useDeltaRetention) {
         tasks.push({
           statement:
@@ -4667,7 +4756,33 @@ export async function reconcileBooksInTransaction(
     for (const fingerprint of seriesFingerprints ?? []) {
       tasks.push(upsertSeriesFingerprintTask(serverId, fingerprint, keepStamp));
     }
-    if (!preserveMissing) {
+    if (hasScopedSeries) {
+      const effectiveRetainedCondition = buildRetainedBookCondition(schema);
+      for (const chunk of chunkValues(scopedSeriesIds!, 200)) {
+        const list = placeholders(chunk.length);
+        tasks.push({
+          statement: `DELETE FROM preferences WHERE key IN (
+            SELECT 'readerBookmarks:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+            UNION ALL
+            SELECT 'readerAnnotations:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+            UNION ALL
+            SELECT 'readerHistory:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+            UNION ALL
+            SELECT 'readerReturnStack:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+          )`,
+          values: [serverId, ...chunk, serverId, ...chunk, serverId, ...chunk, serverId, ...chunk],
+        });
+        tasks.push({
+          statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
+            AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}`,
+          values: [serverId, ...chunk],
+        });
+      }
+    } else if (!preserveMissing) {
       if (useDeltaRetention) {
         tasks.push({
           statement:
@@ -4705,7 +4820,7 @@ export async function reconcileBooksInTransaction(
       }
     } else if (missingSeriesIds && missingSeriesIds.size > 0) {
       const effectiveRetainedCondition = buildRetainedBookCondition(schema);
-      for (const chunk of chunkValues(missingSeriesIds, 250)) {
+      for (const chunk of chunkValues(missingSeriesIds, 200)) {
         const list = placeholders(chunk.length);
         tasks.push({
           statement: `UPDATE books SET remote_available=0
@@ -4722,8 +4837,11 @@ export async function reconcileBooksInTransaction(
             UNION ALL
             SELECT 'readerHistory:' || id FROM books
               WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+            UNION ALL
+            SELECT 'readerReturnStack:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
           )`,
-          values: [serverId, ...chunk, serverId, ...chunk, serverId, ...chunk],
+          values: [serverId, ...chunk, serverId, ...chunk, serverId, ...chunk, serverId, ...chunk],
         });
         tasks.push({
           statement: `DELETE FROM books WHERE server_id=? AND remote_available=0

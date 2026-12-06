@@ -38,7 +38,6 @@ function seriesCoverToken(series: KavitaSeries): string {
     optionalFlagToken(series.hasCoverImage),
     optionalFlagToken(series.coverImageLocked),
     coverTextToken(series.coverImage),
-    coverDateToken(series.lastModifiedUtc),
     coverDateToken(series.lastFolderScanned),
   ];
   if (!parts.some((part) => part.length > 0)) return '';
@@ -497,7 +496,6 @@ export function computeCoverKey(
     optionalFlagToken(series.hasCoverImage),
     optionalFlagToken(series.coverImageLocked),
     coverTextToken(series.coverImage),
-    coverDateToken(series.lastModifiedUtc),
     coverDateToken(series.lastFolderScanned),
   ];
   const base = `s${series.id}-v${chapter.volumeId}-c${chapter.id}.${scopes}`;

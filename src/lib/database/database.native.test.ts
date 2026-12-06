@@ -3471,3 +3471,12 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
     [{ path: 'backup-turnleafSQLite.db', directory: 'DOCUMENTS' }],
   ]);
 });
+
+it('deletes a single series fingerprint on native SQLite via parameterized write', async () => {
+  const { deleteSeriesFingerprint } = await import('./database');
+  await deleteSeriesFingerprint('primary', 82);
+  expect(mocks.db.run).toHaveBeenCalledWith(
+    'DELETE FROM series_fingerprints WHERE server_id = ? AND series_id = ?',
+    ['primary', 82],
+  );
+});

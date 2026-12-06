@@ -11,6 +11,7 @@
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { fade, fly } from 'svelte/transition';
   import {
+    deleteSeriesFingerprint,
     getBookById,
     getBooks,
     getReadingState,
@@ -29,6 +30,7 @@
     removeDownloads,
     removeServer,
     reconcileBooks,
+    reconcileSeriesBooks,
     saveLocalProgress,
     saveRemoteProgress,
     saveServer,
@@ -153,7 +155,12 @@
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
-  import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
+  import type {
+    KavitaAccountIdentity,
+    KavitaLibrary,
+    KavitaProgress,
+    KavitaSeries,
+  } from '../kavita/types';
   import {
     extractPastedOpdsUrl,
     hasSameServerOrigin,
@@ -949,7 +956,19 @@
   let refreshing = $state(false);
   let refreshWork: Promise<boolean> | null = null;
   let refreshController: AbortController | null = null;
+  let activeRefreshBypassedDeltaCache = false;
+  let pendingBypassRefresh: {
+    preserveMessage: boolean;
+    requestedRevision: number;
+    requestedMessage: string;
+    generation: number;
+    serverId: string;
+    credentialRef: string;
+  } | null = null;
   let readerSyncControllers: AbortController[] = [];
+  let seriesRecoveryControllers: AbortController[] = [];
+  let seriesRecoveryWork: Promise<void> = Promise.resolve();
+  const recoveringSeriesIds = new SvelteSet<number>();
   let apiKeyTestController: AbortController | null = null;
   let downloadingBookId = $state<string | null>(null);
   let downloadProbeBookIds = $state<string[]>([]);
@@ -3272,6 +3291,7 @@
     refreshController?.abort();
     openProgressProbe?.abort();
     abortReaderSyncControllers();
+    abortSeriesRecoveryControllers();
     apiKeyTestController?.abort();
     cancelCoverLoading();
     sharedCoverLoader.cancel();
@@ -3280,6 +3300,12 @@
   function abortReaderSyncControllers(): void {
     const controllers = readerSyncControllers;
     readerSyncControllers = [];
+    for (const controller of controllers) controller.abort();
+  }
+
+  function abortSeriesRecoveryControllers(): void {
+    const controllers = seriesRecoveryControllers;
+    seriesRecoveryControllers = [];
     for (const controller of controllers) controller.abort();
   }
 
@@ -4196,6 +4222,7 @@
     window.removeEventListener('online', handleWindowConnectivityEvent);
     window.removeEventListener('offline', handleWindowConnectivityEvent);
     refreshController?.abort();
+    abortSeriesRecoveryControllers();
     cancelProgressFlush(activeServer.id);
     cancelCoverLoading();
     clearCovers();
@@ -4243,7 +4270,7 @@
   }
 
   async function refresh(): Promise<void> {
-    await startRefresh(false);
+    await startRefresh(false, messageRevision, message, { bypassDeltaCache: true });
   }
 
   async function refreshConnectionBeforeSync(): Promise<void> {
@@ -4258,7 +4285,12 @@
     preserveMessage: boolean,
     requestedRevision = messageRevision,
     requestedMessage = message,
+    options: { bypassDeltaCache?: boolean } = {},
   ): Promise<boolean> {
+    const bypassDeltaCache = options.bypassDeltaCache === true;
+    const callerGeneration = connectionGeneration;
+    const callerServerId = activeServer.id;
+    const callerCredentialRef = activeServer.credentialRef;
     if (credentialMissing) {
       initialRefreshPending = false;
       if (!refreshWork) refreshing = false;
@@ -4270,22 +4302,65 @@
     }
     if (refreshWork && refreshController?.signal.aborted) {
       return refreshWork.then(() =>
-        startRefresh(preserveMessage, requestedRevision, requestedMessage),
+        isCurrentConnection(callerGeneration, callerServerId, callerCredentialRef)
+          ? startRefresh(preserveMessage, requestedRevision, requestedMessage, options)
+          : false,
       );
     }
-    if (!refreshWork) {
-      const work = refreshCatalog(preserveMessage, requestedRevision, requestedMessage).finally(
-        () => {
-          if (refreshWork === work) {
-            initialRefreshPending = false;
-            refreshController = null;
-            refreshWork = null;
-            refreshing = false;
-          }
-        },
-      );
-      refreshWork = work;
+    if (refreshWork) {
+      if (bypassDeltaCache && !activeRefreshBypassedDeltaCache) {
+        pendingBypassRefresh = {
+          preserveMessage: pendingBypassRefresh
+            ? pendingBypassRefresh.preserveMessage && preserveMessage
+            : preserveMessage,
+          requestedRevision,
+          requestedMessage,
+          generation: callerGeneration,
+          serverId: callerServerId,
+          credentialRef: callerCredentialRef,
+        };
+      }
+      return refreshWork;
     }
+    activeRefreshBypassedDeltaCache = bypassDeltaCache;
+    const work = (async () => {
+      let result = await refreshCatalog(preserveMessage, requestedRevision, requestedMessage, {
+        bypassDeltaCache,
+      });
+      while (pendingBypassRefresh !== null) {
+        const next = pendingBypassRefresh;
+        pendingBypassRefresh = null;
+        if (
+          destroyed ||
+          transitioningConnection ||
+          offline ||
+          credentialMissing ||
+          refreshController?.signal.aborted ||
+          !isCurrentConnection(next.generation, next.serverId, next.credentialRef)
+        ) {
+          result = false;
+          break;
+        }
+        activeRefreshBypassedDeltaCache = true;
+        result = await refreshCatalog(
+          next.preserveMessage,
+          next.requestedRevision,
+          next.requestedMessage,
+          { bypassDeltaCache: true },
+        );
+      }
+      return result;
+    })().finally(() => {
+      if (refreshWork === work) {
+        initialRefreshPending = false;
+        refreshController = null;
+        refreshWork = null;
+        activeRefreshBypassedDeltaCache = false;
+        pendingBypassRefresh = null;
+        refreshing = false;
+      }
+    });
+    refreshWork = work;
     return refreshWork;
   }
 
@@ -4309,7 +4384,9 @@
     preserveMessage: boolean,
     initialRevision: number,
     initialMessage: string,
+    options: { bypassDeltaCache?: boolean } = {},
   ): Promise<boolean> {
+    const bypassDeltaCache = options.bypassDeltaCache === true;
     let refreshGeneration = connectionGeneration;
     let targetServerId = activeServer.id;
     const refreshCredentialRef = activeServer.credentialRef;
@@ -4340,9 +4417,10 @@
       }
       diagnosticEndpoint = '/api/Series/v2';
       const gateActiveAtStart = pendingServerIdentityVerification;
+      const skipDeltaCache = gateActiveAtStart || bypassDeltaCache;
       const [remoteSeries, syncState] = await Promise.all([
         refreshClient.getBookSeries(controller.signal),
-        gateActiveAtStart
+        skipDeltaCache
           ? Promise.resolve({
               fingerprints: new Map<number, SeriesFingerprint>(),
               seriesIdsWithBooks: new Set<number>(),
@@ -4356,7 +4434,7 @@
         return false;
       }
 
-      const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } = gateActiveAtStart
+      const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } = skipDeltaCache
         ? {
             unchangedSeriesIds: new Set<number>(),
             seriesToFetch: [...remoteSeries],
@@ -4906,6 +4984,7 @@
       const completeSweep = !incomplete && sweep.failedSeriesIds.size === 0;
       const unchangedCatalog =
         !gateActiveAtStart &&
+        !bypassDeltaCache &&
         completeSweep &&
         allLocalSeriesUnchanged &&
         unchangedSeriesIds.size > 0;
@@ -4986,8 +5065,12 @@
                 ...(unpersistedFingerprints.length > 0
                   ? { seriesFingerprints: unpersistedFingerprints }
                   : {}),
-                retainedSeriesIds: unchangedSeriesIds,
-                retainedBookIds: sweep.fetchedBookIds,
+                ...(!bypassDeltaCache
+                  ? {
+                      retainedSeriesIds: unchangedSeriesIds,
+                      retainedBookIds: sweep.fetchedBookIds,
+                    }
+                  : {}),
                 keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
                 preSweepBookIds,
               });
@@ -5138,6 +5221,7 @@
     signal?: AbortSignal | undefined;
     priorRemapped?: ReadonlyMap<string, string> | undefined;
     reconcileRun?: (() => Promise<Map<string, string> | undefined>) | undefined;
+    revalidatedSeriesId?: number | undefined;
   }): Promise<boolean> {
     const {
       refreshGeneration,
@@ -5149,6 +5233,7 @@
       signal,
       priorRemapped,
       reconcileRun,
+      revalidatedSeriesId,
     } = params;
     let skippedReconcile = false;
     const finalRemapped = await enqueueCatalogMutationWork(async () => {
@@ -5224,7 +5309,7 @@
     books = cleanedDuringRefresh
       ? reconciledBooks
       : mergeConcurrentDownloads(reconciledBooks, remapped);
-    if (!incomplete) clearUnavailableFacets();
+    if (!incomplete || revalidatedSeriesId !== undefined) clearUnavailableFacets();
     sharedCoverLoader.clearMissing();
     const resolveRefreshedBook = (id: string) => {
       const targetId = remapped?.get(id) ?? id;
@@ -5255,34 +5340,223 @@
       }
     }
     retainCoversFor(books);
-    initialRefreshPending = false;
-    pendingSettledCoverReload = false;
-    reconnectRefreshNeeded = false;
+    if (revalidatedSeriesId === undefined) {
+      initialRefreshPending = false;
+      pendingSettledCoverReload = false;
+      reconnectRefreshNeeded = false;
+      bannerCause = null;
+      offlineState = null;
+    }
     reachability = applyKavitaSuccess(reachability);
-    bannerCause = null;
-    offlineState = null;
     evictFallbackCovers();
     coverReloadRequest += 1;
-    if (!syncWork && reconnectSyncRetryTimer === null) {
+    if (revalidatedSeriesId === undefined && !syncWork && reconnectSyncRetryTimer === null) {
       reconnectBringUpActive = false;
       reconnectSyncRetryCount = 0;
     }
     void refreshSyncStatus();
-    if (downloadNeedsRefresh && downloadFailureBook) {
+    const revalidatedFailureSeries =
+      !incomplete ||
+      (revalidatedSeriesId !== undefined && downloadFailureBook?.seriesId === revalidatedSeriesId);
+    if (downloadNeedsRefresh && downloadFailureBook && revalidatedSeriesId === undefined) {
       const refreshedFailure = resolveRefreshedBook(downloadFailureBook.id);
       downloadNeedsRefresh = false;
       if (refreshedFailure?.downloadPath) {
         downloadFailureBook = null;
         message = t('library.msg.bookReadyOffline', { title: refreshedFailure.title });
       } else {
-        if (refreshedFailure) downloadFailureBook = refreshedFailure;
+        if (refreshedFailure) {
+          downloadFailureBook = refreshedFailure;
+        } else if (revalidatedFailureSeries && downloadFailureBook.remoteAvailable !== false) {
+          downloadFailureBook = { ...downloadFailureBook, remoteAvailable: false };
+        }
         downloadFailureMessage = t('library.msg.refreshedCanRetry');
       }
     } else if (downloadFailureBook) {
       const refreshedFailure = resolveRefreshedBook(downloadFailureBook.id);
-      if (refreshedFailure) downloadFailureBook = refreshedFailure;
+      if (refreshedFailure) {
+        downloadFailureBook = refreshedFailure;
+      } else if (revalidatedFailureSeries && downloadFailureBook.remoteAvailable !== false) {
+        downloadFailureBook = { ...downloadFailureBook, remoteAvailable: false };
+      }
     }
     return true;
+  }
+
+  function revalidateSeriesAfterDownloadError(params: {
+    book: BookRecord;
+    expectedGeneration: number;
+    targetServerId: string;
+    expectedCredentialRef: string;
+    baseUrl: string;
+    apiKey: string;
+  }): Promise<void> {
+    const { book, expectedGeneration, targetServerId, expectedCredentialRef, baseUrl, apiKey } =
+      params;
+    if (
+      destroyed ||
+      transitioningConnection ||
+      offline ||
+      pendingServerIdentityVerification ||
+      serverTransferBlocked ||
+      !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef) ||
+      recoveringSeriesIds.has(book.seriesId)
+    ) {
+      return Promise.resolve();
+    }
+    recoveringSeriesIds.add(book.seriesId);
+    const controller = new AbortController();
+    seriesRecoveryControllers.push(controller);
+    const snapshotStartedAt = new Date().toISOString();
+    const transportGuard = createTransportGenerationGuard({ manual: true });
+    const ensureRecoveryTransport = async (signal?: AbortSignal): Promise<boolean> =>
+      !controller.signal.aborted &&
+      isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef) &&
+      (await transportGuard(signal));
+    const recoveryClient = new KavitaClient(baseUrl, apiKey, ensureRecoveryTransport);
+
+    const run = seriesRecoveryWork.then(async () => {
+      try {
+        if (
+          controller.signal.aborted ||
+          destroyed ||
+          transitioningConnection ||
+          offline ||
+          pendingServerIdentityVerification ||
+          serverTransferBlocked ||
+          !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+        ) {
+          return;
+        }
+        const priorSyncState = await getSeriesSyncState(targetServerId).catch(() => null);
+        const priorFingerprint = priorSyncState?.fingerprints.get(book.seriesId);
+        await enqueueCatalogMutationWork(async () => {
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
+          await deleteSeriesFingerprint(targetServerId, book.seriesId);
+        });
+        if (
+          controller.signal.aborted ||
+          destroyed ||
+          transitioningConnection ||
+          offline ||
+          pendingServerIdentityVerification ||
+          serverTransferBlocked ||
+          !(await ensureRecoveryTransport(controller.signal)) ||
+          controller.signal.aborted ||
+          !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+        ) {
+          return;
+        }
+        try {
+          const detail = await recoveryClient.getSeriesDetail(book.seriesId, controller.signal);
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
+          const seriesPeers = books.filter((item) => item.seriesId === book.seriesId);
+          const inferredSeriesName =
+            priorFingerprint?.name ??
+            book.series ??
+            seriesPeers.find((item) => item.series)?.series ??
+            (seriesPeers.length === 1 ? book.title : null);
+          const allPeersCoverless =
+            seriesPeers.length > 0 && seriesPeers.every((item) => item.hasCoverImage === false);
+          const seriesSummary: KavitaSeries = {
+            id: book.seriesId,
+            libraryId: priorFingerprint?.libraryId ?? book.libraryId,
+            name: inferredSeriesName,
+            format: priorFingerprint?.format ?? 3,
+            pages: priorFingerprint?.pages ?? book.pages,
+            created: priorFingerprint?.created || book.createdAt,
+            latestReadDate: priorFingerprint?.latestReadDate ?? '',
+            ...(priorFingerprint?.lastChapterAddedUtc
+              ? { lastChapterAddedUtc: priorFingerprint.lastChapterAddedUtc }
+              : {}),
+            ...(priorFingerprint?.pagesRead != null
+              ? { pagesRead: priorFingerprint.pagesRead }
+              : {}),
+            ...(allPeersCoverless ? { hasCoverImage: false } : {}),
+          };
+          const mappedBooks = mapSeriesToBooks(targetServerId, seriesSummary, detail);
+          if (detail.incomplete) {
+            if (mappedBooks.length > 0) {
+              await applyFetchedCatalog({
+                refreshGeneration: expectedGeneration,
+                targetServerId,
+                refreshCredentialRef: expectedCredentialRef,
+                mapped: mappedBooks,
+                incomplete: true,
+                snapshotStartedAt,
+                signal: controller.signal,
+              });
+            }
+            return;
+          }
+          await applyFetchedCatalog({
+            refreshGeneration: expectedGeneration,
+            targetServerId,
+            refreshCredentialRef: expectedCredentialRef,
+            mapped: mappedBooks,
+            incomplete: true,
+            snapshotStartedAt,
+            signal: controller.signal,
+            revalidatedSeriesId: book.seriesId,
+            reconcileRun: () =>
+              reconcileSeriesBooks(targetServerId, book.seriesId, mappedBooks, {
+                snapshotStartedAt,
+              }),
+          });
+        } catch (cause) {
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
+          if (cause instanceof KavitaError && cause.status === 404) {
+            recordRefreshDiagnostic('/api/Series/series-detail', cause);
+            await applyFetchedCatalog({
+              refreshGeneration: expectedGeneration,
+              targetServerId,
+              refreshCredentialRef: expectedCredentialRef,
+              mapped: [],
+              incomplete: true,
+              snapshotStartedAt,
+              signal: controller.signal,
+              revalidatedSeriesId: book.seriesId,
+              reconcileRun: () =>
+                reconcileBooks(targetServerId, [], {
+                  preserveMissing: true,
+                  snapshotStartedAt,
+                  missingSeriesIds: new Set([book.seriesId]),
+                }),
+            });
+            return;
+          }
+          recordRefreshDiagnostic('/api/Series/series-detail', cause);
+        }
+      } catch {
+        // Leave the existing download alert visible when background series recovery fails.
+      } finally {
+        recoveringSeriesIds.delete(book.seriesId);
+        seriesRecoveryControllers = seriesRecoveryControllers.filter((item) => item !== controller);
+      }
+    });
+    seriesRecoveryWork = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return seriesRecoveryWork;
   }
 
   function recordOptionalShelfFailure(endpoint: string, cause: unknown, signal: AbortSignal): void {
@@ -5991,6 +6265,21 @@
       downloadFailureMessage = message;
       message = '';
       downloadFailureBook = book;
+      if (
+        !cleanupFailed &&
+        !downloadNeedsRefresh &&
+        (status === 400 || status === 404) &&
+        isCurrentConnection(downloadGeneration, downloadServerId, downloadCredentialRef)
+      ) {
+        void revalidateSeriesAfterDownloadError({
+          book,
+          expectedGeneration: downloadGeneration,
+          targetServerId: downloadServerId,
+          expectedCredentialRef: downloadCredentialRef,
+          baseUrl: downloadBaseUrl,
+          apiKey: downloadApiKey,
+        });
+      }
       return null;
     } finally {
       if (activeDownloadSession === downloadSession) activeDownloadSession = null;
@@ -8151,6 +8440,8 @@
       refreshController?.abort();
       await refreshWork;
     }
+    abortSeriesRecoveryControllers();
+    await seriesRecoveryWork;
     await waitForPendingLocalProgress();
     await localReconcileWork;
     await sharedCoverLoader.waitForIdle();
@@ -9703,6 +9994,7 @@
       });
       cleanupInProgress = false;
       refreshController?.abort();
+      abortSeriesRecoveryControllers();
       cancelCoverLoading();
       sharedCoverLoader.retain(new Set());
       await sharedCoverLoader.waitForIdle();

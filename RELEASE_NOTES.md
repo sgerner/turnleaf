@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: revalidate catalog on manual refresh and download errors
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

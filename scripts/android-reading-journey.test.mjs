@@ -2,7 +2,17 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
+import { reconcileBooksInTransaction } from '../src/lib/database/database';
+import { createMemorySqliteDatabase } from '../src/lib/database/fixtures/sqlite-test-adapter';
+import { testServer } from '../src/lib/database/fixtures/test-records';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import {
+  hasCompleteSeriesSummary,
+  mapSeriesToBooks,
+  partitionSeriesDelta,
+  toSeriesFingerprint,
+} from '../src/lib/kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import {
   assertLaunchMode,
   attachNetworkMonitor,
@@ -13,6 +23,7 @@ import {
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  readSqliteSeriesFingerprints,
   startFixture,
   styledChapter,
   turnUntilChapter,
@@ -455,6 +466,228 @@ describe('Android reading journey fixture', () => {
     expect(check.status).toBe(503);
     expect(fixture.offlineRequests).toEqual([]);
     expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('emits created on /api/Series/v2 without lastModifiedUtc, persists series_fingerprints in SQLite, and reconciles delta and manual refreshes', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    const rawSeriesRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      headers: { 'x-api-key': 'turnleaf-ci-only' },
+    });
+    expect(rawSeriesRes.status).toBe(200);
+    const rawSeries = await rawSeriesRes.json();
+    expect(rawSeries).toHaveLength(1);
+    expect(rawSeries[0]).toMatchObject({
+      id: 1,
+      libraryId: 1,
+      name: 'Turnleaf CI EPUB',
+      pages: 2,
+      pagesRead: 0,
+      created: '2026-09-01T00:00:00Z',
+      lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+    });
+    expect('lastModifiedUtc' in rawSeries[0]).toBe(false);
+
+    const { db, adapter } = await createMemorySqliteDatabase(testServer);
+    try {
+      const sqliteWeb = {
+        evaluate: async (expression) => {
+          const fakeWindow = {
+            Capacitor: {
+              Plugins: {
+                CapacitorSQLite: {
+                  query: ({ statement, values }) => adapter.query(statement, values),
+                },
+              },
+            },
+          };
+          return Function('Capacitor', `return (${expression});`)(fakeWindow.Capacitor);
+        },
+      };
+
+      const fetchSeriesList = async () => {
+        const res = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2?pageNumber=1`, {
+          headers: { 'x-api-key': 'turnleaf-ci-only' },
+        });
+        expect(res.status).toBe(200);
+        return normalizeSeriesPage(await res.json(), new Set([1]));
+      };
+      const fetchSeriesDetail = async (seriesId) => {
+        const res = await fetch(
+          `http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=${seriesId}`,
+          {
+            headers: { 'x-api-key': 'turnleaf-ci-only' },
+          },
+        );
+        expect(res.status).toBe(200);
+        return normalizeSeriesDetail(await res.json());
+      };
+
+      const initialSeries = await fetchSeriesList();
+      expect(initialSeries).toHaveLength(1);
+      expect(hasCompleteSeriesSummary(initialSeries[0])).toBe(true);
+
+      const initialDetail = await fetchSeriesDetail(1);
+      const initialBooks = mapSeriesToBooks(testServer.id, initialSeries[0], initialDetail);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        initialBooks,
+        '2026-09-02T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(initialSeries[0])],
+        },
+      );
+
+      const storedFingerprints = await readSqliteSeriesFingerprints(sqliteWeb);
+      expect(storedFingerprints).toHaveLength(1);
+      expect(storedFingerprints[0]).toMatchObject({
+        server_id: testServer.id,
+        series_id: 1,
+        library_id: 1,
+        name: 'Turnleaf CI EPUB',
+        format: 3,
+        pages: 2,
+        pages_read: 0,
+        created: '2026-09-01T00:00:00Z',
+        last_chapter_added_utc: '2026-09-01T00:00:00Z',
+      });
+
+      // Unchanged automatic delta refresh skips getSeriesDetail
+      const detailCountBeforeDelta = fixture.seriesDetailRequests;
+      const unchangedSeries = await fetchSeriesList();
+      const fingerprintMap = new Map(
+        storedFingerprints.map((row) => [
+          Number(row.series_id),
+          {
+            seriesId: Number(row.series_id),
+            libraryId: Number(row.library_id),
+            name: row.name === null ? undefined : String(row.name),
+            format: Number(row.format),
+            pages: Number(row.pages),
+            pagesRead: row.pages_read === null ? undefined : Number(row.pages_read),
+            created: String(row.created),
+            latestReadDate: String(row.latest_read_date),
+            lastChapterAddedUtc: String(row.last_chapter_added_utc),
+            ...(row.cover_token ? { coverToken: String(row.cover_token) } : {}),
+          },
+        ]),
+      );
+      const syncState = {
+        fingerprints: fingerprintMap,
+        seriesIdsWithBooks: new Set([1]),
+      };
+      const deltaUnchanged = partitionSeriesDelta(unchangedSeries, syncState);
+      expect(deltaUnchanged.seriesToFetch).toEqual([]);
+      expect([...deltaUnchanged.unchangedSeriesIds]).toEqual([1]);
+      expect(deltaUnchanged.allLocalSeriesUnchanged).toBe(true);
+      expect(fixture.seriesDetailRequests).toBe(detailCountBeforeDelta);
+
+      // Mutate chapters in series-detail without changing SeriesDto summary fields:
+      // delta refresh still sees unchanged summary, while manual bypass refresh fetches series-detail and adds chapter 2
+      fixture.setExtraChapter(true);
+      const seriesWithExtraChapter = await fetchSeriesList();
+      expect(partitionSeriesDelta(seriesWithExtraChapter, syncState).seriesToFetch).toEqual([]);
+
+      const addedDetail = await fetchSeriesDetail(1);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        mapSeriesToBooks(testServer.id, seriesWithExtraChapter[0], addedDetail),
+        '2026-09-03T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(seriesWithExtraChapter[0])],
+        },
+      );
+      const booksAfterAdd = (
+        await adapter.query(
+          'SELECT id, title, remote_available FROM books WHERE server_id = ? ORDER BY id ASC',
+          [testServer.id],
+        )
+      ).values;
+      expect(booksAfterAdd.map((row) => row.id)).toEqual(['server:1:1', 'server:1:2']);
+
+      // Mark chapter 1 downloaded, then delete unretained chapter 2 and edit chapter 1 title with unchanged SeriesDto summary:
+      // manual bypass refresh (no retainedSeriesIds) evicts chapter 2 and updates chapter 1 title while preserving download
+      await adapter.run(
+        `UPDATE books SET download_path = 'books/field-notes.epub', download_status = 'available', file_size = 2048 WHERE id = ?`,
+        ['server:1:1'],
+      );
+      fixture.setExtraChapter(false);
+      fixture.setChapterTitle('Turnleaf CI EPUB (Revised)');
+
+      const editedSeries = await fetchSeriesList();
+      const editedDetail = await fetchSeriesDetail(1);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        mapSeriesToBooks(testServer.id, editedSeries[0], editedDetail),
+        '2026-09-04T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(editedSeries[0])],
+        },
+      );
+
+      const booksAfterManualRefresh = (
+        await adapter.query(
+          'SELECT id, title, download_status, remote_available FROM books WHERE server_id = ? ORDER BY id ASC',
+          [testServer.id],
+        )
+      ).values;
+      expect(booksAfterManualRefresh).toEqual([
+        {
+          id: 'server:1:1',
+          title: 'Turnleaf CI EPUB (Revised)',
+          download_status: 'available',
+          remote_available: 1,
+        },
+      ]);
+
+      // Uploading reading progress changes pagesRead on /api/Series/v2 so automatic delta refresh updates series_fingerprints
+      const progressRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'turnleaf-ci-only',
+        },
+        body: JSON.stringify({ chapterId: 1, pageNum: 1 }),
+      });
+      expect(progressRes.status).toBe(200);
+
+      const progressedSeries = await fetchSeriesList();
+      const deltaProgressed = partitionSeriesDelta(progressedSeries, syncState);
+      expect(deltaProgressed.seriesToFetch.map((s) => s.id)).toEqual([1]);
+
+      const progressedDetail = await fetchSeriesDetail(1);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        mapSeriesToBooks(testServer.id, progressedSeries[0], progressedDetail),
+        '2026-09-05T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(progressedSeries[0])],
+        },
+      );
+      const updatedFingerprints = await readSqliteSeriesFingerprints(sqliteWeb);
+      expect(updatedFingerprints).toHaveLength(1);
+      expect(updatedFingerprints[0]).toMatchObject({
+        server_id: testServer.id,
+        series_id: 1,
+        pages: 2,
+        pages_read: 1,
+      });
+    } finally {
+      db.close();
+    }
   });
 });
 
