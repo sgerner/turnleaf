@@ -1662,13 +1662,13 @@ describe('Reader alert modals and focus containment', () => {
       await settle();
     };
 
-    // 1. Downscaled diagram (fitScale <= 1) focuses Zoom in instead of aria-disabled Zoom out;
+    // 1. Downscaled diagram (fitScale <= 1) focuses Zoom in instead of disabled Zoom out;
     // turnleafPageButton scrolls overflowing #reader-image-viewer-caption; Escape restores inlineImg focus.
     await openWith(inlineImg, 'blob:diagram-escape');
     const viewer1 = target.querySelector<HTMLElement>('#reader-image-viewer')!;
     const zoomOut1 = viewer1.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-out"]')!;
     const zoomIn1 = viewer1.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-in"]')!;
-    expect(zoomOut1.getAttribute('aria-disabled')).toBe('true');
+    expect(zoomOut1.disabled).toBe(true);
     expect(document.activeElement).toBe(zoomIn1);
 
     const caption = viewer1.querySelector<HTMLElement>('#reader-image-viewer-caption')!;
