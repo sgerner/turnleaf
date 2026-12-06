@@ -742,9 +742,13 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '按 100% 原始尺寸显示插图',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': '向左平移',
+  'reader.imageViewer.panUp': '向上平移',
+  'reader.imageViewer.panDown': '向下平移',
+  'reader.imageViewer.panRight': '向右平移',
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
   'reader.imageViewer.keyboardHelp':
-    '使用加减键或工具栏按钮缩放，放大后使用方向键或拖动平移，按 Escape 关闭。',
+    '使用加减键或工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
   'reader.imageViewer.illustrationAlt': '书籍插图',
 
   // Book accessibility labels

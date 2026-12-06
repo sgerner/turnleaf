@@ -105,6 +105,7 @@
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
+    type FocusableTarget,
   } from '../a11y/modal-focus';
   import { scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -254,7 +255,7 @@
   let jumpOpener: HTMLElement | null = null;
   let syncConfirmationOpener: HTMLElement | null = null;
   let errorOpener: HTMLElement | null = null;
-  let imageViewerOpener: HTMLElement | null = null;
+  let imageViewerOpener: FocusableTarget | null = null;
   let errorRestoreReturnControl = false;
   let toc = $state<TocItem[]>([]);
   let spineHrefs = $state<string[]>([]);
@@ -1256,7 +1257,7 @@
 
   function openImageViewer(
     illustration: ReaderIllustration,
-    opener: HTMLElement | null = activeElement(),
+    opener: FocusableTarget | null = activeElement(),
   ): void {
     if (
       destroyed ||
@@ -1277,8 +1278,13 @@
       revokeIllustrationUrl(activeIllustration);
     }
     pauseChromeHide();
+    const openerDoc = opener?.ownerDocument ?? document;
     imageViewerOpener =
-      opener && opener !== document.body && opener !== document.documentElement
+      opener &&
+      opener !== document.body &&
+      opener !== document.documentElement &&
+      opener !== openerDoc.body &&
+      opener !== openerDoc.documentElement
         ? opener
         : (viewport?.querySelector<HTMLElement>('iframe') ?? activeElement());
     closeOpenSubpanels();

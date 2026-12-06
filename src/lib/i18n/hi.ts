@@ -785,9 +785,13 @@ export const hi: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'चित्र को 100% वास्तविक आकार में दिखाएं',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'बाएं खिसकाएं',
+  'reader.imageViewer.panUp': 'ऊपर खिसकाएं',
+  'reader.imageViewer.panDown': 'नीचे खिसकाएं',
+  'reader.imageViewer.panRight': 'दाएं खिसकाएं',
   'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
   'reader.imageViewer.keyboardHelp':
-    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
   'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
 
   // Book accessibility labels

@@ -841,9 +841,13 @@ export const de: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': 'Nach links verschieben',
+  'reader.imageViewer.panUp': 'Nach oben verschieben',
+  'reader.imageViewer.panDown': 'Nach unten verschieben',
+  'reader.imageViewer.panRight': 'Nach rechts verschieben',
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
   'reader.imageViewer.keyboardHelp':
-    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten oder Ziehen zum Verschieben und Escape zum Schließen.',
+    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
   'reader.imageViewer.illustrationAlt': 'Buchabbildung',
 
   // Book accessibility labels

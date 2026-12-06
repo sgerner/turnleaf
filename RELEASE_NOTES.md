@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: add keyboard illustration triggers and drag-free viewer panning.
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

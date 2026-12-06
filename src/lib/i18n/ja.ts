@@ -824,9 +824,13 @@ export const ja: PartialMessages = {
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '挿絵を 100% の原寸で表示',
   'reader.imageViewer.zoomLevel': '{percent}%',
+  'reader.imageViewer.panLeft': '左へ移動',
+  'reader.imageViewer.panUp': '上へ移動',
+  'reader.imageViewer.panDown': '下へ移動',
+  'reader.imageViewer.panRight': '右へ移動',
   'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
   'reader.imageViewer.keyboardHelp':
-    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キーまたはドラッグで移動、Escape キーで閉じます。',
+    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
   'reader.imageViewer.illustrationAlt': '書籍の挿絵',
 
   // Book accessibility labels
