@@ -66,6 +66,7 @@
 
   let confirmationFailed = $state(false);
   let activeAction = $state<'confirm' | 'secondary' | null>(null);
+  let confirmButton = $state<HTMLButtonElement | null>(null);
   let confirmed = false;
   let activeSubmission = 0;
   const capturedOpener = untrack(() => (opener !== undefined ? opener : activeElement()));
@@ -76,9 +77,22 @@
     isBusy ? '' : errorMessage || (confirmationFailed ? t('confirm.errorFailed') : ''),
   );
 
+  function focusDialogInitial(): void {
+    if (!dialogElement) return;
+    if (tone === 'primary' && confirmButton && !confirmButton.disabled) {
+      confirmButton.focus();
+      return;
+    }
+    focusFirstElement(dialogElement);
+  }
+
   onMount(() => {
-    if (dialogElement) focusFirstElement(dialogElement);
-    else focusModal(() => dialogElement);
+    if (dialogElement) focusDialogInitial();
+    else
+      focusModal(
+        () => dialogElement,
+        () => (tone === 'primary' ? confirmButton : null),
+      );
   });
 
   onDestroy(() => {
@@ -110,7 +124,11 @@
     submitting = true;
     confirmationFailed = false;
     try {
-      const result = await handler();
+      const pending = handler();
+      const result =
+        pending && typeof (pending as PromiseLike<boolean | void>).then === 'function'
+          ? await pending
+          : pending;
       if (result === false && submissionId === activeSubmission) {
         confirmed = false;
       }
@@ -131,7 +149,7 @@
             dialogElement?.isConnected &&
             !dialogElement.contains(activeElement())
           ) {
-            focusFirstElement(dialogElement);
+            focusDialogInitial();
           }
         }
       }
@@ -210,6 +228,7 @@
         </button>
       {/if}
       <button
+        bind:this={confirmButton}
         class="btn min-h-11 min-w-11 max-w-full text-center whitespace-normal {tone === 'primary'
           ? 'preset-filled-primary-700-300'
           : 'preset-filled-error-700-300'}"

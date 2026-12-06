@@ -885,6 +885,14 @@ export const pt: PartialMessages = {
   'continuity.unverified.title': 'Manter sua biblioteca salva ou redefinir os dados locais?',
   'continuity.unverified.body':
     'O Turnleaf não conseguiu verificar automaticamente se esta conexão usa a mesma conta do Kavita. Mantenha sua biblioteca salva se for a mesma conta ou redefina os dados locais se estiver trocando de conta.',
+  'continuity.crossOriginVerified.body':
+    'Conta do Kavita {username} verificada ao alterar a origem do servidor de {previousOrigin} para {nextOrigin}. Mantenha sua biblioteca salva se ambos os endereços apontarem para o mesmo servidor Kavita ou redefina os dados locais se este for um servidor separado.',
+  'continuity.confirmReset.title': 'Confirmar a redefinição dos dados locais?',
+  'continuity.confirmReset.body':
+    'A redefinição exclui permanentemente livros locais, downloads, marcadores, destaques, notas e progresso não sincronizado deste dispositivo antes de carregar a nova biblioteca. Esta ação não pode ser desfeita.',
+  'continuity.gateDismissed.banner':
+    'Os livros online, o carregamento de capas e a sincronização de progresso permanecem pausados até você revisar esta conexão com o servidor. Os livros baixados continuam disponíveis.',
+  'continuity.gateDismissed.reviewAction': 'Revisar conexão',
   'continuity.keepAction': 'Manter biblioteca salva',
   'continuity.keepingAction': 'Mantendo biblioteca…',
   'continuity.resetAction': 'Redefinir dados locais',

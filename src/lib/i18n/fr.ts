@@ -896,6 +896,14 @@ export const fr: PartialMessages = {
     'Conserver votre bibliothèque enregistrée ou réinitialiser les données locales ?',
   'continuity.unverified.body':
     'Turnleaf n’a pas pu vérifier automatiquement que cette connexion utilise le même compte Kavita. Conservez votre bibliothèque enregistrée s’il s’agit du même compte, ou réinitialisez les données locales si vous changez de compte.',
+  'continuity.crossOriginVerified.body':
+    'Compte Kavita {username} vérifié lors du changement d’origine du serveur de {previousOrigin} vers {nextOrigin}. Conservez votre bibliothèque enregistrée si les deux adresses pointent vers le même serveur Kavita, ou réinitialisez les données locales s’il s’agit d’un serveur distinct.',
+  'continuity.confirmReset.title': 'Confirmer la réinitialisation des données locales ?',
+  'continuity.confirmReset.body':
+    'La réinitialisation supprime définitivement les livres locaux, téléchargements, marque-pages, surlignages, notes et progressions non synchronisées de cet appareil avant de charger la nouvelle bibliothèque. Cette action est irréversible.',
+  'continuity.gateDismissed.banner':
+    'Les livres en ligne, le chargement des couvertures et la synchronisation de la progression restent en pause tant que vous n’avez pas vérifié cette connexion au serveur. Les livres téléchargés restent disponibles.',
+  'continuity.gateDismissed.reviewAction': 'Vérifier la connexion',
   'continuity.keepAction': 'Conserver la bibliothèque',
   'continuity.keepingAction': 'Conservation…',
   'continuity.resetAction': 'Réinitialiser les données locales',

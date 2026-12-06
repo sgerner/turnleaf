@@ -898,6 +898,14 @@ export const de: PartialMessages = {
   'continuity.unverified.title': 'Gespeicherte Bibliothek behalten oder lokale Daten zurücksetzen?',
   'continuity.unverified.body':
     'Turnleaf konnte nicht automatisch prüfen, ob diese Verbindung dasselbe Kavita-Konto verwendet. Behalte deine gespeicherte Bibliothek, wenn es dasselbe Konto ist, oder setze die lokalen Daten zurück, wenn du das Konto wechselst.',
+  'continuity.crossOriginVerified.body':
+    'Kavita-Konto {username} beim Wechsel des Server-Ursprungs von {previousOrigin} zu {nextOrigin} bestätigt. Behalte deine gespeicherte Bibliothek, wenn beide Adressen auf denselben Kavita-Server verweisen, oder setze die lokalen Daten zurück, wenn es ein separater Server ist.',
+  'continuity.confirmReset.title': 'Zurücksetzen lokaler Daten bestätigen?',
+  'continuity.confirmReset.body':
+    'Durch das Zurücksetzen werden lokale Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt dauerhaft von diesem Gerät gelöscht, bevor die neue Bibliothek geladen wird. Dies kann nicht rückgängig gemacht werden.',
+  'continuity.gateDismissed.banner':
+    'Online-Bücher, das Laden von Covern und die Fortschrittssynchronisierung bleiben pausiert, bis du diese Serververbindung überprüfst. Heruntergeladene Bücher bleiben verfügbar.',
+  'continuity.gateDismissed.reviewAction': 'Verbindung überprüfen',
   'continuity.keepAction': 'Gespeicherte Bibliothek behalten',
   'continuity.keepingAction': 'Bibliothek wird behalten…',
   'continuity.resetAction': 'Lokale Daten zurücksetzen',

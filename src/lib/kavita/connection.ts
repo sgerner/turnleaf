@@ -565,10 +565,19 @@ export interface ContinuityDecisionInput {
   nextAccountIdentity: KavitaAccountIdentity | null;
 }
 
+export function formatServerOrigin(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return baseUrl.trim();
+  }
+}
+
 export type ContinuityConfirmationKind = 'keep-or-reset' | 'reset' | null;
 
 export type ContinuityReason =
   | 'verified'
+  | 'cross-origin-verified'
   | 'different-account'
   | 'incompatible-libraries'
   | 'unverified-account'
@@ -634,14 +643,16 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
     nextAccountKey !== null &&
     expectedAccountKey !== nextAccountKey;
 
-  const verifiedSameAccount =
-    hasSameServerOrigin(input.previousBaseUrl, input.nextBaseUrl) &&
+  const sameAccountIdentity =
     !localReadFailed &&
     !corruptedState &&
     !librariesIncompatible &&
     expectedAccountKey !== null &&
     nextAccountKey !== null &&
     expectedAccountKey === nextAccountKey;
+
+  const verifiedSameAccount =
+    hasSameServerOrigin(input.previousBaseUrl, input.nextBaseUrl) && sameAccountIdentity;
 
   const hasLocalData =
     input.existingBooks.length > 0 ||
@@ -682,9 +693,11 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
     confirmation = 'keep-or-reset';
     reason = corruptedState
       ? 'corrupted-state'
-      : input.previousBinding === null && input.previousPendingGate === null
-        ? 'unbound-legacy'
-        : 'unverified-account';
+      : sameAccountIdentity
+        ? 'cross-origin-verified'
+        : input.previousBinding === null && input.previousPendingGate === null
+          ? 'unbound-legacy'
+          : 'unverified-account';
     rotateIdentity = false;
     requiresCatalogGate = true;
   }

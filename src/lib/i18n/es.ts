@@ -881,6 +881,14 @@ export const es: PartialMessages = {
     '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
   'continuity.unverified.body':
     'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.crossOriginVerified.body':
+    'Se verificó la cuenta de Kavita {username} al cambiar el origen del servidor de {previousOrigin} a {nextOrigin}. Conserva tu biblioteca guardada si ambas direcciones apuntan al mismo servidor Kavita o restablece los datos locales si se trata de un servidor distinto.',
+  'continuity.confirmReset.title': '¿Confirmar el restablecimiento de datos locales?',
+  'continuity.confirmReset.body':
+    'Al restablecer se eliminan permanentemente los libros locales, descargas, marcadores, resaltados, notas y el progreso no sincronizado de este dispositivo antes de cargar la nueva biblioteca. Esta acción no se puede deshacer.',
+  'continuity.gateDismissed.banner':
+    'Los libros en línea, la carga de portadas y la sincronización de progreso permanecen en pausa hasta que revises esta conexión del servidor. Los libros descargados siguen disponibles.',
+  'continuity.gateDismissed.reviewAction': 'Revisar conexión',
   'continuity.keepAction': 'Conservar biblioteca guardada',
   'continuity.keepingAction': 'Conservando biblioteca…',
   'continuity.resetAction': 'Restablecer datos locales',
