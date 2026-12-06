@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: index cover slots and filter superseded cover cleanup candidates
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
