@@ -4,6 +4,7 @@
 
 - fix(reader): scope display abort state and stabilize android journey
 - feat(reader): commit excursions on page turns and flushes
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
