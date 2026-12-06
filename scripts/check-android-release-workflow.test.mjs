@@ -421,6 +421,9 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     const anchoredYaml = [
       'on: [workflow_dispatch]',
       'x-guards:',
+      '  runner-defaults: &runner_defaults',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '  post-sign: &post_sign',
       "    'if': steps.release_preflight.outputs.already_released != 'true'",
       '  post-attest: &post_attest',
@@ -428,8 +431,10 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       'concurrency: { group: android-apk-release, cancel-in-progress: false }',
       'jobs:',
       '  "build-release-apk":',
+      '    <<: *runner_defaults',
+      "    '<<': ignored-quoted-merge-literal",
       "    'if': github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'",
-      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 35',
       '    permissions: { contents: read }',
       '    outputs:',
       '      already_released: ${{ steps.release_preflight.outputs.already_released }}',
@@ -482,9 +487,9 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
       '        with: { name: turnleaf-release, path: release-payload, retention-days: 1 }',
       '  publish-github-release:',
+      '    <<: *runner_defaults',
       '    needs: [build-release-apk, attest-release-apk]',
       "    if: needs.build-release-apk.outputs.already_released != 'true'",
-      '    runs-on: ubuntu-latest',
       '    permissions: { contents: write, attestations: read }',
       '    steps:',
       '      - name: Verify release provenance',
@@ -586,6 +591,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       "      github.event_name == 'workflow_dispatch' &&",
       "      github.ref == 'refs/heads/master'",
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 35',
       '    permissions: { contents: read }',
       '    outputs:',
       '      already_released: ${{ steps.release_preflight.outputs.already_released }}',
@@ -647,6 +653,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    needs: [build-release-apk, attest-release-apk]',
       "    if: needs.build-release-apk.outputs.already_released != 'true'",
       '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
       '    permissions: { contents: write, attestations: read }',
       '    steps:',
       '      - name: Verify release provenance',
@@ -672,6 +679,82 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     expect(auditAndroidReleaseWorkflow(blockNeedsYaml, 'android-release.yml')).toEqual([
       expect.objectContaining({
         reason: 'attest-release-apk must declare needs: build-release-apk',
+      }),
+    ]);
+  });
+
+  it('rejects duplicate YAML keys and missing or unbounded timeout-minutes across all release jobs without duplicate reporting', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+
+    const missingBuildTimeout = validRelease.replace('    timeout-minutes: 35\n', '');
+    expect(auditAndroidReleaseWorkflow(missingBuildTimeout, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason:
+          'job "build-release-apk" must set an explicit integer timeout-minutes between 1 and 360',
+      }),
+    ]);
+    expect(
+      auditWorkflowContent(missingBuildTimeout, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason:
+          'job "build-release-apk" must set an explicit integer timeout-minutes between 1 and 360',
+      }),
+    ]);
+
+    const unboundedPublishTimeout = validRelease.replace(
+      "  publish-github-release:\n    needs:\n      - build-release-apk\n      - attest-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && needs.attest-release-apk.result == 'success' && needs.attest-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n",
+      "  publish-github-release:\n    needs:\n      - build-release-apk\n      - attest-release-apk\n    if: needs.build-release-apk.outputs.already_released != 'true' && needs.build-release-apk.result == 'success' && needs.build-release-apk.outputs.should_publish == 'true' && needs.build-release-apk.outputs.should_release == 'true' && needs.attest-release-apk.result == 'success' && needs.attest-release-apk.outputs.should_publish == 'true' && ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') || (github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')))\n    concurrency:\n      group: android-apk-release-publish\n      cancel-in-progress: false\n    runs-on: ubuntu-latest\n    timeout-minutes: 361\n",
+    );
+    expect(auditAndroidReleaseWorkflow(unboundedPublishTimeout, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason:
+          'job "publish-github-release" must set an explicit integer timeout-minutes between 1 and 360',
+      }),
+    ]);
+    expect(
+      auditWorkflowContent(unboundedPublishTimeout, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: 'job "publish-github-release" timeout-minutes must be an integer between 1 and 360',
+      }),
+    ]);
+
+    const duplicateConcurrencyCancel = validRelease.replace(
+      '    concurrency:\n      group: android-apk-release\n      cancel-in-progress: false\n',
+      '    concurrency:\n      group: android-apk-release\n      cancel-in-progress: false\n      "cancel-in-progress": true\n',
+    );
+    const dupAst = parsers.yaml.parse(duplicateConcurrencyCancel);
+    expect(
+      auditAndroidReleaseWorkflow(duplicateConcurrencyCancel, 'android-release.yml', {
+        ast: dupAst,
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: 'duplicate YAML key "cancel-in-progress"',
+        }),
+      ]),
+    );
+
+    const combinedDupViolations = auditWorkflowContent(
+      duplicateConcurrencyCancel,
+      '.github/workflows/android-release.yml',
+    ).violations;
+    expect(
+      combinedDupViolations.filter(
+        (violation) => violation.reason === 'duplicate YAML key "cancel-in-progress"',
+      ),
+    ).toHaveLength(1);
+
+    const duplicateQuotedMergeKeys = validRelease.replace(
+      'permissions:\n  contents: read\n',
+      'permissions:\n  contents: read\nx-meta: { \'<<\': first, "<<": second }\n',
+    );
+    expect(auditAndroidReleaseWorkflow(duplicateQuotedMergeKeys, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: 'duplicate YAML key "<<"',
       }),
     ]);
   });
