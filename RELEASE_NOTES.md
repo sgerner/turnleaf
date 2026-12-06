@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: validate Android transfers with hardened java.net.URL parsing
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
