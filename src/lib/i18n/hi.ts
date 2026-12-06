@@ -3,26 +3,37 @@ import type { PartialMessages } from './en';
 export const hi: PartialMessages = {
   'settings.notesBackupTitle': 'पठन नोट्स का बैकअप',
   'settings.notesBackupDescription':
-    'बुकमार्क और हाइलाइट को JSON के रूप में निर्यात करें। वेब पर फ़ाइल डाउनलोड होती है; मोबाइल पर बैकअप कॉपी होता है। पुनर्स्थापित करने पर नोट्स जुड़ते हैं और मौजूदा प्रविष्टियाँ बनी रहती हैं।',
+    'बुकमार्क, हाइलाइट और नोट्स को JSON बैकअप या Markdown फ़ाइल में सहेजें, या JSON क्लिपबोर्ड पर कॉपी करें। पुनर्स्थापना नए बदलावों को मिलाती है और सहेजी गई प्रविष्टियाँ बनाए रखती है।',
   'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
-  'notesBackup.copyJson': 'JSON कॉपी करें',
+  'notesBackup.exportMarkdown': 'Markdown निर्यात करें',
+  'notesBackup.exportBackupFirst': 'पहले बैकअप निर्यात करें',
+  'notesBackup.exportingBackup': 'निर्यात हो रहा है…',
+  'notesBackup.markdownHeading': 'पठन नोट्स',
   'notesBackup.copyJsonBackup': 'JSON बैकअप कॉपी करें',
   'notesBackup.restoreJsonBackup': 'JSON बैकअप पुनर्स्थापित करें',
   'notesBackup.pasteJsonBackup': 'JSON बैकअप पेस्ट करें',
   'notesBackup.hidePasteRestore': 'पेस्ट किए गए JSON की पुनर्स्थापना छिपाएँ',
   'notesBackup.pasteJsonLabel': 'Turnleaf पठन नोट्स JSON पेस्ट करें',
   'notesBackup.pasteJsonHint':
-    'इस Kavita सर्वर से निर्यात किया गया संस्करण 2 Turnleaf बैकअप JSON ऑब्जेक्ट पेस्ट करें (जिसमें serverFingerprint और books शामिल हों)।',
+    'इस Kavita सर्वर से निर्यात किया गया संस्करण 2 या 3 Turnleaf बैकअप JSON ऑब्जेक्ट पेस्ट करें (जिसमें serverFingerprint और books शामिल हों)।',
   'notesBackup.restorePastedJson': 'पेस्ट किया गया JSON पुनर्स्थापित करें',
   'notesBackup.exportedReadingNotes': 'निर्यात किए गए पठन नोट्स',
   'notesBackup.selectAll': 'सभी चुनें',
   'notesBackup.copied': 'पठन नोट्स JSON क्लिपबोर्ड पर कॉपी किया गया।',
+  'notesBackup.markdownCopied': 'पठन नोट्स Markdown क्लिपबोर्ड पर कॉपी किया गया।',
   'notesBackup.downloaded': 'पठन नोट्स JSON बैकअप डाउनलोड किया गया।',
+  'notesBackup.downloadedMarkdown': 'पठन नोट्स Markdown डाउनलोड किया गया।',
+  'notesBackup.savedJson': 'पठन नोट्स JSON बैकअप {filename} के रूप में सहेजा गया।',
+  'notesBackup.savedMarkdown': 'पठन नोट्स Markdown {filename} के रूप में सहेजा गया।',
   'notesBackup.copyFallback': 'क्लिपबोर्ड उपलब्ध नहीं है। नीचे दिए गए फ़ील्ड का पाठ चुनें और कॉपी करें।',
   'notesBackup.emptyLibrary': 'निर्यात करने के लिए अभी कोई सहेजे गए बुकमार्क या हाइलाइट नहीं हैं।',
   'notesBackup.emptyBackup': 'बैकअप फ़ाइल में कोई बुकमार्क या हाइलाइट नहीं था।',
   'notesBackup.restoredOne': '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
   'notesBackup.restoredOther': '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए।',
+  'notesBackup.restoredWithSkippedOne':
+    '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
+  'notesBackup.restoredWithSkippedOther':
+    '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
   'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
   'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
   'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
@@ -45,6 +56,8 @@ export const hi: PartialMessages = {
   'notesBackup.error.serverMismatch':
     'यह बैकअप किसी दूसरे Kavita सर्वर या खाते का है। कोई नोट नहीं बदला गया।',
   'notesBackup.error.noMatchingBooks': 'इस बैकअप में जुड़े हुए सर्वर के लिए नोट्स नहीं हैं।',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'बैकअप की {skipped} असिंक पुस्तकें छोड़ दी गईं। अपनी लाइब्रेरी सिंक करें और पुनः प्रयास करें।',
 
   // Common actions
   'common.cancel': 'रद्द करें',
@@ -74,9 +87,10 @@ export const hi: PartialMessages = {
   'app.releaseApkSize': 'APK आकार {size} MB',
   'app.enterAuthKey': 'ऑथ कुंजी दर्ज करें',
   'app.resetLocalData': 'स्थानीय डेटा रीसेट करें',
+  'app.resetLocalDataConfirmTitle': 'क्या स्थानीय डेटा रीसेट करें?',
   'app.resetting': 'रीसेट हो रहा है…',
   'app.resetLocalDataConfirm':
-    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। मान्य डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर बनी रहेंगी और लाइब्रेरी सिंक के बाद फिर से जुड़ जाएंगी।',
+    'क्या स्थानीय डेटा रीसेट करें? इससे सहेजी गई पठन प्रगति, बुकमार्क, हाइलाइट, नोट्स, सेटिंग्स और सर्वर कॉन्फ़िगरेशन हट जाएंगे। मान्य डाउनलोड की गई EPUB फ़ाइलें इस डिवाइस पर बनी रहेंगी और लाइब्रेरी सिंक के बाद फिर से जुड़ जाएंगी।',
   'app.error.credentialReadFailed':
     'Turnleaf सहेजी गई Kavita कुंजी नहीं पढ़ सका। पुनः प्रयास करें या कुंजी फिर से दर्ज करें।',
   'app.error.databaseOpenFailed':
@@ -533,7 +547,7 @@ export const hi: PartialMessages = {
     'GitHub Releases से संपर्क नहीं हो सका। अपना इंटरनेट कनेक्शन जांचें या GitHub Releases खोलें।',
   'settings.deleteServerConfirmTitle': 'क्या यह सर्वर हटाएं?',
   'settings.deleteServerConfirmBody':
-    'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर और स्थानीय प्रगति हट जाएगी।',
+    'इससे इस डिवाइस से सर्वर कनेक्शन, डाउनलोड की गई पुस्तकें, कैश किए गए कवर, बुकमार्क, हाइलाइट, नोट्स और स्थानीय प्रगति हट जाएगी।',
   'settings.deleting': 'हटाया जा रहा है…',
   'settings.deleteNow': 'अभी हटाएं',
   'settings.error.deleteServerPartial':

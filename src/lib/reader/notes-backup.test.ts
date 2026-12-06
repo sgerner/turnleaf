@@ -1,14 +1,22 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createRotatedServerId } from '../kavita/connection';
 import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
   buildRestorePreferencesUpdate,
   collectLibraryReadingNotes,
+  createReadingNotesServerBinding,
   createReadingNotesServerFingerprint,
   filterReadingNotesBackupForServer,
+  isCompatibleReadingNotesBackupServer,
+  libraryReadingNotesMarkdown,
+  mergeAnnotations,
+  mergeBookmarks,
+  NOTES_BACKUP_VERSION,
   noteMetaPreferenceKey,
   parseReadingNotesBackup,
   READING_NOTES_BACKUP_PLACEHOLDER,
+  remapReadingNotesBackupForCatalog,
   serializeReadingNotesBackup,
 } from './notes-backup';
 
@@ -43,23 +51,114 @@ describe('reading notes backup', () => {
       'http://lan.example/kavita',
       identity,
     );
+    const sameAccountEditedLibraries = await createReadingNotesServerFingerprint(
+      'https://example.com/kavita',
+      {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:fiction:book|2:essays:book',
+      },
+    );
     const otherAccount = await createReadingNotesServerFingerprint('https://example.com/kavita', {
       accountKey: '8:reader',
       libraryFingerprint: '1:books:book',
     });
     expect(first).toMatch(/^[a-f0-9]{64}$/);
     expect(first).toBe(sameAccount);
+    expect(first).toBe(sameAccountEditedLibraries);
     expect(first).not.toBe(otherAccount);
   });
 
-  it('exports only non-empty saved notes and includes available book metadata', () => {
+  it('accepts v2 and v3 backups across Kavita library edits and online identity backfill while rejecting other accounts', async () => {
+    const preBackfillBinding = await createReadingNotesServerBinding('https://books.example.com');
+    const preBackfillBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: 'primary:10:20:30',
+            title: 'Dune',
+            author: 'Frank Herbert',
+            series: 'Dune Chronicles',
+            chapterKey: 'isbn:9780441172719',
+            seriesId: 10,
+            chapterId: 20,
+            fileId: 30,
+            bookmarks: [bookmark],
+            annotations: [annotation],
+          },
+        ],
+        preBackfillBinding,
+        '2026-10-02T00:00:00.000Z',
+      ),
+    );
+    expect(preBackfillBackup.version).toBe(NOTES_BACKUP_VERSION);
+
+    // Online identity backfill adds accountKey + libraryFingerprint on the same server.
+    await expect(
+      isCompatibleReadingNotesBackupServer(preBackfillBackup, 'https://books.example.com/', {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:books:book|2:scifi:book',
+      }),
+    ).resolves.toBe(true);
+
+    // Account-bound v3 backup stays valid across Kavita library renames and LAN/WAN URL switches.
+    const accountBinding = await createReadingNotesServerBinding('https://books.example.com', {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    const accountBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(preBackfillBackup.books, accountBinding),
+    );
+    await expect(
+      isCompatibleReadingNotesBackupServer(accountBackup, 'http://192.168.1.25:5000', {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:renamed-library:book|9:new-library:book',
+      }),
+    ).resolves.toBe(true);
+
+    // Different verified Kavita account on the same server origin is rejected.
+    await expect(
+      isCompatibleReadingNotesBackupServer(accountBackup, 'https://books.example.com', {
+        accountKey: '8:other-user',
+        libraryFingerprint: '1:books:book',
+      }),
+    ).resolves.toBe(false);
+
+    // Legacy v2 payload continues to parse cleanly.
+    const v2Raw = JSON.stringify({
+      format: 'turnleaf-reading-notes',
+      version: 2,
+      serverFingerprint: preBackfillBinding.serverFingerprint,
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      books: preBackfillBackup.books,
+    });
+    const parsedV2 = parseReadingNotesBackup(v2Raw);
+    expect(parsedV2.version).toBe(2);
+    await expect(
+      isCompatibleReadingNotesBackupServer(parsedV2, 'https://books.example.com', {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:books:book',
+      }),
+    ).resolves.toBe(true);
+  });
+
+  it('exports only non-empty saved notes and includes available book metadata and portable work fields', () => {
     const preferences = new Map([
       [bookmarksPreferenceKey('server:1:2'), JSON.stringify([bookmark])],
       [annotationsPreferenceKey('server:1:2'), JSON.stringify([annotation])],
       [bookmarksPreferenceKey('server:1:3'), '[]'],
     ]);
     const books = collectLibraryReadingNotes(preferences, [
-      { id: 'server:1:2', title: 'A Book', author: 'A Writer', series: 'A Series' },
+      {
+        id: 'server:1:2',
+        title: 'A Book',
+        author: 'A Writer',
+        series: 'A Series',
+        chapterKey: 'isbn:9780140449136',
+        libraryId: 3,
+        seriesId: 1,
+        chapterId: 2,
+        fileId: 44,
+      },
     ]);
     expect(books).toEqual([
       {
@@ -67,16 +166,21 @@ describe('reading notes backup', () => {
         title: 'A Book',
         author: 'A Writer',
         series: 'A Series',
+        chapterKey: 'isbn:9780140449136',
+        libraryId: 3,
+        seriesId: 1,
+        chapterId: 2,
+        fileId: 44,
         bookmarks: [bookmark],
         annotations: [annotation],
       },
     ]);
   });
 
-  it('parses READING_NOTES_BACKUP_PLACEHOLDER as a valid version 2 backup with empty books', () => {
+  it('parses READING_NOTES_BACKUP_PLACEHOLDER as a valid current-version backup with empty books', () => {
     const parsed = parseReadingNotesBackup(READING_NOTES_BACKUP_PLACEHOLDER);
     expect(parsed.format).toBe('turnleaf-reading-notes');
-    expect(parsed.version).toBe(2);
+    expect(parsed.version).toBe(NOTES_BACKUP_VERSION);
     expect(parsed.serverFingerprint).toMatch(/^[a-f0-9]{64}$/);
     expect(parsed.books).toEqual([]);
   });
@@ -93,7 +197,7 @@ describe('reading notes backup', () => {
     ).toThrow('invalid book identifier');
   });
 
-  it('keeps only entries in the connected server namespace', () => {
+  it('keeps only entries in the connected server namespace when no catalog is supplied', () => {
     const parsed = parseReadingNotesBackup(
       backup([
         {
@@ -119,7 +223,81 @@ describe('reading notes backup', () => {
     ).toEqual(['server-a:1:2']);
   });
 
-  it('merges backup notes without replacing existing notes or unrelated preferences', () => {
+  it('remaps backup books across primary and rotated server_<timestamp> namespaces and counts skipped books', () => {
+    const rotatedId = createRotatedServerId('primary');
+    const parsed = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'primary:10:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:9780441478125',
+          seriesId: 10,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:20:200:600',
+          title: 'The Dispossessed',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:9780061054884',
+          seriesId: 20,
+          chapterId: 200,
+          fileId: 600,
+          bookmarks: [],
+          annotations: [annotation],
+        },
+        {
+          bookId: 'primary:99:999:999',
+          title: 'Unsynced Book',
+          author: 'Unknown',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ]),
+    );
+
+    const remapped = remapReadingNotesBackupForCatalog(parsed, rotatedId, [
+      {
+        // Re-indexed chapter/file IDs matched via portable ISBN/work identity
+        id: `${rotatedId}:88:880:990`,
+        libraryId: 4,
+        seriesId: 88,
+        chapterId: 880,
+        fileId: 990,
+        title: 'The Left Hand of Darkness',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        chapterKey: 'isbn:978-0-441-47812-5',
+      },
+      {
+        // Matched via seriesId/chapterId/fileId across rotated server namespace
+        id: `${rotatedId}:20:200:600`,
+        libraryId: 4,
+        seriesId: 20,
+        chapterId: 200,
+        fileId: 600,
+        title: 'The Dispossessed',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        chapterKey: null,
+      },
+    ]);
+
+    expect(remapped.matchedBookCount).toBe(2);
+    expect(remapped.skippedBookCount).toBe(1);
+    expect(remapped.backup.books.map((item) => item.bookId)).toEqual([
+      `${rotatedId}:88:880:990`,
+      `${rotatedId}:20:200:600`,
+    ]);
+  });
+
+  it('merges backup notes without replacing newer existing notes or unrelated preferences, and keeps newest updatedAt edits', () => {
     const incomingBookmark = { ...bookmark, label: 'Older backup label' };
     const incomingAnnotation = { ...annotation, note: '', createdAt: '2026-09-01T00:00:00.000Z' };
     const input = parseReadingNotesBackup(
@@ -138,7 +316,7 @@ describe('reading notes backup', () => {
       [bookmarksPreferenceKey('server:1:2'), JSON.stringify([bookmark])],
       [annotationsPreferenceKey('server:1:2'), JSON.stringify([annotation])],
       ['librarySort', 'title'],
-      ['readerNoteMeta:server:1:2', JSON.stringify({ title: 'Current title' })],
+      [noteMetaPreferenceKey('server:1:2'), JSON.stringify({ title: 'Current title' })],
     ]);
     const result = buildRestorePreferencesUpdate(input, existing);
     expect(result.restoredBookCount).toBe(1);
@@ -155,10 +333,76 @@ describe('reading notes backup', () => {
       note: 'My note',
       excerpt: 'Saved passage',
     });
-    expect(JSON.parse(result.updates.get('readerNoteMeta:server:1:2')!).title).toBe(
+    expect(JSON.parse(result.updates.get(noteMetaPreferenceKey('server:1:2'))!).title).toBe(
       'Current title',
     );
     expect(result.updates.has('librarySort')).toBe(false);
+
+    // Recency merge: newer updatedAt wins for both bookmark renames and annotation note edits.
+    const renamedBookmark = {
+      ...bookmark,
+      label: 'Renamed bookmark',
+      updatedAt: '2026-10-05T10:00:00.000Z',
+    };
+    expect(mergeBookmarks([bookmark], [renamedBookmark])[0]).toMatchObject({
+      label: 'Renamed bookmark',
+      savedAt: bookmark.savedAt,
+      updatedAt: '2026-10-05T10:00:00.000Z',
+    });
+    expect(mergeBookmarks([renamedBookmark], [bookmark])[0]).toMatchObject({
+      label: 'Renamed bookmark',
+      updatedAt: '2026-10-05T10:00:00.000Z',
+    });
+
+    const editedAnnotation = {
+      ...annotation,
+      note: 'Updated reflection',
+      updatedAt: '2026-10-06T08:30:00.000Z',
+    };
+    expect(mergeAnnotations([annotation], [editedAnnotation])[0]).toMatchObject({
+      note: 'Updated reflection',
+      createdAt: annotation.createdAt,
+      updatedAt: '2026-10-06T08:30:00.000Z',
+    });
+    expect(mergeAnnotations([editedAnnotation], [annotation])[0]).toMatchObject({
+      note: 'Updated reflection',
+      updatedAt: '2026-10-06T08:30:00.000Z',
+    });
+  });
+
+  it('formats chapter-grouped library reading notes as human-readable Markdown', () => {
+    const markdown = libraryReadingNotesMarkdown(
+      [
+        {
+          bookId: 'primary:1:2',
+          title: 'Piranesi',
+          author: 'Susanna Clarke',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [
+            {
+              ...annotation,
+              chapter: 'Part One: The House',
+              percentage: 0.14,
+            },
+          ],
+        },
+      ],
+      {
+        locale: 'en-US',
+        heading: 'Turnleaf reading notes',
+        bookmarksHeading: 'Bookmarks',
+        defaultChapter: 'Saved highlights',
+      },
+    );
+    expect(markdown).toContain('# Turnleaf reading notes');
+    expect(markdown).toContain('## Piranesi');
+    expect(markdown).toContain('*Susanna Clarke*');
+    expect(markdown).toContain('### Bookmarks');
+    expect(markdown).toContain('**Current bookmark**');
+    expect(markdown).toContain('### Part One: The House');
+    expect(markdown).toContain('> Saved passage');
+    expect(markdown).toContain('My note');
   });
 
   it('parses backup payloads with one JSON.parse call and zero JSON.stringify calls', () => {

@@ -3,27 +3,39 @@ import type { PartialMessages } from './en';
 export const pt: PartialMessages = {
   'settings.notesBackupTitle': 'Backup das notas de leitura',
   'settings.notesBackupDescription':
-    'Exporte marcadores e destaques como JSON. Na web, um arquivo é baixado; no celular, o backup é copiado. A restauração adiciona notas e mantém os itens salvos.',
+    'Salve marcadores, destaques e notas em um backup JSON ou arquivo Markdown, ou copie o JSON para a área de transferência. A restauração combina as edições mais recentes e mantém os itens salvos.',
   'notesBackup.exportJsonBackup': 'Exportar backup JSON',
-  'notesBackup.copyJson': 'Copiar JSON',
+  'notesBackup.exportMarkdown': 'Exportar Markdown',
+  'notesBackup.exportBackupFirst': 'Exportar backup primeiro',
+  'notesBackup.exportingBackup': 'Exportando…',
+  'notesBackup.markdownHeading': 'Notas de leitura',
   'notesBackup.copyJsonBackup': 'Copiar backup JSON',
   'notesBackup.restoreJsonBackup': 'Restaurar backup JSON',
   'notesBackup.pasteJsonBackup': 'Colar backup JSON',
   'notesBackup.hidePasteRestore': 'Ocultar restauração do JSON colado',
   'notesBackup.pasteJsonLabel': 'Cole o JSON das notas de leitura do Turnleaf',
   'notesBackup.pasteJsonHint':
-    'Cole um objeto JSON de backup do Turnleaf versão 2 exportado deste servidor Kavita (incluindo serverFingerprint e books).',
+    'Cole um objeto JSON de backup do Turnleaf versão 2 ou 3 exportado deste servidor Kavita (incluindo serverFingerprint e books).',
   'notesBackup.restorePastedJson': 'Restaurar JSON colado',
   'notesBackup.exportedReadingNotes': 'Notas de leitura exportadas',
   'notesBackup.selectAll': 'Selecionar tudo',
   'notesBackup.copied': 'O JSON das notas de leitura foi copiado para a área de transferência.',
+  'notesBackup.markdownCopied':
+    'O Markdown das notas de leitura foi copiado para a área de transferência.',
   'notesBackup.downloaded': 'O backup JSON das notas de leitura foi baixado.',
+  'notesBackup.downloadedMarkdown': 'O Markdown das notas de leitura foi baixado.',
+  'notesBackup.savedJson': 'Backup JSON das notas de leitura salvo como {filename}.',
+  'notesBackup.savedMarkdown': 'Markdown das notas de leitura salvo como {filename}.',
   'notesBackup.copyFallback':
     'A área de transferência não está disponível. Selecione e copie o texto do campo abaixo.',
   'notesBackup.emptyLibrary': 'Ainda não há marcadores ou destaques salvos para exportar.',
   'notesBackup.emptyBackup': 'O arquivo de backup não continha marcadores ou destaques.',
   'notesBackup.restoredOne': 'Marcadores e notas restaurados para {count} livro.',
   'notesBackup.restoredOther': 'Marcadores e notas restaurados para {count} livros.',
+  'notesBackup.restoredWithSkippedOne':
+    'Marcadores e notas restaurados para {count} livro ({skipped} não sincronizados ignorados).',
+  'notesBackup.restoredWithSkippedOther':
+    'Marcadores e notas restaurados para {count} livros ({skipped} não sincronizados ignorados).',
   'notesBackup.readFailed': 'O Turnleaf não conseguiu ler os marcadores e notas salvos.',
   'notesBackup.restoreFailed': 'O Turnleaf não conseguiu restaurar o backup das notas de leitura.',
   'notesBackup.fileReadFailed': 'Não foi possível ler o arquivo de backup selecionado.',
@@ -51,6 +63,8 @@ export const pt: PartialMessages = {
   'notesBackup.error.serverMismatch':
     'Este backup pertence a outro servidor ou conta Kavita. Nenhuma nota foi alterada.',
   'notesBackup.error.noMatchingBooks': 'Este backup não contém notas para o servidor conectado.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '{skipped} livros não sincronizados do backup foram ignorados. Sincronize sua biblioteca e tente novamente.',
 
   // Common actions
   'common.cancel': 'Cancelar',
@@ -80,9 +94,10 @@ export const pt: PartialMessages = {
   'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Inserir chave de autenticação',
   'app.resetLocalData': 'Redefinir dados locais',
+  'app.resetLocalDataConfirmTitle': 'Redefinir os dados locais?',
   'app.resetting': 'Redefinindo…',
   'app.resetLocalDataConfirm':
-    'Redefinir os dados locais? Isso apaga o progresso de leitura, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados válidos permanecem neste dispositivo e são reconectados após a sincronização da biblioteca.',
+    'Redefinir os dados locais? Isso apaga o progresso de leitura, marcadores, destaques, notas, as configurações e a configuração do servidor salvos. Os arquivos EPUB baixados válidos permanecem neste dispositivo e são reconectados após a sincronização da biblioteca.',
   'app.error.credentialReadFailed':
     'O Turnleaf não conseguiu ler a chave Kavita salva. Tente novamente ou insira a chave outra vez.',
   'app.error.databaseOpenFailed':
@@ -570,7 +585,7 @@ export const pt: PartialMessages = {
     'Não foi possível acessar o GitHub Releases. Verifique sua conexão com a internet ou abra o GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Excluir este servidor?',
   'settings.deleteServerConfirmBody':
-    'Isso remove a conexão do servidor, livros baixados, capas em cache e progresso local deste dispositivo.',
+    'Isso remove a conexão do servidor, livros baixados, capas em cache, marcadores, destaques, notas e progresso local deste dispositivo.',
   'settings.deleting': 'Excluindo…',
   'settings.deleteNow': 'Excluir agora',
   'settings.error.deleteServerPartial':

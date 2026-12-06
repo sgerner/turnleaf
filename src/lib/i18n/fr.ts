@@ -3,27 +3,40 @@ import type { PartialMessages } from './en';
 export const fr: PartialMessages = {
   'settings.notesBackupTitle': 'Sauvegarde des notes de lecture',
   'settings.notesBackupDescription':
-    'Exportez les signets et les surlignages au format JSON. Sur le Web, un fichier est téléchargé ; sur mobile, la sauvegarde est copiée. La restauration ajoute les notes et conserve les éléments enregistrés.',
+    'Enregistrez les signets, surlignages et notes dans une sauvegarde JSON ou un fichier Markdown, ou copiez le JSON dans le presse-papiers. La restauration fusionne les modifications récentes et conserve les éléments enregistrés.',
   'notesBackup.exportJsonBackup': 'Exporter la sauvegarde JSON',
-  'notesBackup.copyJson': 'Copier le JSON',
+  'notesBackup.exportMarkdown': 'Exporter en Markdown',
+  'notesBackup.exportBackupFirst': 'Exporter la sauvegarde d’abord',
+  'notesBackup.exportingBackup': 'Exportation…',
+  'notesBackup.markdownHeading': 'Notes de lecture',
   'notesBackup.copyJsonBackup': 'Copier la sauvegarde JSON',
   'notesBackup.restoreJsonBackup': 'Restaurer la sauvegarde JSON',
   'notesBackup.pasteJsonBackup': 'Coller la sauvegarde JSON',
   'notesBackup.hidePasteRestore': 'Masquer la restauration du JSON collé',
   'notesBackup.pasteJsonLabel': 'Coller le JSON des notes de lecture Turnleaf',
   'notesBackup.pasteJsonHint':
-    'Collez un objet JSON de sauvegarde Turnleaf version 2 exporté depuis ce serveur Kavita (incluant serverFingerprint et books).',
+    'Collez un objet JSON de sauvegarde Turnleaf version 2 ou 3 exporté depuis ce serveur Kavita (incluant serverFingerprint et books).',
   'notesBackup.restorePastedJson': 'Restaurer le JSON collé',
   'notesBackup.exportedReadingNotes': 'Notes de lecture exportées',
   'notesBackup.selectAll': 'Tout sélectionner',
   'notesBackup.copied': 'Le JSON des notes de lecture a été copié dans le presse-papiers.',
+  'notesBackup.markdownCopied':
+    'Le Markdown des notes de lecture a été copié dans le presse-papiers.',
   'notesBackup.downloaded': 'La sauvegarde JSON des notes de lecture a été téléchargée.',
+  'notesBackup.downloadedMarkdown': 'Le Markdown des notes de lecture a été téléchargé.',
+  'notesBackup.savedJson':
+    'La sauvegarde JSON des notes de lecture a été enregistrée sous {filename}.',
+  'notesBackup.savedMarkdown': 'Le Markdown des notes de lecture a été enregistré sous {filename}.',
   'notesBackup.copyFallback':
     'Le presse-papiers est indisponible. Sélectionnez et copiez le texte du champ ci-dessous.',
   'notesBackup.emptyLibrary': 'Aucun signet ni surlignage enregistré à exporter pour le moment.',
   'notesBackup.emptyBackup': 'Le fichier de sauvegarde ne contient aucun signet ni surlignage.',
   'notesBackup.restoredOne': 'Signets et notes restaurés pour {count} livre.',
   'notesBackup.restoredOther': 'Signets et notes restaurés pour {count} livres.',
+  'notesBackup.restoredWithSkippedOne':
+    'Signets et notes restaurés pour {count} livre ({skipped} non synchronisés ignorés).',
+  'notesBackup.restoredWithSkippedOther':
+    'Signets et notes restaurés pour {count} livres ({skipped} non synchronisés ignorés).',
   'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les signets et notes enregistrés.',
   'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
   'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',
@@ -55,6 +68,8 @@ export const fr: PartialMessages = {
     'Cette sauvegarde appartient à un autre serveur ou compte Kavita. Aucune note n’a été modifiée.',
   'notesBackup.error.noMatchingBooks':
     'Cette sauvegarde ne contient pas de notes pour le serveur connecté.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '{skipped} livres non synchronisés de la sauvegarde ont été ignorés. Synchronisez votre bibliothèque et réessayez.',
 
   // Common actions
   'common.cancel': 'Annuler',
@@ -84,9 +99,10 @@ export const fr: PartialMessages = {
   'app.releaseApkSize': 'APK {size} Mo',
   'app.enterAuthKey': 'Saisir la clé d’authentification',
   'app.resetLocalData': 'Réinitialiser les données locales',
+  'app.resetLocalDataConfirmTitle': 'Réinitialiser les données locales ?',
   'app.resetting': 'Réinitialisation…',
   'app.resetLocalDataConfirm':
-    'Réinitialiser les données locales ? Cela efface la progression de lecture, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés valides restent sur cet appareil et sont rétablis après la synchronisation de la bibliothèque.',
+    'Réinitialiser les données locales ? Cela efface la progression de lecture, les signets, les surlignages, les notes, les paramètres et la configuration du serveur enregistrés. Les fichiers EPUB téléchargés valides restent sur cet appareil et sont rétablis après la synchronisation de la bibliothèque.',
   'app.error.credentialReadFailed':
     'Turnleaf n’a pas pu lire la clé Kavita enregistrée. Réessayez ou saisissez à nouveau la clé.',
   'app.error.databaseOpenFailed':
@@ -575,7 +591,7 @@ export const fr: PartialMessages = {
     'Impossible de joindre GitHub Releases. Vérifiez votre connexion Internet ou ouvrez GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Supprimer ce serveur ?',
   'settings.deleteServerConfirmBody':
-    'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache et la progression locale de cet appareil.',
+    'Cela supprime la connexion au serveur, les livres téléchargés, les couvertures en cache, les signets, les surlignages, les notes et la progression locale de cet appareil.',
   'settings.deleting': 'Suppression…',
   'settings.deleteNow': 'Supprimer maintenant',
   'settings.error.deleteServerPartial':

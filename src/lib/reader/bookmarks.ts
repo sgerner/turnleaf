@@ -7,6 +7,7 @@ export interface StoredReaderLocation {
   percentage: number;
   label: string;
   savedAt: string;
+  updatedAt?: string;
 }
 
 export interface StoredReturnLocation {
@@ -83,12 +84,28 @@ export function mergeReaderPreferenceValue(
         merged.set(key, next);
         return;
       }
-      const existingDate = typeof existing.createdAt === 'string' ? existing.createdAt : '';
-      const nextDate = typeof next.createdAt === 'string' ? next.createdAt : '';
+      const existingDate =
+        typeof existing.updatedAt === 'string' && existing.updatedAt.trim()
+          ? existing.updatedAt.trim()
+          : typeof existing.createdAt === 'string'
+            ? existing.createdAt
+            : '';
+      const nextDate =
+        typeof next.updatedAt === 'string' && next.updatedAt.trim()
+          ? next.updatedAt.trim()
+          : typeof next.createdAt === 'string'
+            ? next.createdAt
+            : '';
       const existingNote = typeof existing.note === 'string' ? existing.note.trim() : '';
       const nextNote = typeof next.note === 'string' ? next.note.trim() : '';
-      if (nextDate >= existingDate || nextNote) {
-        merged.set(key, nextNote ? next : { ...next, note: existingNote || next.note });
+      const nextHasUpdatedAt = typeof next.updatedAt === 'string' && next.updatedAt.trim() !== '';
+      if (nextDate > existingDate) {
+        merged.set(
+          key,
+          nextHasUpdatedAt || nextNote ? next : { ...next, note: existingNote || next.note },
+        );
+      } else if (nextDate === existingDate && nextNote && !existingNote) {
+        merged.set(key, next);
       }
     });
     return JSON.stringify([...merged.values()]);
@@ -110,8 +127,18 @@ export function mergeReaderPreferenceValue(
       merged.set(key, record);
       continue;
     }
-    const existingSaved = typeof existing.savedAt === 'string' ? existing.savedAt : '';
-    const nextSaved = typeof record.savedAt === 'string' ? record.savedAt : '';
+    const existingSaved =
+      typeof existing.updatedAt === 'string' && existing.updatedAt.trim()
+        ? existing.updatedAt.trim()
+        : typeof existing.savedAt === 'string'
+          ? existing.savedAt
+          : '';
+    const nextSaved =
+      typeof record.updatedAt === 'string' && record.updatedAt.trim()
+        ? record.updatedAt.trim()
+        : typeof record.savedAt === 'string'
+          ? record.savedAt
+          : '';
     if (nextSaved > existingSaved) merged.set(key, record);
   }
   const values = [...merged.values()];
@@ -144,16 +171,31 @@ export function serializeLocations(locations: readonly StoredReaderLocation[]): 
   return JSON.stringify(locations);
 }
 
+function normalizeLocation(location: StoredReaderLocation): StoredReaderLocation {
+  const rawUpdatedAt = (location as { updatedAt?: unknown }).updatedAt;
+  const updatedAt =
+    typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() ? rawUpdatedAt.trim() : undefined;
+  return {
+    id: location.id,
+    cfi: location.cfi,
+    href: location.href,
+    percentage: location.percentage,
+    label: location.label,
+    savedAt: location.savedAt,
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
 export function parseBookmarkItems(values: readonly unknown[]): StoredReaderLocation[] {
-  return values.filter(validLocation);
+  return values.filter(validLocation).map(normalizeLocation);
 }
 
 export function parseBookmarks(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, validLocation);
+  return parseStoredArray(value, validLocation).map(normalizeLocation);
 }
 
 export function parseLocationHistory(value: string | null): StoredReaderLocation[] {
-  return parseStoredArray(value, validLocation, MAX_HISTORY);
+  return parseStoredArray(value, validLocation, MAX_HISTORY).map(normalizeLocation);
 }
 
 function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): string {
@@ -218,11 +260,19 @@ export function renameBookmark(
   bookmarks: readonly StoredReaderLocation[],
   id: string,
   label: string,
+  updatedAt = new Date().toISOString(),
 ): StoredReaderLocation[] {
   const trimmed = label.trim();
   if (!trimmed) return [...bookmarks];
+  const normalizedUpdatedAt = updatedAt.trim();
   return bookmarks.map((bookmark) =>
-    bookmark.id === id ? { ...bookmark, label: trimmed } : bookmark,
+    bookmark.id === id
+      ? {
+          ...bookmark,
+          label: trimmed,
+          ...(normalizedUpdatedAt ? { updatedAt: normalizedUpdatedAt } : {}),
+        }
+      : bookmark,
   );
 }
 

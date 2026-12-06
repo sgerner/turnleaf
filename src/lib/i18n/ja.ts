@@ -3,27 +3,38 @@ import type { PartialMessages } from './en';
 export const ja: PartialMessages = {
   'settings.notesBackupTitle': '読書メモのバックアップ',
   'settings.notesBackupDescription':
-    'ブックマークとハイライトを JSON としてエクスポートします。Web ではファイルをダウンロードし、モバイルではバックアップをコピーします。復元するとメモが追加され、保存済みの項目は保持されます。',
+    'ブックマーク、ハイライト、メモを JSON バックアップまたは Markdown ファイルに保存するか、JSON をクリップボードにコピーします。復元時は新しい編集内容を反映し、保存済みの項目を保持します。',
   'notesBackup.exportJsonBackup': 'JSON バックアップをエクスポート',
-  'notesBackup.copyJson': 'JSON をコピー',
+  'notesBackup.exportMarkdown': 'Markdown をエクスポート',
+  'notesBackup.exportBackupFirst': '先にバックアップをエクスポート',
+  'notesBackup.exportingBackup': 'エクスポート中…',
+  'notesBackup.markdownHeading': '読書メモ',
   'notesBackup.copyJsonBackup': 'JSON バックアップをコピー',
   'notesBackup.restoreJsonBackup': 'JSON バックアップを復元',
   'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
   'notesBackup.hidePasteRestore': '貼り付けた JSON の復元を隠す',
   'notesBackup.pasteJsonLabel': 'Turnleaf の読書メモ JSON を貼り付け',
   'notesBackup.pasteJsonHint':
-    'この Kavita サーバーからエクスポートしたバージョン 2 の Turnleaf バックアップ JSON オブジェクト（serverFingerprint と books を含む）を貼り付けてください。',
+    'この Kavita サーバーからエクスポートしたバージョン 2 または 3 の Turnleaf バックアップ JSON オブジェクト（serverFingerprint と books を含む）を貼り付けてください。',
   'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
   'notesBackup.exportedReadingNotes': 'エクスポートした読書メモ',
   'notesBackup.selectAll': 'すべて選択',
   'notesBackup.copied': '読書メモの JSON をクリップボードにコピーしました。',
+  'notesBackup.markdownCopied': '読書メモの Markdown をクリップボードにコピーしました。',
   'notesBackup.downloaded': '読書メモの JSON バックアップをダウンロードしました。',
+  'notesBackup.downloadedMarkdown': '読書メモの Markdown をダウンロードしました。',
+  'notesBackup.savedJson': '読書メモの JSON バックアップを {filename} として保存しました。',
+  'notesBackup.savedMarkdown': '読書メモの Markdown を {filename} として保存しました。',
   'notesBackup.copyFallback':
     'クリップボードを利用できません。下の欄のテキストを選択してコピーしてください。',
   'notesBackup.emptyLibrary': 'エクスポートできる保存済みのブックマークやハイライトはありません。',
   'notesBackup.emptyBackup': 'バックアップファイルにブックマークやハイライトがありませんでした。',
   'notesBackup.restoredOne': '{count} 冊のブックマークとメモを復元しました。',
   'notesBackup.restoredOther': '{count} 冊のブックマークとメモを復元しました。',
+  'notesBackup.restoredWithSkippedOne':
+    '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
+  'notesBackup.restoredWithSkippedOther':
+    '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
   'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
   'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
   'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',
@@ -50,6 +61,8 @@ export const ja: PartialMessages = {
   'notesBackup.error.serverMismatch':
     'このバックアップは別の Kavita サーバーまたはアカウントのものです。メモは変更されませんでした。',
   'notesBackup.error.noMatchingBooks': 'このバックアップには、接続中のサーバーのメモがありません。',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'バックアップ内の未同期の {skipped} 冊をスキップしました。ライブラリを同期してからもう一度お試しください。',
 
   // Common actions
   'common.cancel': 'キャンセル',
@@ -79,9 +92,10 @@ export const ja: PartialMessages = {
   'app.releaseApkSize': 'APK サイズ {size} MB',
   'app.enterAuthKey': '認証キーを入力',
   'app.resetLocalData': 'ローカルデータをリセット',
+  'app.resetLocalDataConfirmTitle': 'ローカルデータをリセットしますか？',
   'app.resetting': 'リセット中…',
   'app.resetLocalDataConfirm':
-    'ローカルデータをリセットしますか？保存された読書進捗、設定、サーバー構成が消去されます。有効なダウンロード済み EPUB ファイルは端末に残り、ライブラリ同期後に再接続されます。',
+    'ローカルデータをリセットしますか？保存された読書進捗、ブックマーク、ハイライト、メモ、設定、サーバー構成が消去されます。有効なダウンロード済み EPUB ファイルは端末に残り、ライブラリ同期後に再接続されます。',
   'app.error.credentialReadFailed':
     '保存された Kavita キーを読み取れませんでした。再試行するか、キーを再入力してください。',
   'app.error.databaseOpenFailed':
@@ -565,7 +579,7 @@ export const ja: PartialMessages = {
     'GitHub Releases に接続できませんでした。インターネット接続を確認するか、GitHub Releases を開いてください。',
   'settings.deleteServerConfirmTitle': 'このサーバーを削除しますか？',
   'settings.deleteServerConfirmBody':
-    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ローカル進捗がこの端末から削除されます。',
+    'サーバー接続、ダウンロード済みの書籍、表紙キャッシュ、ブックマーク、ハイライト、メモ、ローカル進捗がこの端末から削除されます。',
   'settings.deleting': '削除中…',
   'settings.deleteNow': '今すぐ削除',
   'settings.error.deleteServerPartial':

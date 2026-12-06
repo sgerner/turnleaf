@@ -8,6 +8,7 @@ import {
   buildRestorePreferencesUpdate,
   collectLibraryReadingNotes,
   filterReadingNotesBackupForServer,
+  NOTES_BACKUP_VERSION,
   noteMetaPreferenceKey,
   parseReadingNotesBackup,
   readingNotePreferencePrefixesForServer,
@@ -227,7 +228,7 @@ describe('reading notes backup prefix scoping and single-pass parsing', () => {
     );
     expect(reserialized).toEqual({
       format: 'turnleaf-reading-notes',
-      version: 2,
+      version: NOTES_BACKUP_VERSION,
       serverFingerprint: 'd'.repeat(64),
       exportedAt: '2026-10-02T00:00:00.000Z',
       books: scoped.books,

@@ -27,9 +27,10 @@ export const en = {
   'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
+  'app.resetLocalDataConfirmTitle': 'Reset local data?',
   'app.resetting': 'Resetting...',
   'app.resetLocalDataConfirm':
-    'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
+    'Reset local data? This clears saved reading progress, bookmarks, highlights, notes, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
   'app.error.credentialReadFailed':
     'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
   'app.error.databaseOpenFailed':
@@ -501,7 +502,7 @@ export const en = {
     'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
-    'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
+    'This removes the server connection, downloaded books, cached covers, bookmarks, highlights, notes, and local progress from this device.',
   'settings.deleting': 'Deleting...',
   'settings.deleteNow': 'Delete now',
   'settings.error.deleteServerPartial':
@@ -515,7 +516,7 @@ export const en = {
 
   'settings.notesBackupTitle': 'Reading notes backup',
   'settings.notesBackupDescription':
-    'Export bookmarks and highlights as JSON. Web downloads a file; mobile copies the backup. Restore adds notes and keeps saved entries.',
+    'Save bookmarks, highlights, and notes to a JSON backup or Markdown file, or copy JSON to the clipboard. Restore merges newer edits and keeps saved entries.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -797,25 +798,36 @@ export const en = {
 
   // Reading notes backup and restore
   'notesBackup.exportJsonBackup': 'Export JSON backup',
-  'notesBackup.copyJson': 'Copy JSON',
+  'notesBackup.exportMarkdown': 'Export Markdown',
+  'notesBackup.exportBackupFirst': 'Export backup first',
+  'notesBackup.exportingBackup': 'Exporting…',
+  'notesBackup.markdownHeading': 'Reading notes',
   'notesBackup.copyJsonBackup': 'Copy JSON backup',
   'notesBackup.restoreJsonBackup': 'Restore JSON backup',
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
   'notesBackup.pasteJsonHint':
-    'Paste a version 2 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
+    'Paste a version 2 or 3 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',
   'notesBackup.copied': 'Reading notes JSON copied to clipboard.',
+  'notesBackup.markdownCopied': 'Reading notes Markdown copied to clipboard.',
   'notesBackup.downloaded': 'Downloaded reading notes JSON backup.',
+  'notesBackup.downloadedMarkdown': 'Downloaded reading notes Markdown.',
+  'notesBackup.savedJson': 'Saved reading notes JSON backup as {filename}.',
+  'notesBackup.savedMarkdown': 'Saved reading notes Markdown as {filename}.',
   'notesBackup.copyFallback':
     'Clipboard is unavailable. Select and copy the text from the field below.',
   'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
   'notesBackup.emptyBackup': 'The backup file did not contain any bookmarks or highlights.',
   'notesBackup.restoredOne': 'Restored bookmarks and notes for {count} book.',
   'notesBackup.restoredOther': 'Restored bookmarks and notes for {count} books.',
+  'notesBackup.restoredWithSkippedOne':
+    'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
+  'notesBackup.restoredWithSkippedOther':
+    'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
   'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
   'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
   'notesBackup.fileReadFailed': 'Could not read the selected backup file.',
@@ -841,6 +853,8 @@ export const en = {
     'This backup belongs to a different Kavita server or account. No notes were changed.',
   'notesBackup.error.noMatchingBooks':
     'This backup does not contain notes for the connected server.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'Skipped {skipped} unsynced books from the backup. Sync your library and try again.',
 
   // Server continuity confirmation dialogs
   'continuity.differentAccount.title': 'Reset local library for this account?',

@@ -19,6 +19,12 @@ export interface PrivateTransferExportResult {
   fileName?: string;
 }
 
+export interface PrivateTransferDocumentExportOptions {
+  fileName: string;
+  content: string;
+  mimeType?: 'application/json' | 'text/markdown';
+}
+
 export interface AppPrivateTransferPlugin {
   downloadFile(options: PrivateTransferDownloadOptions): Promise<{ path?: string }>;
   cancelTransfer(options: { transferId: string }): Promise<void>;
@@ -26,6 +32,9 @@ export interface AppPrivateTransferPlugin {
     fileName: string;
     content: string;
   }): Promise<PrivateTransferExportResult>;
+  exportDocument(
+    options: PrivateTransferDocumentExportOptions,
+  ): Promise<PrivateTransferExportResult>;
   exportText(options: { fileName: string; content: string }): Promise<PrivateTransferExportResult>;
   addListener(
     eventName: 'progress',
@@ -44,6 +53,13 @@ export const AppPrivateTransfer: AppPrivateTransferPlugin = {
   downloadFile: (options) => resolvePlugin().downloadFile(options),
   cancelTransfer: (options) => resolvePlugin().cancelTransfer(options),
   exportMarkdown: (options) => resolvePlugin().exportMarkdown(options),
+  exportDocument: (options) => {
+    const plugin = resolvePlugin() as Partial<AppPrivateTransferPlugin> &
+      Pick<AppPrivateTransferPlugin, 'exportMarkdown'>;
+    return typeof plugin.exportDocument === 'function'
+      ? plugin.exportDocument(options)
+      : plugin.exportMarkdown(options);
+  },
   exportText: (options) => resolvePlugin().exportText(options),
   addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };
