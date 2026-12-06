@@ -9,9 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, posix, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  extractNodeModulesPackageChain,
+  extractPackageSwiftNodeModuleKeys,
+  normalizeRepoPath,
   parseXmlPlist,
   resolveInstalledCapacitorPlugins,
   stripCodeComments,
@@ -1624,30 +1627,18 @@ function sha256Hex(payload) {
   return createHash('sha256').update(payload).digest('hex');
 }
 
-function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
-  const keys = new Set();
-  const pattern = /\bpath:\s*"([^"]+)"/g;
-  for (const match of normalizeLineEndings(packageSwiftContent).matchAll(pattern)) {
-    const normalized = posix.normalize(match[1].replaceAll('\\', '/'));
-    const nodeModulesIndex = normalized.indexOf('node_modules/');
-    if (nodeModulesIndex !== -1) {
-      keys.add(normalized.slice(nodeModulesIndex));
-    }
-  }
-  return keys;
-}
-
 function isIosLockfilePackageKey(packageKey, localSpmPackageKeys) {
-  if (!packageKey || !packageKey.startsWith('node_modules/')) {
+  const chain = extractNodeModulesPackageChain(packageKey);
+  if (chain.length === 0) {
     return false;
   }
+  const normalizedKey = normalizeRepoPath(packageKey);
   for (const spmKey of localSpmPackageKeys) {
-    if (packageKey === spmKey || packageKey.startsWith(`${spmKey}/node_modules/`)) {
+    if (normalizedKey === spmKey || normalizedKey.startsWith(`${spmKey}/node_modules/`)) {
       return true;
     }
   }
-  const topSegment = packageKey.slice('node_modules/'.length).split('/node_modules/')[0];
-  return IOS_NPM_PACKAGE_NAME_PATTERN.test(topSegment);
+  return IOS_NPM_PACKAGE_NAME_PATTERN.test(chain[0]);
 }
 
 export function extractIosLockfileEntries(packageLockInput, packageSwiftContent = '') {
@@ -1659,12 +1650,12 @@ export function extractIosLockfileEntries(packageLockInput, packageSwiftContent 
   const matchedRootNames = new Set();
 
   for (const key of Object.keys(packages).sort()) {
-    if (!isIosLockfilePackageKey(key, localSpmPackageKeys)) {
+    const chain = extractNodeModulesPackageChain(key);
+    if (chain.length === 0 || !isIosLockfilePackageKey(key, localSpmPackageKeys)) {
       continue;
     }
     const entry = packages[key] ?? {};
-    const topName = key.slice('node_modules/'.length).split('/node_modules/')[0];
-    matchedRootNames.add(topName);
+    matchedRootNames.add(chain[0]);
     entries.push({
       key,
       version: entry.version ?? null,

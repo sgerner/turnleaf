@@ -1,4 +1,5 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import {
   chmodSync,
   copyFileSync,
@@ -96,6 +97,7 @@ function setupReleaseRepoFixture({
 
   for (const scriptName of [
     'run-command.mjs',
+    'capacitor-plugins.mjs',
     'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
@@ -1935,5 +1937,112 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
       expect(git(remoteDir, ['tag', '-l', 'v0.5.0']).trim()).toBe('');
       expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
     }
+  });
+
+  it('cuts a patch release without --allow-non-shipping when a v0.5.0+287 snapshot is published on HEAD and evaluates should_release=true in tag CI', async () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture({
+      version: '0.5.0',
+      hasShippingChanges: false,
+      releaseNotes: [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '## 0.5.0',
+        '',
+        '- feat: initial 0.5.0 release notes entry',
+        '',
+      ].join('\n'),
+    });
+
+    const v050Sha = git(worktree, ['rev-parse', 'refs/tags/v0.5.0^{commit}']).trim();
+
+    // Ship a fix on master and tag + publish manual snapshot v0.5.0+287 on HEAD
+    writeFileSync(join(worktree, 'src', 'nested', 'placeholder.txt'), 'shipping fix after 0.5.0\n');
+    git(worktree, ['add', 'src/nested/placeholder.txt']);
+    git(worktree, ['commit', '-m', 'fix: restore reader bookmark position']);
+    const snapshotHeadSha = git(worktree, ['rev-parse', 'HEAD']).trim();
+    git(worktree, ['tag', 'v0.5.0+287', snapshotHeadSha]);
+    git(worktree, ['push', 'origin', 'master', 'refs/tags/v0.5.0+287']);
+
+    // Map https://github.com/sgerner/turnleaf.git to local bare origin so release-cut exercises the GitHub API baseline path too
+    git(worktree, ['remote', 'set-url', 'origin', 'https://github.com/sgerner/turnleaf.git']);
+    git(worktree, [
+      'config',
+      `url.${remoteDir}.insteadOf`,
+      'https://github.com/sgerner/turnleaf.git',
+    ]);
+
+    const ghCalls = [];
+    const snapshotReleaseSpawn = (command, args, options) => {
+      if (command !== 'gh') {
+        return spawn(command, args, options);
+      }
+      ghCalls.push(args);
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      queueMicrotask(() => {
+        let payload;
+        if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+          payload = {
+            tag_name: 'v0.5.0+287',
+            draft: false,
+            prerelease: false,
+            body: `## 0.5.0\n\n- fix: restore reader bookmark position\n\nTested revision: \`${snapshotHeadSha}\`\n`,
+          };
+        } else {
+          payload = [
+            {
+              tag_name: 'v0.5.0+287',
+              draft: false,
+              prerelease: false,
+              body: `## 0.5.0\n\n- fix: restore reader bookmark position\n\nTested revision: \`${snapshotHeadSha}\`\n`,
+            },
+            {
+              tag_name: 'v0.5.0',
+              draft: false,
+              prerelease: false,
+              body: `## 0.5.0\n\n- feat: initial 0.5.0 release notes entry\n\nTested revision: \`${v050Sha}\`\n`,
+            },
+          ];
+        }
+        child.stdout.emit('data', Buffer.from(JSON.stringify(payload), 'utf8'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    };
+
+    const cutResult = await main(['patch'], {
+      root: worktree,
+      stdio: 'pipe',
+      spawnImpl: snapshotReleaseSpawn,
+      log: () => {},
+    });
+
+    expect(cutResult.tag).toBe('v0.5.1');
+    expect(cutResult.nextVersion).toBe('0.5.1');
+    expect(git(remoteDir, ['rev-parse', 'refs/tags/v0.5.1^{commit}']).trim()).toBe(
+      cutResult.commitSha,
+    );
+    expect(ghCalls).toEqual([
+      ['api', 'repos/sgerner/turnleaf/releases/latest'],
+      ['api', '--paginate', 'repos/sgerner/turnleaf/releases?per_page=100'],
+    ]);
+
+    const tagCiDecision = await evaluateReleaseInputs({
+      cwd: worktree,
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v0.5.1',
+        TESTED_REVISION: cutResult.commitSha,
+      },
+      spawnImpl: snapshotReleaseSpawn,
+    });
+    expect(tagCiDecision.shouldRelease).toBe(true);
+    expect(tagCiDecision.baseRevision).toBe(v050Sha);
+    expect(tagCiDecision.reason).toContain('src/nested/placeholder.txt');
   });
 });
