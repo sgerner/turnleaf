@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: harden recovery for file-backed upload receipts
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
