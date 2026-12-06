@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: derive legacy spine baselines and commit remote opens after restore
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
