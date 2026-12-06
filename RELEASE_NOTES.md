@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: keep jump dialogs open during keyboard scrubbing
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
