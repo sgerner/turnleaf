@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: focus chapter illustrations inline with compact viewer layout
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
