@@ -3,6 +3,7 @@
 ## Unreleased
 
 - build: enforce strict Android Gradle dependency locks
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
