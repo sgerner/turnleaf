@@ -3,6 +3,9 @@
 ## Unreleased
 
 - fix: reconcile complete series batches atomically before saving fingerprints
+
+## 0.6.0
+
 - refactor: unify bounded copy loops in Android transfers
 - fix: validate Android transfers with hardened java.net.URL parsing
 - fix: enforce subprocess timeouts across CLI scripts
