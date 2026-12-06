@@ -4842,11 +4842,20 @@ describe('native progress transactions against SQLite', () => {
       0.4,
       9,
     );
-    expect(JSON.parse((await database.getPendingSync(server.id))[0]!.payload)).toMatchObject({
+    const [livePending] = await database.getPendingSync(server.id);
+    expect(JSON.parse(livePending!.payload)).toMatchObject({
       chapterId: 500,
       pageNum: 10,
       bookScrollId: '//body/DocFragment[10]/body/p[1]',
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        livePending!.bookId,
+        livePending!.revision,
+        livePending!.updatedAt,
+      ),
+    ).resolves.toEqual(livePending);
 
     // 2. Startup recovery preserves catalog remote_file_size and pages
     const recoveryCatalogBook = {
@@ -4902,6 +4911,14 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 25,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        completedPending.bookId,
+        completedPending.revision,
+        completedPending.updatedAt,
+      ),
+    ).resolves.toEqual(completedPending);
 
     // 4. In-progress 10-page book at pageNum = 5 upgraded to 25 pages uploads pageNum = 13 across in-place and lineage-remapped reconciliations
     const inProgressBook = {
@@ -4945,6 +4962,14 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 13,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        inPlacePending.bookId,
+        inPlacePending.revision,
+        inPlacePending.updatedAt,
+      ),
+    ).resolves.toEqual(inPlacePending);
     // Lineage remap at 25 pages keeps pageNum = 13 without double-scaling
     await database.reconcileBooks(server.id, [
       {
@@ -4974,6 +4999,102 @@ describe('native progress transactions against SQLite', () => {
       pageNum: 13,
       bookScrollId: null,
     });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toEqual(remappedPending);
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision + 1,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        remappedPending.bookId,
+        remappedPending.revision,
+        '1999-01-01T00:00:00.000Z',
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        inProgressBook.id,
+        remappedPending.revision,
+        remappedPending.updatedAt,
+      ),
+    ).resolves.toBeNull();
+
+    // Missing-column fallback uses 8-column routing query and rethrows non-column errors
+    native.beforeQuery = (statement) => {
+      if (statement.includes('books.downloaded_pages')) {
+        throw new Error('NO SUCH COLUMN: books.downloaded_pages');
+      }
+    };
+    try {
+      const fallbackPending = (await database.getPendingSync(server.id)).find(
+        (row) => row.bookId === remappedPending.bookId,
+      )!;
+      expect(JSON.parse(fallbackPending.payload)).toMatchObject({
+        seriesId: 54,
+        chapterId: 540,
+        pageNum: 13,
+        bookScrollId: null,
+      });
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).resolves.toEqual(fallbackPending);
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision + 1,
+          remappedPending.updatedAt,
+        ),
+      ).resolves.toBeNull();
+
+      native.beforeQuery = () => {
+        throw new Error('SQLITE_BUSY: database is locked');
+      };
+      await expect(database.getPendingSync(server.id)).rejects.toThrow(
+        'SQLITE_BUSY: database is locked',
+      );
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).rejects.toThrow('SQLITE_BUSY: database is locked');
+
+      native.beforeQuery = () => {
+        throw 'no such column';
+      };
+      await expect(database.getPendingSync(server.id)).rejects.toBe('no such column');
+      await expect(
+        database.getActivePendingSyncItem(
+          server.id,
+          remappedPending.bookId,
+          remappedPending.revision,
+          remappedPending.updatedAt,
+        ),
+      ).rejects.toBe('no such column');
+    } finally {
+      native.beforeQuery = null;
+    }
 
     // 5. Adopting remote progress onto an outdated copy clears kavita_xpath & server_xpath in SQLite
     const stateBefore = await database.getReadingState(remappedSqlite!.id);
@@ -5032,5 +5153,50 @@ describe('native progress transactions against SQLite', () => {
       user_version: number;
     };
     expect(versionRow.user_version).toBe(16);
+  });
+
+  it('falls back to 8-column routing queries across getPendingSync and getActivePendingSyncItem when SQLite lacks V8 book columns', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    await database.reconcileBooks(server.id, [book]);
+    await database.saveLocalProgress(
+      book,
+      'epubcfi(/6/8!/4/2/1:0)',
+      '//body/DocFragment[4]/body/p[1]',
+      0.2,
+      3,
+    );
+
+    native.database?.exec('ALTER TABLE books DROP COLUMN downloaded_pages');
+    native.database
+      ?.prepare('UPDATE books SET series_id = 77, chapter_id = 770 WHERE id = ?')
+      .run(book.id);
+
+    const [pending] = await database.getPendingSync(server.id);
+    expect(pending).toBeDefined();
+    expect(JSON.parse(pending!.payload)).toMatchObject({
+      libraryId: book.libraryId,
+      seriesId: 77,
+      volumeId: book.volumeId,
+      chapterId: 770,
+      pageNum: 4,
+      bookScrollId: '//body/DocFragment[4]/body/p[1]',
+    });
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        pending!.bookId,
+        pending!.revision,
+        pending!.updatedAt,
+      ),
+    ).resolves.toEqual(pending);
+    await expect(
+      database.getActivePendingSyncItem(
+        server.id,
+        pending!.bookId,
+        pending!.revision + 1,
+        pending!.updatedAt,
+      ),
+    ).resolves.toBeNull();
   });
 });
