@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
