@@ -1011,7 +1011,7 @@ describe('Library filter preference persistence', () => {
       expect(seriesChip).not.toBeNull();
       const visibleText = seriesChip.textContent?.trim() ?? '';
       const ariaLabel = seriesChip.getAttribute('aria-label') ?? '';
-      expect(visibleText).toBe(t('library.activeSeriesChip', { series: 'Computing' }));
+      expect(visibleText).toBe(t('library.chipSeries', { series: 'Computing' }));
       expect(ariaLabel).toBe(t('library.clearSeriesChipAriaLabel', { series: 'Computing' }));
       expect(ariaLabel.startsWith(visibleText)).toBe(true);
       expect(document.activeElement).toBe(seriesChip);
@@ -1021,6 +1021,237 @@ describe('Library filter preference persistence', () => {
       });
       expect(document.activeElement?.id).toBe('library-results');
     }
+  });
+
+  it('announces 50 of 120 options in FilterCombobox and preserves draftQuery on null relatedTarget blur until Escape, Clear, or selection', async () => {
+    const booksWith120Authors: BookRecord[] = Array.from({ length: 120 }, (_, i) => ({
+      id: `server:120:${i + 1}`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: i + 1,
+      volumeId: 1,
+      chapterId: i + 1,
+      title: `Catalog Entry ${String(i + 1).padStart(3, '0')}`,
+      author: `Author ${String(i + 1).padStart(3, '0')}`,
+      writers: [`Author ${String(i + 1).padStart(3, '0')}`],
+      series: `Series ${String(i + 1).padStart(3, '0')}`,
+      descriptionHtml: null,
+      format: 'epub',
+      pages: 180,
+      pagesRead: 0,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+    }));
+
+    const getBooksSpy = vi.spyOn(DatabaseModule, 'getBooks').mockResolvedValue(booksWith120Authors);
+    try {
+      await mountLibrary();
+
+      const filterToggle = target.querySelector<HTMLButtonElement>(
+        'button[aria-controls="library-filter-panel"]',
+      )!;
+      flushSync(() => filterToggle.click());
+
+      const panel = target.querySelector<HTMLElement>('#library-filter-panel')!;
+      const authorInput = panel.querySelector<HTMLInputElement>('#library-author-filter')!;
+      const authorWrapper = authorInput.closest('[data-total-options]')!;
+      const liveStatus = () =>
+        authorWrapper.querySelector('[role="status"][aria-live="polite"]')?.textContent?.trim() ??
+        '';
+      const footerText = () =>
+        authorWrapper.querySelector('[data-combobox-footer]')?.textContent?.trim() ?? '';
+
+      flushSync(() => {
+        authorInput.focus();
+        authorInput.click();
+      });
+
+      expect(panel.querySelectorAll('#library-author-filter-listbox [role="option"]')).toHaveLength(
+        50,
+      );
+      expect(footerText()).toBe('Showing 50 of 120 options. Type to narrow.');
+      expect(liveStatus()).toBe('Showing 50 of 120 options. Type to narrow.');
+
+      // Narrow to "Author 0" -> matches Author 001..099, 100..109, 110, 120 (111 matches > 50 cap)
+      authorInput.value = 'Author 0';
+      flushSync(() => {
+        authorInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(footerText()).toBe('Showing 50 of 111 options. Type to narrow.');
+      expect(liveStatus()).toBe('Showing 50 of 111 options. Type to narrow.');
+
+      // Narrow to "Author 11" -> matches Author 011 + Author 110..Author 119 (11 matches <= 50 cap)
+      authorInput.value = 'Author 11';
+      flushSync(() => {
+        authorInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(authorWrapper.querySelector('[data-combobox-footer]')).toBeNull();
+      expect(liveStatus()).toBe('11 options available.');
+
+      // Soft-keyboard dismiss (blur / focusout with relatedTarget: null) preserves draftQuery and options
+      flushSync(() => {
+        authorInput.blur();
+        authorInput.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+      });
+      expect(authorInput.value).toBe('Author 11');
+      expect(authorInput.getAttribute('aria-expanded')).toBe('true');
+
+      // Escape clears draftQuery and closes listbox
+      flushSync(() => {
+        authorInput.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+      });
+      expect(authorInput.getAttribute('aria-expanded')).toBe('false');
+      expect(authorInput.value).toBe('');
+
+      // Re-type, blur with relatedTarget: null, then click Clear -> clears draftQuery
+      flushSync(() => {
+        authorInput.focus();
+        authorInput.value = 'Author 120';
+        authorInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      flushSync(() => {
+        authorInput.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+      });
+      expect(authorInput.value).toBe('Author 120');
+
+      const clearBtn = authorWrapper.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear Author filter"]',
+      )!;
+      flushSync(() => clearBtn.click());
+      expect(authorInput.value).toBe('');
+
+      // Re-type, blur with relatedTarget: null, then select matching option -> commits selection and clears draft
+      flushSync(() => {
+        authorInput.focus();
+        authorInput.value = 'Author 120';
+        authorInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      flushSync(() => {
+        authorInput.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+      });
+      const matchedOption = panel.querySelector<HTMLElement>(
+        '#library-author-filter-listbox-option-0',
+      )!;
+      expect(matchedOption.textContent?.trim()).toBe('Author 120');
+      flushSync(() => matchedOption.click());
+      expect(authorInput.value).toBe('Author 120');
+      expect(authorInput.getAttribute('aria-expanded')).toBe('false');
+    } finally {
+      getBooksSpy.mockRestore();
+    }
+  });
+
+  it('renders Book actions buttons above a 4-line expandable 209-word synopsis, scrolls .dialog-body via keyboard, and preserves 200% reflow classes', async () => {
+    const synopsis209Words = Array.from({ length: 209 }, (_, idx) => `word${idx + 1}`).join(' ');
+    const longSynopsisBook: BookRecord = {
+      ...downloadedInProgress,
+      id: 'server:209:1',
+      descriptionHtml: `<p>${synopsis209Words}</p>`,
+    };
+
+    await reconcileBooks(server.id, [longSynopsisBook]);
+    await mountLibrary();
+
+    // Header wraps without truncating <h1>Turnleaf</h1>, and empty #library-search uses compact right padding
+    const h1 = target.querySelector<HTMLElement>('header h1')!;
+    expect(h1.classList.contains('truncate')).toBe(false);
+    expect(h1.closest('header')?.classList.contains('flex-wrap')).toBe(true);
+
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    expect(searchInput.classList.contains('pr-3')).toBe(true);
+    expect(searchInput.classList.contains('pr-14')).toBe(false);
+
+    searchInput.value = 'Alpha';
+    flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
+    expect(searchInput.classList.contains('pr-14')).toBe(true);
+
+    searchInput.value = '';
+    flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
+    expect(searchInput.classList.contains('pr-3')).toBe(true);
+
+    // Open Book actions on the 209-word synopsis book
+    const card = target.querySelector<HTMLElement>('[data-book-id="server:209:1"]')!;
+    flushSync(() => {
+      card.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector('#book-actions-synopsis')).not.toBeNull();
+    });
+    flushSync();
+
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    const openBookBtn = [...dialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Open book'),
+    )!;
+    const synopsisEl = dialog.querySelector<HTMLElement>('#book-actions-synopsis')!;
+    const toggleBtn = dialog.querySelector<HTMLButtonElement>('[data-book-synopsis-toggle]')!;
+
+    // Action buttons appear above synopsis
+    expect(
+      Boolean(openBookBtn.compareDocumentPosition(synopsisEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Clamped to 4 lines initially, toggles full text on click
+    expect(synopsisEl.classList.contains('line-clamp-4')).toBe(true);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(toggleBtn.textContent?.trim()).toBe('Show full synopsis');
+
+    flushSync(() => toggleBtn.click());
+    expect(synopsisEl.classList.contains('line-clamp-4')).toBe(false);
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(toggleBtn.textContent?.trim()).toBe('Show less synopsis');
+
+    // Overflowing .dialog-body scrolls via keyboard keys from Open book button
+    const dialogBody = dialog.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(dialogBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(dialogBody, 'scrollHeight', { value: 960, configurable: true });
+    dialogBody.scrollTop = 0;
+
+    openBookBtn.focus();
+    openBookBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+    );
+    expect(dialogBody.scrollTop).toBe(40);
+    openBookBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    expect(dialogBody.scrollTop).toBe(720);
+    openBookBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
+    );
+    expect(dialogBody.scrollTop).toBe(0);
+
+    flushSync(() => {
+      dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
+    });
+    await tick();
+
+    // Open Settings -> Change server address -> serverAddressEditor applies min-w-0
+    flushSync(() => {
+      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+    });
+    const settingsDialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    const changeAddrBtn = [...settingsDialog.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Change server address'),
+    )!;
+    flushSync(() => changeAddrBtn.click());
+
+    const urlInput = settingsDialog.querySelector<HTMLInputElement>('#settings-server-url')!;
+    const addressForm = urlInput.closest('form')!;
+    expect(addressForm.classList.contains('min-w-0')).toBe(true);
+    expect(urlInput.classList.contains('min-w-0')).toBe(true);
+    expect(urlInput.closest('label')?.classList.contains('min-w-0')).toBe(true);
   });
 
   it('hides role="listbox", clears aria-expanded and aria-controls, and renders No matches outside listbox on unmatched combobox queries', async () => {

@@ -9,10 +9,15 @@ import {
   detectIosChanges,
   evaluateChangedFiles,
   extractNodeModulesPackageChain,
+  extractNodeModulesPackageName,
+  extractOverridePackageName,
   extractPackageLockIosSnapshot,
+  extractPackageSwiftNodeModuleKeys,
   fetchLastPassingPushSha,
   isIosRelatedPackageName,
+  normalizeRepoPath,
   projectRoot,
+  resolveLockPackagePath,
   runCli,
 } from './detect-ios-changes.mjs';
 
@@ -202,12 +207,37 @@ describe('detect-ios-changes path and package rules', () => {
     expect(isIosRelatedPackageName('svelte')).toBe(false);
   });
 
-  it('extracts nested node_modules package chains for spm_key parity', () => {
+  it('extracts nested and workspace node_modules package chains and re-exports shared leaf helpers', () => {
+    expect(normalizeRepoPath('  ./ios\\App\\Info.plist  ')).toBe('ios/App/Info.plist');
     expect(extractNodeModulesPackageChain('node_modules/@capacitor/cli/node_modules/tar')).toEqual([
       '@capacitor/cli',
       'tar',
     ]);
+    expect(
+      extractNodeModulesPackageChain(
+        'packages/local-ios-plugin/node_modules/@capacitor/ios/node_modules/tar',
+      ),
+    ).toEqual(['@capacitor/ios', 'tar']);
+    expect(
+      extractNodeModulesPackageName(
+        'packages/local-ios-plugin/node_modules/@capacitor/ios/node_modules/tar',
+      ),
+    ).toBe('tar');
     expect(extractNodeModulesPackageChain('src/lib/app.ts')).toEqual([]);
+    expect(extractOverridePackageName('@capacitor/cli@^8.6.3')).toBe('@capacitor/cli');
+    expect(extractOverridePackageName('.')).toBe('');
+    expect([
+      ...extractPackageSwiftNodeModuleKeys(
+        '.package(name: "CapIos", path: "../../../node_modules/@capacitor/ios")',
+      ),
+    ]).toEqual(['node_modules/@capacitor/ios']);
+    expect(
+      resolveLockPackagePath(
+        { 'node_modules/tar': { version: '8.0.4' } },
+        'node_modules/@capacitor/cli',
+        'tar',
+      ),
+    ).toBe('node_modules/tar');
   });
 
   it('distinguishes web/Android npm updates from Capacitor, Cordova, and nested override changes', () => {
@@ -349,6 +379,101 @@ describe('detect-ios-changes path and package rules', () => {
         lock.packages['node_modules/@capacitor/android'].version = '8.6.3';
         lock.packages['node_modules/svelte'].version = '5.60.0';
       }),
+    ).toBe(false);
+  });
+
+  it('tracks linked workspace targets, optional/required peers, and multi-hop transitive packages beneath nested node_modules while ignoring optional peers', () => {
+    const richLock = {
+      version: '0.4.1',
+      lockfileVersion: 3,
+      packages: {
+        '': {
+          version: '0.4.1',
+          dependencies: {
+            '@capacitor/core': '^8.6.3',
+            svelte: '^5.59.2',
+          },
+          devDependencies: {
+            '@capacitor/android': '^8.6.3',
+            '@capacitor/cli': '^8.6.3',
+            '@capacitor/ios': '^8.6.3',
+          },
+        },
+        'node_modules/@capacitor/android': { version: '8.6.3' },
+        'node_modules/@capacitor/core': { version: '8.6.3' },
+        'node_modules/@capacitor/ios': { version: '8.6.3' },
+        'node_modules/@capacitor/cli': {
+          version: '8.6.3',
+          dependencies: {
+            'ios-bridge': '^1.0.0',
+            'local-ios-helper': 'file:packages/local-ios-helper',
+            'cordova-android': '^13.0.0',
+          },
+          optionalDependencies: {
+            fsevents: '~2.3.3',
+          },
+          peerDependencies: {
+            '@types/node': '^22.12.0',
+            'required-ios-peer': '^1.0.0',
+          },
+          peerDependenciesMeta: {
+            '@types/node': { optional: true },
+          },
+        },
+        'node_modules/fsevents': { version: '2.3.3', optional: true },
+        'node_modules/required-ios-peer': { version: '1.0.0' },
+        'node_modules/@types/node': { version: '26.6.11' },
+        'node_modules/cordova-android': { version: '13.0.0' },
+        'node_modules/local-ios-helper': {
+          resolved: './packages/local-ios-helper',
+          link: true,
+        },
+        'packages/local-ios-helper': {
+          version: '0.1.0',
+          dependencies: {
+            'linked-ios-leaf': '^1.0.0',
+          },
+        },
+        'node_modules/linked-ios-leaf': { version: '1.0.0' },
+        'node_modules/ios-bridge': {
+          version: '1.0.0',
+        },
+        // Nested node_modules entry discovered via prefix scan whose own transitive dependency must be enqueued by do...while BFS
+        'node_modules/ios-bridge/node_modules/nested-helper': {
+          version: '2.0.0',
+          dependencies: {
+            'deep-nested-leaf': '^3.0.0',
+          },
+        },
+        'node_modules/deep-nested-leaf': { version: '3.0.0' },
+        'node_modules/svelte': { version: '5.59.2' },
+      },
+    };
+
+    const baseRaw = JSON.stringify(richLock);
+
+    for (const trackedKey of [
+      'node_modules/fsevents',
+      'node_modules/required-ios-peer',
+      'node_modules/linked-ios-leaf',
+      'node_modules/ios-bridge/node_modules/nested-helper',
+      'node_modules/deep-nested-leaf',
+    ]) {
+      const next = structuredClone(richLock);
+      next.packages[trackedKey].version = '9.9.9';
+      expect(
+        compareManifestIosSnapshots(baseRaw, JSON.stringify(next), 'package-lock.json').changed,
+        `expected ${trackedKey} mutation to trigger iOS change`,
+      ).toBe(true);
+    }
+
+    const ignored = structuredClone(richLock);
+    ignored.packages['node_modules/@types/node'].version = '26.6.99';
+    ignored.packages['node_modules/cordova-android'].version = '13.1.0';
+    ignored.packages['node_modules/@capacitor/android'].version = '8.6.99';
+    ignored.packages['node_modules/svelte'].version = '5.60.0';
+    expect(
+      compareManifestIosSnapshots(baseRaw, JSON.stringify(ignored), 'package-lock.json').changed,
     ).toBe(false);
   });
 
@@ -710,6 +835,28 @@ describe('detectIosChanges git event, API push recovery, and diff integration', 
           })
         ).iosChanged,
       ).toBe(true);
+
+      const fetchCallTimeouts = [];
+      const hungFetchResult = await detectIosChanges({
+        cwd: repoDir,
+        env: {
+          GITHUB_EVENT_NAME: 'pull_request',
+          PULL_REQUEST_BASE_SHA: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+          PULL_REQUEST_HEAD_SHA: baseSha,
+        },
+        allowFetch: true,
+        execFileSyncImpl: (command, args, options) => {
+          if (args[0] === 'fetch') {
+            fetchCallTimeouts.push(options?.timeout);
+            const timeoutErr = new Error('spawnSync git ETIMEDOUT');
+            timeoutErr.code = 'ETIMEDOUT';
+            throw timeoutErr;
+          }
+          return execFileSync(command, args, options);
+        },
+      });
+      expect(fetchCallTimeouts).toEqual([30_000]);
+      expect(hungFetchResult.iosChanged).toBe(true);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

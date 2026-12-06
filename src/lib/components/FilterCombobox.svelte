@@ -47,12 +47,12 @@
     hasTyped ? normalizeLibrarySearch(draftQuery).split(' ').filter(Boolean) : [],
   );
 
-  const visibleOptions = $derived.by<ComboboxOption[]>(() => {
-    if (!isOpen) return [];
+  const optionMatches = $derived.by<{ items: ComboboxOption[]; total: number }>(() => {
+    if (!isOpen) return { items: [], total: options.length };
 
     if (!hasTyped || queryTerms.length === 0) {
       const bounded: ComboboxOption[] = [{ value: '', label: allLabel }];
-      if (bounded.length >= optionCap) return bounded;
+      if (bounded.length >= optionCap) return { items: bounded, total: options.length };
 
       const initialSliceEnd = optionCap - 1;
       const valueInInitialSlice =
@@ -66,22 +66,37 @@
         if (!valueInInitialSlice && option === value) continue;
         bounded.push({ value: option, label: option });
       }
-      return bounded;
+      return { items: bounded, total: options.length };
     }
 
     const matches: ComboboxOption[] = [];
+    let total = 0;
     for (const option of options) {
       const normalized = normalizeLibrarySearch(option);
       if (queryTerms.every((term) => normalized.includes(term))) {
-        matches.push({ value: option, label: option });
-        if (matches.length >= optionCap) break;
+        total += 1;
+        if (matches.length < optionCap) {
+          matches.push({ value: option, label: option });
+        }
       }
     }
-    return matches;
+    return { items: matches, total };
   });
 
-  const displayValue = $derived(isOpen && hasTyped ? draftQuery : value);
+  const visibleOptions = $derived(optionMatches.items);
+  const totalMatchingOptions = $derived(optionMatches.total);
   const listboxExpanded = $derived(isOpen && visibleOptions.length > 0);
+  const isTruncated = $derived(listboxExpanded && totalMatchingOptions > optionCap);
+  const truncationMessage = $derived(
+    isTruncated
+      ? t('library.filterMatchesTruncated', {
+          shown: visibleOptions.length,
+          total: totalMatchingOptions,
+        })
+      : '',
+  );
+
+  const displayValue = $derived(isOpen && hasTyped ? draftQuery : value);
   const canClear = $derived(Boolean(value) || (isOpen && hasTyped && draftQuery.length > 0));
   const activeOptionId = $derived(
     listboxExpanded && activeIndex >= 0 && activeIndex < visibleOptions.length
@@ -90,11 +105,21 @@
   );
   const liveStatusText = $derived.by(() => {
     if (isOpen && hasTyped && queryTerms.length > 0) {
-      return visibleOptions.length === 0
-        ? t('library.filterNoMatches')
-        : t('library.filterMatchesShown', { shown: visibleOptions.length });
+      if (visibleOptions.length === 0) return t('library.filterNoMatches');
+      if (isTruncated) return truncationMessage;
+      return t('library.filterMatchesShown', { shown: visibleOptions.length });
+    }
+    if (isOpen && isTruncated) {
+      return truncationMessage;
     }
     return announcement;
+  });
+
+  $effect(() => {
+    if (!isOpen) {
+      hasTyped = false;
+      draftQuery = '';
+    }
   });
 
   $effect(() => {
@@ -147,7 +172,11 @@
     const nextIndex =
       preferredIndex !== undefined
         ? Math.max(-1, Math.min(items.length - 1, preferredIndex))
-        : selectedOptionIndex(items);
+        : hasTyped && queryTerms.length > 0
+          ? items.length > 0
+            ? 0
+            : -1
+          : selectedOptionIndex(items);
     activeIndex = nextIndex;
     if (nextIndex >= 0) scrollActiveOptionIntoView(nextIndex);
   }
@@ -273,6 +302,7 @@
 
   function handleFocusOut(event: FocusEvent): void {
     const nextTarget = event.relatedTarget;
+    if (nextTarget === null) return;
     if (nextTarget instanceof Node && wrapperElement?.contains(nextTarget)) return;
     closeListbox();
   }
@@ -347,45 +377,58 @@
   </div>
 
   <div
-    bind:this={listboxElement}
-    id={listboxId}
-    role="listbox"
-    aria-label={label}
-    hidden={!isOpen || visibleOptions.length === 0}
-    class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-xl border border-surface-300-700 p-1 shadow-xl"
+    hidden={!listboxExpanded}
+    class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-surface-300-700 shadow-xl"
   >
-    {#if listboxExpanded}
-      {#each visibleOptions as option, optionIndex (option.value || '__all__')}
-        {@const isSelected = option.value === value}
-        {@const isActive = optionIndex === activeIndex}
-        <div
-          id="{listboxId}-option-{optionIndex}"
-          role="option"
-          tabindex="-1"
-          aria-selected={isSelected}
-          class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
-            ? 'preset-filled-primary-700-300'
-            : isSelected
-              ? 'preset-tonal-primary font-medium'
-              : 'hover:preset-tonal-surface'}"
-          onpointerdown={(event) => event.preventDefault()}
-          onmouseenter={() => (activeIndex = optionIndex)}
-          onclick={() => selectOption(option)}
-          onkeydown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              selectOption(option);
-            }
-          }}
-        >
-          <span class="min-w-0 flex-1 break-words">{option.label}</span>
-          {#if isSelected}
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-              <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-            </svg>
-          {/if}
-        </div>
-      {/each}
+    <div
+      bind:this={listboxElement}
+      id={listboxId}
+      role="listbox"
+      aria-label={label}
+      hidden={!listboxExpanded}
+      class="max-h-52 overflow-y-auto p-1"
+    >
+      {#if listboxExpanded}
+        {#each visibleOptions as option, optionIndex (option.value || '__all__')}
+          {@const isSelected = option.value === value}
+          {@const isActive = optionIndex === activeIndex}
+          <div
+            id="{listboxId}-option-{optionIndex}"
+            role="option"
+            tabindex="-1"
+            aria-selected={isSelected}
+            class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
+              ? 'preset-filled-primary-700-300'
+              : isSelected
+                ? 'preset-tonal-primary font-medium'
+                : 'hover:preset-tonal-surface'}"
+            onpointerdown={(event) => event.preventDefault()}
+            onmouseenter={() => (activeIndex = optionIndex)}
+            onclick={() => selectOption(option)}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                selectOption(option);
+              }
+            }}
+          >
+            <span class="min-w-0 flex-1 break-words">{option.label}</span>
+            {#if isSelected}
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              </svg>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+    {#if listboxExpanded && isTruncated}
+      <div
+        data-combobox-footer
+        class="border-t border-surface-300-700 bg-surface-100-900 px-3 py-2 text-xs text-surface-700-300"
+      >
+        {truncationMessage}
+      </div>
     {/if}
   </div>
 
