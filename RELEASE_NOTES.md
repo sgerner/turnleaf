@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat: add keyboard illustration triggers and drag-free viewer panning.
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
