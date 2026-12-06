@@ -8287,9 +8287,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe(chapterCfi);
     const pendingBeforeRestart = await getPendingSync('server');
     expect(pendingBeforeRestart).toHaveLength(1);
-    expect(JSON.parse(pendingBeforeRestart[0]!.payload).bookScrollId).toBe(
-      '//body/DocFragment[2]/body/p[1]',
-    );
+    expect(JSON.parse(pendingBeforeRestart[0]!.payload).bookScrollId).toBe('//body/p[1]');
 
     clickInternalLink('chapter-1.xhtml#ref');
     await mockRendition.display('epubcfi(/6/2!/4/2)');
@@ -8335,9 +8333,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(state.cfi).toBe(chapterCfi);
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     const pendingAfterRestart = await getPendingSync('server');
-    expect(JSON.parse(pendingAfterRestart[0]!.payload).bookScrollId).toBe(
-      '//body/DocFragment[2]/body/p[1]',
-    );
+    expect(JSON.parse(pendingAfterRestart[0]!.payload).bookScrollId).toBe('//body/p[1]');
 
     host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
     await settle();
@@ -8529,7 +8525,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(savedState?.percentage).toBeCloseTo(0.35, 5);
     const pending = await getPendingSync('server');
     expect(pending).toHaveLength(1);
-    expect(JSON.parse(pending[0]!.payload).bookScrollId).toBe('//body/DocFragment[2]/body/p[1]');
+    expect(JSON.parse(pending[0]!.payload).bookScrollId).toBe('//body/p[1]');
 
     await unmount(reader);
   });
@@ -8637,8 +8633,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(pendingAfterNext).toHaveLength(1);
     expect(JSON.parse(pendingAfterNext[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 2,
-        bookScrollId: '//body/DocFragment[2]/body/p[2]',
+        pageNum: 1,
+        bookScrollId: '//body/p[2]',
       }),
     );
 
@@ -8705,8 +8701,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(pendingAfterStay).toHaveLength(1);
     expect(JSON.parse(pendingAfterStay[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[2]',
+        pageNum: 2,
+        bookScrollId: '//body/p[2]',
       }),
     );
 
@@ -8765,8 +8761,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/8)');
     expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[3]',
+        pageNum: 2,
+        bookScrollId: '//body/p[3]',
       }),
     );
 
@@ -8806,11 +8802,10 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/8)');
     expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[3]',
+        pageNum: 2,
+        bookScrollId: '//body/p[3]',
       }),
     );
-
     mockRendition.getRange.mockReset();
     await unmount(reader);
   });

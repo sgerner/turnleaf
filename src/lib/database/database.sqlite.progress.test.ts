@@ -801,7 +801,7 @@ describe('native progress transactions against SQLite', () => {
       chapterEpubIndex: 1,
       multiFileChapter: true,
       syncProgress: false,
-      pagesRead: 2,
+      pagesRead: 1,
     });
 
     await reopened.markBookCompleted(siblingBook);
@@ -975,7 +975,7 @@ describe('native progress transactions against SQLite', () => {
     expect(saved.find((item) => item.fileId === 2115)).toMatchObject({
       id: 'server:82:1406:2115',
       downloadPath: 'books/vol3-2115.epub',
-      pagesRead: 3,
+      pagesRead: 2,
       chapterEpubIndex: 1,
       syncProgress: false,
     });
@@ -1225,7 +1225,7 @@ describe('native progress transactions against SQLite', () => {
         volumeId: 430,
         chapterId: 102,
         pageNum: 35,
-        bookScrollId: '//body/DocFragment[3]/body/p[4]',
+        bookScrollId: '//body/p[4]',
       },
       expect.any(AbortSignal),
     );
@@ -3074,7 +3074,7 @@ describe('native progress transactions against SQLite', () => {
       volumeId: 430,
       chapterId: 102,
       pageNum: 150,
-      bookScrollId: '//body/DocFragment[7]/body/p[3]',
+      bookScrollId: '//body/p[3]',
     });
     expect(native.database?.prepare('PRAGMA foreign_key_check').all() ?? []).toEqual([]);
   });
@@ -4706,8 +4706,8 @@ describe('native progress transactions against SQLite', () => {
     const confirmed = await reopened.getReadingState(book.id);
     expect(confirmed).toMatchObject({
       chapterLabel: 'Chapter 2: Harbor',
-      serverPageNum: 2,
-      serverXpath: '//body/DocFragment[2]/body/p[4]',
+      serverPageNum: 1,
+      serverXpath: '//body/p[4]',
       pendingSync: false,
     });
 
@@ -4722,9 +4722,13 @@ describe('native progress transactions against SQLite', () => {
     const pendingAfterConfirm = await reopened.getReadingState(book.id);
     expect(pendingAfterConfirm).toMatchObject({
       chapterLabel: 'Chapter 3: Beacon',
-      serverPageNum: 2,
-      serverXpath: '//body/DocFragment[2]/body/p[4]',
+      serverPageNum: 1,
+      serverXpath: '//body/p[4]',
       pendingSync: true,
+    });
+    expect(await reopened.getBookById(book.id)).toMatchObject({
+      localPercentage: 0.41,
+      hasActiveLocator: true,
     });
 
     const accepted = await reopened.acceptRemoteProgress(
@@ -4844,8 +4848,8 @@ describe('native progress transactions against SQLite', () => {
     );
     expect(JSON.parse((await database.getPendingSync(server.id))[0]!.payload)).toMatchObject({
       chapterId: 500,
-      pageNum: 10,
-      bookScrollId: '//body/DocFragment[10]/body/p[1]',
+      pageNum: 9,
+      bookScrollId: '//body/p[1]',
     });
 
     // 2. Startup recovery preserves catalog remote_file_size and pages
@@ -4903,7 +4907,7 @@ describe('native progress transactions against SQLite', () => {
       bookScrollId: null,
     });
 
-    // 4. In-progress 10-page book at pageNum = 5 upgraded to 25 pages uploads pageNum = 13 across in-place and lineage-remapped reconciliations
+    // 4. In-progress 10-page book at pageNum = 4 upgraded to 25 pages uploads pageNum = 10 across in-place and lineage-remapped reconciliations
     const inProgressBook = {
       ...book,
       id: 'server:53:530',
@@ -4933,7 +4937,7 @@ describe('native progress transactions against SQLite', () => {
     ]);
     expect(await database.getBookById(inProgressBook.id)).toMatchObject({
       pages: 25,
-      pagesRead: 13,
+      pagesRead: 10,
       downloadedPages: 10,
       downloadOutdated: true,
     });
@@ -4942,10 +4946,10 @@ describe('native progress transactions against SQLite', () => {
     )!;
     expect(JSON.parse(inPlacePending.payload)).toMatchObject({
       chapterId: 530,
-      pageNum: 13,
+      pageNum: 10,
       bookScrollId: null,
     });
-    // Lineage remap at 25 pages keeps pageNum = 13 without double-scaling
+    // Lineage remap at 25 pages keeps pageNum = 10 without double-scaling
     await database.reconcileBooks(server.id, [
       {
         ...inProgressBook,
@@ -4961,7 +4965,7 @@ describe('native progress transactions against SQLite', () => {
     expect(remappedSqlite).toMatchObject({
       id: 'server:54:540',
       pages: 25,
-      pagesRead: 13,
+      pagesRead: 10,
       downloadedPages: 10,
       downloadOutdated: true,
     });
@@ -4971,7 +4975,7 @@ describe('native progress transactions against SQLite', () => {
     expect(JSON.parse(remappedPending.payload)).toMatchObject({
       seriesId: 54,
       chapterId: 540,
-      pageNum: 13,
+      pageNum: 10,
       bookScrollId: null,
     });
 

@@ -10,7 +10,7 @@ import {
 } from '@capacitor-community/sqlite';
 import { isMessageKey, type MessageDescriptor } from '../i18n/index.svelte';
 import { toKavitaPageNumber } from '../sync/conflict';
-import { parseKavitaXPath } from '../reader/kavita-xpath';
+import { descopeKavitaXPath, parseKavitaXPath } from '../reader/kavita-xpath';
 import { normalizeKavitaUtcTimestamp, sanitizeEpubFileName } from '../kavita/normalization';
 import {
   extractNormalizedWorkIsbn,
@@ -118,6 +118,10 @@ export interface BookRecord {
   remoteProgressKnown?: boolean;
   /** False means Kavita omitted a usable last-read date from this metadata snapshot. */
   remoteReadDateKnown?: boolean;
+  /** Fractional reading progress (0..1) projected from local reading_state when present. */
+  localPercentage?: number | null;
+  /** True when local reading_state holds an active in-progress locator (CFI or XPath). */
+  hasActiveLocator?: boolean;
 }
 
 export interface SeriesFingerprint {
@@ -252,11 +256,24 @@ function scalePreservedPagesRead(
   readingPercentage?: number | null,
 ): number {
   if (newPages <= 0) return oldPagesRead;
+  const activeSingleSpine =
+    oldPages === 1 && typeof readingPercentage === 'number' && readingPercentage < 1;
   const completed =
-    (oldPages > 0 && oldPagesRead >= oldPages) ||
+    (!activeSingleSpine && oldPages > 0 && oldPagesRead >= oldPages) ||
     (typeof readingPercentage === 'number' && readingPercentage >= 1);
   if (completed) {
     return oldPages > 0 && newPages !== oldPages ? newPages : Math.max(oldPagesRead, newPages);
+  }
+  if (
+    activeSingleSpine &&
+    newPages > 1 &&
+    typeof readingPercentage === 'number' &&
+    readingPercentage > 0
+  ) {
+    return Math.min(
+      Math.max(0, newPages - 1),
+      Math.max(1, Math.round(readingPercentage * newPages)),
+    );
   }
   if (oldPages > 0 && oldPagesRead > 0 && oldPagesRead < oldPages && newPages !== oldPages) {
     return scaleInProgressPageNumber(oldPagesRead, oldPages, newPages);
@@ -4823,7 +4840,18 @@ function formatBrowserBook(
   const downloadedPages = hasDownload
     ? (book.downloadedPages ?? (book.pages > 0 ? book.pages : null))
     : null;
-  return {
+  const readingState = state.readingState[book.id];
+  const localPercentage =
+    typeof readingState?.percentage === 'number' && Number.isFinite(readingState.percentage)
+      ? readingState.percentage
+      : undefined;
+  const hasActiveLocator = Boolean(
+    readingState &&
+    (typeof readingState.percentage !== 'number' || readingState.percentage < 1) &&
+    ((typeof readingState.cfi === 'string' && readingState.cfi.trim().length > 0) ||
+      (typeof readingState.xpath === 'string' && readingState.xpath.trim().length > 0)),
+  );
+  const nextBook: BookRecord = {
     ...book,
     ...(book.fileName !== undefined ? { fileName: sanitizeEpubFileName(book.fileName) } : {}),
     ...(book.syncProgress !== undefined ? { syncProgress: book.syncProgress !== false } : {}),
@@ -4841,6 +4869,15 @@ function formatBrowserBook(
     }),
     hasLocalData: hasBrowserLocalData(state, book),
   };
+  delete nextBook.localPercentage;
+  delete nextBook.hasActiveLocator;
+  if (localPercentage !== undefined) {
+    nextBook.localPercentage = localPercentage;
+  }
+  if (hasActiveLocator) {
+    nextBook.hasActiveLocator = true;
+  }
+  return nextBook;
 }
 
 function bookSelectColumns(includeDescription: boolean): string {
@@ -4849,6 +4886,16 @@ function bookSelectColumns(includeDescription: boolean): string {
       download_path, download_status, file_size, remote_file_size, downloaded_bytes,
       downloaded_pages, chapter_key, chapter_epub_index, multi_file_chapter, sync_progress,
       remote_available, has_cover_image, sort_order, min_number, volume_number,
+      (SELECT percentage FROM reading_state WHERE reading_state.book_id = books.id) AS reading_percentage,
+      CASE WHEN EXISTS (
+        SELECT 1 FROM reading_state
+        WHERE reading_state.book_id = books.id
+          AND (reading_state.percentage IS NULL OR reading_state.percentage < 1)
+          AND (
+            (reading_state.cfi IS NOT NULL AND TRIM(reading_state.cfi) <> '')
+            OR (reading_state.kavita_xpath IS NOT NULL AND TRIM(reading_state.kavita_xpath) <> '')
+          )
+      ) THEN 1 ELSE 0 END AS has_active_locator,
       CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
 }
 
@@ -4868,6 +4915,8 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
   const downloadedPages =
     rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
   const writers = parseWritersJson(row.writers_json);
+  const localPercentage = parseNullableNumber(row.reading_percentage);
+  const hasActiveLocator = row.has_active_locator != null && Number(row.has_active_locator) !== 0;
   return {
     id: String(row.id),
     serverId: String(row.server_id),
@@ -4907,6 +4956,8 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
       downloadedPages,
     }),
     hasLocalData: row.has_local_data == null ? hasDownload : Number(row.has_local_data) !== 0,
+    ...(localPercentage !== null ? { localPercentage } : {}),
+    ...(hasActiveLocator ? { hasActiveLocator: true } : {}),
     ...(row.chapter_key ? { chapterKey: String(row.chapter_key) } : {}),
     remoteAvailable: Number(row.remote_available ?? 1) !== 0,
     sortOrder: parseNullableNumber(row.sort_order),
@@ -5308,7 +5359,7 @@ export async function saveLocalProgress(
             volumeId: target.volumeId,
             chapterId: target.chapterId,
             pageNum: pagesRead,
-            bookScrollId: incompatibleSpine ? null : xpath,
+            bookScrollId: incompatibleSpine ? null : descopeKavitaXPath(xpath),
             ...(totalPages > 0 ? { pageCount: totalPages } : {}),
           }),
           serverId: target.serverId,
@@ -5383,7 +5434,7 @@ export async function saveLocalProgress(
       volumeId: targetBook.volumeId,
       chapterId: targetBook.chapterId,
       pageNum: pagesRead,
-      bookScrollId: incompatibleSpine ? null : xpath,
+      bookScrollId: incompatibleSpine ? null : descopeKavitaXPath(xpath),
       ...(totalPages > 0 ? { pageCount: totalPages } : {}),
     };
     await runNativeStatementSet(db, [

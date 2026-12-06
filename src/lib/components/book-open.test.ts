@@ -2798,7 +2798,7 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
       downloadOutdated: false,
     });
 
-    // Reading at spine index 9 records 1x progress (pageNum = 10), not 2.5x
+    // Reading at spine index 9 records 1x progress (pageNum = 9), not 2.5x
     await saveLocalProgress(
       afterRefresh!,
       'epubcfi(/6/20!/4/2/1:0)',
@@ -2809,8 +2809,8 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
     const pending = await DatabaseActual.getPendingSync(server.id);
     expect(JSON.parse(pending[0]!.payload)).toMatchObject({
       chapterId: 10,
-      pageNum: 10,
-      bookScrollId: '//body/DocFragment[10]/body/p[1]',
+      pageNum: 9,
+      bookScrollId: '//body/p[1]',
     });
   });
 

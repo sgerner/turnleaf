@@ -715,7 +715,12 @@ export async function waitForStableChapterPosition(web, number, expected) {
   });
 }
 
-export async function waitForStablePassageUpload(uploads, startIndex, expectedPath) {
+export async function waitForStablePassageUpload(
+  uploads,
+  startIndex,
+  expectedPath,
+  expectedPageNum = 1,
+) {
   let previousPayload = null;
   let consecutiveSamples = 0;
   return waitFor('stable upload of the restored passage', () => {
@@ -723,8 +728,10 @@ export async function waitForStablePassageUpload(uploads, startIndex, expectedPa
     if (
       !progress ||
       progress.chapterId !== 1 ||
+      progress.pageNum !== expectedPageNum ||
       typeof progress.bookScrollId !== 'string' ||
-      !progress.bookScrollId.includes(expectedPath)
+      !progress.bookScrollId.includes(expectedPath) ||
+      progress.bookScrollId.includes('/DocFragment[')
     ) {
       previousPayload = null;
       consecutiveSamples = 0;
@@ -1153,8 +1160,13 @@ async function run() {
       const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
       return status?.connectionType === 'wifi' && status?.connected === false;
     });
-    const expectedPassagePath = `/DocFragment[${restoredPosition.chapter}]/body/p[${restoredPosition.paragraphIndex}]`;
-    await waitForStablePassageUpload(fixture.uploads, uploadCount, expectedPassagePath);
+    const expectedPassagePath = `/body/p[${restoredPosition.paragraphIndex}]`;
+    await waitForStablePassageUpload(
+      fixture.uploads,
+      uploadCount,
+      expectedPassagePath,
+      restoredPosition.chapter - 1,
+    );
     const syncNetworkStatus = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
     if (syncNetworkStatus?.connectionType !== 'wifi' || syncNetworkStatus?.connected !== false) {
       throw new Error(

@@ -59,4 +59,48 @@ describe('Continue reading', () => {
       selectContinueBook([volumeTen, otherSeries, siblingEdition, completed, volumeTwo], false),
     ).toBe(volumeTwo);
   });
+
+  it('selects active single-spine and Chapter 1 EPUBs without treating them as completed or unread', () => {
+    const activeSingleSpine = createTestBook({
+      id: 'single-spine',
+      seriesId: 5,
+      chapterId: 1,
+      volumeNumber: 1,
+      pages: 1,
+      pagesRead: 1,
+      localPercentage: 0.52,
+      hasActiveLocator: true,
+      lastReadAt: '2026-01-03T00:00:00Z',
+    });
+    const nextVolume = createTestBook({
+      id: 'single-spine-v2',
+      seriesId: 5,
+      chapterId: 2,
+      volumeNumber: 2,
+      pages: 1,
+      pagesRead: 0,
+    });
+    expect(selectContinueBook([activeSingleSpine, nextVolume], false)).toBe(activeSingleSpine);
+
+    // Once completed (hasActiveLocator cleared), advances to next unread volume
+    const completedSingleSpine = createTestBook({
+      ...activeSingleSpine,
+      localPercentage: 1,
+      hasActiveLocator: false,
+    });
+    expect(selectContinueBook([completedSingleSpine, nextVolume], false)).toBe(nextVolume);
+
+    // Chapter 1 of a multi-spine book (pagesRead === 0 with localPercentage > 0) resumes in-progress
+    const chapterOneBook = createTestBook({
+      id: 'chapter-one',
+      seriesId: 6,
+      chapterId: 10,
+      pages: 10,
+      pagesRead: 0,
+      localPercentage: 0.08,
+      hasActiveLocator: true,
+      lastReadAt: '2026-01-04T00:00:00Z',
+    });
+    expect(selectContinueBook([chapterOneBook], false)).toBe(chapterOneBook);
+  });
 });

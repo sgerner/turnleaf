@@ -1883,13 +1883,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pageIndex: 2,
       pageCount: 5,
     });
-    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 65);
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 64);
     expect(latestMockReaderProps?.onRetryDownload).toBeDefined();
 
     await latestMockReaderProps!.onRetryDownload!();
 
     await expect(getBooks(server.id)).resolves.toMatchObject([
-      expect.objectContaining({ id: seededBook.id, pagesRead: 65 }),
+      expect.objectContaining({ id: seededBook.id, pagesRead: 64 }),
     ]);
   });
 
@@ -1909,15 +1909,15 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pageIndex: 1,
       pageCount: 4,
     });
-    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 45);
+    await waitForCondition(async () => (await getBooks(server.id))[0]?.pagesRead === 44);
     latestMockReaderProps!.onBack();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
 
     expect(target.textContent).toContain('Continue reading');
-    expect(target.textContent).toContain('45%');
+    expect(target.textContent).toContain('44%');
     expect(
       target.querySelector('article [role="progressbar"]')?.getAttribute('aria-valuenow'),
-    ).toBe('45');
+    ).toBe('44');
   });
 
   it('uploads promptly after settling a move into another EPUB chapter', async () => {
@@ -1962,7 +1962,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       spineIndex: 2,
     });
     await waitForCondition(() => uploads.length > 0);
-    expect(uploads).toEqual([3]);
+    expect(uploads).toEqual([2]);
   });
 
   it('persists the final queued reader location through close and reopen, then ignores a stale reader after a connection switch', async () => {
@@ -4893,7 +4893,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(detailSeriesCalls).toEqual([]);
     const afterDeltaBooks = await getBooks(server.id);
     expect(afterDeltaBooks.map((item) => item.id)).toHaveLength(10);
-    expect(afterDeltaBooks.find((item) => item.id === 'server-1:1:10:2115')?.pagesRead).toBe(2);
+    expect(afterDeltaBooks.find((item) => item.id === 'server-1:1:10:2115')?.pagesRead).toBe(1);
   });
 
   it.each([false, true])(
@@ -4986,8 +4986,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       expect(requestedPaths.filter((p) => p === '/api/Reader/progress').length).toBe(1);
       await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
         chapterLabel: 'Chapter 2: Morning',
-        serverPageNum: 2,
-        serverXpath: '//body/DocFragment[2]/body/p[3]',
+        serverPageNum: 1,
+        serverXpath: '//body/p[3]',
         pendingSync: false,
       });
 
@@ -5038,8 +5038,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
       await expect(getReadingState(seededBook.id)).resolves.toMatchObject({
         chapterLabel: 'Chapter 3: Noon',
-        serverPageNum: 3,
-        serverXpath: '//body/DocFragment[3]/body/p[8]',
+        serverPageNum: 2,
+        serverXpath: '//body/p[8]',
         pendingSync: false,
       });
 
@@ -5289,10 +5289,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .click();
 
     await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
-    expect(progressEvents).toEqual([
-      'upload://body/DocFragment[2]/body/p[2]',
-      'get://body/DocFragment[2]/body/p[2]',
-    ]);
+    expect(progressEvents).toEqual(['upload://body/p[2]', 'get://body/p[2]']);
     expect(target.querySelector('#reader-sync-confirm-title')).toBeNull();
     const stateAfterSync = await getReadingState(seededBook.id);
     expect(stateAfterSync).toMatchObject({
@@ -5341,7 +5338,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       listener({ isActive: false });
     }
 
-    await waitForCondition(() => progressEvents.includes('upload://body/DocFragment[2]/body/p[4]'));
+    await waitForCondition(() => progressEvents.includes('upload://body/p[4]'));
     const stateAfterBackground = await getReadingState(seededBook.id);
     expect(stateAfterBackground).toMatchObject({
       cfi: laterSearchLocation.cfi,
@@ -5407,4 +5404,321 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
     expect(await getPendingSync(server.id)).toHaveLength(1);
   });
+
+  it.each([false, true])(
+    'displays 52 percent single-spine progress with Hide done active, uploads { pageNum: 1, bookScrollId: "//body/..." }, and preserves local CFIs on online reopen for single-spine and Chapter 1 books (syncFurthest=%s)',
+    async (syncFurthest) => {
+      await setPreference('syncFurthest', String(syncFurthest));
+      await setPreference('autoSyncFurthest', String(syncFurthest));
+
+      const singleSpineBook: BookRecord = {
+        ...seededBook,
+        id: 'server-1:2:20',
+        seriesId: 2,
+        volumeId: 2,
+        chapterId: 20,
+        title: 'Single Spine Novella',
+        series: 'Single Spine Novella',
+        pages: 1,
+        pagesRead: 0,
+        fileSize: 1024,
+        downloadPath: 'books/server-1-2-20.epub',
+        downloadStatus: 'available',
+      };
+      const chapterOneBook: BookRecord = {
+        ...seededBook,
+        id: 'server-1:3:30',
+        seriesId: 3,
+        volumeId: 3,
+        chapterId: 30,
+        title: 'Ten Chapter Novel',
+        series: 'Ten Chapter Novel',
+        pages: 10,
+        pagesRead: 0,
+        downloadPath: 'books/server-1-3-30.epub',
+        downloadStatus: 'available',
+      };
+      await reconcileBooks(server.id, [singleSpineBook, chapterOneBook]);
+
+      let singleSpineRemote = {
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 2,
+        chapterId: 20,
+        pageNum: 0,
+        bookScrollId: null as string | null,
+        lastModifiedUtc: '2026-09-09T10:00:00Z',
+      };
+      const uploadedBodies: Array<{
+        chapterId: number;
+        pageNum: number;
+        bookScrollId: string | null;
+      }> = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/Reader/get-progress') {
+          const chapterId = Number(url.searchParams.get('chapterId'));
+          if (chapterId === 20) {
+            return jsonResponse(singleSpineRemote);
+          }
+          // Kavita ReaderService.cs returns empty { pageNum: 0, bookScrollId: null } when userProgress is null
+          return jsonResponse({
+            libraryId: 1,
+            seriesId: 3,
+            volumeId: 3,
+            chapterId: 30,
+            pageNum: 0,
+            bookScrollId: null,
+          });
+        }
+        if (url.pathname === '/api/Reader/progress') {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            chapterId: number;
+            pageNum: number;
+            bookScrollId: string | null;
+          };
+          uploadedBodies.push(body);
+          if (body.chapterId === 20) {
+            singleSpineRemote = {
+              ...singleSpineRemote,
+              pageNum: body.pageNum,
+              bookScrollId: body.bookScrollId,
+              lastModifiedUtc: '2026-09-09T10:05:00Z',
+            };
+          }
+          // For chapterId === 30 with pageNum === 0, simulate Kavita ReaderService.cs no-op (HTTP 200 without persisting AppUserProgress)
+          return new Response(null, { status: 204 });
+        }
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([
+            {
+              id: 2,
+              name: 'Single Spine Novella',
+              libraryId: 1,
+              format: 3,
+              pages: 1,
+              pagesRead: singleSpineRemote.pageNum,
+              created: '2026-09-01T00:00:00Z',
+              latestReadDate: singleSpineRemote.lastModifiedUtc,
+              coverImage: null,
+            },
+            {
+              id: 3,
+              name: 'Ten Chapter Novel',
+              libraryId: 1,
+              format: 3,
+              pages: 10,
+              pagesRead: 0,
+              created: '2026-09-01T00:00:00Z',
+              latestReadDate: '2026-09-01T00:00:00Z',
+              coverImage: null,
+            },
+          ]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          const seriesId = Number(url.searchParams.get('seriesId'));
+          if (seriesId === 2) {
+            return jsonResponse({
+              chapters: [],
+              specials: [],
+              storylineChapters: [],
+              volumes: [
+                {
+                  id: 2,
+                  chapters: [
+                    {
+                      id: 20,
+                      volumeId: 2,
+                      title: 'Single Spine Novella',
+                      titleName: 'Single Spine Novella',
+                      pages: 1,
+                      pagesRead: singleSpineRemote.pageNum,
+                      summary: '',
+                      format: 3,
+                      files: [{ id: 200, bytes: 1024, pages: 1, extension: '.epub', format: 3 }],
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          return jsonResponse({
+            chapters: [],
+            specials: [],
+            storylineChapters: [],
+            volumes: [
+              {
+                id: 3,
+                chapters: [
+                  {
+                    id: 30,
+                    volumeId: 3,
+                    title: 'Ten Chapter Novel',
+                    titleName: 'Ten Chapter Novel',
+                    pages: 10,
+                    pagesRead: 0,
+                    summary: '',
+                    format: 3,
+                    files: [{ id: 300, bytes: 2048, pages: 10, extension: '.epub', format: 3 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse({});
+      });
+
+      const { target } = await mountLibrary();
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[data-book-id="server-1:2:20"] [data-book-open]')),
+      );
+
+      // 1. Read single-spine EPUB to 52%, close, verify upload, Continue reading, card progress bar, and Hide done visibility
+      target
+        .querySelector<HTMLButtonElement>('[data-book-id="server-1:2:20"] [data-book-open]')!
+        .click();
+      flushSync();
+      await waitForCondition(() => Boolean(target.querySelector('[data-mock-reader="true"]')));
+      const firstProps = latestMockReaderProps!;
+      firstProps.onRelocated({
+        cfi: 'epubcfi(/6/2!/4/10/1:18)',
+        xpath: '//body/DocFragment[1]/body/p[5]',
+        percentage: 0.52,
+        href: 'novella.xhtml',
+        spineIndex: 0,
+        pageIndex: 4,
+        pageCount: 9,
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+
+      firstProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+      expect(uploadedBodies).toContainEqual(
+        expect.objectContaining({
+          chapterId: 20,
+          pageNum: 1,
+          bookScrollId: '//body/p[5]',
+        }),
+      );
+
+      // Hide done (hideCompleted) is enabled by default; active single-spine card stays visible and shows 52%
+      const singleCard = target.querySelector('[data-book-id="server-1:2:20"]');
+      expect(singleCard).not.toBeNull();
+      expect(singleCard?.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+        '52',
+      );
+      expect(target.textContent).toContain('Continue reading');
+      expect(target.textContent).toContain('52%');
+
+      // Reopen single-spine EPUB online: exact CFI is preserved (including when legacy baseline was unbootstrapped)
+      const savedBeforeReopen = await getReadingState(singleSpineBook.id);
+      expect(savedBeforeReopen?.cfi).toBe('epubcfi(/6/2!/4/10/1:18)');
+      target
+        .querySelector<HTMLButtonElement>('[data-book-id="server-1:2:20"] [data-book-open]')!
+        .click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== firstProps,
+      );
+      expect(latestMockReaderProps!.initialCfi).toBe('epubcfi(/6/2!/4/10/1:18)');
+      expect((await getReadingState(singleSpineBook.id))?.cfi).toBe('epubcfi(/6/2!/4/10/1:18)');
+      latestMockReaderProps!.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+
+      // 2. Read Chapter 1 (spineIndex 0) of a 10-chapter EPUB, sync online (Kavita returns empty { pageNum: 0, bookScrollId: null }), and reopen
+      const prevProps = latestMockReaderProps;
+      target
+        .querySelector<HTMLButtonElement>('[data-book-id="server-1:3:30"] [data-book-open]')!
+        .click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== prevProps,
+      );
+      const ch1OpenProps = latestMockReaderProps!;
+      ch1OpenProps.onRelocated({
+        cfi: 'epubcfi(/6/2!/4/8/1:6)',
+        xpath: '//body/DocFragment[1]/body/p[4]',
+        percentage: 0.08,
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        pageIndex: 2,
+        pageCount: 6,
+      });
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 1);
+      ch1OpenProps.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+
+      expect(uploadedBodies).toContainEqual(
+        expect.objectContaining({
+          chapterId: 30,
+          pageNum: 0,
+          bookScrollId: '//body/p[4]',
+        }),
+      );
+      expect(
+        target
+          .querySelector('[data-book-id="server-1:3:30"] [role="progressbar"]')
+          ?.getAttribute('aria-valuenow'),
+      ).toBe('8');
+
+      target
+        .querySelector<HTMLButtonElement>('[data-book-id="server-1:3:30"] [data-book-open]')!
+        .click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== ch1OpenProps,
+      );
+      expect(latestMockReaderProps!.initialCfi).toBe('epubcfi(/6/2!/4/8/1:6)');
+      expect((await getReadingState(chapterOneBook.id))?.cfi).toBe('epubcfi(/6/2!/4/8/1:6)');
+
+      // 3. Verify localMatchesRemoteBaseline matches identical unscoped Kavita Web positions when baseline is null
+      latestMockReaderProps!.onBack();
+      flushSync();
+      await waitForCondition(() => target.querySelector('[data-mock-reader="true"]') === null);
+
+      const rawStorage = JSON.parse(
+        window.localStorage.getItem('turnleaf_browser_database_v1') ?? '{}',
+      );
+      rawStorage.readingState[singleSpineBook.id].serverPageNum = null;
+      rawStorage.readingState[singleSpineBook.id].serverXpath = null;
+      window.localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(rawStorage));
+
+      const beforeBootstrapProps = latestMockReaderProps;
+      target
+        .querySelector<HTMLButtonElement>('[data-book-id="server-1:2:20"] [data-book-open]')!
+        .click();
+      flushSync();
+      await waitForCondition(
+        () =>
+          Boolean(target.querySelector('[data-mock-reader="true"]')) &&
+          latestMockReaderProps !== beforeBootstrapProps,
+      );
+      expect(latestMockReaderProps!.initialCfi).toBe('epubcfi(/6/2!/4/10/1:18)');
+      await waitForCondition(
+        async () => (await getReadingState(singleSpineBook.id))?.serverPageNum === 1,
+      );
+      await expect(getReadingState(singleSpineBook.id)).resolves.toMatchObject({
+        cfi: 'epubcfi(/6/2!/4/10/1:18)',
+        serverPageNum: 1,
+        serverXpath: '//body/p[5]',
+      });
+    },
+  );
 });

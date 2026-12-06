@@ -47,6 +47,15 @@ export function toKavitaXPath(contentXPath: string, spineIndex: number): string 
   return `//body/DocFragment[${spineIndex + 1}]/body${content.startsWith('/') ? content : `/${content}`}`;
 }
 
+export function descopeKavitaXPath(xpath: string | null | undefined): string | null {
+  const trimmed = xpath?.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  const match = matchKavitaXPath(trimmed);
+  if (!match) return trimmed;
+  const content = match.content.replace(/\/+$/, '');
+  return `//body${content}`;
+}
+
 // Kavita Web sends the spine index separately from a chapter-scoped body locator.
 export function scopeKavitaXPath(
   xpath: string | null | undefined,
@@ -55,7 +64,11 @@ export function scopeKavitaXPath(
 ): string | null {
   if (!xpath) return null;
   if (matchKavitaXPath(xpath.trim())) return xpath;
-  if (pageNum == null || !Number.isSafeInteger(pageNum) || pageNum < 0 || pageNum >= totalPages) {
+  if (totalPages <= 0 || pageNum == null || !Number.isSafeInteger(pageNum) || pageNum < 0) {
+    return xpath;
+  }
+  const spineIndex = totalPages === 1 && pageNum === 1 ? 0 : pageNum;
+  if (spineIndex >= totalPages) {
     return xpath;
   }
   const body = xpath.trim().match(/^\/{1,2}(?:html(?:\[1\])?\/)?body(?:\[1\])?(?<content>\/.*)?$/i);
@@ -67,7 +80,7 @@ export function scopeKavitaXPath(
     if (!match || !Number.isSafeInteger(Number(match[2] ?? 1))) return xpath;
     steps.push(`${match[1]}[${match[2] ?? 1}]`);
   }
-  return toKavitaXPath(`/html/body${steps.length > 0 ? '/' + steps.join('/') : ''}`, pageNum);
+  return toKavitaXPath(`/html/body${steps.length > 0 ? '/' + steps.join('/') : ''}`, spineIndex);
 }
 
 export function resolveContentXPath(document: Document, xpath: string): Element | null {

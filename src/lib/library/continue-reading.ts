@@ -5,6 +5,22 @@ function isAvailable(book: BookRecord, offline: boolean): boolean {
   return Boolean(book.downloadPath) || (!offline && book.remoteAvailable !== false);
 }
 
+function hasReadingProgress(book: BookRecord): boolean {
+  return (
+    book.pagesRead > 0 ||
+    Boolean(book.hasActiveLocator) ||
+    (typeof book.localPercentage === 'number' && book.localPercentage > 0)
+  );
+}
+
+function isCompletedBook(book: BookRecord): boolean {
+  return (
+    book.pages > 0 &&
+    book.pagesRead >= book.pages &&
+    !(book.pages === 1 && Boolean(book.hasActiveLocator))
+  );
+}
+
 export function selectContinueBook(
   books: readonly BookRecord[],
   offline: boolean,
@@ -12,8 +28,8 @@ export function selectContinueBook(
   let latest: BookRecord | null = null;
   let inProgress: BookRecord | null = null;
   for (const book of books) {
-    if (book.pages <= 0 || book.pagesRead <= 0) continue;
-    if (book.pagesRead < book.pages) {
+    if (book.pages <= 0 || !hasReadingProgress(book)) continue;
+    if (!isCompletedBook(book)) {
       if (!isAvailable(book, offline)) continue;
       if (!inProgress || (book.lastReadAt ?? '') > (inProgress.lastReadAt ?? '')) {
         inProgress = book;
@@ -21,7 +37,7 @@ export function selectContinueBook(
     }
     if (book.lastReadAt && (!latest || book.lastReadAt > (latest.lastReadAt ?? ''))) latest = book;
   }
-  if (!latest || latest.pagesRead < latest.pages) return inProgress;
+  if (!latest || !isCompletedBook(latest)) return inProgress;
 
   const completed = latest;
   const peers = sortLibraryBooks(
@@ -37,7 +53,7 @@ export function selectContinueBook(
       .find(
         (book) =>
           book.chapterId !== completed.chapterId &&
-          book.pagesRead === 0 &&
+          !hasReadingProgress(book) &&
           isAvailable(book, offline),
       ) ?? inProgress
   );

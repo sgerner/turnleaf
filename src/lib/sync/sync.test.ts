@@ -879,8 +879,8 @@ it('records serverPageNum and serverXpath on readingState after flushProgress su
   expect(saveProgress).toHaveBeenCalledOnce();
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
     chapterLabel: 'Prologue',
-    serverPageNum: 1,
-    serverXpath: '//body/DocFragment[1]/body/p[2]',
+    serverPageNum: 0,
+    serverXpath: '//body/p[2]',
     pendingSync: false,
   });
 });
@@ -928,14 +928,14 @@ it('re-verifies the active sync_queue revision before client.saveProgress and sk
   expect(saveProgress).toHaveBeenCalledTimes(1);
   expect(saveProgress).toHaveBeenCalledWith(
     expect.objectContaining({
-      pageNum: 4,
-      bookScrollId: '//body/DocFragment[4]/body/p[9]',
+      pageNum: 3,
+      bookScrollId: '//body/p[9]',
     }),
     expect.any(AbortSignal),
   );
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
-    serverPageNum: 4,
-    serverXpath: '//body/DocFragment[4]/body/p[9]',
+    serverPageNum: 3,
+    serverXpath: '//body/p[9]',
     pendingSync: false,
   });
 });
