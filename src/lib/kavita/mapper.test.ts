@@ -1994,3 +1994,29 @@ it('preserves multi-file sibling EPUB IDs and single-file chapter IDs when remap
     { id: 'rotated-1:7:701', serverId: 'rotated-1' },
   ]);
 });
+it('resolves 48 active cover slots in under 1ms across a 10,000-book catalog', () => {
+  const tenThousandBooks = Array.from({ length: 10_000 }, (_, index) => {
+    const id = index + 1;
+    return {
+      seriesId: id,
+      volumeId: 1,
+      chapterId: id,
+      coverKey: `s${id}-v1-c${id}.cvs--r1`,
+    };
+  });
+  const tenThousandSlotMap = indexCoverKeysBySlot(tenThousandBooks);
+  expect(tenThousandSlotMap.size).toBe(10_000);
+
+  const targetSlots = Array.from({ length: 48 }, (_, index) => {
+    const id = 9_953 + index;
+    return `s${id}-v1-c${id}`;
+  });
+  for (const slot of targetSlots) {
+    expect(tenThousandSlotMap.get(slot)).toBe(`${slot}.cvs--r1`);
+  }
+  const start = performance.now();
+  const resolved = targetSlots.map((slot) => tenThousandSlotMap.get(slot) ?? null);
+  const elapsedMs = performance.now() - start;
+  expect(resolved).toHaveLength(48);
+  expect(elapsedMs).toBeLessThan(1);
+});

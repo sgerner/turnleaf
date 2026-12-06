@@ -97,6 +97,7 @@
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
+    OFFLINE_COVER_MISS,
     type KeyedCoverLoadItem,
   } from '../downloads/cover-loader';
   import { hasKnownShelfItemCount, KavitaClient, KavitaError } from '../kavita/client';
@@ -673,6 +674,9 @@
         const coverCredentialRef = activeServer.credentialRef;
         if (!isCurrentConnection(coverGeneration, coverServerId, coverCredentialRef)) return null;
         return (async () => {
+          const offlineFallback =
+            !canAttemptKavitaRequest(reachability, { manual: false }) ||
+            (!initialRefreshPending && isNativeTransportUnsettled());
           try {
             return await cacheCover(
               client.coverUrls(coverKey),
@@ -683,15 +687,28 @@
               false,
               serverOrigin,
               {
-                offlineFallback:
-                  !canAttemptKavitaRequest(reachability, { manual: false }) ||
-                  (!initialRefreshPending && isNativeTransportUnsettled()),
+                offlineFallback,
               },
               currentCoverKeyForSlot,
             );
           } catch (error) {
             if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
               throw error;
+            }
+            if (!isCurrentConnection(coverGeneration, coverServerId, coverCredentialRef)) {
+              return OFFLINE_COVER_MISS;
+            }
+            if (!reachability.offline && isNativeTransportUnsettled()) {
+              pendingSettledCoverReload = true;
+            }
+            if (
+              offlineFallback ||
+              destroyed ||
+              initialRefreshPending ||
+              serverTransferBlocked ||
+              isNativeTransportUnsettled()
+            ) {
+              return OFFLINE_COVER_MISS;
             }
             return null;
           }
