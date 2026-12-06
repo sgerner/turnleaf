@@ -660,6 +660,7 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.recentTitle': '最近位置',
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
   'reader.bookmarks.currentPage': '当前页',
+  'reader.bookmarks.markdownHeading': '《{title}》的书签',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',
@@ -687,7 +688,10 @@ export const zhHans: PartialMessages = {
   'reader.annotations.noMatches': '没有符合筛选条件的高亮。',
   'reader.annotations.clearFilters': '清除筛选',
   'reader.annotations.exportMarkdown': '导出 Markdown',
+  'reader.annotations.exportFilteredMarkdown': '导出筛选后的 Markdown（{count}）',
   'reader.annotations.copyMarkdown': '复制 Markdown',
+  'reader.annotations.copyFilteredMarkdown': '复制筛选后的 Markdown（{count}）',
+  'reader.annotations.includeBookmarks': '包含书签（{count}）',
   'reader.annotations.exportedMarkdown': '已导出的 Markdown',
   'reader.annotations.empty': '暂无高亮。',
   'reader.annotations.editNote': '编辑笔记',
@@ -703,7 +707,10 @@ export const zhHans: PartialMessages = {
   'reader.annotations.highlightDeleted': '高亮已删除。',
   'reader.annotations.highlightAndNoteDeleted': '高亮和笔记已删除。',
   'reader.annotations.highlightSaved': '高亮已保存。',
+  'reader.annotations.highlightSavedTruncated': '高亮已保存（已截断为 {max} 个字符）。',
   'reader.annotations.highlightAndNoteSaved': '高亮和笔记已保存。',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    '高亮和笔记已保存（已截断为 {max} 个字符）。',
   'reader.annotations.limitReached': '每本书最多保存 {max} 条高亮。请先删除一条再添加。',
   'reader.annotations.selectionCopied': '已复制选中文本。',
   'reader.annotations.selectionCopyFailed': 'Turnleaf 无法复制所选内容。',
@@ -712,6 +719,8 @@ export const zhHans: PartialMessages = {
   'reader.annotations.savedToDocuments': '已保存到文档目录：{filename}。',
   'reader.annotations.copyFallback': '请从下方文本框复制 Markdown。',
   'reader.annotations.markdownHeading': '《{title}》的笔记',
+  'reader.annotations.markdownAuthor': '作者：{author}',
+  'reader.annotations.markdownSeries': '系列：{series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '跳转到 Kavita 的最新位置？',

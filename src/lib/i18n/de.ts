@@ -749,6 +749,7 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Letzte Positionen',
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
+  'reader.bookmarks.markdownHeading': 'Lesezeichen zu {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
@@ -776,7 +777,10 @@ export const de: PartialMessages = {
   'reader.annotations.noMatches': 'Keine Markierungen entsprechen deinen Filtern.',
   'reader.annotations.clearFilters': 'Filter zurücksetzen',
   'reader.annotations.exportMarkdown': 'Markdown exportieren',
+  'reader.annotations.exportFilteredMarkdown': 'Gefiltertes Markdown exportieren ({count})',
   'reader.annotations.copyMarkdown': 'Markdown kopieren',
+  'reader.annotations.copyFilteredMarkdown': 'Gefiltertes Markdown kopieren ({count})',
+  'reader.annotations.includeBookmarks': 'Lesezeichen einschließen ({count})',
   'reader.annotations.exportedMarkdown': 'Exportiertes Markdown',
   'reader.annotations.empty': 'Noch keine Markierungen.',
   'reader.annotations.editNote': 'Notiz bearbeiten',
@@ -794,7 +798,11 @@ export const de: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Markierung gelöscht.',
   'reader.annotations.highlightAndNoteDeleted': 'Markierung und Notiz gelöscht.',
   'reader.annotations.highlightSaved': 'Markierung gespeichert.',
+  'reader.annotations.highlightSavedTruncated':
+    'Markierung gespeichert (auf {max} Zeichen gekürzt).',
   'reader.annotations.highlightAndNoteSaved': 'Markierung und Notiz gespeichert.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Markierung und Notiz gespeichert (auf {max} Zeichen gekürzt).',
   'reader.annotations.limitReached':
     'Du kannst bis zu {max} Markierungen pro Buch speichern. Lösche eine, um eine weitere hinzuzufügen.',
   'reader.annotations.selectionCopied': 'Ausgewählter Text kopiert.',
@@ -804,6 +812,8 @@ export const de: PartialMessages = {
   'reader.annotations.savedToDocuments': 'In Dokumente als {filename} gespeichert.',
   'reader.annotations.copyFallback': 'Kopiere das Markdown aus dem Feld unten.',
   'reader.annotations.markdownHeading': 'Notizen zu {title}',
+  'reader.annotations.markdownAuthor': 'Autor: {author}',
+  'reader.annotations.markdownSeries': 'Reihe: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Zur neuesten Kavita-Position wechseln?',

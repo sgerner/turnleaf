@@ -699,6 +699,7 @@ export const hi: PartialMessages = {
   'reader.bookmarks.recentTitle': 'हाल के स्थान',
   'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
   'reader.bookmarks.currentPage': 'वर्तमान पृष्ठ',
+  'reader.bookmarks.markdownHeading': '{title} के बुकमार्क',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',
@@ -726,7 +727,10 @@ export const hi: PartialMessages = {
   'reader.annotations.noMatches': 'कोई हाइलाइट आपके फ़िल्टर से मेल नहीं खाता।',
   'reader.annotations.clearFilters': 'फ़िल्टर साफ़ करें',
   'reader.annotations.exportMarkdown': 'Markdown निर्यात करें',
+  'reader.annotations.exportFilteredMarkdown': 'फ़िल्टर किया गया Markdown निर्यात करें ({count})',
   'reader.annotations.copyMarkdown': 'Markdown कॉपी करें',
+  'reader.annotations.copyFilteredMarkdown': 'फ़िल्टर किया गया Markdown कॉपी करें ({count})',
+  'reader.annotations.includeBookmarks': 'बुकमार्क शामिल करें ({count})',
   'reader.annotations.exportedMarkdown': 'निर्यातित Markdown',
   'reader.annotations.empty': 'अभी कोई हाइलाइट नहीं है।',
   'reader.annotations.editNote': 'नोट संपादित करें',
@@ -744,7 +748,10 @@ export const hi: PartialMessages = {
   'reader.annotations.highlightDeleted': 'हाइलाइट हटाया गया।',
   'reader.annotations.highlightAndNoteDeleted': 'हाइलाइट और नोट हटाए गए।',
   'reader.annotations.highlightSaved': 'हाइलाइट सहेजा गया।',
+  'reader.annotations.highlightSavedTruncated': 'हाइलाइट सहेजा गया ({max} अक्षरों तक संक्षिप्त)।',
   'reader.annotations.highlightAndNoteSaved': 'हाइलाइट और नोट सहेजे गए।',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'हाइलाइट और नोट सहेजे गए ({max} अक्षरों तक संक्षिप्त)।',
   'reader.annotations.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} हाइलाइट सहेज सकते हैं। नया जोड़ने के लिए कोई हाइलाइट हटाएं।',
   'reader.annotations.selectionCopied': 'चयनित टेक्स्ट कॉपी हो गया।',
@@ -754,6 +761,8 @@ export const hi: PartialMessages = {
   'reader.annotations.savedToDocuments': 'दस्तावेज़ में {filename} के रूप में सहेजा गया।',
   'reader.annotations.copyFallback': 'नीचे दिए गए फ़ील्ड से Markdown कॉपी करें।',
   'reader.annotations.markdownHeading': '{title} के नोट्स',
+  'reader.annotations.markdownAuthor': 'लेखक: {author}',
+  'reader.annotations.markdownSeries': 'श्रृंखला: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Kavita की नवीनतम स्थिति पर जाएं?',

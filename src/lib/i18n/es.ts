@@ -734,6 +734,7 @@ export const es: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Ubicaciones recientes',
   'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
   'reader.bookmarks.currentPage': 'página actual',
+  'reader.bookmarks.markdownHeading': 'Marcadores de {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Resaltados y notas',
@@ -761,7 +762,10 @@ export const es: PartialMessages = {
   'reader.annotations.noMatches': 'Ningún resaltado coincide con tus filtros.',
   'reader.annotations.clearFilters': 'Limpiar filtros',
   'reader.annotations.exportMarkdown': 'Exportar Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Exportar Markdown filtrado ({count})',
   'reader.annotations.copyMarkdown': 'Copiar Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copiar Markdown filtrado ({count})',
+  'reader.annotations.includeBookmarks': 'Incluir marcadores ({count})',
   'reader.annotations.exportedMarkdown': 'Markdown exportado',
   'reader.annotations.empty': 'Aún no hay resaltados.',
   'reader.annotations.editNote': 'Editar nota',
@@ -779,7 +783,10 @@ export const es: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Resaltado eliminado.',
   'reader.annotations.highlightAndNoteDeleted': 'Resaltado y nota eliminados.',
   'reader.annotations.highlightSaved': 'Resaltado guardado.',
+  'reader.annotations.highlightSavedTruncated': 'Resaltado guardado (acortado a {max} caracteres).',
   'reader.annotations.highlightAndNoteSaved': 'Resaltado y nota guardados.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Resaltado y nota guardados (acortados a {max} caracteres).',
   'reader.annotations.limitReached':
     'Puedes guardar hasta {max} resaltados por libro. Elimina uno para añadir otro.',
   'reader.annotations.selectionCopied': 'Texto seleccionado copiado.',
@@ -789,6 +796,8 @@ export const es: PartialMessages = {
   'reader.annotations.savedToDocuments': 'Guardado en Documentos como {filename}.',
   'reader.annotations.copyFallback': 'Copia el Markdown del campo de abajo.',
   'reader.annotations.markdownHeading': 'Notas de {title}',
+  'reader.annotations.markdownAuthor': 'Autor: {author}',
+  'reader.annotations.markdownSeries': 'Serie: {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': '¿Ir a la última posición de Kavita?',

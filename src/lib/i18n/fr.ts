@@ -743,6 +743,7 @@ export const fr: PartialMessages = {
   'reader.bookmarks.recentTitle': 'Emplacements récents',
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
   'reader.bookmarks.currentPage': 'page actuelle',
+  'reader.bookmarks.markdownHeading': 'Marque-pages pour {title}',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',
@@ -770,7 +771,10 @@ export const fr: PartialMessages = {
   'reader.annotations.noMatches': 'Aucun surlignage ne correspond à vos filtres.',
   'reader.annotations.clearFilters': 'Effacer les filtres',
   'reader.annotations.exportMarkdown': 'Exporter en Markdown',
+  'reader.annotations.exportFilteredMarkdown': 'Exporter le Markdown filtré ({count})',
   'reader.annotations.copyMarkdown': 'Copier le Markdown',
+  'reader.annotations.copyFilteredMarkdown': 'Copier le Markdown filtré ({count})',
+  'reader.annotations.includeBookmarks': 'Inclure les marque-pages ({count})',
   'reader.annotations.exportedMarkdown': 'Markdown exporté',
   'reader.annotations.empty': 'Aucun surlignage pour le moment.',
   'reader.annotations.editNote': 'Modifier la note',
@@ -788,7 +792,11 @@ export const fr: PartialMessages = {
   'reader.annotations.highlightDeleted': 'Surlignage supprimé.',
   'reader.annotations.highlightAndNoteDeleted': 'Surlignage et note supprimés.',
   'reader.annotations.highlightSaved': 'Surlignage enregistré.',
+  'reader.annotations.highlightSavedTruncated':
+    'Surlignage enregistré (raccourci à {max} caractères).',
   'reader.annotations.highlightAndNoteSaved': 'Surlignage et note enregistrés.',
+  'reader.annotations.highlightAndNoteSavedTruncated':
+    'Surlignage et note enregistrés (raccourcis à {max} caractères).',
   'reader.annotations.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} surlignages par livre. Supprimez-en un pour en ajouter un autre.',
   'reader.annotations.selectionCopied': 'Texte sélectionné copié.',
@@ -798,6 +806,8 @@ export const fr: PartialMessages = {
   'reader.annotations.savedToDocuments': 'Enregistré dans Documents sous {filename}.',
   'reader.annotations.copyFallback': 'Copiez le Markdown depuis le champ ci-dessous.',
   'reader.annotations.markdownHeading': 'Notes pour {title}',
+  'reader.annotations.markdownAuthor': 'Auteur : {author}',
+  'reader.annotations.markdownSeries': 'Série : {series}',
 
   // Reader sync & errors
   'reader.sync.confirmTitle': 'Aller à la dernière position de Kavita ?',
