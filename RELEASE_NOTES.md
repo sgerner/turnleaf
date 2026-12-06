@@ -33,6 +33,7 @@
 - perf: overlap shelf fetches and diff SQLite shelf writes
 - perf: scope preference reads and optimize notes backup parsing
 - fix: bound inline shelves, comboboxes, and book dialogs
+- ci(release): isolate manual snapshot builds from SemVer releases
 
 ## 0.5.0
 

@@ -8,6 +8,7 @@ import {
   GH_UPLOAD_TIMEOUT_MS,
   findPublishedReleaseForRevision,
   hasCompleteReleaseAssets,
+  isCleanSemverTag,
   matchesTestedRevision,
   parsePaginatedReleases,
   runGh,
@@ -271,7 +272,7 @@ describe('GitHub release deduplication and draft staging', () => {
     ).rejects.toThrow(/app-release\.apk\.intoto\.jsonl/);
   });
 
-  it('stages a new draft, uploads with --clobber, verifies byte sizes, and promotes to latest', async () => {
+  it('stages a new snapshot draft, uploads with --clobber, verifies byte sizes, and publishes with --latest=false', async () => {
     const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
     let releaseListCalls = 0;
 
@@ -343,8 +344,164 @@ describe('GitHub release deduplication and draft staging', () => {
       ],
       ['api', '--paginate', 'repos/sgerner/turnleaf/releases?per_page=100'],
       ['api', 'repos/sgerner/turnleaf/git/ref/heads/master'],
-      ['release', 'edit', 'v0.3.5+77', '--draft=false', '--latest', '--repo', 'sgerner/turnleaf'],
+      [
+        'release',
+        'edit',
+        'v0.3.5+77',
+        '--draft=false',
+        '--latest=false',
+        '--repo',
+        'sgerner/turnleaf',
+      ],
     ]);
+  });
+
+  it('promotes clean vX.Y.Z SemVer tags with --latest and never lets a +build snapshot skip a clean SemVer tag', async () => {
+    expect(isCleanSemverTag('v0.5.0')).toBe(true);
+    expect(isCleanSemverTag('v12.34.56')).toBe(true);
+    expect(isCleanSemverTag('v0.5.0+287')).toBe(false);
+    expect(isCleanSemverTag('v0.5.0-rc.1')).toBe(false);
+    expect(isCleanSemverTag('0.5.0')).toBe(false);
+
+    const publishedSnapshot = makeRelease({ tagName: 'v0.5.0+287', draft: false });
+    expect(findPublishedReleaseForRevision([publishedSnapshot], TESTED_REVISION)?.tag_name).toBe(
+      'v0.5.0+287',
+    );
+    expect(
+      findPublishedReleaseForRevision([publishedSnapshot], TESTED_REVISION, {
+        releaseTag: 'v0.5.0',
+      }),
+    ).toBeNull();
+    expect(
+      findPublishedReleaseForRevision([publishedSnapshot], TESTED_REVISION, {
+        requireCleanSemver: true,
+      }),
+    ).toBeNull();
+
+    // 1. Tag preflight ignores published +build snapshot for the same revision
+    const outputDir = createTempDir();
+    const tagPreflightOutput = join(outputDir, 'tag-preflight.txt');
+    const snapshotOnlySpawn = createFakeSpawn(() => ({
+      stdout: JSON.stringify([publishedSnapshot]),
+    }));
+
+    const tagPreflight = await runPreflight({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        GITHUB_EVENT_NAME: 'push',
+        GITHUB_REF: 'refs/tags/v0.5.0',
+        GITHUB_REF_TYPE: 'tag',
+        GITHUB_REF_NAME: 'v0.5.0',
+        TESTED_REVISION,
+        GITHUB_OUTPUT: tagPreflightOutput,
+      },
+      spawnImpl: snapshotOnlySpawn.spawnImpl,
+      log: () => {},
+    });
+    expect(tagPreflight.alreadyReleased).toBe(false);
+    expect(tagPreflight.release).toBeNull();
+    expect(readFileSync(tagPreflightOutput, 'utf8')).toBe('already_released=false\n');
+
+    // 2. Manual workflow_dispatch preflight on master still deduplicates against the +build snapshot
+    const dispatchPreflightOutput = join(outputDir, 'dispatch-preflight.txt');
+    const dispatchPreflight = await runPreflight({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        GITHUB_REF: 'refs/heads/master',
+        GITHUB_REF_TYPE: 'branch',
+        GITHUB_REF_NAME: 'master',
+        TESTED_REVISION,
+        GITHUB_OUTPUT: dispatchPreflightOutput,
+      },
+      spawnImpl: snapshotOnlySpawn.spawnImpl,
+      log: () => {},
+    });
+    expect(dispatchPreflight.alreadyReleased).toBe(true);
+    expect(dispatchPreflight.release?.tag_name).toBe('v0.5.0+287');
+    expect(readFileSync(dispatchPreflightOutput, 'utf8')).toBe('already_released=true\n');
+
+    // 3. Clean v0.5.0 runPublish proceeds past v0.5.0+287 and promotes with --latest
+    const { payloadDir, apkSize, shaSize, bundleSize } = createPayloadDir();
+    let publishListCalls = 0;
+    const cleanPublishRun = createFakeSpawn((_command, args) => {
+      if (args[0] === 'api' && args[1] === '--paginate') {
+        publishListCalls += 1;
+        if (publishListCalls === 1) {
+          return { stdout: JSON.stringify([publishedSnapshot]) };
+        }
+        return {
+          stdout: JSON.stringify([
+            publishedSnapshot,
+            makeRelease({
+              tagName: 'v0.5.0',
+              draft: true,
+              assets: [
+                { name: 'app-release.apk', size: apkSize, state: 'uploaded' },
+                { name: 'app-release.apk.sha256', size: shaSize, state: 'uploaded' },
+                { name: 'app-release.apk.intoto.jsonl', size: bundleSize, state: 'uploaded' },
+              ],
+            }),
+          ]),
+        };
+      }
+      if (args[0] === 'api' && args[1] === 'repos/sgerner/turnleaf/git/ref/heads/master') {
+        return { stdout: JSON.stringify({ object: { sha: TESTED_REVISION } }) };
+      }
+      return { stdout: '' };
+    });
+
+    const cleanPublishResult = await runPublish({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        RELEASE_TAG: 'v0.5.0',
+        VERSION_BASE: '0.5.0',
+        TESTED_REVISION,
+      },
+      payloadDir,
+      spawnImpl: cleanPublishRun.spawnImpl,
+      log: () => {},
+    });
+    expect(cleanPublishResult).toEqual({ skipped: false, releaseTag: 'v0.5.0' });
+    expect(cleanPublishRun.calls.at(-1)?.args).toEqual([
+      'release',
+      'edit',
+      'v0.5.0',
+      '--draft=false',
+      '--latest',
+      '--repo',
+      'sgerner/turnleaf',
+    ]);
+
+    // 4. Once clean v0.5.0 is published, both tag preflight and runPublish deduplicate cleanly
+    const publishedClean = makeRelease({ tagName: 'v0.5.0', draft: false });
+    const cleanExistsSpawn = createFakeSpawn(() => ({
+      stdout: JSON.stringify([publishedSnapshot, publishedClean]),
+    }));
+    const secondTagPreflight = await runPreflight({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        GITHUB_REF: 'refs/tags/v0.5.0',
+        TESTED_REVISION,
+      },
+      spawnImpl: cleanExistsSpawn.spawnImpl,
+      log: () => {},
+    });
+    expect(secondTagPreflight.alreadyReleased).toBe(true);
+    expect(secondTagPreflight.release?.tag_name).toBe('v0.5.0');
+
+    const skippedCleanPublish = await runPublish({
+      env: {
+        GITHUB_REPOSITORY: 'sgerner/turnleaf',
+        RELEASE_TAG: 'v0.5.0',
+        VERSION_BASE: '0.5.0',
+        TESTED_REVISION,
+      },
+      payloadDir,
+      spawnImpl: cleanExistsSpawn.spawnImpl,
+      log: () => {},
+    });
+    expect(skippedCleanPublish).toEqual({ skipped: true, releaseTag: 'v0.5.0' });
   });
 
   it('reuses an existing draft for the same tag and overwrites partial assets via --clobber', async () => {
@@ -417,7 +574,7 @@ describe('GitHub release deduplication and draft staging', () => {
       'edit',
       'v0.3.5+78',
       '--draft=false',
-      '--latest',
+      '--latest=false',
       '--repo',
       'sgerner/turnleaf',
     ]);

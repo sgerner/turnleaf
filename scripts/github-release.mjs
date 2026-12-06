@@ -12,6 +12,34 @@ export const REQUIRED_RELEASE_ASSETS = [
   'app-release.apk.intoto.jsonl',
 ];
 
+const CLEAN_SEMVER_TAG_PATTERN = /^v\d+\.\d+\.\d+$/;
+
+export function isCleanSemverTag(tagName) {
+  return CLEAN_SEMVER_TAG_PATTERN.test(String(tagName ?? '').trim());
+}
+
+function resolveTargetReleaseTag(env = {}) {
+  const explicitTag = String(env.RELEASE_TAG ?? '').trim();
+  if (explicitTag) return explicitTag;
+
+  const refType = String(env.GITHUB_REF_TYPE ?? '').trim();
+  const refName = String(env.GITHUB_REF_NAME ?? '').trim();
+  if (refType === 'tag' && refName) {
+    return refName;
+  }
+
+  const githubRef = String(env.GITHUB_REF ?? '').trim();
+  if (githubRef.startsWith('refs/tags/')) {
+    return githubRef.slice('refs/tags/'.length);
+  }
+
+  if (!githubRef && !refType && isCleanSemverTag(refName)) {
+    return refName;
+  }
+
+  return '';
+}
+
 export function normalizeReleaseNotes(body) {
   return String(body ?? '').replace(/\r\n?/g, '\n');
 }
@@ -130,7 +158,11 @@ export function hasCompleteReleaseAssets(release, expectedSizes = null) {
   });
 }
 
-export function findPublishedReleaseForRevision(releases, testedRevision) {
+export function findPublishedReleaseForRevision(
+  releases,
+  testedRevision,
+  { releaseTag = '', requireCleanSemver = isCleanSemverTag(releaseTag) } = {},
+) {
   if (!Array.isArray(releases)) return null;
 
   return (
@@ -140,6 +172,7 @@ export function findPublishedReleaseForRevision(releases, testedRevision) {
         typeof release === 'object' &&
         release.draft === false &&
         release.prerelease === false &&
+        (!requireCleanSemver || isCleanSemverTag(release.tag_name)) &&
         matchesTestedRevision(release.body, testedRevision) &&
         hasCompleteReleaseAssets(release),
     ) ?? null
@@ -224,6 +257,7 @@ export async function runPreflight({
 } = {}) {
   const repository = requireEnvValue(env, 'GITHUB_REPOSITORY');
   const testedRevision = requireEnvValue(env, 'TESTED_REVISION');
+  const releaseTag = resolveTargetReleaseTag(env);
   const releases = await fetchAllReleases({
     repository,
     env,
@@ -231,7 +265,9 @@ export async function runPreflight({
     timeoutMs,
     killGraceMs,
   });
-  const existingRelease = findPublishedReleaseForRevision(releases, testedRevision);
+  const existingRelease = findPublishedReleaseForRevision(releases, testedRevision, {
+    releaseTag,
+  });
   const alreadyReleased = existingRelease !== null;
 
   if (env.GITHUB_OUTPUT) {
@@ -308,7 +344,9 @@ export async function runPublish({
     timeoutMs,
     killGraceMs,
   });
-  const existingComplete = findPublishedReleaseForRevision(releases, testedRevision);
+  const existingComplete = findPublishedReleaseForRevision(releases, testedRevision, {
+    releaseTag,
+  });
   if (existingComplete) {
     log(
       `Complete release ${existingComplete.tag_name} already exists for tested revision ${testedRevision}.`,
@@ -413,7 +451,8 @@ export async function runPublish({
     );
   }
 
-  await runGh(['release', 'edit', releaseTag, '--draft=false', '--latest', '--repo', repository], {
+  const latestFlag = isCleanSemverTag(releaseTag) ? '--latest' : '--latest=false';
+  await runGh(['release', 'edit', releaseTag, '--draft=false', latestFlag, '--repo', repository], {
     label: 'gh release edit promote',
     env,
     spawnImpl,
