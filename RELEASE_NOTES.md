@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(android): validate XML manifests, test lint, and APK badging
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
