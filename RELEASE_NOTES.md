@@ -5,6 +5,7 @@
 - refactor: unify bounded copy loops in Android transfers
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - refactor: share helpers across pending sync queries
+- refactor: share YAML AST resolvers across workflow scripts
 - test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
