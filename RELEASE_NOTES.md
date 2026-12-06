@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf: filter reader focus resets and cache page-turn lookups
 - fix: normalize EPUB language tags before spine serialization
 - fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
 - perf: index cover slots and cache cover directory entries

@@ -148,6 +148,7 @@
     resolveActiveTocIndex,
     sectionLabelForHref,
     tocRowHeightFor,
+    type IndexedToc,
     type IndexedTocNode,
   } from '../reader/toc';
   import DialogShell from './DialogShell.svelte';
@@ -756,8 +757,10 @@
         }
         if (next.direction) sessionDirection = next.direction;
         if (next.axis) sessionAxis = next.axis;
-        location = next;
-        readingDirection = nextSession.readingDirection?.() ?? next.direction ?? sessionDirection;
+        const resolvedNext = resolveLocationWithChapterLabel(next, nextSession);
+        location = resolvedNext;
+        readingDirection =
+          nextSession.readingDirection?.() ?? resolvedNext.direction ?? sessionDirection;
         if (!scrubbingPointerActive && !(origin === 'jump' && hasFocusedProgressScrubber())) {
           scrubPreviewPercent = null;
         }
@@ -776,25 +779,23 @@
             pendingReturn = null;
             if (staySupersededReturn) {
               staySupersededReturn = false;
-              commitLocationProgress(next, nextSession);
-              recordHistoryLocation(next);
+              commitLocationProgress(resolvedNext, nextSession);
+              recordHistoryLocation(resolvedNext);
             }
           }
           if (pendingSearchLocation !== null) {
-            const progressLocation = resolveLocationWithChapterLabel(next, nextSession);
-            location = progressLocation;
-            pendingSearchLocation = progressLocation;
+            pendingSearchLocation = resolvedNext;
           }
           if (recordSyncedLocationOnRestore) {
             recordSyncedLocationOnRestore = false;
-            recordHistoryLocation(next);
+            recordHistoryLocation(resolvedNext);
           }
           if (initialRestoreSettled && seedPendingOnRestore) {
             seedPendingOnRestore = false;
             if (restoredPosition) {
-              recordHistoryLocation(next);
+              recordHistoryLocation(resolvedNext);
             }
-            reconcileReturnStackWithLocation(next.cfi);
+            reconcileReturnStackWithLocation(resolvedNext.cfi);
           }
           return;
         }
@@ -805,8 +806,6 @@
             pendingReturn = null;
             staySupersededReturn = false;
           }
-          const progressLocation = resolveLocationWithChapterLabel(next, nextSession);
-          location = progressLocation;
           if (suppressSearchPendingDepth === 0) {
             if (!searchReturnTarget && pendingSearchOrigin) {
               searchReturnTarget = pendingSearchOrigin.target;
@@ -814,7 +813,7 @@
               navigationCommittedDuringSearch = false;
               pendingSearchOrigin = null;
             }
-            pendingSearchLocation = progressLocation;
+            pendingSearchLocation = resolvedNext;
             localNavigationDuringSession = true;
             localNavigationRevision += 1;
           }
@@ -848,8 +847,8 @@
               ? { cfi: previous.cfi, href: previous.href }
               : null;
           if (isUnreadAtStart || !originTarget?.cfi) {
-            commitLocationProgress(next, nextSession);
-            recordHistoryLocation(next);
+            commitLocationProgress(resolvedNext, nextSession);
+            recordHistoryLocation(resolvedNext);
           } else {
             if (previous) {
               locationHistory = recordLocation(
@@ -870,24 +869,24 @@
             } else if (origin === 'link' && returnTarget) {
               linkReturnTargets.set(returnLocationKey(originTarget), returnTarget);
             }
-            recordHistoryLocation(next);
+            recordHistoryLocation(resolvedNext);
           }
           if (origin === 'link') showControls();
           return;
         }
         if (origin === 'page') {
           if (returnStack.length === 0) {
-            commitLocationProgress(next, nextSession);
+            commitLocationProgress(resolvedNext, nextSession);
           }
-          recordHistoryLocation(next);
+          recordHistoryLocation(resolvedNext);
           return;
         }
         if (origin === 'return') {
           if (staySupersededReturn) {
             staySupersededReturn = false;
             pendingReturn = null;
-            commitLocationProgress(next, nextSession);
-            recordHistoryLocation(next);
+            commitLocationProgress(resolvedNext, nextSession);
+            recordHistoryLocation(resolvedNext);
             return;
           }
           const settlingReturn = pendingReturn;
@@ -895,7 +894,7 @@
           if (settlingReturn) {
             settlePendingReturn(settlingReturn);
           }
-          recordHistoryLocation(next);
+          recordHistoryLocation(resolvedNext);
         }
       },
       handleReaderTap,
@@ -3403,6 +3402,18 @@
     }
   }
 
+  let resolvedLocationTocState: {
+    cfi: string;
+    href: string;
+    spineIndex: number;
+    passedAnchorsKey: string | null;
+    chapterLabel: string | null;
+    tocIndex: IndexedToc;
+    selectedTocHref: string | null;
+    selectedTocRowIndex: number;
+    selectedTocCfi: string | null;
+  } | null = null;
+
   const activeTocIndex = $derived.by(() => {
     if (!location) return -1;
     if (
@@ -3423,18 +3434,35 @@
       spineHrefs,
     });
   });
-  const activeSectionLabel = $derived(
-    location
-      ? tocRows[activeTocIndex]?.label.trim() ||
-          sectionLabelForHref(
-            tocIndex.labels,
-            location.href,
-            location.spineIndex,
-            spineHrefs,
-            localizedSectionFallback,
-          )
-      : t('reader.openingBook'),
-  );
+  const activeSectionLabel = $derived.by(() => {
+    if (!location) return t('reader.openingBook');
+    if (
+      location.chapterLabel !== undefined &&
+      resolvedLocationTocState !== null &&
+      resolvedLocationTocState.cfi === location.cfi &&
+      resolvedLocationTocState.href === location.href &&
+      resolvedLocationTocState.spineIndex === location.spineIndex &&
+      resolvedLocationTocState.chapterLabel === location.chapterLabel &&
+      resolvedLocationTocState.passedAnchorsKey ===
+        (location.passedAnchors ? location.passedAnchors.join('\u0000') : null) &&
+      resolvedLocationTocState.tocIndex === tocIndex &&
+      resolvedLocationTocState.selectedTocHref === selectedTocHref &&
+      resolvedLocationTocState.selectedTocRowIndex === selectedTocRowIndex &&
+      resolvedLocationTocState.selectedTocCfi === selectedTocCfi
+    ) {
+      return location.chapterLabel || localizedSectionFallback(location.spineIndex);
+    }
+    return (
+      tocRows[activeTocIndex]?.label.trim() ||
+      sectionLabelForHref(
+        tocIndex.labels,
+        location.href,
+        location.spineIndex,
+        spineHrefs,
+        localizedSectionFallback,
+      )
+    );
+  });
 
   function tocViewportHeight(container: HTMLElement, rowHeight = tocRowHeight): number {
     return container.clientHeight > 0
@@ -4220,11 +4248,23 @@
     next: ReaderLocation,
     activeSession: ReaderSession | null = session,
   ): ReaderLocation {
-    const effectiveToc = toc.length > 0 ? toc : (activeSession?.tableOfContents() ?? []);
-    const effectiveSpineHrefs =
-      spineHrefs.length > 0 ? spineHrefs : (activeSession?.spineHrefs?.() ?? []);
+    if (next.chapterLabel !== undefined) return next;
+    const useLiveTocIndex = sessionReady && activeSession === session;
+    const effectiveToc = useLiveTocIndex
+      ? toc
+      : toc.length > 0
+        ? toc
+        : (activeSession?.tableOfContents() ?? []);
+    const effectiveSpineHrefs = useLiveTocIndex
+      ? spineHrefs
+      : spineHrefs.length > 0
+        ? spineHrefs
+        : (activeSession?.spineHrefs?.() ?? []);
     const effectiveTocIndex =
-      effectiveToc === toc && effectiveSpineHrefs === spineHrefs
+      useLiveTocIndex ||
+      ((effectiveToc === toc || (effectiveToc.length === 0 && toc.length === 0)) &&
+        (effectiveSpineHrefs === spineHrefs ||
+          (effectiveSpineHrefs.length === 0 && spineHrefs.length === 0)))
         ? tocIndex
         : indexToc(effectiveToc, effectiveSpineHrefs, localizedSectionFallback);
     const resolvedTocRow =
@@ -4250,7 +4290,21 @@
         () => '',
       ).trim() ||
       null;
-    return { ...next, chapterLabel: resolvedChapterLabel };
+    const resolvedLocation: ReaderLocation = { ...next, chapterLabel: resolvedChapterLabel };
+    resolvedLocationTocState = {
+      cfi: resolvedLocation.cfi,
+      href: resolvedLocation.href,
+      spineIndex: resolvedLocation.spineIndex,
+      passedAnchorsKey: resolvedLocation.passedAnchors
+        ? resolvedLocation.passedAnchors.join('\u0000')
+        : null,
+      chapterLabel: resolvedChapterLabel,
+      tocIndex: effectiveTocIndex,
+      selectedTocHref,
+      selectedTocRowIndex,
+      selectedTocCfi,
+    };
+    return resolvedLocation;
   }
 
   function commitLocationProgress(
@@ -4262,8 +4316,9 @@
     if (searchReturnTarget || pendingSearchOrigin) {
       navigationCommittedDuringSearch = true;
     }
-    const resolved = resolveLocationWithChapterLabel(next, activeSession);
-    if (location?.cfi === next.cfi) {
+    const resolved =
+      next.chapterLabel !== undefined ? next : resolveLocationWithChapterLabel(next, activeSession);
+    if (location?.cfi === resolved.cfi && location.chapterLabel !== resolved.chapterLabel) {
       location = resolved;
     }
     onRelocated(resolved);
