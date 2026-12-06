@@ -5661,36 +5661,37 @@ export interface SyncStatus {
   lastUpdatedAt: string | null;
 }
 
-export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
-  if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
-    return getBrowserSyncRows(state, serverId)
-      .sort(
-        (a, b) =>
-          a.row.updatedAt.localeCompare(b.row.updatedAt) || a.bookId.localeCompare(b.bookId),
-      )
-      .map(({ bookId, row, book }) => {
-        const formatted = formatBrowserBook(state, book, false);
-        return {
-          bookId,
-          payload: updatePendingProgressRouting(row.payloadJson, {
-            libraryId: formatted.libraryId,
-            seriesId: formatted.seriesId,
-            volumeId: formatted.volumeId,
-            chapterId: formatted.chapterId,
-            pages: formatted.pages,
-            pagesRead: formatted.pagesRead,
-            downloadedPages: formatted.downloadedPages,
-            downloadPath: formatted.downloadPath,
-            downloadStatus: formatted.downloadStatus,
-            percentage: state.readingState[bookId]?.percentage ?? null,
-          }),
-          updatedAt: row.updatedAt,
-          revision: row.revision,
-        };
-      });
-  }
+function formatBrowserPendingSyncItem(
+  state: BrowserDatabaseState,
+  { bookId, row, book }: { bookId: string; row: BrowserSyncQueueRow; book: BookRecord },
+): PendingSyncItem {
+  const formatted = formatBrowserBook(state, book, false);
+  return {
+    bookId,
+    payload: updatePendingProgressRouting(row.payloadJson, {
+      libraryId: formatted.libraryId,
+      seriesId: formatted.seriesId,
+      volumeId: formatted.volumeId,
+      chapterId: formatted.chapterId,
+      pages: formatted.pages,
+      pagesRead: formatted.pagesRead,
+      downloadedPages: formatted.downloadedPages,
+      downloadPath: formatted.downloadPath,
+      downloadStatus: formatted.downloadStatus,
+      percentage: state.readingState[bookId]?.percentage ?? null,
+    }),
+    updatedAt: row.updatedAt,
+    revision: row.revision,
+  };
+}
+
+async function queryNativePendingSyncItems(
+  whereClause: string,
+  values: unknown[],
+  orderByClause = '',
+): Promise<PendingSyncItem[]> {
   const db = await openDatabase();
+  const suffix = orderByClause ? `\n      ${orderByClause}` : '';
   let result: DBSQLiteValues;
   try {
     result = await executeNativeQuery(
@@ -5701,9 +5702,8 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
         reading_state.percentage
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
       LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
-      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
-      ORDER BY sync_queue.updated_at, sync_queue.book_id`,
-      [serverId],
+      WHERE ${whereClause}${suffix}`,
+      values,
     );
   } catch (error) {
     if (!(error instanceof Error) || !/no such column/i.test(error.message)) throw error;
@@ -5712,9 +5712,8 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
       `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
         books.library_id,books.series_id,books.volume_id,books.chapter_id
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
-      ORDER BY sync_queue.updated_at, sync_queue.book_id`,
-      [serverId],
+      WHERE ${whereClause}${suffix}`,
+      values,
     );
     return (fallback.values ?? []).map((row) => ({
       bookId: String(row.book_id),
@@ -5729,7 +5728,6 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     }));
   }
   return (result.values ?? []).map((row) => {
-    const bookId = String(row.book_id);
     const pages = Number(row.pages ?? 0);
     const downloadPath = row.download_path ? String(row.download_path) : null;
     const downloadStatus = String(row.download_status ?? 'none');
@@ -5738,7 +5736,7 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
     const downloadedPages =
       rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
     return {
-      bookId,
+      bookId: String(row.book_id),
       payload: updatePendingProgressRouting(String(row.payload_json), {
         libraryId: Number(row.library_id),
         seriesId: Number(row.series_id),
@@ -5757,6 +5755,23 @@ export async function getPendingSync(serverId: string): Promise<PendingSyncItem[
   });
 }
 
+export async function getPendingSync(serverId: string): Promise<PendingSyncItem[]> {
+  if (!Capacitor.isNativePlatform()) {
+    const state = readBrowserState();
+    return getBrowserSyncRows(state, serverId)
+      .sort(
+        (a, b) =>
+          a.row.updatedAt.localeCompare(b.row.updatedAt) || a.bookId.localeCompare(b.bookId),
+      )
+      .map((entry) => formatBrowserPendingSyncItem(state, entry));
+  }
+  return queryNativePendingSyncItems(
+    'books.server_id=? AND books.remote_available=1 AND books.sync_progress=1',
+    [serverId],
+    'ORDER BY sync_queue.updated_at, sync_queue.book_id',
+  );
+}
+
 export async function getActivePendingSyncItem(
   serverId: string,
   bookId: string,
@@ -5771,92 +5786,14 @@ export async function getActivePendingSyncItem(
         entry.row.revision === expectedRevision &&
         entry.row.updatedAt === expectedUpdatedAt,
     );
-    if (!match) return null;
-    const formatted = formatBrowserBook(state, match.book, false);
-    return {
-      bookId: match.bookId,
-      payload: updatePendingProgressRouting(match.row.payloadJson, {
-        libraryId: formatted.libraryId,
-        seriesId: formatted.seriesId,
-        volumeId: formatted.volumeId,
-        chapterId: formatted.chapterId,
-        pages: formatted.pages,
-        pagesRead: formatted.pagesRead,
-        downloadedPages: formatted.downloadedPages,
-        downloadPath: formatted.downloadPath,
-        downloadStatus: formatted.downloadStatus,
-        percentage: state.readingState[match.bookId]?.percentage ?? null,
-      }),
-      updatedAt: match.row.updatedAt,
-      revision: match.row.revision,
-    };
+    return match ? formatBrowserPendingSyncItem(state, match) : null;
   }
-  const db = await openDatabase();
-  let result: DBSQLiteValues;
-  try {
-    result = await executeNativeQuery(
-      db,
-      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-        books.library_id,books.series_id,books.volume_id,books.chapter_id,
-        books.pages,books.pages_read,books.downloaded_pages,books.download_path,books.download_status,
-        reading_state.percentage
-      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
-      WHERE sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
+  const [item] = await queryNativePendingSyncItems(
+    `sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
         AND books.server_id=? AND books.remote_available=1 AND books.sync_progress=1`,
-      [bookId, expectedRevision, expectedUpdatedAt, serverId],
-    );
-  } catch (error) {
-    if (!(error instanceof Error) || !/no such column/i.test(error.message)) throw error;
-    const fallback = await executeNativeQuery(
-      db,
-      `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
-        books.library_id,books.series_id,books.volume_id,books.chapter_id
-      FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      WHERE sync_queue.book_id=? AND sync_queue.revision=? AND sync_queue.updated_at=?
-        AND books.server_id=? AND books.remote_available=1 AND books.sync_progress=1`,
-      [bookId, expectedRevision, expectedUpdatedAt, serverId],
-    );
-    const fallbackRow = fallback.values?.[0];
-    if (!fallbackRow) return null;
-    return {
-      bookId: String(fallbackRow.book_id),
-      payload: updatePendingProgressRouting(String(fallbackRow.payload_json), {
-        libraryId: Number(fallbackRow.library_id),
-        seriesId: Number(fallbackRow.series_id),
-        volumeId: Number(fallbackRow.volume_id),
-        chapterId: Number(fallbackRow.chapter_id),
-      }),
-      updatedAt: String(fallbackRow.updated_at),
-      revision: Number(fallbackRow.revision),
-    };
-  }
-  const row = result.values?.[0];
-  if (!row) return null;
-  const pages = Number(row.pages ?? 0);
-  const downloadPath = row.download_path ? String(row.download_path) : null;
-  const downloadStatus = String(row.download_status ?? 'none');
-  const hasDownload = Boolean(downloadPath) || downloadStatus === 'available';
-  const rawDownloadedPages = parseNullableInteger(row.downloaded_pages);
-  const downloadedPages =
-    rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
-  return {
-    bookId: String(row.book_id),
-    payload: updatePendingProgressRouting(String(row.payload_json), {
-      libraryId: Number(row.library_id),
-      seriesId: Number(row.series_id),
-      volumeId: Number(row.volume_id),
-      chapterId: Number(row.chapter_id),
-      pages,
-      pagesRead: Number(row.pages_read ?? 0),
-      downloadedPages,
-      downloadPath,
-      downloadStatus,
-      percentage: row.percentage == null ? null : Number(row.percentage),
-    }),
-    updatedAt: String(row.updated_at),
-    revision: Number(row.revision),
-  };
+    [bookId, expectedRevision, expectedUpdatedAt, serverId],
+  );
+  return item ?? null;
 }
 
 function summarizeSyncRows(
