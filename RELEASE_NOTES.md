@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: index cover slots and filter superseded cover cleanup candidates
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

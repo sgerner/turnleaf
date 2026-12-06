@@ -1147,13 +1147,14 @@ async function deleteSupersededCovers(
   const listing = await readdirDataDirectory(directory).catch(() => null);
   if (!listing?.files) return;
   for (const file of listing.files) {
-    const protectedNames = getProtectedFileNames?.();
     if (
       file.type !== 'file' ||
       file.name === activeFileName ||
-      protectedNames?.has(file.name) ||
       !isSameCoverSlotFile(file.name, slotPrefix)
     ) {
+      continue;
+    }
+    if (getProtectedFileNames?.().has(file.name)) {
       continue;
     }
     await deleteDataFileQuietly(`${directory}/${file.name}`);
