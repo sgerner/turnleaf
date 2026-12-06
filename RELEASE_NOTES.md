@@ -4,6 +4,9 @@
 
 - test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests
 - fix: keep reading progress local for all EPUBs in multi-file Kavita chapters.
+
+## 0.6.0
+
 - refactor: unify bounded copy loops in Android transfers
 - fix: validate Android transfers with hardened java.net.URL parsing
 - fix: enforce subprocess timeouts across CLI scripts
