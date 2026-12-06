@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: verify release digests and enforce publish guards
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
