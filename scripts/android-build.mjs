@@ -290,8 +290,27 @@ export function pruneStaleSubprojectLocks(androidDir = androidDirectory, subproj
   return removed;
 }
 
+const LOCKFILE_EMPTY_LINE_PATTERN = /^empty=(?:[^#=\s,]+(?:,[^#=\s,]+)*)?$/;
+const LOCKFILE_MODULE_LINE_PATTERN = /^[^#=\s:]+:[^#=\s:]+:[^#=\s]+=[^#=\s,]+(?:,[^#=\s,]+)*$/;
+
+function hasValidGradleLockEntries(content) {
+  let hasLockEntry = false;
+  for (const rawLine of String(content ?? '').split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    if (!LOCKFILE_EMPTY_LINE_PATTERN.test(trimmed) && !LOCKFILE_MODULE_LINE_PATTERN.test(trimmed)) {
+      return false;
+    }
+    hasLockEntry = true;
+  }
+  return hasLockEntry;
+}
+
 export function verifyTrackedLockfiles(androidDir = androidDirectory, subprojects = []) {
   const missingOrEmpty = [];
+  const invalidLocks = [];
   const requiredRelativePaths = [
     'settings-gradle.lockfile',
     'buildscript-gradle.lockfile',
@@ -303,15 +322,22 @@ export function verifyTrackedLockfiles(androidDir = androidDirectory, subproject
 
   for (const relativePath of requiredRelativePaths) {
     const fullPath = join(androidDir, relativePath);
-    let validFile;
+    let nonEmptyFile;
+    let validEntries = false;
     try {
       const stats = existsSync(fullPath) ? statSync(fullPath) : null;
-      validFile = Boolean(stats && stats.isFile() && stats.size > 0);
+      nonEmptyFile = Boolean(stats && stats.isFile() && stats.size > 0);
+      if (nonEmptyFile) {
+        validEntries = hasValidGradleLockEntries(readFileSync(fullPath, 'utf8'));
+      }
     } catch {
-      validFile = false;
+      nonEmptyFile = false;
+      validEntries = false;
     }
-    if (!validFile) {
+    if (!nonEmptyFile) {
       missingOrEmpty.push(`android/${relativePath}`);
+    } else if (!validEntries) {
+      invalidLocks.push(`android/${relativePath}`);
     }
   }
 
@@ -330,9 +356,10 @@ export function verifyTrackedLockfiles(androidDir = androidDirectory, subproject
     }
   }
 
-  if (missingOrEmpty.length > 0 || staleLocks.length > 0) {
+  if (missingOrEmpty.length > 0 || invalidLocks.length > 0 || staleLocks.length > 0) {
     const details = [
       ...missingOrEmpty.map((path) => `  - missing or empty: ${path}`),
+      ...invalidLocks.map((path) => `  - invalid or unlocked: ${path}`),
       ...staleLocks.map((path) => `  - stale lockfile: ${path}`),
     ].join('\n');
     throw new Error(
@@ -464,12 +491,11 @@ export async function main(
       timeoutMs: ANDROID_CAP_SYNC_TIMEOUT_MS,
     });
 
-    const subprojects =
-      mode === 'lock' || mode === 'check' ? discoverSubprojects(androidDir) : null;
+    const subprojects = discoverSubprojects(androidDir);
 
     if (mode === 'lock') {
       pruneLocks(androidDir, subprojects);
-    } else if (mode === 'check') {
+    } else {
       verifyLockfiles(androidDir, subprojects);
     }
 

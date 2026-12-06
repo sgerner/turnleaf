@@ -297,7 +297,7 @@ describe('reader search helpers', () => {
     const unusedCfi = vi.fn(() => 'cfi');
     expect(() =>
       searchSectionDocument(doc, 'signal', unusedCfi, { signal: preAborted.signal }),
-    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
     expect(unusedCfi).not.toHaveBeenCalled();
 
     const midChapter = new AbortController();
@@ -313,7 +313,7 @@ describe('reader search helpers', () => {
         limit: 10,
         signal: midChapter.signal,
       }),
-    ).toThrowError(expect.objectContaining({ name: 'AbortError' }));
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
     expect(midChapterCfi).toHaveBeenCalledTimes(2);
   });
 
@@ -637,6 +637,397 @@ describe('reader search helpers', () => {
     }
   });
 
+  it('orders mixed inline element and text siblings by epub.js CFI step rules and falls back cleanly on non-comparable CFIs', async () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p id="mixed"><em>river-em</em> plain-river-one <strong>river-strong</strong> plain-river-two <span><em>river-nested</em></span> <a href="#x">riv</a><span>er-split</span></p>
+      </body></html>`,
+    );
+    const build = cfiBuilder('/6/2[ch1]');
+    const referenceOrdered = sortChapterSearchMatches(
+      searchSectionDocument(doc, 'river', build, { includeSegments: true }),
+    );
+    expect(referenceOrdered).toHaveLength(6);
+
+    // Non-comparable CFIs in selectChapterStepMatch fall back to linear filtering without throwing.
+    const withNonComparable = [
+      { cfi: 'custom-non-cfi-a', id: 'bad-a' },
+      { cfi: referenceOrdered[1]!.cfi, id: 'hit-1' },
+      { cfi: 'custom-non-cfi-b', id: 'bad-b' },
+      { cfi: referenceOrdered[3]!.cfi, id: 'hit-3' },
+    ];
+    expect(
+      selectChapterStepMatch(withNonComparable, referenceOrdered[0]!.cfi, 'next', true)?.match.id,
+    ).toBe('hit-1');
+    expect(
+      selectChapterStepMatch(withNonComparable, referenceOrdered[2]!.cfi, 'prev', false)?.match.id,
+    ).toBe('hit-1');
+    expect(
+      selectChapterStepMatch(withNonComparable, 'custom-non-cfi-b', 'next', false)?.index,
+    ).toBe(3);
+    expect(selectChapterStepMatch(withNonComparable, 'not-a-valid-cfi', 'prev', false)?.index).toBe(
+      3,
+    );
+
+    const section = {
+      href: 'Text/mixed.xhtml',
+      index: 0,
+      document: doc,
+      contents: doc.documentElement,
+      load: vi.fn(async () => doc.documentElement),
+      cfiFromRange: vi.fn((range: Range) => build(range)),
+      unload: vi.fn(),
+    };
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async () => doc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (sec: unknown) => void) => visit(section),
+        destroy: vi.fn(),
+      };
+
+      const visitedForward: string[] = [];
+      let pivot: string | null = null;
+      for (let i = 0; i < referenceOrdered.length; i += 1) {
+        const outcome = await session.stepSearch('river', {
+          pivotCfi: pivot,
+          direction: 'next',
+          inclusive: false,
+        });
+        expect(outcome.chapterMatchIndex).toBe(i);
+        expect(outcome.chapterMatchCount).toBe(referenceOrdered.length);
+        expect(outcome.wrapped).toBe(false);
+        visitedForward.push(outcome.match!.cfi);
+        pivot = outcome.match!.cfi;
+      }
+      expect(visitedForward).toEqual(referenceOrdered.map((item) => item.cfi));
+
+      // Step backwards across all matches and verify reverse CFI order matches exactly.
+      const visitedBackward: string[] = [pivot!];
+      for (let i = referenceOrdered.length - 2; i >= 0; i -= 1) {
+        const outcome = await session.stepSearch('river', {
+          pivotCfi: pivot,
+          direction: 'prev',
+          inclusive: false,
+        });
+        expect(outcome.chapterMatchIndex).toBe(i);
+        expect(outcome.chapterMatchCount).toBe(referenceOrdered.length);
+        expect(outcome.wrapped).toBe(false);
+        visitedBackward.push(outcome.match!.cfi);
+        pivot = outcome.match!.cfi;
+      }
+      expect(visitedBackward.reverse()).toEqual(referenceOrdered.map((item) => item.cfi));
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('indexes a loaded chapter once, resolves page pivots in O(log M) cfiFromRange calls, and materializes at most one CFI per consecutive step', async () => {
+    const matchCount = 1024;
+    const bodyMarkup = Array.from(
+      { length: matchCount },
+      (_, idx) => `<p id="p-${idx}">Lead prose ${idx} Harbor-${idx + 1} trailing text.</p>`,
+    ).join('');
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>${bodyMarkup}</body></html>`,
+    );
+    const build = cfiBuilder('/6/2[ch1]');
+    const treeWalkerSpy = vi.spyOn(doc, 'createTreeWalker');
+
+    const section = {
+      href: 'Text/ch1.xhtml',
+      index: 0,
+      document: doc,
+      contents: doc.documentElement,
+      load: vi.fn(async () => doc.documentElement),
+      cfiFromRange: vi.fn((range: Range) => build(range)),
+      unload: vi.fn(),
+    };
+
+    const pageStartCfiAt = (paragraphIndex: number): string => {
+      const range = doc.createRange();
+      range.setStart(doc.getElementById(`p-${paragraphIndex}`)!.firstChild!, 0);
+      range.collapse(true);
+      return build(range);
+    };
+
+    const maxLogProbes = Math.ceil(Math.log2(matchCount)) + 2;
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async () => doc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (sec: unknown) => void) => visit(section),
+        destroy: vi.fn(),
+      };
+
+      // 1. Initial submit from a mid-chapter page CFI: indexes DOM once and runs O(log M) cfiFromRange calls.
+      const firstOutcome = await session.stepSearch('harbor-', {
+        pivotCfi: pageStartCfiAt(600),
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(firstOutcome.match?.excerpt).toBe('Lead prose 600 Harbor-601 trailing text.');
+      expect(firstOutcome.chapterMatchIndex).toBe(600);
+      expect(firstOutcome.chapterMatchCount).toBe(matchCount);
+      expect(firstOutcome.wrapped).toBe(false);
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+      expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(maxLogProbes);
+
+      // 2. Consecutive Next steps: 0 DOM rescans and at most 1 cfiFromRange call per step.
+      let activeCfi = firstOutcome.match!.cfi;
+      for (let stepOffset = 1; stepOffset <= 5; stepOffset += 1) {
+        section.cfiFromRange.mockClear();
+        const nextOutcome = await session.stepSearch('harbor-', {
+          pivotCfi: activeCfi,
+          direction: 'next',
+          inclusive: false,
+        });
+        const expectedIdx = 600 + stepOffset;
+        expect(nextOutcome.chapterMatchIndex).toBe(expectedIdx);
+        expect(nextOutcome.chapterMatchCount).toBe(matchCount);
+        expect(nextOutcome.match?.excerpt).toContain(`Harbor-${expectedIdx + 1}`);
+        expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+        expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(1);
+        activeCfi = nextOutcome.match!.cfi;
+      }
+
+      // 3. Consecutive Previous steps across visited matches (0 cfiFromRange calls) then one unvisited match (<= 1 call).
+      for (let expectedIdx = 604; expectedIdx >= 600; expectedIdx -= 1) {
+        section.cfiFromRange.mockClear();
+        const prevVisited = await session.stepSearch('harbor-', {
+          pivotCfi: activeCfi,
+          direction: 'prev',
+          inclusive: false,
+        });
+        expect(prevVisited.chapterMatchIndex).toBe(expectedIdx);
+        expect(section.cfiFromRange).not.toHaveBeenCalled();
+        expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+        activeCfi = prevVisited.match!.cfi;
+      }
+
+      section.cfiFromRange.mockClear();
+      const prevUnvisited = await session.stepSearch('harbor-', {
+        pivotCfi: activeCfi,
+        direction: 'prev',
+        inclusive: false,
+      });
+      expect(prevUnvisited.chapterMatchIndex).toBe(599);
+      expect(prevUnvisited.match?.excerpt).toContain('Harbor-600');
+      expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+
+      // 4. User turns pages forward and backward before stepping: reuses cached chapter index with O(log M) binary search.
+      section.cfiFromRange.mockClear();
+      const forwardPagePivot = await session.stepSearch('harbor-', {
+        pivotCfi: pageStartCfiAt(900),
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(forwardPagePivot.chapterMatchIndex).toBe(900);
+      expect(forwardPagePivot.match?.excerpt).toContain('Harbor-901');
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+      expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(maxLogProbes);
+
+      section.cfiFromRange.mockClear();
+      const backwardPagePivot = await session.stepSearch('harbor-', {
+        pivotCfi: pageStartCfiAt(120),
+        direction: 'prev',
+        inclusive: false,
+      });
+      expect(backwardPagePivot.chapterMatchIndex).toBe(119);
+      expect(backwardPagePivot.match?.excerpt).toContain('Harbor-120');
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+      expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(maxLogProbes);
+
+      // 5. Single-chapter wrap-around from the last match to index 0 and back without rescanning DOM.
+      const lastJump = await session.stepSearch('harbor-', {
+        pivotCfi: pageStartCfiAt(matchCount - 1),
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(lastJump.chapterMatchIndex).toBe(matchCount - 1);
+
+      section.cfiFromRange.mockClear();
+      const wrappedToStart = await session.stepSearch('harbor-', {
+        pivotCfi: lastJump.match!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(wrappedToStart.wrapped).toBe(true);
+      expect(wrappedToStart.chapterMatchIndex).toBe(0);
+      expect(wrappedToStart.match?.excerpt).toContain('Harbor-1 ');
+      expect(section.cfiFromRange.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+
+      section.cfiFromRange.mockClear();
+      const wrappedToEnd = await session.stepSearch('harbor-', {
+        pivotCfi: wrappedToStart.match!.cfi,
+        direction: 'prev',
+        inclusive: false,
+      });
+      expect(wrappedToEnd.wrapped).toBe(true);
+      expect(wrappedToEnd.chapterMatchIndex).toBe(matchCount - 1);
+      expect(section.cfiFromRange).not.toHaveBeenCalled();
+      expect(treeWalkerSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      treeWalkerSpy.mockRestore();
+      session.destroy();
+    }
+  });
+
+  it('invalidates cached chapter search state on query changes, chapter changes, DOM mutations, temporary section unloads, and destroy', async () => {
+    const ch0Doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body>
+        <p id="c0-a">Lantern alpha and signal one.</p>
+        <p id="c0-b">Lantern beta and signal two.</p>
+      </body></html>`,
+    );
+    const ch1Doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body>
+        <p id="c1-a">Lantern gamma in unloaded chapter.</p>
+      </body></html>`,
+    );
+
+    const walk0Spy = vi.spyOn(ch0Doc, 'createTreeWalker');
+    const walk1Spy = vi.spyOn(ch1Doc, 'createTreeWalker');
+
+    const loadedSection = {
+      href: 'Text/ch0.xhtml',
+      index: 0,
+      document: ch0Doc,
+      contents: ch0Doc.documentElement,
+      load: vi.fn(async () => ch0Doc.documentElement),
+      cfiFromRange: vi.fn((range: Range) => new EpubCFI(range, '/6/2[ch0]').toString()),
+      unload: vi.fn(),
+    };
+    const temporarySection = {
+      href: 'Text/ch1.xhtml',
+      index: 1,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      load: vi.fn(async () => {
+        temporarySection.document = ch1Doc;
+        temporarySection.contents = ch1Doc.documentElement;
+        return ch1Doc.documentElement;
+      }),
+      cfiFromRange: vi.fn((range: Range) => new EpubCFI(range, '/6/4[ch1]').toString()),
+      unload: vi.fn(() => {
+        temporarySection.document = undefined;
+        temporarySection.contents = undefined;
+      }),
+    };
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async () => ch0Doc);
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (sec: unknown) => void) => {
+          visit(loadedSection);
+          visit(temporarySection);
+        },
+        destroy: vi.fn(),
+      };
+
+      // Cache loaded chapter 0 for query "lantern".
+      const hit0 = await session.stepSearch('lantern', { direction: 'next', inclusive: false });
+      expect(hit0.match?.excerpt).toBe('Lantern alpha and signal one.');
+      expect(walk0Spy).toHaveBeenCalledTimes(1);
+
+      const hit1 = await session.stepSearch('lantern', {
+        pivotCfi: hit0.match!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(hit1.match?.excerpt).toBe('Lantern beta and signal two.');
+      expect(walk0Spy).toHaveBeenCalledTimes(1);
+
+      // Query change clears cached chapter index and rebuilds for "signal".
+      const signalHit = await session.stepSearch('signal', {
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(signalHit.match?.excerpt).toBe('Lantern alpha and signal one.');
+      expect(walk0Spy).toHaveBeenCalledTimes(2);
+
+      // DOM characterData mutation invalidates cached chapter state immediately.
+      const secondParagraph = ch0Doc.getElementById('c0-b')!;
+      (secondParagraph.firstChild as Text).data = 'Updated prose with signal two and signal three.';
+      const afterTextMutation = await session.stepSearch('signal', {
+        pivotCfi: signalHit.match!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(afterTextMutation.chapterMatchCount).toBe(3);
+      expect(afterTextMutation.chapterMatchIndex).toBe(1);
+      expect(walk0Spy).toHaveBeenCalledTimes(3);
+
+      // DOM childList mutation invalidates cached chapter state immediately.
+      const appended = ch0Doc.createElementNS('http://www.w3.org/1999/xhtml', 'p');
+      appended.textContent = 'Appended signal four.';
+      ch0Doc.body.appendChild(appended);
+      const afterChildMutation = await session.stepSearch('signal', {
+        pivotCfi: afterTextMutation.match!.cfi,
+        direction: 'next',
+        inclusive: false,
+      });
+      expect(afterChildMutation.chapterMatchCount).toBe(4);
+      expect(walk0Spy).toHaveBeenCalledTimes(4);
+
+      // Stepping into unloaded temporary chapter 1 clears chapter 0 cache and skips caching unloaded chapter 1.
+      const ch1Pivot = 'epubcfi(/6/4[ch1]!/4/2/1:0)';
+      const tempStep1 = await session.stepSearch('lantern', {
+        pivotCfi: ch1Pivot,
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(tempStep1.match?.excerpt).toBe('Lantern gamma in unloaded chapter.');
+      expect(temporarySection.unload).toHaveBeenCalledTimes(1);
+      expect(walk1Spy).toHaveBeenCalledTimes(1);
+
+      const tempStep2 = await session.stepSearch('lantern', {
+        pivotCfi: ch1Pivot,
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(tempStep2.match?.excerpt).toBe('Lantern gamma in unloaded chapter.');
+      expect(temporarySection.unload).toHaveBeenCalledTimes(2);
+      expect(walk1Spy).toHaveBeenCalledTimes(2);
+
+      // Returning to loaded chapter 0 rebuilds chapter 0 cache cleanly.
+      const backToCh0 = await session.stepSearch('lantern', {
+        pivotCfi: 'epubcfi(/6/2[ch0]!/4/2/1:0)',
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(backToCh0.chapterMatchCount).toBe(1);
+      expect(walk0Spy).toHaveBeenCalledTimes(5);
+
+      // destroy() clears activeChapterSearch and rejects subsequent stepSearch calls.
+      expect(
+        (session as unknown as { activeChapterSearch: unknown }).activeChapterSearch,
+      ).not.toBeNull();
+      session.destroy();
+      expect(
+        (session as unknown as { activeChapterSearch: unknown }).activeChapterSearch,
+      ).toBeNull();
+      await expect(session.stepSearch('lantern')).rejects.toThrow();
+    } finally {
+      walk0Spy.mockRestore();
+      walk1Spy.mockRestore();
+      session.destroy();
+    }
+  });
+
   it('streams progressive chapter progress, enforces the 1,000-match ceiling warning, and serializes abortable spine loads', async () => {
     expect(MAX_READER_SEARCH_RESULTS).toBe(1000);
 
@@ -779,5 +1170,240 @@ describe('reader search helpers', () => {
     } finally {
       session.destroy();
     }
+  });
+
+  it('matches all 15 EPUB typography benchmark cases with exact EpubCFI ranges and clean excerpts', () => {
+    const benchmarkCases: Array<{
+      name: string;
+      html: string;
+      query: string;
+      expectedRaw: string;
+      expectedHighlight: string;
+    }> = [
+      {
+        name: 'curly right single apostrophe (U+2019)',
+        html: '<p>She whispered \u201cdon\u2019t\u201d in the hall.</p>',
+        query: "don't",
+        expectedRaw: 'don\u2019t',
+        expectedHighlight: 'don\u2019t',
+      },
+      {
+        name: 'modifier letter apostrophe (U+02BC)',
+        html: '<p>The philosopher\u02BCs stone gleamed.</p>',
+        query: "philosopher's",
+        expectedRaw: 'philosopher\u02BCs',
+        expectedHighlight: 'philosopher\u02BCs',
+      },
+      {
+        name: 'curly single quotation marks (U+2018/U+2019)',
+        html: '<p>Watch for \u2018signal\u2019 at dusk.</p>',
+        query: "'signal'",
+        expectedRaw: '\u2018signal\u2019',
+        expectedHighlight: '\u2018signal\u2019',
+      },
+      {
+        name: 'high-reversed-9 and prime single quotes (U+201B/U+2032)',
+        html: '<p>Backup \u201Bsignal\u2032 confirmed.</p>',
+        query: "'signal'",
+        expectedRaw: '\u201Bsignal\u2032',
+        expectedHighlight: '\u201Bsignal\u2032',
+      },
+      {
+        name: 'curly double quotation marks (U+201C/U+201D)',
+        html: '<p>He cited \u201Cquote\u201D verbatim.</p>',
+        query: '"quote"',
+        expectedRaw: '\u201Cquote\u201D',
+        expectedHighlight: '\u201Cquote\u201D',
+      },
+      {
+        name: 'soft hyphens (U+00AD)',
+        html: '<p>An ex\u00ADtra\u00ADor\u00ADdi\u00ADnary discovery.</p>',
+        query: 'extraordinary',
+        expectedRaw: 'ex\u00ADtra\u00ADor\u00ADdi\u00ADnary',
+        expectedHighlight: 'extraordinary',
+      },
+      {
+        name: 'zero-width space and directional format controls (U+200B..U+200F)',
+        html: '<p>See the foot\u200B\u200C\u200D\u200E\u200Fnote below.</p>',
+        query: 'footnote',
+        expectedRaw: 'foot\u200B\u200C\u200D\u200E\u200Fnote',
+        expectedHighlight: 'footnote',
+      },
+      {
+        name: 'word joiner and byte-order mark controls (U+2060/U+FEFF)',
+        html: '<p>Read the foot\u2060\uFEFFnote carefully.</p>',
+        query: 'footnote',
+        expectedRaw: 'foot\u2060\uFEFFnote',
+        expectedHighlight: 'footnote',
+      },
+      {
+        name: 'Unicode hyphen and non-breaking hyphen (U+2010/U+2011)',
+        html: '<p>Teams co\u2010operate and<span> </span><em>co\u2011operate</em> daily.</p>',
+        query: 'co-operate',
+        expectedRaw: 'co\u2010operate',
+        expectedHighlight: 'co\u2010operate',
+      },
+      {
+        name: 'typographic dashes and minus sign (U+2012..U+2015, U+2212)',
+        html: '<p>A well\u2013known theorem.</p>',
+        query: 'well-known',
+        expectedRaw: 'well\u2013known',
+        expectedHighlight: 'well\u2013known',
+      },
+      {
+        name: 'NFD decomposed Latin accent matched by precomposed query',
+        html: '<p>Meet at the cafe\u0301 terrace.</p>',
+        query: 'caf\u00E9',
+        expectedRaw: 'cafe\u0301',
+        expectedHighlight: 'cafe\u0301',
+      },
+      {
+        name: 'NFKC three-letter ffi ligature (U+FB03)',
+        html: '<p>Quiet light inside the o\uFB03ce.</p>',
+        query: 'office',
+        expectedRaw: 'o\uFB03ce',
+        expectedHighlight: 'o\uFB03ce',
+      },
+      {
+        name: 'NFKC two-letter fi ligature (U+FB01)',
+        html: '<p>Sparks rose from the camp\uFB01re.</p>',
+        query: 'campfire',
+        expectedRaw: 'camp\uFB01re',
+        expectedHighlight: 'camp\uFB01re',
+      },
+      {
+        name: 'uppercase Latin acute accent matched by ASCII query',
+        html: '<p>\u00C9owyn rode toward the field.</p>',
+        query: 'Eowyn',
+        expectedRaw: '\u00C9owyn',
+        expectedHighlight: '\u00C9owyn',
+      },
+      {
+        name: 'Latin diaeresis matched by ASCII query',
+        html: '<p>That was a na\u00EFve plan.</p>',
+        query: 'naive',
+        expectedRaw: 'na\u00EFve',
+        expectedHighlight: 'na\u00EFve',
+      },
+    ];
+
+    expect(benchmarkCases).toHaveLength(15);
+
+    for (const testCase of benchmarkCases) {
+      const doc = parseXhtml(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>${testCase.html}</body></html>`,
+      );
+      const build = cfiBuilder('/6/2[bench]');
+      const batch = searchSectionMatches(doc, testCase.query, build, { includeSegments: true });
+
+      expect(batch.matches.length, testCase.name).toBeGreaterThanOrEqual(1);
+      const firstMatch = batch.matches[0]!;
+      expect(firstMatch.cfi, testCase.name).toMatch(/^epubcfi\(\/6\/2\[bench\]!/);
+
+      const resolvedRange = new EpubCFI(firstMatch.cfi).toRange(doc);
+      expect(resolvedRange, testCase.name).not.toBeNull();
+      expect(resolvedRange?.toString(), testCase.name).toBe(testCase.expectedRaw);
+
+      const highlighted = firstMatch.segments
+        ?.filter((segment) => segment.match)
+        .map((segment) => segment.text)
+        .join('');
+      expect(highlighted, testCase.name).toBe(testCase.expectedHighlight);
+      expect(firstMatch.excerpt, testCase.name).not.toMatch(/[\u00AD\u200B-\u200F\u2060\uFEFF]/);
+    }
+
+    // Also verify remaining dash code points (U+2012, U+2014, U+2015, U+2212) and low/double-prime quotes
+    const extendedDoc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p>well\u2012known well\u2014known well\u2015known well\u2212known</p>
+        <p>\u201Equote\u201F and \u2033quote\u2033</p>
+      </body></html>`,
+    );
+    expect(searchSectionMatches(extendedDoc, 'well-known', cfiBuilder()).matches).toHaveLength(4);
+    expect(searchSectionMatches(extendedDoc, '"quote"', cfiBuilder()).matches).toHaveLength(2);
+  });
+
+  it('clamps partial matches inside multi-letter NFKC ligatures to valid UTF-16 code-unit boundaries', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>o\uFB03ce and camp\uFB01re</p></body></html>`,
+    );
+    const build = cfiBuilder('/6/2[lig]');
+
+    for (const partialQuery of ['off', 'ffi', 'ice', 'f', 'fi', 'mpf', 'fir']) {
+      const batch = searchSectionMatches(doc, partialQuery, build, { includeSegments: true });
+      expect(batch.matches.length, partialQuery).toBeGreaterThanOrEqual(1);
+      for (const match of batch.matches) {
+        const range = new EpubCFI(match.cfi).toRange(doc);
+        expect(range, partialQuery).not.toBeNull();
+        expect(range!.toString().length, partialQuery).toBeGreaterThan(0);
+      }
+    }
+
+    const offRange = new EpubCFI(searchSectionMatches(doc, 'off', build).matches[0]!.cfi).toRange(
+      doc,
+    );
+    expect(offRange?.toString()).toBe('o\uFB03');
+
+    const iceRange = new EpubCFI(searchSectionMatches(doc, 'ice', build).matches[0]!.cfi).toRange(
+      doc,
+    );
+    expect(iceRange?.toString()).toBe('\uFB03ce');
+  });
+
+  it('preserves Indic vowel signs and Japanese dakuten or handakuten marks during in-book search', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p id="hi-1">किताब और कहानियाँ</p>
+        <p id="hi-2">कुतुब और कहानिया</p>
+        <p id="ja-1">ぎんこう と き\u3099んこう と ぱん</p>
+        <p id="ja-2">きんこう と はん</p>
+      </body></html>`,
+    );
+    const build = cfiBuilder('/6/2[i18n]');
+
+    const kitabHits = searchSectionMatches(doc, 'किताब', build).matches;
+    expect(kitabHits).toHaveLength(1);
+    expect(kitabHits[0]?.excerpt).toBe('किताब और कहानियाँ');
+
+    const kutubHits = searchSectionMatches(doc, 'कुतुब', build).matches;
+    expect(kutubHits).toHaveLength(1);
+    expect(kutubHits[0]?.excerpt).toBe('कुतुब और कहानिया');
+
+    const chandrabinduHits = searchSectionMatches(doc, 'कहानियाँ', build).matches;
+    expect(chandrabinduHits).toHaveLength(1);
+    expect(chandrabinduHits[0]?.excerpt).toBe('किताब और कहानियाँ');
+
+    const ginkouHits = searchSectionMatches(doc, 'ぎんこう', build).matches;
+    expect(ginkouHits).toHaveLength(2);
+    expect(ginkouHits.every((hit) => hit.excerpt.includes('ぎんこう'))).toBe(true);
+
+    const kinkouHits = searchSectionMatches(doc, 'きんこう', build).matches;
+    expect(kinkouHits).toHaveLength(1);
+    expect(kinkouHits[0]?.excerpt).toBe('きんこう と はん');
+
+    const panHits = searchSectionMatches(doc, 'ぱん', build).matches;
+    expect(panHits).toHaveLength(1);
+    expect(panHits[0]?.excerpt).toContain('ぱん');
+
+    const hanHits = searchSectionMatches(doc, 'はん', build).matches;
+    expect(hanHits).toHaveLength(1);
+    expect(hanHits[0]?.excerpt).toBe('きんこう と はん');
+  });
+
+  it('strips U+00AD, U+200B, U+2060, and U+FEFF from buildBlockExcerptSegments while keeping <mark> boundaries aligned', () => {
+    const rawBlock =
+      'Pre\u00ADfix\u200B context before ex\u00ADtra\u200Bordi\u2060nary\uFEFF match and suf\u00ADfix\u2060\uFEFF words.';
+    const matchStart = rawBlock.indexOf('ex\u00ADtra');
+    const matchEnd = matchStart + 'ex\u00ADtra\u200Bordi\u2060nary\uFEFF'.length;
+
+    const built = buildBlockExcerptSegments(rawBlock, matchStart, matchEnd);
+    expect(built.excerpt).toBe('Prefix context before extraordinary match and suffix words.');
+    expect(built.excerpt).not.toMatch(/[\u00AD\u200B\u2060\uFEFF]/);
+    expect(built.segments).toEqual([
+      { text: 'Prefix context before ', match: false },
+      { text: 'extraordinary', match: true },
+      { text: ' match and suffix words.', match: false },
+    ]);
+    expect(clipReaderSearchExcerpt(rawBlock)).not.toMatch(/[\u00AD\u200B\u2060\uFEFF]/);
   });
 });

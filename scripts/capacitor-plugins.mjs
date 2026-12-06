@@ -33,6 +33,90 @@ export function toPosixPath(filePath) {
   return filePath.replace(/\\/g, '/');
 }
 
+export function normalizeRepoPath(rawPath) {
+  return toPosixPath(String(rawPath ?? '').trim()).replace(/^(?:\.\/|\/)+/, '');
+}
+
+export function extractNodeModulesPackageChain(lockfileKey) {
+  const normalized = normalizeRepoPath(lockfileKey);
+  if (!normalized) {
+    return [];
+  }
+  const firstMarker = normalized.startsWith('node_modules/')
+    ? 0
+    : normalized.indexOf('/node_modules/');
+  if (firstMarker === -1) {
+    return [];
+  }
+  const tail =
+    firstMarker === 0
+      ? normalized.slice('node_modules/'.length)
+      : normalized.slice(firstMarker + '/node_modules/'.length);
+  return tail
+    .split('/node_modules/')
+    .map((segment) => segment.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+}
+
+export function extractNodeModulesPackageName(lockfileKey) {
+  const chain = extractNodeModulesPackageChain(lockfileKey);
+  return chain.length > 0 ? chain[chain.length - 1] : '';
+}
+
+export function extractOverridePackageName(rawSpec) {
+  const trimmed = String(rawSpec ?? '').trim();
+  if (!trimmed || trimmed === '.' || trimmed === '@') {
+    return '';
+  }
+  if (trimmed.startsWith('@')) {
+    const versionAtIndex = trimmed.indexOf('@', 1);
+    return (versionAtIndex === -1 ? trimmed : trimmed.slice(0, versionAtIndex)).trim();
+  }
+  const versionAtIndex = trimmed.indexOf('@');
+  return (versionAtIndex === -1 ? trimmed : trimmed.slice(0, versionAtIndex)).trim();
+}
+
+export function extractPackageSwiftNodeModuleKeys(packageSwiftContent) {
+  const keys = new Set();
+  const normalizedSource = String(packageSwiftContent ?? '').replace(/\r\n?/g, '\n');
+  const pattern = /\bpath:\s*"([^"]+)"/g;
+  for (const match of normalizedSource.matchAll(pattern)) {
+    const normalized = posix.normalize(toPosixPath(match[1])).replace(/\/+$/, '');
+    const nodeModulesIndex = normalized.startsWith('node_modules/')
+      ? 0
+      : normalized.indexOf('/node_modules/');
+    if (nodeModulesIndex !== -1) {
+      const key = nodeModulesIndex === 0 ? normalized : normalized.slice(nodeModulesIndex + 1);
+      if (key.length > 'node_modules/'.length) {
+        keys.add(key);
+      }
+    }
+  }
+  return keys;
+}
+
+export function resolveLockPackagePath(packages, fromDir, dependencyName) {
+  if (!packages || typeof packages !== 'object' || Array.isArray(packages)) {
+    return null;
+  }
+  const dep = String(dependencyName ?? '').trim();
+  if (!dep) {
+    return null;
+  }
+  let current = normalizeRepoPath(fromDir).replace(/\/+$/, '');
+  while (true) {
+    const candidate = current ? `${current}/node_modules/${dep}` : `node_modules/${dep}`;
+    if (Object.hasOwn(packages, candidate)) {
+      return candidate;
+    }
+    if (!current) {
+      return null;
+    }
+    const nestedIndex = current.lastIndexOf('/node_modules/');
+    current = nestedIndex === -1 ? '' : current.slice(0, nestedIndex);
+  }
+}
+
 /**
  * Strips `//` line comments and `/* ... *\/` block comments while preserving
  * single-quoted, double-quoted, and template-literal string contents (such as URLs).
