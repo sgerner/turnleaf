@@ -11,6 +11,8 @@ import {
 } from './capacitor-plugins.mjs';
 import { readIosManifestState, validateIosManifests } from './ios-sync.mjs';
 
+export const ANDROID_GIT_CLEAN_TIMEOUT_MS = 15_000;
+
 const ANDROID_XML_NAMESPACE = 'http://schemas.android.com/apk/res/android';
 const EXPECTED_ANDROID_RES_XML_FILES = [
   'backup_rules.xml',
@@ -1121,6 +1123,7 @@ export function verifyGitCleanAndroid({
   const status = execFileSyncImpl('git', ['status', '--porcelain', '--', 'android'], {
     cwd,
     encoding: 'utf8',
+    timeout: ANDROID_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
 
   if (!status) {
@@ -1130,6 +1133,7 @@ export function verifyGitCleanAndroid({
   const diff = execFileSyncImpl('git', ['--no-pager', 'diff', '--', 'android'], {
     cwd,
     encoding: 'utf8',
+    timeout: ANDROID_GIT_CLEAN_TIMEOUT_MS,
   }).trim();
   if (diff) {
     errorLog(diff);

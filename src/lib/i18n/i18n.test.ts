@@ -431,4 +431,35 @@ describe('i18n locale resolution and fallback', () => {
       }
     }
   });
+
+  it('localizes illustration viewer pan controls and keyboard help across all non-English locales', () => {
+    const panKeys: MessageKey[] = [
+      'reader.imageViewer.panLeft',
+      'reader.imageViewer.panUp',
+      'reader.imageViewer.panDown',
+      'reader.imageViewer.panRight',
+      'reader.imageViewer.keyboardHelp',
+    ];
+    expect(en['reader.imageViewer.panLeft']).toBe('Pan left');
+    expect(en['reader.imageViewer.panUp']).toBe('Pan up');
+    expect(en['reader.imageViewer.panDown']).toBe('Pan down');
+    expect(en['reader.imageViewer.panRight']).toBe('Pan right');
+    expect(en['reader.imageViewer.keyboardHelp']).toContain('pan buttons');
+
+    const bundles: Array<[string, PartialMessages]> = [
+      ['zh-Hans', zhHans],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      for (const key of panKeys) {
+        expect(messages[key], `${locale}:${key} should be non-empty`).toBeTruthy();
+        expect(messages[key], `${locale}:${key} should differ from English`).not.toBe(en[key]);
+      }
+    }
+  });
 });
