@@ -7,14 +7,19 @@ import {
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
+  chapterLinkClick,
   chapterPosition,
   createJourneyEpub,
+  excursionControlsVisible,
   installCspMonitor,
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  jumpViaContents,
+  setReaderFontSize,
   startFixture,
   styledChapter,
+  triggerManualReaderSync,
   turnUntilChapter,
   turnUntilMidChapter,
   waitForStableChapterPosition,
@@ -302,6 +307,7 @@ describe('Android reading journey fixture', () => {
     expect(archiveText).toContain('/hostile/packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-bg.png');
+    expect(archiveText).toContain('id="chapter1-link" href="chapter1.xhtml"');
     expect(fixture.hostileRequests).toEqual([]);
 
     const simulatedLeak = await fetch(`http://127.0.0.1:${fixture.port}/hostile/img-src.png`);
@@ -442,8 +448,65 @@ describe('Android reading journey fixture', () => {
       return false;
     });
 
-    await turnUntilChapter({ evaluate }, 2);
+    await expect(turnUntilChapter({ evaluate }, 2)).resolves.toBeUndefined();
     expect(page).toBe(2);
+  });
+
+  it('activates chapter links, Contents jumps, reader font size, excursion probes, and manual Sync', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <button aria-label="Show reading controls"></button>
+        <button aria-label="Contents"></button>
+        <button aria-label="Text, reading appearance"></button>
+        <button data-reader-focus="sync-latest"></button>
+        <div id="reader-contents"><button>Chapter 2</button></div>
+        <div id="reader-appearance">
+          <input aria-label="Text size" value="18" />
+          <button aria-label="Close reading appearance"></button>
+        </div>
+        <div aria-label="Reading excursion controls"></div>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const frame = dom.window.document.createElement('iframe');
+    dom.window.document.body.appendChild(frame);
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 2</h1><p style="font-size: 34px"><a id="chapter1-link" href="chapter1.xhtml">Previous</a></p>';
+
+    const linkClicked = vi.fn();
+    frame.contentDocument.querySelector('#chapter1-link').addEventListener('click', (event) => {
+      event.preventDefault();
+      linkClicked();
+    });
+    const tocClicked = vi.fn();
+    dom.window.document
+      .querySelector('#reader-contents button')
+      .addEventListener('click', tocClicked);
+    const syncClicked = vi.fn();
+    dom.window.document
+      .querySelector('[data-reader-focus="sync-latest"]')
+      .addEventListener('click', syncClicked);
+
+    const web = {
+      evaluate: async (expression) => dom.window.eval(expression),
+    };
+
+    expect(await web.evaluate(excursionControlsVisible)).toBe(true);
+    expect(await web.evaluate(chapterLinkClick(2, '#chapter1-link'))).toBe(true);
+    expect(linkClicked).toHaveBeenCalledOnce();
+
+    await jumpViaContents(web, 'Chapter 2');
+    expect(tocClicked).toHaveBeenCalledOnce();
+
+    await setReaderFontSize(web, 2, 34);
+    expect(dom.window.document.querySelector('[aria-label="Text size"]').value).toBe('34');
+
+    await triggerManualReaderSync(web);
+    expect(syncClicked).toHaveBeenCalledOnce();
+
+    dom.window.document.querySelector('[aria-label="Reading excursion controls"]').remove();
+    expect(await web.evaluate(excursionControlsVisible)).toBe(false);
+    dom.window.close();
   });
 
   it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {

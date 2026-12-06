@@ -277,12 +277,123 @@ export function popReturnLocation(stack: readonly StoredReturnLocation[]): {
   return { target: target ?? null, remaining };
 }
 
+function canonicalReturnHref(href: string): string {
+  return (href.split('#', 1)[0] ?? '').replace(/^(?:\.\/|\/)+/, '');
+}
+
+function matchesReturnSpineHref(
+  entryHref: string,
+  restoredHref: string | null | undefined,
+): boolean {
+  const left = canonicalReturnHref(entryHref);
+  const right = canonicalReturnHref(restoredHref ?? '');
+  if (!left || !right) return true;
+  if (left === right) return true;
+  return left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+}
+
+type NormalizedReturnCfi = {
+  spinePrefix: string;
+  elementPrefix: string | null;
+  topBodyStep: number | null;
+};
+
+function parseNormalizedReturnCfi(cfi: string): NormalizedReturnCfi | null {
+  if (!cfi.startsWith('epubcfi(') || !cfi.endsWith(')')) return null;
+  const inner = cfi.slice(8, -1);
+  const bangIndex = inner.indexOf('!');
+  if (bangIndex <= 0 || inner.indexOf('!', bangIndex + 1) >= 0) return null;
+  const rawBase = inner.slice(0, bangIndex);
+  if (rawBase.includes(',') || rawBase.includes(':')) return null;
+  const rawContent = inner.slice(bangIndex + 1);
+  if (!rawContent) return null;
+
+  const normalizeSteps = (segment: string): number[] | null => {
+    const withoutTerminal = segment.split(':', 1)[0] ?? '';
+    if (!withoutTerminal) return [];
+    if (!withoutTerminal.startsWith('/')) return null;
+    const rawSteps = withoutTerminal.slice(1).split('/');
+    const steps: number[] = [];
+    for (const rawStep of rawSteps) {
+      const match = /^([1-9]\d*)(?:\[[^[\]!,:]*\])?$/.exec(rawStep);
+      if (!match?.[1]) return null;
+      steps.push(Number.parseInt(match[1], 10));
+    }
+    return steps;
+  };
+
+  const baseSteps = normalizeSteps(rawBase);
+  if (!baseSteps || baseSteps.length < 2) return null;
+
+  const rangeParts = rawContent.split(',');
+  let contentSteps: number[] | null = null;
+  if (rangeParts.length === 1) {
+    contentSteps = normalizeSteps(rangeParts[0]!);
+  } else if (rangeParts.length === 3) {
+    const commonSteps = normalizeSteps(rangeParts[0]!);
+    const startSteps = normalizeSteps(rangeParts[1]!);
+    if (commonSteps && startSteps && startSteps.length >= 1) {
+      contentSteps = commonSteps.concat(startSteps);
+    }
+  }
+  if (!contentSteps || contentSteps.length < 1) return null;
+
+  const elementSteps = [...contentSteps];
+  while (elementSteps.length > 1 && elementSteps[elementSteps.length - 1]! % 2 === 1) {
+    elementSteps.pop();
+  }
+  const basePath = `/${baseSteps.join('/')}`;
+  const bodyStep = elementSteps[0]!;
+  const spinePrefix = `epubcfi(${basePath}!/${bodyStep}`;
+  const topBodyStep = elementSteps.length >= 2 ? elementSteps[1]! : null;
+  const elementPrefix =
+    elementSteps.length >= 2 ? `epubcfi(${basePath}!/${elementSteps.join('/')}` : null;
+  return { spinePrefix, elementPrefix, topBodyStep };
+}
+
 export function reconcileRestoredReturnStack(
   stack: readonly StoredReturnLocation[],
   restoredCfi: string | null,
+  restoredHref?: string | null,
 ): StoredReturnLocation[] {
   if (!restoredCfi) return [...stack].slice(0, MAX_RETURN_STACK);
-  const matchIndex = stack.findIndex((entry) => entry.cfi === restoredCfi);
+  const exactIndex = stack.findIndex((entry) => entry.cfi === restoredCfi);
+  if (exactIndex >= 0) {
+    return stack.slice(exactIndex + 1, exactIndex + 1 + MAX_RETURN_STACK);
+  }
+
+  const normalizedRestored = parseNormalizedReturnCfi(restoredCfi);
+  if (!normalizedRestored) return [...stack].slice(0, MAX_RETURN_STACK);
+
+  let elementMatchIndex = -1;
+  let spineMatchIndex = -1;
+  let spineMatchDistance = Number.POSITIVE_INFINITY;
+
+  for (let index = 0; index < stack.length; index += 1) {
+    const entry = stack[index]!;
+    if (!matchesReturnSpineHref(entry.href, restoredHref)) continue;
+    const normalizedEntry = parseNormalizedReturnCfi(entry.cfi);
+    if (!normalizedEntry || normalizedEntry.spinePrefix !== normalizedRestored.spinePrefix) {
+      continue;
+    }
+    if (
+      elementMatchIndex < 0 &&
+      normalizedRestored.elementPrefix !== null &&
+      normalizedEntry.elementPrefix === normalizedRestored.elementPrefix
+    ) {
+      elementMatchIndex = index;
+    }
+    const distance =
+      normalizedRestored.topBodyStep !== null && normalizedEntry.topBodyStep !== null
+        ? Math.abs(normalizedEntry.topBodyStep - normalizedRestored.topBodyStep)
+        : 0;
+    if (distance <= spineMatchDistance) {
+      spineMatchDistance = distance;
+      spineMatchIndex = index;
+    }
+  }
+
+  const matchIndex = elementMatchIndex >= 0 ? elementMatchIndex : spineMatchIndex;
   if (matchIndex < 0) return [...stack].slice(0, MAX_RETURN_STACK);
   return stack.slice(matchIndex + 1, matchIndex + 1 + MAX_RETURN_STACK);
 }

@@ -275,7 +275,7 @@ p.lead {
   <body>
     <h1>Chapter 2</h1>
     <p class="lead">At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati cupiditate non provident.</p>
-    <p>Ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis doloribus asperiores repellat. The end.</p>
+    <p>Ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis doloribus asperiores repellat. <a id="chapter1-link" href="chapter1.xhtml">Previous chapter</a> The end.</p>
   </body>
 </html>
 `;
@@ -842,6 +842,76 @@ export const styledChapter = (number) => `(async () => {
   return false;
 })()`;
 
+export const chapterLinkClick = (number, selector) => `(() => {
+  const frame = Array.from(document.querySelectorAll('iframe')).find(
+    candidate => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}'
+  );
+  const link = frame?.contentDocument?.querySelector(${JSON.stringify(selector)});
+  if (!link) return false;
+  link.click();
+  return true;
+})()`;
+
+export const excursionControlsVisible = `Boolean(
+  document.querySelector('[aria-label="Reading excursion controls"]')
+)`;
+
+export async function setReaderFontSize(web, number, px) {
+  const appearanceButton = '[aria-label="Text, reading appearance"]';
+  await waitFor('open reading appearance control', async () => {
+    if (await web.evaluate(click(appearanceButton))) return true;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+  await waitFor('text size slider', () =>
+    web.evaluate(`Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`),
+  );
+  await web.evaluate(`(() => {
+    const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
+    if (!slider) return false;
+    slider.value = ${JSON.stringify(String(px))};
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+    slider.dispatchEvent(new Event('change', { bubbles: true }));
+    return slider.value === ${JSON.stringify(String(px))};
+  })()`);
+  await waitFor(`${px}px appearance applied in Chapter ${number}`, () =>
+    web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
+      if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter ${number}') return false;
+      const paragraph = frame.contentDocument.querySelector('p');
+      return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '${px}px';
+    })`),
+  );
+  await waitFor('close reading appearance panel', () =>
+    web.evaluate(click('[aria-label="Close reading appearance"]')),
+  );
+}
+
+export async function jumpViaContents(web, label) {
+  await waitFor('open table of contents', async () => {
+    if (await web.evaluate(click('[aria-label="Contents"]'))) return true;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+  await waitFor(`select ${label} in Contents`, () =>
+    web.evaluate(`(() => {
+      const target = Array.from(document.querySelectorAll('#reader-contents button')).find(
+        button => !button.disabled && button.textContent?.trim() === ${JSON.stringify(label)}
+      );
+      if (!target) return false;
+      target.click();
+      return true;
+    })()`),
+  );
+}
+
+export async function triggerManualReaderSync(web) {
+  await waitFor('trigger toolbar manual sync', async () => {
+    if (await web.evaluate(click('[data-reader-focus="sync-latest"]'))) return true;
+    await web.evaluate(click('[aria-label="Show reading controls"]'));
+    return false;
+  });
+}
+
 export async function turnUntilChapter(web, number) {
   const targetChapter = chapter(number);
   for (let turn = 0; turn < 20; turn += 1) {
@@ -1021,36 +1091,34 @@ async function run() {
     });
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
-    // The outer reader margins change how many pages a chapter needs on each device.
-    await turnUntilChapter(web, 2);
+    // 1. Follow an internal link excursion offline and Return to Chapter 1 without saving excursion progress.
+    await waitFor('follow Chapter 1 internal link excursion to Chapter 2', async () => {
+      await web.evaluate(chapterLinkClick(1, '#internal-link'));
+      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
+    });
     await waitFor('isolated second chapter markup', () => web.evaluate(chapterIsolated(2)));
     await waitFor('styled second chapter offline', () => web.evaluate(styledChapter(2)));
-    assertNoHostileRequests(fixture, 'turning to Chapter 2');
-    const appearanceButton = '[aria-label="Text, reading appearance"]';
-    await web.evaluate(click('[aria-label="Show reading controls"]'));
-    await waitFor('reading appearance control', () => web.evaluate(click(appearanceButton)));
-    await waitFor('text size slider', () =>
-      web.evaluate(
-        `Boolean(document.querySelector('#reader-appearance [aria-label="Text size"]'))`,
-      ),
-    );
-    await web.evaluate(`(() => {
-      const slider = document.querySelector('#reader-appearance [aria-label="Text size"]');
-      if (!slider) return false;
-      slider.value = '34';
-      slider.dispatchEvent(new Event('input', { bubbles: true }));
-      slider.dispatchEvent(new Event('change', { bubbles: true }));
-      return slider.value === '34';
-    })()`);
-    await waitFor('34px appearance applied before the mid-chapter turn', () =>
-      web.evaluate(`Array.from(document.querySelectorAll('iframe')).some(frame => {
-        if (frame.contentDocument?.querySelector('h1')?.textContent !== 'Chapter 2') return false;
-        const paragraph = frame.contentDocument.querySelector('p');
-        return paragraph && frame.contentWindow.getComputedStyle(paragraph).fontSize === '34px';
-      })`),
-    );
-    await waitFor('close reading appearance panel', () =>
-      web.evaluate(click('[aria-label="Close reading appearance"]')),
+    assertNoHostileRequests(fixture, 'following internal link to Chapter 2');
+    await waitFor('return from internal link excursion to Chapter 1', async () => {
+      await web.evaluate(click('[aria-label="Return to previous reading location"]'));
+      return (await web.evaluate(chapter(1))) && !(await web.evaluate(excursionControlsVisible));
+    });
+
+    // Commit a baseline page turn and step back to Chapter 1 so subsequent Contents jumps are gated excursions.
+    await turnUntilChapter(web, 2);
+    await waitFor('step back to Chapter 1 before Contents jump', async () => {
+      await web.evaluate(click('[aria-label="Previous page"]'));
+      return web.evaluate(chapter(1));
+    });
+
+    // 2. Jump explicitly via Contents to Chapter 2 (gated), apply 34px, and turn mid-chapter to auto-commit.
+    await jumpViaContents(web, 'Chapter 2');
+    await waitFor('gated Contents jump landing in Chapter 2', async () => {
+      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
+    });
+    await setReaderFontSize(web, 2, 34);
+    await waitFor('excursion controls preserved after font-size change on jump landing', () =>
+      web.evaluate(excursionControlsVisible),
     );
     const firstChapterPosition = await waitFor('visible first position in Chapter 2', async () => {
       const position = await web.evaluate(chapterPosition(2));
@@ -1058,17 +1126,21 @@ async function run() {
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
-    await waitFor('return to library control', async () => {
-      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
-      await web.evaluate(click('[aria-label="Show reading controls"]'));
-      return false;
+    await waitFor('excursion controls cleared after page turns following jump', async () => {
+      return !(await web.evaluate(excursionControlsVisible));
     });
-    await waitFor('saved offline progress', () =>
-      web.evaluate(
-        `Boolean(document.querySelector('[aria-label^="Open ${title}, downloaded for offline reading, "]'))`,
-      ),
+
+    // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
+    await setReaderFontSize(web, 2, 18);
+    await waitFor('follow Chapter 2 back-link excursion to Chapter 1', async () => {
+      await web.evaluate(chapterLinkClick(2, '#chapter1-link'));
+      return (await web.evaluate(chapter(1))) && (await web.evaluate(excursionControlsVisible));
+    });
+    await setReaderFontSize(web, 1, 34);
+    await delay(600);
+    await waitFor('active excursion controls on un-turned landing before force-stop', () =>
+      web.evaluate(excursionControlsVisible),
     );
-    await waitFor('rendered offline cover before restart', () => web.evaluate(renderedCover));
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
@@ -1104,6 +1176,9 @@ async function run() {
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
     const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
+    await waitFor('stale returnStack cleared after 34px reflow restart', async () => {
+      return !(await web.evaluate(excursionControlsVisible));
+    });
     web.assertNoOfflineRequests('offline reload');
     assertNoHostileRequests(fixture, 'reopening offline after restart');
     if (fixture.offlineRequests.length > 0) {
@@ -1161,6 +1236,47 @@ async function run() {
         `Expected unvalidated Wi-Fi during reconnect sync, got ${JSON.stringify(syncNetworkStatus)}.`,
       );
     }
+
+    // 4. Verify manual Sync Stay here commits a link excursion and manual Sync flushes an explicit jump.
+    const uploadsBeforeLinkStaySync = fixture.uploads.length;
+    await waitFor('follow back-link to Chapter 1 for manual Sync Stay here', async () => {
+      await web.evaluate(chapterLinkClick(2, '#chapter1-link'));
+      return (await web.evaluate(chapter(1))) && (await web.evaluate(excursionControlsVisible));
+    });
+    await triggerManualReaderSync(web);
+    await waitFor('confirm Stay here on divergent manual sync during link excursion', () =>
+      web.evaluate(`(() => {
+        const stay = Array.from(document.querySelectorAll('[role="alertdialog"] button')).find(
+          button => !button.disabled && button.textContent?.trim() === 'Stay here'
+        );
+        if (!stay) return false;
+        stay.click();
+        return true;
+      })()`),
+    );
+    await waitFor('link excursion controls cleared after Stay here', async () => {
+      return !(await web.evaluate(excursionControlsVisible));
+    });
+    await waitForStablePassageUpload(
+      fixture.uploads,
+      uploadsBeforeLinkStaySync,
+      '/DocFragment[1]/body/p[1]',
+    );
+
+    const uploadsBeforeJumpSync = fixture.uploads.length;
+    await jumpViaContents(web, 'Chapter 2');
+    await waitFor('gated Contents jump to Chapter 2 before manual Sync', async () => {
+      return (await web.evaluate(chapter(2))) && (await web.evaluate(excursionControlsVisible));
+    });
+    await triggerManualReaderSync(web);
+    await waitFor('jump excursion flushed and cleared by manual Sync', async () => {
+      return !(await web.evaluate(excursionControlsVisible));
+    });
+    await waitForStablePassageUpload(
+      fixture.uploads,
+      uploadsBeforeJumpSync,
+      '/DocFragment[2]/body/p[1]',
+    );
     await waitFor('return to library after reconnect', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));

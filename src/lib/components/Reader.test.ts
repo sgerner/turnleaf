@@ -6218,4 +6218,170 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     await unmount(reader);
     target.remove();
   });
+
+  it('auto-commits excursions on turns, search acceptance, jump flushes, and manual sync Stay here', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const relocatedCalls: ReaderLocation[] = [];
+    const onBack = vi.fn();
+    let beforeFlush = null as (() => void) | null;
+    const onSyncLatest = vi.fn(async () => ({
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      percentage: 0.9,
+      accept: vi.fn(async () => undefined),
+    }));
+
+    tocMock.mockReturnValue([
+      { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
+      { label: 'Chapter 2', href: 'ch2.xhtml', children: [] },
+      { label: 'Notes', href: 'notes.xhtml', children: [] },
+    ]);
+
+    const reader = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:excursion-commits',
+        bookId: 'book-excursion-commits',
+        title: 'Excursion Commits',
+        initialCfi: 'epubcfi(/6/2!/4/2)',
+        onBack,
+        onRelocated: (loc: ReaderLocation) => relocatedCalls.push(loc),
+        onSyncLatest,
+        registerBeforeFlush: (handler: () => void) => {
+          beforeFlush = handler;
+          return () => {
+            beforeFlush = null;
+          };
+        },
+      },
+    });
+    await settle();
+
+    const ch1Loc: ReaderLocation = {
+      cfi: 'epubcfi(/6/2!/4/2)',
+      xpath: '//body/DocFragment[1]/body/p[1]',
+      percentage: 0.1,
+      href: 'ch1.xhtml',
+      spineIndex: 0,
+      pageIndex: 0,
+      pageCount: 4,
+    };
+    const ch2Landing: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/2)',
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      percentage: 0.4,
+      href: 'ch2.xhtml',
+      spineIndex: 1,
+      pageIndex: 0,
+      pageCount: 4,
+    };
+    const ch2Turn1: ReaderLocation = {
+      ...ch2Landing,
+      cfi: 'epubcfi(/6/4!/4/4)',
+      xpath: '//body/DocFragment[2]/body/p[2]',
+      percentage: 0.45,
+      pageIndex: 1,
+    };
+    const notesLanding: ReaderLocation = {
+      cfi: 'epubcfi(/6/6!/4/2)',
+      xpath: '//body/DocFragment[3]/body/p[1]',
+      percentage: 0.7,
+      href: 'notes.xhtml',
+      spineIndex: 2,
+      pageIndex: 0,
+      pageCount: 5,
+    };
+
+    sessionHooks.onLocation?.(ch1Loc, 'restore');
+    await settle();
+
+    // 1. Explicit jump stays gated on landing, then auto-commits and clears returnStack on 1st page turn
+    sessionHooks.onLocation?.(ch2Landing, 'jump');
+    await settle();
+    expect(relocatedCalls).toEqual([]);
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    sessionHooks.onLocation?.(ch2Turn1, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Turn1.cfi })]);
+
+    // 2. Link excursion stays gated for 2 turns in the same spine, then commits on the 3rd turn
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(notesLanding, 'link');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/4)', pageIndex: 1 }, 'page');
+    await settle();
+    sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/6)', pageIndex: 2 }, 'page');
+    await settle();
+    expect(relocatedCalls).toEqual([]);
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/8)', pageIndex: 3 }, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/8)' })]);
+
+    // 3. Link excursion also auto-commits immediately when a page turn crosses spine sections
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch2Landing, 'link');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    sessionHooks.onLocation?.(notesLanding, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: notesLanding.cfi })]);
+
+    // 4. Accepting a search match while returnStack is active clears returnStack and calls onRelocated
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch2Landing, 'link');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    sessionHooks.onLocation?.(
+      { ...notesLanding, cfi: 'epubcfi(/6/6!/4/10)', pageIndex: 3 },
+      'search',
+    );
+    await settle();
+    beforeFlush?.();
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/10)' })]);
+
+    // 5. flushPendingReaderState flushes active jump landing pages, while leaving link excursions gated
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch1Loc, 'jump');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    beforeFlush?.();
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
+
+    // 6. Manual Sync -> Stay here during a link excursion clears returnStack and commits local location
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch2Landing, 'link');
+    await settle();
+    beforeFlush?.();
+    await settle();
+    expect(relocatedCalls).toEqual([]);
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[data-reader-focus="sync-latest"]')!.click();
+    await settle();
+    const stayDialogBtn = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
+    ).find((btn) => btn.textContent?.trim() === 'Stay here');
+    expect(stayDialogBtn).toBeDefined();
+    stayDialogBtn?.click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Landing.cfi })]);
+
+    await unmount(reader);
+    target.remove();
+  });
 });

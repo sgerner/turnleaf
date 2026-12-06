@@ -568,4 +568,59 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     await flushAsync();
     expect(mockState.sessionInstance.next).toHaveBeenCalledOnce();
   });
+
+  it('keeps page-form and scrubber jumps gated on landing and auto-commits on the first page turn', async () => {
+    await mountReader('book-jump-turn');
+    onRelocatedMock.mockClear();
+
+    flushSync(() => {
+      mockState.emitTap('center');
+    });
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')!.click();
+    });
+
+    mockState.sessionInstance.jumpToPage.mockImplementationOnce(async (pageIndex: number) => {
+      mockState.emitLocation(
+        {
+          ...mockState.getCurrentLocation(),
+          cfi: `epubcfi(/6/2!/4/2:${pageIndex})`,
+          pageIndex,
+          percentage: pageIndex / 20,
+        },
+        'jump',
+        { cfi: 'epubcfi(/6/2!/4/2:2)', href: 'ch1.xhtml' },
+      );
+      return true;
+    });
+
+    const pageInput = host.querySelector<HTMLInputElement>('#reader-jump-page-input')!;
+    pageInput.value = '9';
+    flushSync(() => {
+      pageInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pageInput
+        .closest('form')!
+        .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    await flushAsync();
+
+    expect(onRelocatedMock).not.toHaveBeenCalled();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    flushSync(() => {
+      mockState.emitLocation(
+        {
+          ...mockState.getCurrentLocation(),
+          cfi: 'epubcfi(/6/2!/4/2:9)',
+          pageIndex: 9,
+          percentage: 9 / 20,
+        },
+        'page',
+      );
+    });
+    await flushAsync();
+
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(onRelocatedMock.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:9)');
+  });
 });

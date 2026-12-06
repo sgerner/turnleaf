@@ -6,6 +6,7 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import {
+  getBookById,
   getPendingSync,
   getPreferences,
   getReadingState,
@@ -17,7 +18,7 @@ import {
 } from '../database/database';
 import { addAnnotation } from './annotations';
 import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
-import { defaultAppearance, type Appearance } from './appearance';
+import { defaultAppearance, serializeAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
 import { getCachedReaderFontCss, warmReaderFontAssets } from './fonts';
 import {
@@ -8012,12 +8013,14 @@ describe('Reader return stack and excursion gating integration', () => {
     options: {
       initialCfi?: string | null;
       initialPercentage?: number | null;
+      onBack?: () => void;
       onSyncLatest?: (manual: boolean) => Promise<{
         xpath: string | null;
         percentage: number | null;
         accept?: (resolvedCfi?: string) => Promise<void>;
       } | null>;
       registerBackHandler?: (handler: () => boolean) => () => void;
+      registerBeforeFlush?: (handler: () => void) => () => void;
     } = {},
   ) {
     return mount(Reader, {
@@ -8028,13 +8031,16 @@ describe('Reader return stack and excursion gating integration', () => {
         title: testBook.title,
         initialCfi: options.initialCfi ?? null,
         initialPercentage: options.initialPercentage ?? null,
-        onBack: vi.fn(),
+        onBack: options.onBack ?? vi.fn(),
         onRelocated: (loc) => {
           void saveLocalProgress(testBook, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
         },
         ...(options.onSyncLatest ? { onSyncLatest: options.onSyncLatest } : {}),
         ...(options.registerBackHandler
           ? { registerBackHandler: options.registerBackHandler }
+          : {}),
+        ...(options.registerBeforeFlush
+          ? { registerBeforeFlush: options.registerBeforeFlush }
           : {}),
       },
     });
@@ -8322,9 +8328,35 @@ describe('Reader return stack and excursion gating integration', () => {
     await mockRendition.display('epubcfi(/6/6!/4/2)');
     await settle();
 
+    // Simulate changing font size to 34px on an un-turned excursion followed by force-stop (unmount without appStateChange)
+    await setPreference('appearance', serializeAppearance({ ...defaultAppearance, fontSize: 34 }));
     await unmount(reopenedAtExcursion);
     const savedState = await getReadingState(testBook.id);
     expect(savedState?.cfi).toBe(chapterCfi);
+    expect(await savedReturnStack()).toEqual([{ cfi: chapterCfi, href: 'chapter-2.xhtml' }]);
+
+    // At 34px, restoring savedState.cfi shifts the visible column CFI inside chapter-2.xhtml
+    const reflowedChapterCfi = 'epubcfi(/6/4!/4/6/1:18)';
+    mockRendition.display.mockImplementationOnce(async () => {
+      Object.assign(state, {
+        sectionIndex: 1,
+        href: 'chapter-2.xhtml',
+        page: 2,
+        cfi: reflowedChapterCfi,
+      });
+      const relocated = [...mockRendition.on.mock.calls]
+        .reverse()
+        .find(([name]) => name === 'relocated')?.[1] as ((loc: Location) => void) | undefined;
+      relocated?.({
+        start: {
+          cfi: state.cfi,
+          href: state.href,
+          index: state.sectionIndex,
+          percentage: (1 + 1 / 4) / 3,
+          displayed: { page: 2, total: 4 },
+        },
+      } as Location);
+    });
 
     const reopenedFromCommitted = mountReader({
       initialCfi: savedState?.cfi ?? null,
@@ -8332,8 +8364,9 @@ describe('Reader return stack and excursion gating integration', () => {
     });
     await settle();
 
-    expect(state.cfi).toBe(chapterCfi);
+    expect(state.cfi).toBe(reflowedChapterCfi);
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(await savedReturnStack()).toEqual([]);
     const pendingAfterRestart = await getPendingSync('server');
     expect(JSON.parse(pendingAfterRestart[0]!.payload).bookScrollId).toBe(
       '//body/DocFragment[2]/body/p[1]',
@@ -8462,7 +8495,7 @@ describe('Reader return stack and excursion gating integration', () => {
     await unmount(reader);
   });
 
-  it('binds jump A followed by page turn B to their owning relocations so A gates progress on the return stack and B stays gated', async () => {
+  it('binds jump/link A followed by page turn B to their owning relocations so jump+turn commits while link+turn stays gated', async () => {
     const chapterCfi = 'epubcfi(/6/4!/4/2)';
     await saveLocalProgress(testBook, chapterCfi, '//body/DocFragment[2]/body/p[1]', 0.35, 1);
 
@@ -8474,7 +8507,7 @@ describe('Reader return stack and excursion gating integration', () => {
       .find(([name]) => name === 'relocated')?.[1] as ((loc: Location) => void) | undefined;
     expect(relocated).toBeTypeOf('function');
 
-    // Hold relocation RAFs while starting jump A (Endnotes) followed immediately by page turn B (Next page)
+    // Hold relocation RAFs while starting explicit jump A (Endnotes) followed immediately by page turn B (Next page)
     mockRendition.display.mockImplementationOnce(async () => {});
     mockRendition.next.mockImplementationOnce(async () => {});
 
@@ -8488,7 +8521,7 @@ describe('Reader return stack and excursion gating integration', () => {
     host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
     await settle();
 
-    // Emit relocation A (jump destination) followed by relocation B (excursion page turn)
+    // Emit relocation A (jump destination): remains gated on returnStack
     Object.assign(state, {
       sectionIndex: 2,
       href: 'endnotes.xhtml',
@@ -8504,12 +8537,18 @@ describe('Reader return stack and excursion gating integration', () => {
         displayed: { page: 1, total: 4 },
       },
     } as Location);
+    await settle();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(await savedReturnStack()).toEqual([{ cfi: chapterCfi, href: 'chapter-2.xhtml' }]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(chapterCfi);
 
+    // Emit relocation B (1st page turn after jump): auto-commits progress and clears returnStack
+    const endnoteTurnCfi = 'epubcfi(/6/6!/4/6)';
     Object.assign(state, {
       sectionIndex: 2,
       href: 'endnotes.xhtml',
       page: 2,
-      cfi: 'epubcfi(/6/6!/4/6)',
+      cfi: endnoteTurnCfi,
     });
     relocated!({
       start: {
@@ -8522,14 +8561,22 @@ describe('Reader return stack and excursion gating integration', () => {
     } as Location);
     await settle();
 
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(endnoteTurnCfi);
+
+    // Contrast with internal link A followed by page turn B in the same spine: B stays gated
+    clickInternalLink('chapter-1.xhtml#fn1');
+    await mockRendition.display('epubcfi(/6/2!/4/2)');
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/6)');
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
-    expect(await savedReturnStack()).toEqual([{ cfi: chapterCfi, href: 'chapter-2.xhtml' }]);
+    expect(await savedReturnStack()).toEqual([{ cfi: endnoteTurnCfi, href: 'endnotes.xhtml' }]);
     const savedState = await getReadingState(testBook.id);
-    expect(savedState?.cfi).toBe(chapterCfi);
-    expect(savedState?.percentage).toBeCloseTo(0.35, 5);
-    const pending = await getPendingSync('server');
-    expect(pending).toHaveLength(1);
-    expect(JSON.parse(pending[0]!.payload).bookScrollId).toBe('//body/DocFragment[2]/body/p[1]');
+    expect(savedState?.cfi).toBe(endnoteTurnCfi);
 
     await unmount(reader);
   });
@@ -9018,5 +9065,220 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(await getPendingSync('server')).toEqual([]);
 
     await unmount(confirmExcursionReader);
+  });
+
+  it('commits jumps on 1st turn or flush/exit/sync, commits links after 3 turns, and saves on Sync Stay here', async () => {
+    const startCfi = 'epubcfi(/6/2!/4/2)';
+    await saveLocalProgress(testBook, startCfi, '//body/DocFragment[1]/body/p[1]', 0.05, 0);
+    const savedBookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/6!/4/2)', href: 'endnotes.xhtml', percentage: 2 / 3 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    const savedAnnotations = addAnnotation(
+      [],
+      'epubcfi(/6/4!/4/2)',
+      'Search match in chapter 2',
+      'Chapter 2 note',
+      '2026-01-01T00:00:00.000Z',
+    );
+    await setPreference(`readerBookmarks:${testBook.id}`, JSON.stringify(savedBookmarks));
+    await setPreference(`readerAnnotations:${testBook.id}`, JSON.stringify(savedAnnotations));
+
+    let flushBeforeSync = null as (() => void) | null;
+    const onBack = vi.fn();
+    let remoteProgressResponse: {
+      xpath: string | null;
+      percentage: number | null;
+      accept?: (resolvedCfi?: string) => Promise<void>;
+    } | null = null;
+    const seenSyncReadingStates: Array<string | null> = [];
+    const onSyncLatest = vi.fn(async () => {
+      flushBeforeSync?.();
+      await settle();
+      seenSyncReadingStates.push((await getReadingState(testBook.id))?.cfi ?? null);
+      return remoteProgressResponse;
+    });
+
+    const reader = mountReader({
+      initialCfi: startCfi,
+      initialPercentage: 0.05,
+      onBack,
+      onSyncLatest,
+      registerBeforeFlush: (handler) => {
+        flushBeforeSync = handler;
+        return () => {
+          flushBeforeSync = null;
+        };
+      },
+    });
+    await settle();
+
+    // 1. Bookmark jump -> 1st page turn commits reading_state, books.pagesRead, and sync_queue
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Marks, bookmarks and history"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-location"]')?.click();
+    await settle();
+    expect(await savedReturnStack()).toEqual([{ cfi: startCfi, href: 'chapter-1.xhtml' }]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(startCfi);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterBookmarkTurnCfi = state.cfi;
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterBookmarkTurnCfi);
+    expect((await getBookById(testBook.id))?.pagesRead).toBe(3);
+    expect((await getPendingSync('server')).length).toBe(1);
+
+    // 2. Scrubber jump & page-form jump -> 1st page turn commits
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    const scrubber = host.querySelector<HTMLInputElement>('.reader-scrubber-range')!;
+    scrubber.value = '0';
+    scrubber.dispatchEvent(new Event('input', { bubbles: true }));
+    scrubber.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterBookmarkTurnCfi);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterScrubTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterScrubTurnCfi);
+    expect((await getBookById(testBook.id))?.pagesRead).toBe(1);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')?.click();
+    await settle();
+    const percentInput = host.querySelector<HTMLInputElement>('#reader-jump-percent-input')!;
+    percentInput.value = '67';
+    percentInput.dispatchEvent(new Event('input', { bubbles: true }));
+    percentInput
+      .closest('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/6!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterScrubTurnCfi);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterPageFormTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterPageFormTurnCfi);
+
+    // 3. Annotation/note jump -> 1st page turn commits
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Notes: highlights and annotations"]')
+      ?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('#reader-annotations article button')?.click();
+    await settle();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterNoteTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterNoteTurnCfi);
+
+    // 3. Link excursion stays gated for 2 turns in same spine, then commits on 3rd turn
+    clickInternalLink('endnotes.xhtml#fn1');
+    await mockRendition.display('epubcfi(/6/6!/4/2)');
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterNoteTurnCfi);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterThirdLinkTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterThirdLinkTurnCfi);
+
+    // 4. appStateChange/registerBeforeFlush flushes an active Contents jump landing page
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 1')
+      ?.click();
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterThirdLinkTurnCfi);
+    flushBeforeSync?.();
+    await settle();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    // 5. Manual Sync flushes an active jump landing BEFORE querying remote progress
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 2')
+      ?.click();
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/4!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')?.click();
+    await settle();
+    expect(seenSyncReadingStates).toEqual(['epubcfi(/6/4!/4/2)']);
+    expect(await savedReturnStack()).toEqual([]);
+
+    // 6. Manual Sync -> Stay here during a link excursion saves the excursion page and clears returnStack
+    clickInternalLink('endnotes.xhtml#fn2');
+    await mockRendition.display('epubcfi(/6/6!/4/2)');
+    await settle();
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/4!/4/2)');
+    remoteProgressResponse = {
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      percentage: 0.35,
+      accept: vi.fn(async () => undefined),
+    };
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')?.click();
+    await settle();
+    [...host.querySelectorAll('button')]
+      .find((btn) => btn.textContent?.trim() === 'Stay here')
+      ?.click();
+    await settle();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/2)');
+
+    // 7. Back to library after an explicit jump flushes the landing CFI
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 1')
+      ?.click();
+    await settle();
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/2)');
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')?.click();
+    await settle();
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    await unmount(reader);
   });
 });
