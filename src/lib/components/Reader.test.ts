@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import EpubCFI from 'epubjs/src/epubcfi';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CapacitorCoreModule from '@capacitor/core';
@@ -6217,5 +6218,179 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     await unmount(reader);
     target.remove();
+  });
+
+  it('resolves chapterLabel and bookmark state in a single pass per relocation without duplicate location commits or empty-TOC reindexing', async () => {
+    const compareSpy = vi.spyOn(
+      EpubCFI.prototype as unknown as { compare: (a: unknown, b: unknown) => number },
+      'compare',
+    );
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+
+    const keys = readerPreferenceKeys('book-single-pass');
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          keys.bookmarks,
+          JSON.stringify([
+            {
+              id: 'epubcfi(/6/6!/4/2/1:12)|ch2.xhtml',
+              cfi: 'epubcfi(/6/6!/4/2/1:12)',
+              href: 'ch2.xhtml',
+              percentage: 0.35,
+              label: '35% · ch2.xhtml',
+              savedAt: '2026-01-01T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+
+    tocMock.mockReturnValue([
+      {
+        label: 'Chapter 1: Dawn',
+        href: 'ch1.xhtml',
+        children: [],
+      },
+      {
+        label: 'Chapter 2: Dusk',
+        href: 'ch2.xhtml',
+        children: [],
+      },
+    ]);
+    sessionConfig.spineHrefs = ['cover.xhtml', 'ch1.xhtml', 'ch2.xhtml', 'ch2-cont.xhtml'];
+
+    const relocatedCalls: ReaderLocation[] = [];
+    const { default: Reader } = await import('./Reader.svelte');
+    const reader = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:single-pass',
+        bookId: 'book-single-pass',
+        title: 'Single Pass Book',
+        onBack: vi.fn(),
+        onRelocated: (loc: ReaderLocation) => {
+          relocatedCalls.push(loc);
+        },
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    const tocBaselineCalls = tocMock.mock.calls.length;
+    const cornerButton = target.querySelector<HTMLButtonElement>('.reader-bookmark-corner');
+    expect(cornerButton).not.toBeNull();
+    compareSpy.mockClear();
+
+    // Page relocation into bookmarked range updates title, bookmark corner, and onRelocated in one pass.
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/6!/4/4/1:40)',
+        xpath: '//body/DocFragment[3]/body/p[1]',
+        percentage: 0.35,
+        href: 'ch2.xhtml',
+        spineIndex: 2,
+        pageIndex: 1,
+        pageCount: 4,
+      },
+      'page',
+    );
+    await settle();
+
+    expect(relocatedCalls).toHaveLength(1);
+    expect(relocatedCalls[0]).toEqual(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+    );
+    expect(document.title).toContain('Chapter 2: Dusk');
+    expect(cornerButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(cornerButton?.dataset.bookmarked).toBe('true');
+    // Single-pass location commit evaluates findBookmarksInRange once (1 bound order + 2 range checks = 3 compares, not 6).
+    expect(compareSpy).toHaveBeenCalledTimes(3);
+    // Live tocIndex is reused on steady-state turns without re-querying session.tableOfContents().
+    expect(tocMock.mock.calls.length).toBe(tocBaselineCalls);
+
+    // Continuation spine section inherits preceding chapter label in one pass and clears bookmark state.
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/8!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/8!/4/4/1:30)',
+        xpath: '//body/DocFragment[4]/body/p[1]',
+        percentage: 0.5,
+        href: 'ch2-cont.xhtml',
+        spineIndex: 3,
+        pageIndex: 0,
+        pageCount: 2,
+      },
+      'page',
+    );
+    await settle();
+
+    expect(relocatedCalls).toHaveLength(2);
+    expect(relocatedCalls[1]).toEqual(
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/8!/4/2/1:0)',
+        chapterLabel: 'Chapter 2: Dusk',
+      }),
+    );
+    expect(cornerButton?.getAttribute('aria-pressed')).toBe('false');
+    expect(cornerButton?.dataset.bookmarked).toBeUndefined();
+    expect(tocMock.mock.calls.length).toBe(tocBaselineCalls);
+
+    await unmount(reader);
+    target.remove();
+
+    // Also verify an empty-TOC book does not call session.tableOfContents() on subsequent turns.
+    const emptyTarget = document.createElement('div');
+    document.body.appendChild(emptyTarget);
+    tocMock.mockClear();
+    tocMock.mockReturnValue([]);
+    sessionConfig.spineHrefs = ['section-1.xhtml', 'section-2.xhtml'];
+    const emptyRelocated: ReaderLocation[] = [];
+    const emptyReader = mount(Reader, {
+      target: emptyTarget,
+      props: {
+        bookUrl: 'blob:empty-toc',
+        bookId: 'book-empty-toc',
+        title: 'Empty TOC Book',
+        onBack: vi.fn(),
+        onRelocated: (loc: ReaderLocation) => {
+          emptyRelocated.push(loc);
+        },
+      },
+    });
+    await vi.waitFor(() => expect(tocMock).toHaveBeenCalled());
+    await settle();
+    const afterOpenCalls = tocMock.mock.calls.length;
+
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        xpath: '//body/DocFragment[2]/body/p[1]',
+        percentage: 0.5,
+        href: 'section-2.xhtml',
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 1,
+      },
+      'page',
+    );
+    await settle();
+
+    expect(emptyRelocated).toEqual([
+      expect.objectContaining({
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        chapterLabel: null,
+      }),
+    ]);
+    expect(tocMock.mock.calls.length).toBe(afterOpenCalls);
+
+    await unmount(emptyReader);
+    emptyTarget.remove();
+    compareSpy.mockRestore();
   });
 });

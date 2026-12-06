@@ -35,6 +35,10 @@ export interface IndexedToc {
   firstRowBySectionHref: Map<string, number>;
   rowsBySectionHref: Map<string, number[]>;
   nodeIndices: Map<TocItem, number>;
+  canonicalSpineHrefs: readonly string[];
+  spinePositionsBySectionHref: Map<string, number>;
+  precedingRowBySpineIndex: Int32Array;
+  precedingLabelBySpineIndex: readonly (string | null)[];
 }
 
 export interface ActiveTocTarget {
@@ -296,10 +300,19 @@ export function indexToc(
     else rowsBySectionHref.set(key, [index]);
   };
 
+  const rawSpineList: string[] = [];
+  const canonicalSpineHrefs: string[] = [];
+  const spinePositionsBySectionHref = new Map<string, number>();
   const spineList: string[] = [];
   const spineIndexes = new Map<string, number>();
   let rawSpineIndex = 0;
   for (const rawHref of spineHrefs) {
+    rawSpineList.push(rawHref);
+    const canonical = canonicalSectionHref(rawHref);
+    canonicalSpineHrefs.push(canonical);
+    if (canonical && !spinePositionsBySectionHref.has(canonical)) {
+      spinePositionsBySectionHref.set(canonical, rawSpineIndex);
+    }
     const trimmed = rawHref.trim();
     if (trimmed) {
       if (!spineIndexes.has(trimmed)) spineIndexes.set(trimmed, rawSpineIndex);
@@ -392,48 +405,169 @@ export function indexToc(
     allTreeNodes[i]!.displayLabel = displayLabel;
   }
 
-  return { items, tree, labels, firstRowBySectionHref, rowsBySectionHref, nodeIndices };
+  const precedingRowBySpineIndex = new Int32Array(canonicalSpineHrefs.length);
+  const precedingLabelBySpineIndex: Array<string | null> = new Array(canonicalSpineHrefs.length);
+  let latestPrecedingRow = -1;
+  let latestPrecedingLabel: string | null = null;
+  for (let idx = 0; idx < canonicalSpineHrefs.length; idx += 1) {
+    precedingRowBySpineIndex[idx] = latestPrecedingRow;
+    precedingLabelBySpineIndex[idx] = latestPrecedingLabel;
+    const sectionHref = canonicalSpineHrefs[idx]!;
+    if (sectionHref) {
+      const sectionRows = rowsBySectionHref.get(sectionHref);
+      if (sectionRows && sectionRows.length > 0) {
+        latestPrecedingRow = lastCompletedSectionRowFromItems(items, sectionRows);
+      }
+    }
+    const directLabel = lookupSectionLabel(labels, rawSpineList[idx] ?? '');
+    if (directLabel !== null) {
+      latestPrecedingLabel = directLabel;
+    }
+  }
+
+  const indexed: IndexedToc = {
+    items,
+    tree,
+    labels,
+    firstRowBySectionHref,
+    rowsBySectionHref,
+    nodeIndices,
+    canonicalSpineHrefs,
+    spinePositionsBySectionHref,
+    precedingRowBySpineIndex,
+    precedingLabelBySpineIndex,
+  };
+  if (Array.isArray(spineHrefs)) {
+    sourceSpineHrefsByIndexed.set(indexed, spineHrefs);
+  }
+  indexedByLabelsMap.set(labels, indexed);
+  return indexed;
+}
+
+interface PrecomputedSpinePositions {
+  rawSpineHrefs: readonly string[];
+  canonicalSpineHrefs: readonly string[];
+  spinePositionsBySectionHref: Map<string, number>;
+  precedingRowsByIndexed: WeakMap<IndexedToc, Int32Array>;
+  precedingLabelsByMap: WeakMap<
+    ReadonlyMap<string, string>,
+    { size: number; values: readonly (string | null)[] }
+  >;
+}
+
+const sourceSpineHrefsByIndexed = new WeakMap<IndexedToc, readonly string[]>();
+const indexedByLabelsMap = new WeakMap<ReadonlyMap<string, string>, IndexedToc>();
+const precomputedSpineCache = new WeakMap<readonly string[], PrecomputedSpinePositions>();
+
+function getPrecomputedSpinePositions(spineHrefs: readonly string[]): PrecomputedSpinePositions {
+  const cached = precomputedSpineCache.get(spineHrefs);
+  if (cached && cached.rawSpineHrefs.length === spineHrefs.length) {
+    return cached;
+  }
+  const canonicalSpineHrefs: string[] = new Array(spineHrefs.length);
+  const spinePositionsBySectionHref = new Map<string, number>();
+  for (let index = 0; index < spineHrefs.length; index += 1) {
+    const canonical = canonicalSectionHref(spineHrefs[index] ?? '');
+    canonicalSpineHrefs[index] = canonical;
+    if (canonical && !spinePositionsBySectionHref.has(canonical)) {
+      spinePositionsBySectionHref.set(canonical, index);
+    }
+  }
+  const precomputed: PrecomputedSpinePositions = {
+    rawSpineHrefs: spineHrefs,
+    canonicalSpineHrefs,
+    spinePositionsBySectionHref,
+    precedingRowsByIndexed: new WeakMap(),
+    precedingLabelsByMap: new WeakMap(),
+  };
+  precomputedSpineCache.set(spineHrefs, precomputed);
+  return precomputed;
 }
 
 function resolveSpinePosition(
   href: string,
   spineIndex: number | undefined,
-  spineHrefs: readonly string[],
+  canonicalSpineHrefs: readonly string[],
+  spinePositionsBySectionHref: ReadonlyMap<string, number>,
 ): number {
   const targetSection = canonicalSectionHref(href);
   if (!targetSection) return -1;
-  if (
+  const validSpineIndex =
     typeof spineIndex === 'number' &&
     Number.isInteger(spineIndex) &&
     spineIndex >= 0 &&
-    spineIndex < spineHrefs.length &&
-    canonicalSectionHref(spineHrefs[spineIndex] ?? '') === targetSection
-  ) {
+    spineIndex < canonicalSpineHrefs.length;
+  if (validSpineIndex && canonicalSpineHrefs[spineIndex] === targetSection) {
     return spineIndex;
   }
-  for (let index = 0; index < spineHrefs.length; index += 1) {
-    if (canonicalSectionHref(spineHrefs[index] ?? '') === targetSection) {
-      return index;
-    }
+  const mappedIndex = spinePositionsBySectionHref.get(targetSection);
+  if (mappedIndex !== undefined) {
+    return mappedIndex;
   }
-  if (
-    typeof spineIndex === 'number' &&
-    Number.isInteger(spineIndex) &&
-    spineIndex >= 0 &&
-    spineIndex < spineHrefs.length &&
-    canonicalSectionHref(spineHrefs[spineIndex] ?? '').endsWith(`/${targetSection}`)
-  ) {
+  if (validSpineIndex && canonicalSpineHrefs[spineIndex]!.endsWith(`/${targetSection}`)) {
     return spineIndex;
   }
   return -1;
 }
 
-function lastCompletedSectionRow(indexed: IndexedToc, rows: readonly number[]): number {
+function lastCompletedSectionRowFromItems(
+  items: readonly FlatTocItem[],
+  rows: readonly number[],
+): number {
   for (let idx = rows.length - 1; idx >= 0; idx -= 1) {
     const rowIndex = rows[idx]!;
-    if (indexed.items[rowIndex]?.fragmentId) return rowIndex;
+    if (items[rowIndex]?.fragmentId) return rowIndex;
   }
   return rows[0] ?? -1;
+}
+
+function getPrecedingRowsForSpine(
+  indexed: IndexedToc,
+  precomputed: PrecomputedSpinePositions,
+): Int32Array {
+  const existing = precomputed.precedingRowsByIndexed.get(indexed);
+  if (existing && existing.length === precomputed.canonicalSpineHrefs.length) {
+    return existing;
+  }
+  const rows = new Int32Array(precomputed.canonicalSpineHrefs.length);
+  let latestRow = -1;
+  for (let idx = 0; idx < precomputed.canonicalSpineHrefs.length; idx += 1) {
+    rows[idx] = latestRow;
+    const sectionHref = precomputed.canonicalSpineHrefs[idx]!;
+    if (sectionHref) {
+      const sectionRows = indexed.rowsBySectionHref.get(sectionHref);
+      if (sectionRows && sectionRows.length > 0) {
+        latestRow = lastCompletedSectionRowFromItems(indexed.items, sectionRows);
+      }
+    }
+  }
+  precomputed.precedingRowsByIndexed.set(indexed, rows);
+  return rows;
+}
+
+function getPrecedingLabelsForSpine(
+  labels: ReadonlyMap<string, string>,
+  precomputed: PrecomputedSpinePositions,
+): readonly (string | null)[] {
+  const existing = precomputed.precedingLabelsByMap.get(labels);
+  if (
+    existing &&
+    existing.size === labels.size &&
+    existing.values.length === precomputed.rawSpineHrefs.length
+  ) {
+    return existing.values;
+  }
+  const values: Array<string | null> = new Array(precomputed.rawSpineHrefs.length);
+  let latestLabel: string | null = null;
+  for (let idx = 0; idx < precomputed.rawSpineHrefs.length; idx += 1) {
+    values[idx] = latestLabel;
+    const direct = lookupSectionLabel(labels, precomputed.rawSpineHrefs[idx] ?? '');
+    if (direct !== null) {
+      latestLabel = direct;
+    }
+  }
+  precomputed.precedingLabelsByMap.set(labels, { size: labels.size, values });
+  return values;
 }
 
 export function resolveActiveTocIndex(
@@ -509,15 +643,44 @@ export function resolveActiveTocIndex(
     if (lastMatched >= 0) return lastMatched;
   }
 
-  if (target.spineHrefs && target.spineHrefs.length > 0) {
-    const currentSpinePos = resolveSpinePosition(trimmedHref, target.spineIndex, target.spineHrefs);
-    for (let idx = currentSpinePos - 1; idx >= 0; idx -= 1) {
-      const prevSectionHref = canonicalSectionHref(target.spineHrefs[idx] ?? '');
-      if (!prevSectionHref) continue;
-      const prevRows = indexed.rowsBySectionHref.get(prevSectionHref);
-      if (prevRows && prevRows.length > 0) {
-        return lastCompletedSectionRow(indexed, prevRows);
+  if (target.spineHrefs !== undefined) {
+    if (target.spineHrefs.length > 0) {
+      const sourceSpine = sourceSpineHrefsByIndexed.get(indexed);
+      if (
+        sourceSpine === target.spineHrefs &&
+        indexed.canonicalSpineHrefs.length === target.spineHrefs.length
+      ) {
+        const currentSpinePos = resolveSpinePosition(
+          trimmedHref,
+          target.spineIndex,
+          indexed.canonicalSpineHrefs,
+          indexed.spinePositionsBySectionHref,
+        );
+        if (currentSpinePos > 0) {
+          return indexed.precedingRowBySpineIndex[currentSpinePos] ?? -1;
+        }
+      } else {
+        const precomputed = getPrecomputedSpinePositions(target.spineHrefs);
+        const currentSpinePos = resolveSpinePosition(
+          trimmedHref,
+          target.spineIndex,
+          precomputed.canonicalSpineHrefs,
+          precomputed.spinePositionsBySectionHref,
+        );
+        if (currentSpinePos > 0) {
+          return getPrecedingRowsForSpine(indexed, precomputed)[currentSpinePos] ?? -1;
+        }
       }
+    }
+  } else if (indexed.canonicalSpineHrefs.length > 0) {
+    const currentSpinePos = resolveSpinePosition(
+      trimmedHref,
+      target.spineIndex,
+      indexed.canonicalSpineHrefs,
+      indexed.spinePositionsBySectionHref,
+    );
+    if (currentSpinePos > 0) {
+      return indexed.precedingRowBySpineIndex[currentSpinePos] ?? -1;
     }
   }
 
@@ -552,10 +715,34 @@ export function sectionLabelForHref(
   if (direct !== null) return direct;
 
   if (spineHrefs && spineHrefs.length > 0 && href.trim()) {
-    const currentSpinePos = resolveSpinePosition(href, spineIndex, spineHrefs);
-    for (let idx = currentSpinePos - 1; idx >= 0; idx -= 1) {
-      const fallback = lookupSectionLabel(labels, spineHrefs[idx] ?? '');
-      if (fallback !== null) return fallback;
+    const ownerIndexed = indexedByLabelsMap.get(labels);
+    if (
+      ownerIndexed &&
+      sourceSpineHrefsByIndexed.get(ownerIndexed) === spineHrefs &&
+      ownerIndexed.canonicalSpineHrefs.length === spineHrefs.length
+    ) {
+      const currentSpinePos = resolveSpinePosition(
+        href,
+        spineIndex,
+        ownerIndexed.canonicalSpineHrefs,
+        ownerIndexed.spinePositionsBySectionHref,
+      );
+      if (currentSpinePos > 0) {
+        const fallback = ownerIndexed.precedingLabelBySpineIndex[currentSpinePos] ?? null;
+        if (fallback !== null) return fallback;
+      }
+    } else {
+      const precomputed = getPrecomputedSpinePositions(spineHrefs);
+      const currentSpinePos = resolveSpinePosition(
+        href,
+        spineIndex,
+        precomputed.canonicalSpineHrefs,
+        precomputed.spinePositionsBySectionHref,
+      );
+      if (currentSpinePos > 0) {
+        const fallback = getPrecedingLabelsForSpine(labels, precomputed)[currentSpinePos] ?? null;
+        if (fallback !== null) return fallback;
+      }
     }
   }
 

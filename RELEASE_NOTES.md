@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: filter reader focus resets and cache page-turn lookups
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import EpubCFI from 'epubjs/src/epubcfi';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_BOOKMARKS,
   MAX_RETURN_STACK,
@@ -306,5 +307,123 @@ describe('reader bookmarks and history', () => {
         percentage: 0.1,
       }),
     ).toEqual([]);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('caches parsed EpubCFI objects across MAX_BOOKMARKS turns, passes objects to compare, and evicts oldest entries past 256 keys', () => {
+    const parseSpy = vi.spyOn(
+      EpubCFI.prototype as unknown as { parse: (cfi: string) => unknown },
+      'parse',
+    );
+    const compareSpy = vi.spyOn(
+      EpubCFI.prototype as unknown as { compare: (a: unknown, b: unknown) => number },
+      'compare',
+    );
+
+    let bookmarks: ReturnType<typeof toggleBookmark> = [];
+    for (let idx = 0; idx < MAX_BOOKMARKS; idx += 1) {
+      const step = (idx + 1) * 2;
+      bookmarks = toggleBookmark(
+        bookmarks,
+        {
+          cfi: `epubcfi(/6/12!/4/${step}/1:${idx})`,
+          href: 'chapter-cache.xhtml#sec',
+          percentage: idx / MAX_BOOKMARKS,
+        },
+        `2026-01-01T00:${String(Math.floor(idx / 60)).padStart(2, '0')}:${String(idx % 60).padStart(2, '0')}.000Z`,
+      );
+    }
+    expect(bookmarks).toHaveLength(MAX_BOOKMARKS);
+
+    parseSpy.mockClear();
+    compareSpy.mockClear();
+
+    const turnOneMatches = findBookmarksInRange(bookmarks, {
+      cfi: 'epubcfi(/6/12!/4/10/1:0)',
+      endCfi: 'epubcfi(/6/12!/4/14/1:99)',
+      href: 'chapter-cache.xhtml',
+    });
+    expect(turnOneMatches.map((b) => b.cfi)).toEqual([
+      'epubcfi(/6/12!/4/14/1:6)',
+      'epubcfi(/6/12!/4/12/1:5)',
+      'epubcfi(/6/12!/4/10/1:4)',
+    ]);
+    // 100 distinct bookmark CFIs + 2 distinct page bound CFIs = 102 parses total (down from 600).
+    expect(parseSpy).toHaveBeenCalledTimes(MAX_BOOKMARKS + 2);
+    expect(compareSpy).toHaveBeenCalled();
+    for (const [argA, argB] of compareSpy.mock.calls) {
+      expect(typeof argA).toBe('object');
+      expect(typeof argB).toBe('object');
+    }
+
+    // Second turn in the same chapter reuses all 100 cached bookmark CFIs and parses only the 2 new page bounds.
+    parseSpy.mockClear();
+    const turnTwoMatches = findBookmarksInRange(bookmarks, {
+      cfi: 'epubcfi(/6/12!/4/20/1:0)',
+      endCfi: 'epubcfi(/6/12!/4/22/1:99)',
+      href: 'chapter-cache.xhtml',
+    });
+    expect(turnTwoMatches.map((b) => b.cfi)).toEqual([
+      'epubcfi(/6/12!/4/22/1:10)',
+      'epubcfi(/6/12!/4/20/1:9)',
+    ]);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+
+    // Reverse-ordered bounds (endCfi earlier than cfi) still normalize once per call.
+    parseSpy.mockClear();
+    const reversedMatches = findBookmarksInRange(bookmarks, {
+      cfi: 'epubcfi(/6/12!/4/22/1:99)',
+      endCfi: 'epubcfi(/6/12!/4/20/1:0)',
+      href: 'chapter-cache.xhtml',
+    });
+    expect(reversedMatches.map((b) => b.cfi)).toEqual([
+      'epubcfi(/6/12!/4/22/1:10)',
+      'epubcfi(/6/12!/4/20/1:9)',
+    ]);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+
+    // Populate > 256 unique keys to verify oldest-entry eviction past 256 keys.
+    const rangeStartCfi = 'epubcfi(/6/98!/4/2/1:0)';
+    const anchorCfi = 'epubcfi(/6/98!/4/998/1:0)';
+    const oldestCfi = 'epubcfi(/6/98!/4/4/1:1)';
+    expect(
+      isBookmarkInRange(
+        { id: `${oldestCfi}|evict.xhtml`, cfi: oldestCfi, href: 'evict.xhtml' },
+        { cfi: rangeStartCfi, endCfi: anchorCfi, href: 'evict.xhtml' },
+      ),
+    ).toBe(true);
+
+    for (let i = 1; i <= 260; i += 1) {
+      const candidateCfi = `epubcfi(/6/98!/4/${(i + 2) * 2}/1:${i})`;
+      expect(
+        isBookmarkInRange(
+          { id: `${candidateCfi}|evict.xhtml`, cfi: candidateCfi, href: 'evict.xhtml' },
+          { cfi: rangeStartCfi, endCfi: anchorCfi, href: 'evict.xhtml' },
+        ),
+      ).toBe(true);
+    }
+
+    // Recent key (260) remains cached (0 parses), while oldestCfi past 256 keys was evicted and reparses once.
+    const recentCfi = 'epubcfi(/6/98!/4/524/1:260)';
+    parseSpy.mockClear();
+    expect(
+      isBookmarkInRange(
+        { id: `${recentCfi}|evict.xhtml`, cfi: recentCfi, href: 'evict.xhtml' },
+        { cfi: rangeStartCfi, endCfi: anchorCfi, href: 'evict.xhtml' },
+      ),
+    ).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+
+    parseSpy.mockClear();
+    expect(
+      isBookmarkInRange(
+        { id: `${oldestCfi}|evict.xhtml`, cfi: oldestCfi, href: 'evict.xhtml' },
+        { cfi: rangeStartCfi, endCfi: anchorCfi, href: 'evict.xhtml' },
+      ),
+    ).toBe(true);
+    expect(parseSpy).toHaveBeenCalledTimes(1);
   });
 });
