@@ -141,9 +141,9 @@
   }
 
   .dialog-card-reader-sheet :global(button[role='treeitem'][data-toc-index]) {
-    height: 100%;
-    min-height: 44px;
-    padding-block: 0;
+    height: auto;
+    min-height: max(44px, 2.75rem);
+    padding-block: calc(0.5rem * var(--text-scaling, 1));
   }
 
   .dialog-card-reader-sheet :global(input[type='range']) {
@@ -156,7 +156,7 @@
     scroll-padding-block: 8px;
   }
 
-  .dialog-body :global(.btn:not(.w-11):not([role='treeitem'])) {
+  .dialog-body :global(.btn:not(.w-11)) {
     max-width: 100%;
     min-width: 0;
     white-space: normal;

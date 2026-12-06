@@ -17,6 +17,8 @@ export interface FlatTocItem {
   level: number;
   posInSet: number;
   setSize: number;
+  parentIndex: number;
+  firstChildIndex: number;
 }
 
 export interface IndexedTocNode {
@@ -25,6 +27,12 @@ export interface IndexedTocNode {
   displayLabel: string;
   href: string;
   sectionHref: string;
+  depth: number;
+  level: number;
+  posInSet: number;
+  setSize: number;
+  parentIndex: number;
+  firstChildIndex: number;
   children: IndexedTocNode[];
 }
 
@@ -311,7 +319,11 @@ export function indexToc(
 
   const allTreeNodes: IndexedTocNode[] = [];
 
-  const visit = (nodes: readonly TocItem[], depth: number): IndexedTocNode[] => {
+  const visit = (
+    nodes: readonly TocItem[],
+    depth: number,
+    parentIndex: number,
+  ): IndexedTocNode[] => {
     const branch: IndexedTocNode[] = [];
     const setSize = nodes.length;
     for (let siblingIndex = 0; siblingIndex < setSize; siblingIndex += 1) {
@@ -320,8 +332,10 @@ export function indexToc(
       const sectionHref = canonicalizeEpubPath(rawSectionHref);
       const fragmentId = decodeHrefFragment(node.href);
       const index = items.length;
+      const level = depth + 1;
+      const posInSet = siblingIndex + 1;
       nodeIndices.set(node, index);
-      items.push({
+      const flatItem: FlatTocItem = {
         index,
         label: node.label,
         displayLabel: '',
@@ -329,10 +343,13 @@ export function indexToc(
         sectionHref,
         fragmentId,
         depth,
-        level: depth + 1,
-        posInSet: siblingIndex + 1,
+        level,
+        posInSet,
         setSize,
-      });
+        parentIndex,
+        firstChildIndex: -1,
+      };
+      items.push(flatItem);
 
       if (sectionHref || fragmentId) {
         registerRow(sectionHref, index);
@@ -344,6 +361,12 @@ export function indexToc(
         displayLabel: '',
         href: node.href,
         sectionHref,
+        depth,
+        level,
+        posInSet,
+        setSize,
+        parentIndex,
+        firstChildIndex: -1,
         children: [],
       };
       allTreeNodes.push(treeNode);
@@ -366,14 +389,17 @@ export function indexToc(
       }
 
       if (node.children.length > 0) {
-        treeNode.children = visit(node.children, depth + 1);
+        treeNode.children = visit(node.children, depth + 1, index);
+        const firstChild = treeNode.children[0]?.index ?? -1;
+        flatItem.firstChildIndex = firstChild;
+        treeNode.firstChildIndex = firstChild;
       }
       branch.push(treeNode);
     }
     return branch;
   };
 
-  const tree = visit(toc, 0);
+  const tree = visit(toc, 0, -1);
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i]!;
@@ -564,7 +590,7 @@ export function sectionLabelForHref(
 
 export function getRenderedTocIndices(
   itemCount: number,
-  window: VirtualWindow,
+  window: Pick<VirtualWindow, 'startIndex' | 'endIndex'>,
   focusedIndex = -1,
 ): number[] {
   const count = Math.max(0, Math.floor(Number.isFinite(itemCount) ? itemCount : 0));
