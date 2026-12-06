@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
