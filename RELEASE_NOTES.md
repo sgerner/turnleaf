@@ -3,6 +3,7 @@
 ## Unreleased
 
 - refactor: share YAML AST resolvers across workflow scripts
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
