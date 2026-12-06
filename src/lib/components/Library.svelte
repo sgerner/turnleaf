@@ -88,6 +88,7 @@
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
+    OFFLINE_COVER_MISS,
     type KeyedCoverLoadItem,
   } from '../downloads/cover-loader';
   import { KavitaClient, KavitaError } from '../kavita/client';
@@ -143,9 +144,9 @@
   } from '../kavita/reachability';
   import {
     bookCoverKey,
-    coverSlotKey,
     createCatalogSweepTracker,
     hasCompleteSeriesSummary,
+    indexCoverSlots,
     mapSeriesToBooks,
     mergeBooksBatch,
     partitionSeriesDelta,
@@ -543,11 +544,7 @@
   const serverOrigin = $derived(new URL(activeServer.baseUrl).origin);
   const COVER_LOAD_CONCURRENCY = 6;
   function currentCoverKeyForSlot(slotPrefix: string): string | null {
-    for (const item of untrack(() => books)) {
-      const key = bookCoverKey(item);
-      if (key && coverSlotKey(key) === slotPrefix) return key;
-    }
-    return null;
+    return untrack(() => coverKeysBySlot).get(slotPrefix) ?? null;
   }
   const sharedCoverLoader = createSharedCoverLoader<string | Blob, string>(
     async (coverKey, signal) => {
@@ -631,6 +628,9 @@
         const coverCredentialRef = activeServer.credentialRef;
         if (!isCurrentConnection(coverGeneration, coverServerId, coverCredentialRef)) return null;
         return (async () => {
+          const offlineFallback =
+            !canAttemptKavitaRequest(reachability, { manual: false }) ||
+            (!initialRefreshPending && isNativeTransportUnsettled());
           try {
             return await cacheCover(
               client.coverUrls(coverKey),
@@ -641,15 +641,28 @@
               false,
               serverOrigin,
               {
-                offlineFallback:
-                  !canAttemptKavitaRequest(reachability, { manual: false }) ||
-                  (!initialRefreshPending && isNativeTransportUnsettled()),
+                offlineFallback,
               },
               currentCoverKeyForSlot,
             );
           } catch (error) {
             if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
               throw error;
+            }
+            if (!isCurrentConnection(coverGeneration, coverServerId, coverCredentialRef)) {
+              return OFFLINE_COVER_MISS;
+            }
+            if (!reachability.offline && isNativeTransportUnsettled()) {
+              pendingSettledCoverReload = true;
+            }
+            if (
+              offlineFallback ||
+              destroyed ||
+              initialRefreshPending ||
+              serverTransferBlocked ||
+              isNativeTransportUnsettled()
+            ) {
+              return OFFLINE_COVER_MISS;
             }
             return null;
           }
@@ -658,6 +671,7 @@
     },
   );
   let books = $state.raw<BookRecord[]>([]);
+  const coverKeysBySlot: ReadonlyMap<string, string> = $derived(indexCoverSlots(books));
   let seededBooks = $state.raw<BookRecord[]>([]);
   let shelvesSnapshot = $state<ServerShelvesSnapshot>(emptyServerShelves());
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);

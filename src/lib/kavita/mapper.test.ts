@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { crc32, deflateRawSync } from 'node:zlib';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
 import {
   buildBookArchiveTarget,
@@ -13,11 +13,13 @@ import {
   computeCoverKey,
   coverSlotKey,
   hasCompleteSeriesSummary,
+  indexCoverSlots,
   mapSeriesToBooks,
   matchesSeriesFingerprint,
   mergeBooksBatch,
   parseCoverKey,
   partitionSeriesDelta,
+  resolveBookCoverSlot,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -1768,4 +1770,113 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('indexes cover slots in one pass per cover key, preserves first-match multi-file order, and resolves 48 lookups across 10,000 books in under 1 ms', () => {
+  const execSpy = vi.spyOn(RegExp.prototype, 'exec');
+  try {
+    const parsedBooks = Array.from({ length: 100 }, (_, index) => {
+      const id = index + 1;
+      return {
+        seriesId: id,
+        volumeId: id,
+        chapterId: id,
+        coverKey: `s${id}-v${id}-c${id}.cvs--rev${id}`,
+      };
+    });
+    execSpy.mockClear();
+    const indexedParsed = indexCoverSlots(parsedBooks);
+    expect(indexedParsed.size).toBe(100);
+    expect(execSpy).toHaveBeenCalledTimes(100);
+
+    execSpy.mockClear();
+    const fallbackBooks = Array.from({ length: 20 }, (_, index) => {
+      const id = index + 1;
+      return {
+        seriesId: id,
+        volumeId: id,
+        chapterId: id,
+        coverKey: null,
+      };
+    });
+    const indexedFallback = indexCoverSlots(fallbackBooks);
+    expect(indexedFallback.size).toBe(20);
+    expect(execSpy).not.toHaveBeenCalled();
+  } finally {
+    execSpy.mockRestore();
+  }
+
+  // Multi-file chapters share the same s-v-c slot prefix; first-match catalog order must win.
+  const multiFileSlots = indexCoverSlots([
+    {
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      coverKey: 's82-v188-c1406.cvs--primary',
+    },
+    {
+      seriesId: 82,
+      volumeId: 188,
+      chapterId: 1406,
+      coverKey: 's82-v188-c1406.cvs--secondary',
+    },
+    {
+      seriesId: 90,
+      volumeId: 1,
+      chapterId: 10,
+      coverKey: 's90-v1-c10.cvs--skipped',
+      hasCoverImage: false,
+    },
+    {
+      seriesId: 90,
+      volumeId: 1,
+      chapterId: 10,
+      coverKey: 's90-v1-c10.none--skipped',
+    },
+    {
+      seriesId: 90,
+      volumeId: 1,
+      chapterId: 10,
+      coverKey: 's90-v1-c10.cvs--fallback',
+    },
+  ]);
+  expect(multiFileSlots.get('s82-v188-c1406')).toBe('s82-v188-c1406.cvs--primary');
+  expect(multiFileSlots.get('s90-v1-c10')).toBe('s90-v1-c10.cvs--fallback');
+  expect(
+    resolveBookCoverSlot({
+      seriesId: 5,
+      volumeId: 2,
+      chapterId: 9,
+      coverKey: 'custom-slot--rev2',
+    }),
+  ).toEqual({
+    coverKey: 'custom-slot--rev2',
+    slotKey: 'custom-slot',
+  });
+
+  const tenThousandBooks = Array.from({ length: 10_000 }, (_, index) => {
+    const id = index + 1;
+    return {
+      seriesId: id,
+      volumeId: 1,
+      chapterId: id,
+      coverKey: `s${id}-v1-c${id}.cvs--r1`,
+    };
+  });
+  const tenThousandSlotMap = indexCoverSlots(tenThousandBooks);
+  expect(tenThousandSlotMap.size).toBe(10_000);
+
+  const targetSlots = Array.from({ length: 48 }, (_, index) => {
+    const id = 9_953 + index;
+    return `s${id}-v1-c${id}`;
+  });
+  // Warm lookup and measure 48 constant-time lookups across 10,000 books
+  for (const slot of targetSlots) {
+    expect(tenThousandSlotMap.get(slot)).toBe(`${slot}.cvs--r1`);
+  }
+  const start = performance.now();
+  const resolved = targetSlots.map((slot) => tenThousandSlotMap.get(slot) ?? null);
+  const elapsedMs = performance.now() - start;
+  expect(resolved).toHaveLength(48);
+  expect(elapsedMs).toBeLessThan(1);
 });
