@@ -174,7 +174,13 @@ export function mapSeriesToBooks(
       volumeById.set(volume.id, volume);
       let epubCount = 0;
       for (const chapter of volume.chapters) {
-        if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) {
+        const multiFile = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+        if (
+          !multiFile &&
+          chapter.format !== undefined &&
+          chapter.format !== null &&
+          chapter.format !== 3
+        ) {
           continue;
         }
         if (!chapter.files.some(isEpubFile)) continue;
@@ -201,7 +207,15 @@ export function mapSeriesToBooks(
   ): void => {
     for (const chapter of chapters) {
       if (seen.has(chapter.id)) continue;
-      if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) continue;
+      const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+      if (
+        !multiFileChapter &&
+        chapter.format !== undefined &&
+        chapter.format !== null &&
+        chapter.format !== 3
+      ) {
+        continue;
+      }
       const epubFiles = chapter.files.filter(isEpubFile);
       if (epubFiles.length === 0) continue;
       seen.add(chapter.id);
@@ -222,15 +236,13 @@ export function mapSeriesToBooks(
       const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       const hasMultipleEpubs = epubFiles.length > 1;
-      const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+      const syncProgress = !multiFileChapter;
       const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
-      const primaryFileId = sortedEpubIds[0]!;
       const epubRankByFileId = new Map<number, number>(
         sortedEpubIds.map((fileId, rank) => [fileId, rank]),
       );
       for (const file of epubFiles) {
         const epubIndex = epubRankByFileId.get(file.id) ?? 0;
-        const isPrimary = !hasMultipleEpubs || file.id === primaryFileId;
         candidates.push(
           mapFileToBook(
             serverId,
@@ -240,7 +252,7 @@ export function mapSeriesToBooks(
             epubIndex,
             multiFileChapter,
             hasMultipleEpubs,
-            isPrimary,
+            syncProgress,
             volume,
             multiChapterVolume,
             coverVolume,
@@ -325,7 +337,7 @@ function mapFileToBook(
   epubIndex: number,
   multiFileChapter: boolean,
   hasMultipleEpubs: boolean,
-  isPrimary: boolean,
+  syncProgress: boolean,
   volume?: KavitaVolume,
   multiChapterVolume = false,
   coverVolume: KavitaVolume | undefined = volume,
@@ -342,7 +354,7 @@ function mapFileToBook(
   const author = writerNames.length === 0 ? null : writerNames.join(', ');
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
   const rawPagesRead = chapter.pagesRead ?? 0;
-  const pagesRead = isPrimary ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
+  const pagesRead = syncProgress ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
   const fileName = sanitizeEpubFileName(file.fileName);
   const seriesName = series.name?.trim() ? series.name : null;
   const titleName = cleanTitleName(chapter.titleName);
@@ -372,14 +384,14 @@ function mapFileToBook(
     pages,
     pagesRead,
     createdAt: series.created,
-    lastReadAt: isPrimary ? lastReadAt(chapter) : null,
+    lastReadAt: syncProgress ? lastReadAt(chapter) : null,
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
     remoteFileSize: file.bytes,
     chapterEpubIndex: epubIndex,
     multiFileChapter,
-    syncProgress: isPrimary,
+    syncProgress,
     sortOrder: isSpecial ? null : usableSequenceNumber(chapter.sortOrder),
     minNumber: isSpecial ? null : usableSequenceNumber(chapter.minNumber),
     volumeNumber: isSpecial ? null : rawVolumeNumber,
@@ -395,7 +407,7 @@ function mapFileToBook(
       Boolean(coverVolume?.coverImage?.trim());
     book.hasCoverImage = series.hasCoverImage || hasSubCover;
   }
-  if (!isPrimary) {
+  if (!syncProgress) {
     book.remoteProgressKnown = false;
     book.remoteReadDateKnown = false;
   } else {

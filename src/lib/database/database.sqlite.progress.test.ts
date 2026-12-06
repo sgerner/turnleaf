@@ -931,7 +931,7 @@ describe('native progress transactions against SQLite', () => {
       downloadStatus: 'available',
       fileSize: 1955734,
       pagesRead: 3,
-      syncProgress: true,
+      syncProgress: false,
     });
     expect(upgraded2115).toMatchObject({
       id: 'server:82:1406:2115',
@@ -943,12 +943,10 @@ describe('native progress transactions against SQLite', () => {
     });
     expect(await database.getReadingState(upgraded2114.id)).toMatchObject({
       cfi: 'epubcfi(/6/2!/4/8)',
-      pendingSync: true,
+      pendingSync: false,
       syncRevision: 3,
     });
-    expect(await database.getPendingSync(server.id)).toMatchObject([
-      { bookId: upgraded2114.id, revision: 3 },
-    ]);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
     expect(
       await database.getPreferences([
         'readerBookmarks:server:82:1406',
@@ -970,7 +968,7 @@ describe('native progress transactions against SQLite', () => {
       downloadPath: 'books/legacy-vol3.epub',
       pagesRead: 3,
       chapterEpubIndex: 0,
-      syncProgress: true,
+      syncProgress: false,
     });
     expect(saved.find((item) => item.fileId === 2115)).toMatchObject({
       id: 'server:82:1406:2115',
@@ -3478,7 +3476,7 @@ describe('native progress transactions against SQLite', () => {
     await v16Db.removeDownload('server:77:700');
 
     const pending = await v16Db.getPendingSync(server.id);
-    expect(pending.map((item) => item.bookId)).toEqual(['server:82:1406:2114']);
+    expect(pending.map((item) => item.bookId)).toEqual([]);
     expect(
       native
         .database!.prepare(
@@ -3491,7 +3489,7 @@ describe('native progress transactions against SQLite', () => {
       has_cover_image: 0,
       download_path: 'books/legacy-vol3.epub',
       chapter_epub_index: 0,
-      sync_progress: 1,
+      sync_progress: 0,
     });
     expect(
       native

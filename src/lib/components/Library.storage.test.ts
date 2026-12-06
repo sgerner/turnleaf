@@ -11,6 +11,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
 import type * as ReaderSessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
 
 const validEpubBytes = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
 
@@ -3284,6 +3285,250 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(rotatedShelves.collections.map((col) => col.title)).toEqual(['Core Seminar']);
     });
   });
+
+  it('hides and labels the notes backup file input and exposes accessible paste restore disclosure and version 2 schema instructions', async () => {
+    const book = createCatalogBook(1, 'A Wizard of Earthsea');
+    installCatalogHttp([book]);
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    const libraryFingerprint = createLibraryFingerprint(libraries);
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    await reconcileBooks(server.id, [book]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('A Wizard of Earthsea');
+    });
+
+    openSettings(target);
+    const notesSection = target.querySelector<HTMLElement>(
+      'section[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    expect(notesSection).not.toBeNull();
+
+    // 1. File input is hidden (not .sr-only), has an aria-label, and opens via Restore JSON backup button
+    const fileInput = notesSection.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(fileInput).not.toBeNull();
+    expect(fileInput.hidden).toBe(true);
+    expect(fileInput.classList.contains('sr-only')).toBe(false);
+    expect(fileInput.getAttribute('aria-label')).toBe('Restore JSON backup');
+
+    const fileClickSpy = vi.spyOn(fileInput, 'click');
+    findButton(notesSection, 'Restore JSON backup')!.click();
+    expect(fileClickSpy).toHaveBeenCalledOnce();
+    fileClickSpy.mockRestore();
+
+    // 2. Paste toggle controls a mounted hidden #settings-notes-paste-panel when collapsed
+    const pasteToggle = findButton(notesSection, 'Paste JSON backup')!;
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(pasteToggle.getAttribute('aria-controls')).toBe('settings-notes-paste-panel');
+
+    const pastePanel = notesSection.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
+    expect(pastePanel).not.toBeNull();
+    expect(pastePanel.hidden).toBe(true);
+    expect(pastePanel.className).toBe('hidden');
+    expect(pastePanel.querySelector('textarea')).toBeNull();
+
+    // 3. Expanding toggle reveals labelled textarea with v2 placeholder and aria-describedby hint
+    pasteToggle.click();
+    flushSync();
+
+    expect(pasteToggle.textContent?.trim()).toBe('Hide JSON paste restore');
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(pasteToggle.getAttribute('aria-controls')).toBe('settings-notes-paste-panel');
+    expect(pastePanel.hidden).toBe(false);
+    expect(pastePanel.className).toBe('mt-3 grid gap-2');
+
+    const label = pastePanel.querySelector<HTMLLabelElement>(
+      'label[for="settings-notes-paste-input"]',
+    )!;
+    const hint = pastePanel.querySelector<HTMLElement>('#settings-notes-paste-hint')!;
+    const textarea = pastePanel.querySelector<HTMLTextAreaElement>('#settings-notes-paste-input')!;
+    expect(label?.textContent?.trim()).toBe('Paste Turnleaf reading notes JSON');
+    expect(textarea.placeholder).toBe(READING_NOTES_BACKUP_PLACEHOLDER);
+    expect(textarea.getAttribute('aria-describedby')).toBe('settings-notes-paste-hint');
+    expect(hint?.textContent).toContain('version 2');
+    expect(hint?.textContent).toContain('serverFingerprint');
+
+    // 4. Pasting READING_NOTES_BACKUP_PLACEHOLDER parses cleanly without role="alert" format rejection
+    textarea.value = READING_NOTES_BACKUP_PLACEHOLDER;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const restorePastedBtn = findButton(pastePanel, 'Restore pasted JSON')!;
+    expect(restorePastedBtn.disabled).toBe(false);
+    restorePastedBtn.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(notesSection.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+        'The backup file did not contain any bookmarks or highlights.',
+      );
+    });
+    expect(notesSection.querySelector('[role="alert"]')).toBeNull();
+
+    // 5. Restoring a valid v2 backup collapses #settings-notes-paste-panel while keeping it mounted
+    const serverFingerprint = await createReadingNotesServerFingerprint(server.baseUrl, {
+      accountKey: '1:alice',
+      libraryFingerprint,
+    });
+    const validBackupJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'epubcfi(/6/4!/4/2)|ch1.xhtml',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.25,
+              label: 'Chapter 1',
+              savedAt: '2026-09-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      serverFingerprint,
+      '2026-09-02T00:00:00.000Z',
+    );
+
+    textarea.value = validBackupJson;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    restorePastedBtn.click();
+    flushSync();
+
+    await vi.waitFor(async () => {
+      expect(notesSection.querySelector('[role="status"]')?.textContent?.trim()).toBe(
+        'Restored bookmarks and notes for 1 book.',
+      );
+      const saved = await getPreferences([bookmarksPreferenceKey(book.id)]);
+      expect(saved.get(bookmarksPreferenceKey(book.id))).toContain('Chapter 1');
+    });
+    expect(pasteToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(pastePanel.hidden).toBe(true);
+    expect(pastePanel.querySelector('textarea')).toBeNull();
+
+    // 6. Reopening and closing Settings resets expanded disclosure back to hidden
+    pasteToggle.click();
+    flushSync();
+    expect(pastePanel.hidden).toBe(false);
+    closeSettingsDialog(target);
+    openSettings(target);
+    const reopenedPanel = target.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
+    expect(reopenedPanel.hidden).toBe(true);
+  });
+
+  it('preserves all five rows including multi-EPUB sibling fileIds when confirmGateContinuityReset rotates serverId', async () => {
+    const oldBook = createCatalogBook(1, 'A Wizard of Earthsea');
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [oldBook]);
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Plugin/version') {
+        return { status: 200, headers: {}, data: '0.8.8' };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: 82,
+              libraryId: 1,
+              name: 'The Seven Great Monarchies Of The Ancient Eastern World',
+              format: 3,
+              pages: 44,
+              pagesRead: 0,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        return { status: 200, headers: {}, data: issue51VolumeDetail };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const onServerChange = vi.fn();
+    const { target } = await mountLibrary({ initialVerifyServerIdentity: true, onServerChange });
+    await vi.waitFor(
+      () => {
+        const dialog = target.querySelector('[role="alertdialog"]');
+        expect(dialog?.textContent).toContain('Reset local data');
+      },
+      { timeout: 5_000 },
+    );
+
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+
+    await vi.waitFor(
+      () => {
+        expect(onServerChange).toHaveBeenCalledOnce();
+      },
+      { timeout: 5_000 },
+    );
+
+    const rotatedServer = (await getServer())!;
+    expect(rotatedServer.id).not.toBe(server.id);
+
+    await vi.waitFor(
+      async () => {
+        const rotatedBooks = await getBooks(rotatedServer.id);
+        expect(rotatedBooks).toHaveLength(5);
+        expect(rotatedBooks.map((item) => item.id).sort()).toEqual(
+          [
+            `${rotatedServer.id}:82:1406:2114`,
+            `${rotatedServer.id}:82:1406:2115`,
+            `${rotatedServer.id}:82:1407`,
+            `${rotatedServer.id}:82:1408`,
+            `${rotatedServer.id}:82:1409`,
+          ].sort(),
+        );
+      },
+      { timeout: 5_000 },
+    );
+  }, 15_000);
 
   it('hides and labels the notes backup file input and exposes accessible paste restore disclosure and version 2 schema instructions', async () => {
     const book = createCatalogBook(1, 'A Wizard of Earthsea');

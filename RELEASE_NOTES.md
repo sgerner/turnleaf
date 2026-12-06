@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests
+- fix: keep reading progress local for all EPUBs in multi-file Kavita chapters
 - perf: filter reader focus resets and cache page-turn lookups
 - fix: normalize EPUB language tags before spine serialization
 - fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom

@@ -1267,7 +1267,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
     fileSize: 1955734,
     pagesRead: 4,
     chapterEpubIndex: 0,
-    syncProgress: true,
+    syncProgress: false,
   });
   expect(reversed2115).toMatchObject({
     id: 'server:82:1406:2115',
@@ -1280,7 +1280,7 @@ it('keeps browser downloads, reading state, and preferences with each fileId acr
   });
   await expect(getReadingState(reversed2114.id)).resolves.toMatchObject({
     cfi: 'epubcfi(/6/2!/4/2)',
-    pendingSync: true,
+    pendingSync: false,
   });
   await expect(getReadingState(reversed2115.id)).resolves.toMatchObject({
     cfi: 'epubcfi(/6/6!/4/1)',

@@ -4973,7 +4973,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
           return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
         }
         if (url.pathname === '/api/Series/v2') {
-          return jsonResponse([seriesListItem(remoteProgress.pageNum)]);
+          return jsonResponse([seriesListItem(0)]);
         }
         if (url.pathname === '/api/Series/series-detail') {
           return jsonResponse(seriesDetailPayload(remoteProgress.pageNum));
@@ -5780,9 +5780,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
                   title: seededBook.title,
                   titleName: seededBook.title,
                   pages: 100,
-                  pagesRead: remoteProgress.pageNum,
+                  pagesRead: 0,
                   format: 3,
-                  hasMultipleFiles: true,
+                  hasMultipleFiles: false,
                   files: [
                     {
                       id: 501,
@@ -5790,14 +5790,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
                       format: 3,
                       extension: '.epub',
                       bytes: 2048,
-                      pages: 100,
-                    },
-                    {
-                      id: 502,
-                      fileName: '/library/part-2.epub',
-                      format: 3,
-                      extension: '.epub',
-                      bytes: 4096,
                       pages: 100,
                     },
                   ],
@@ -5813,14 +5805,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return jsonResponse({});
     });
 
-    const rekeyedBookId = 'server-1:1:10:501';
+    const rekeyedBookId = 'server-1:1:10';
     const { target } = await mountLibrary();
     await waitForCondition(() =>
       Boolean(target.querySelector(`[data-book-id="${rekeyedBookId}"] [data-book-open]`)),
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    // Startup sync + single-file->multi-file rekey preserved newer remote progress without sending POST.
+    // Startup sync after server rotation preserved newer remote progress without sending POST.
     expect(saveCalls).toEqual([]);
     expect(remoteProgress.pageNum).toBe(80);
     expect(await getReadingState(rekeyedBookId)).toMatchObject({

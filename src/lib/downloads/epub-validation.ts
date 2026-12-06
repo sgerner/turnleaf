@@ -45,6 +45,8 @@ export interface EpubArchiveTarget {
   multiEpub?: boolean | undefined;
   /** True when sibling EPUBs in the same chapter share indistinguishable matching metadata. */
   ambiguous?: boolean | undefined;
+  /** True when sibling EPUBs share a case-insensitive basename with distinct casing. */
+  caseVariantBasename?: boolean | undefined;
 }
 
 export interface ArchiveTargetBookLike {
@@ -1695,20 +1697,28 @@ export function buildBookArchiveTarget(
   const multiEpub =
     chapterSiblings.length > 0 ||
     book.id !== singleChapterBookId ||
-    book.syncProgress === false ||
     hasNonPrimaryEpubIndex({ epubIndex: book.chapterEpubIndex });
-  const normalizedBookName = sanitizeTargetFileName(book.fileName)?.toLowerCase() ?? null;
+  const exactBookName = sanitizeTargetFileName(book.fileName);
+  const normalizedBookName = exactBookName?.toLowerCase() ?? null;
   const expectedByteSize = normalizePositiveByteSize(book.remoteFileSize ?? book.fileSize);
+  let caseVariantBasename = false;
   const ambiguous = chapterSiblings.some((sibling) => {
-    const siblingName = sanitizeTargetFileName(sibling.fileName)?.toLowerCase() ?? null;
+    const exactSiblingName = sanitizeTargetFileName(sibling.fileName);
+    const siblingName = exactSiblingName?.toLowerCase() ?? null;
     const siblingByteSize = normalizePositiveByteSize(sibling.remoteFileSize ?? sibling.fileSize);
     if (normalizedBookName !== null) {
-      return (
-        siblingName === normalizedBookName &&
-        (expectedByteSize === null ||
+      if (exactSiblingName === exactBookName) {
+        return true;
+      }
+      if (siblingName === normalizedBookName) {
+        caseVariantBasename = true;
+        return (
+          expectedByteSize === null ||
           siblingByteSize === null ||
-          expectedByteSize === siblingByteSize)
-      );
+          expectedByteSize === siblingByteSize
+        );
+      }
+      return false;
     }
     return (
       expectedByteSize === null || siblingByteSize === null || expectedByteSize === siblingByteSize
@@ -1720,6 +1730,7 @@ export function buildBookArchiveTarget(
     epubIndex: book.chapterEpubIndex ?? 0,
     ...(multiEpub ? { multiEpub: true } : {}),
     ...(ambiguous ? { ambiguous: true } : {}),
+    ...(caseVariantBasename ? { caseVariantBasename: true } : {}),
   };
 }
 
@@ -1732,29 +1743,29 @@ function selectBasenameMatches(
   expectedSize: number | null,
   requireKnownSizeMatch: boolean,
 ): EpubArchiveEntry {
-  if (requireKnownSizeMatch || expectedSize !== null) {
-    if (expectedSize === null) {
-      throw new EpubValidationError(
-        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
-        'not-epub',
-      );
-    }
-    const narrowed = candidates.filter((entry) => entry.uncompressedSize === expectedSize);
-    if (narrowed.length === 1) return narrowed[0]!;
-    if (narrowed.length > 1) {
-      throw new EpubValidationError(
-        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
-        'not-epub',
-      );
-    }
+  if (!requireKnownSizeMatch) {
+    if (candidates.length === 1) return candidates[0]!;
     throw new EpubValidationError(
-      'The downloaded chapter archive did not include the requested EPUB file.',
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
       'not-epub',
     );
   }
-  if (candidates.length === 1) return candidates[0]!;
+  if (expectedSize === null) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  const narrowed = candidates.filter((entry) => entry.uncompressedSize === expectedSize);
+  if (narrowed.length === 1) return narrowed[0]!;
+  if (narrowed.length > 1) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
   throw new EpubValidationError(
-    'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+    'The downloaded chapter archive did not include the requested EPUB file.',
     'not-epub',
   );
 }
@@ -1772,11 +1783,12 @@ function selectTargetEpubEntry(
   const wantedName = sanitizeTargetFileName(target?.fileName);
   const expectedSize = normalizePositiveByteSize(target?.expectedByteSize);
   const requiresDisambiguation = isKnownMultiEpubTarget(target) || epubEntries.length > 1;
+  const requireBasenameSizeMatch = Boolean(target?.caseVariantBasename);
 
   if (wantedName !== null) {
     const exactMatches = epubEntries.filter((entry) => entryBasename(entry.name) === wantedName);
     if (exactMatches.length > 0) {
-      return selectBasenameMatches(exactMatches, expectedSize, requiresDisambiguation);
+      return selectBasenameMatches(exactMatches, expectedSize, requireBasenameSizeMatch);
     }
 
     const lowerWanted = wantedName.toLowerCase();
@@ -1784,7 +1796,7 @@ function selectTargetEpubEntry(
       (entry) => entryBasename(entry.name).toLowerCase() === lowerWanted,
     );
     if (caseMatches.length > 0) {
-      return selectBasenameMatches(caseMatches, expectedSize, requiresDisambiguation);
+      return selectBasenameMatches(caseMatches, expectedSize, requireBasenameSizeMatch);
     }
 
     throw new EpubValidationError(

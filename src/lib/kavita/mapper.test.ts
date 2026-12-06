@@ -543,7 +543,7 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
     remoteFileSize: 1955734,
     chapterEpubIndex: 0,
     multiFileChapter: true,
-    syncProgress: true,
+    syncProgress: false,
   });
   expect(books[1]).toMatchObject({
     id: 'primary:82:1406:2115',
@@ -1244,19 +1244,19 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileName: 'Volume-One-Text.epub',
     title: 'Volume One',
     pages: 12,
-    pagesRead: 12,
+    pagesRead: 0,
     fileSize: 512000,
     multiFileChapter: true,
-    syncProgress: true,
+    syncProgress: false,
   });
   expect(books[1]).toMatchObject({
     id: 'primary:55:5002:9003',
     fileId: 9003,
     title: 'Volume Two (File 1)',
     pages: 10,
-    pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00.000Z',
-    syncProgress: true,
+    pagesRead: 0,
+    lastReadAt: null,
+    syncProgress: false,
   });
   expect(books[2]).toMatchObject({
     id: 'primary:55:5002:9004',
@@ -1288,10 +1288,10 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileId: 9003,
     title: 'Volume Two (File 1)',
     pages: 10,
-    pagesRead: 9,
-    lastReadAt: '2026-09-06T12:00:00.000Z',
+    pagesRead: 0,
+    lastReadAt: null,
     chapterEpubIndex: 0,
-    syncProgress: true,
+    syncProgress: false,
   });
 });
 
