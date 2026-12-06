@@ -20,6 +20,7 @@ export const INTERACTIVE_READER_TARGET_SELECTOR = [
   '[role="switch"]',
   '[role="checkbox"]',
   '[role="menuitem"]',
+  '[data-turnleaf-illustration]',
 ].join(',');
 
 function isHiddenOrInertElement(element: Element): boolean {
