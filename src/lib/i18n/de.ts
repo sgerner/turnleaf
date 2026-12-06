@@ -11,6 +11,8 @@ export const de: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON-Sicherung einfügen',
   'notesBackup.hidePasteRestore': 'JSON-Wiederherstellung ausblenden',
   'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
+  'notesBackup.pasteJsonHint':
+    'Füge ein von diesem Kavita-Server exportiertes Turnleaf-Sicherungs-JSON der Version 2 ein (mit serverFingerprint und books).',
   'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
   'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
   'notesBackup.selectAll': 'Alles auswählen',

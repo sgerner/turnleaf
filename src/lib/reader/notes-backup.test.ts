@@ -7,6 +7,7 @@ import {
   createReadingNotesServerFingerprint,
   filterReadingNotesBackupForServer,
   parseReadingNotesBackup,
+  READING_NOTES_BACKUP_PLACEHOLDER,
   serializeReadingNotesBackup,
 } from './notes-backup';
 
@@ -69,6 +70,14 @@ describe('reading notes backup', () => {
         annotations: [annotation],
       },
     ]);
+  });
+
+  it('parses READING_NOTES_BACKUP_PLACEHOLDER as a valid version 2 backup with empty books', () => {
+    const parsed = parseReadingNotesBackup(READING_NOTES_BACKUP_PLACEHOLDER);
+    expect(parsed.format).toBe('turnleaf-reading-notes');
+    expect(parsed.version).toBe(2);
+    expect(parsed.serverFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(parsed.books).toEqual([]);
   });
 
   it('rejects malformed or unsupported backup input before producing restore updates', () => {

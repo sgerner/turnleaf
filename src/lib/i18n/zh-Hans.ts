@@ -11,6 +11,8 @@ export const zhHans: PartialMessages = {
   'notesBackup.pasteJsonBackup': '粘贴 JSON 备份',
   'notesBackup.hidePasteRestore': '隐藏粘贴 JSON 恢复区',
   'notesBackup.pasteJsonLabel': '粘贴 Turnleaf 阅读笔记 JSON',
+  'notesBackup.pasteJsonHint':
+    '粘贴从此 Kavita 服务器导出的第 2 版 Turnleaf 备份 JSON 对象（包含 serverFingerprint 和 books）。',
   'notesBackup.restorePastedJson': '恢复已粘贴的 JSON',
   'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
   'notesBackup.selectAll': '全选',

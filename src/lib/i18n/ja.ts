@@ -11,6 +11,8 @@ export const ja: PartialMessages = {
   'notesBackup.pasteJsonBackup': 'JSON バックアップを貼り付け',
   'notesBackup.hidePasteRestore': '貼り付けた JSON の復元を隠す',
   'notesBackup.pasteJsonLabel': 'Turnleaf の読書メモ JSON を貼り付け',
+  'notesBackup.pasteJsonHint':
+    'この Kavita サーバーからエクスポートしたバージョン 2 の Turnleaf バックアップ JSON オブジェクト（serverFingerprint と books を含む）を貼り付けてください。',
   'notesBackup.restorePastedJson': '貼り付けた JSON を復元',
   'notesBackup.exportedReadingNotes': 'エクスポートした読書メモ',
   'notesBackup.selectAll': 'すべて選択',

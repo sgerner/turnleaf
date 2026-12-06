@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: bound inline shelves, comboboxes, and book dialogs
+- fix: improve combobox empty state and notes restore semantics
 - refactor(i18n): prune orphaned locale keys and update chip tests
 - test: replace obsolete Svelte teardown shims in Library tests
 

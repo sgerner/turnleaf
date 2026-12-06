@@ -85,7 +85,8 @@
 
   const visibleOptions = $derived(optionMatches.items);
   const totalMatchingOptions = $derived(optionMatches.total);
-  const isTruncated = $derived(isOpen && totalMatchingOptions > optionCap);
+  const listboxExpanded = $derived(isOpen && visibleOptions.length > 0);
+  const isTruncated = $derived(listboxExpanded && totalMatchingOptions > optionCap);
   const truncationMessage = $derived(
     isTruncated
       ? t('library.filterMatchesTruncated', {
@@ -95,10 +96,10 @@
       : '',
   );
 
-  const displayValue = $derived(hasTyped ? draftQuery : value);
-  const canClear = $derived(Boolean(value) || (hasTyped && draftQuery.length > 0));
+  const displayValue = $derived(isOpen && hasTyped ? draftQuery : value);
+  const canClear = $derived(Boolean(value) || (isOpen && hasTyped && draftQuery.length > 0));
   const activeOptionId = $derived(
-    isOpen && activeIndex >= 0 && activeIndex < visibleOptions.length
+    listboxExpanded && activeIndex >= 0 && activeIndex < visibleOptions.length
       ? `${listboxId}-option-${activeIndex}`
       : undefined,
   );
@@ -115,6 +116,13 @@
   });
 
   $effect(() => {
+    if (!isOpen) {
+      hasTyped = false;
+      draftQuery = '';
+    }
+  });
+
+  $effect(() => {
     void value;
     hasTyped = false;
     draftQuery = '';
@@ -128,7 +136,7 @@
         event.target instanceof Node &&
         !wrapperElement.contains(event.target)
       ) {
-        dismissListbox();
+        closeListbox();
       }
     };
     document.addEventListener('pointerdown', handlePointerDown, true);
@@ -156,6 +164,8 @@
 
   function openListbox(preferredIndex?: number): void {
     if (!isOpen) {
+      hasTyped = false;
+      draftQuery = '';
       setOpenState(true);
     }
     const items = visibleOptions;
@@ -171,8 +181,10 @@
     if (nextIndex >= 0) scrollActiveOptionIntoView(nextIndex);
   }
 
-  function dismissListbox(): void {
+  function closeListbox(): void {
     const wasOpen = isOpen;
+    hasTyped = false;
+    draftQuery = '';
     activeIndex = -1;
     uncontrolledOpen = false;
     if (wasOpen) {
@@ -180,15 +192,9 @@
     }
   }
 
-  function clearDraftAndClose(): void {
-    hasTyped = false;
-    draftQuery = '';
-    dismissListbox();
-  }
-
   function selectOption(option: ComboboxOption): void {
     const nextValue = option.value;
-    clearDraftAndClose();
+    closeListbox();
     announcement = t('library.filterSelectedAnnouncement', {
       label,
       value: option.label,
@@ -203,7 +209,7 @@
 
   function clearSelection(): void {
     const hadValue = Boolean(value);
-    clearDraftAndClose();
+    closeListbox();
     announcement = t('library.filterSelectedAnnouncement', {
       label,
       value: allLabel,
@@ -282,7 +288,7 @@
       if (chosen) {
         selectOption(chosen);
       } else {
-        dismissListbox();
+        closeListbox();
       }
       return;
     }
@@ -290,7 +296,7 @@
     if (event.key === 'Escape' && isOpen) {
       event.preventDefault();
       event.stopPropagation();
-      clearDraftAndClose();
+      closeListbox();
     }
   }
 
@@ -298,7 +304,7 @@
     const nextTarget = event.relatedTarget;
     if (nextTarget === null) return;
     if (nextTarget instanceof Node && wrapperElement?.contains(nextTarget)) return;
-    dismissListbox();
+    closeListbox();
   }
 </script>
 
@@ -321,8 +327,8 @@
       placeholder={allLabel}
       value={displayValue}
       aria-autocomplete="list"
-      aria-expanded={isOpen}
-      aria-controls={listboxId}
+      aria-expanded={listboxExpanded}
+      aria-controls={listboxExpanded ? listboxId : undefined}
       aria-activedescendant={activeOptionId}
       onfocus={handleFocus}
       onclick={handleClick}
@@ -354,7 +360,7 @@
         onpointerdown={(event) => event.preventDefault()}
         onclick={() => {
           if (isOpen) {
-            dismissListbox();
+            closeListbox();
           } else {
             openListbox();
             suppressNextFocusOpen = true;
@@ -371,7 +377,7 @@
   </div>
 
   <div
-    hidden={!isOpen}
+    hidden={!listboxExpanded}
     class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-surface-300-700 shadow-xl"
   >
     <div
@@ -379,58 +385,60 @@
       id={listboxId}
       role="listbox"
       aria-label={label}
-      hidden={!isOpen}
+      hidden={!listboxExpanded}
       class="max-h-52 overflow-y-auto p-1"
     >
-      {#if isOpen}
-        {#if visibleOptions.length === 0}
-          <p class="px-3 py-2.5 text-sm text-surface-700-300">
-            {t('library.filterNoMatches')}
-          </p>
-        {:else}
-          {#each visibleOptions as option, optionIndex (option.value || '__all__')}
-            {@const isSelected = option.value === value}
-            {@const isActive = optionIndex === activeIndex}
-            <div
-              id="{listboxId}-option-{optionIndex}"
-              role="option"
-              tabindex="-1"
-              aria-selected={isSelected}
-              class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
-                ? 'preset-filled-primary-700-300'
-                : isSelected
-                  ? 'preset-tonal-primary font-medium'
-                  : 'hover:preset-tonal-surface'}"
-              onpointerdown={(event) => event.preventDefault()}
-              onmouseenter={() => (activeIndex = optionIndex)}
-              onclick={() => selectOption(option)}
-              onkeydown={(event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  selectOption(option);
-                }
-              }}
-            >
-              <span class="min-w-0 flex-1 break-words">{option.label}</span>
-              {#if isSelected}
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-                </svg>
-              {/if}
-            </div>
-          {/each}
-        {/if}
+      {#if listboxExpanded}
+        {#each visibleOptions as option, optionIndex (option.value || '__all__')}
+          {@const isSelected = option.value === value}
+          {@const isActive = optionIndex === activeIndex}
+          <div
+            id="{listboxId}-option-{optionIndex}"
+            role="option"
+            tabindex="-1"
+            aria-selected={isSelected}
+            class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
+              ? 'preset-filled-primary-700-300'
+              : isSelected
+                ? 'preset-tonal-primary font-medium'
+                : 'hover:preset-tonal-surface'}"
+            onpointerdown={(event) => event.preventDefault()}
+            onmouseenter={() => (activeIndex = optionIndex)}
+            onclick={() => selectOption(option)}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                selectOption(option);
+              }
+            }}
+          >
+            <span class="min-w-0 flex-1 break-words">{option.label}</span>
+            {#if isSelected}
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+              </svg>
+            {/if}
+          </div>
+        {/each}
       {/if}
     </div>
-    {#if isOpen && isTruncated && visibleOptions.length > 0}
-      <p
+    {#if listboxExpanded && isTruncated}
+      <div
         data-combobox-footer
         class="border-t border-surface-300-700 bg-surface-100-900 px-3 py-2 text-xs text-surface-700-300"
       >
         {truncationMessage}
-      </p>
+      </div>
     {/if}
   </div>
+
+  {#if isOpen && visibleOptions.length === 0}
+    <p
+      class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl"
+    >
+      {t('library.filterNoMatches')}
+    </p>
+  {/if}
 
   <span class="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
 </div>
