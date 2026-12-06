@@ -863,15 +863,23 @@ export function normalizeReadingLists(payload: unknown): KavitaReadingList[] {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, READING_LISTS_ENDPOINT, '$', index, 'title').trim();
-    return {
+    let itemCountFallback = false;
+    const hasExplicitCount = row.itemCount !== undefined;
+    const itemCount = hasExplicitCount
+      ? count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount', () => {
+          itemCountFallback = true;
+        })
+      : 0;
+    const normalized: KavitaReadingList = {
       id: idValue,
       title: rawTitle || `Reading List ${idValue}`,
       promoted: row.promoted === true,
-      itemCount:
-        row.itemCount === undefined
-          ? 0
-          : count(row.itemCount, READING_LISTS_ENDPOINT, '$', index, 'itemCount'),
+      itemCount,
     };
+    if (hasExplicitCount && !itemCountFallback && itemCount === 0) {
+      normalized.knownEmpty = true;
+    }
+    return normalized;
   });
 }
 
@@ -910,14 +918,22 @@ export function normalizeCollections(payload: unknown): KavitaCollection[] {
     const row = object(value, '$', index);
     const idValue = id(row.id, '$', index, 'id');
     const rawTitle = text(row.title, COLLECTIONS_ENDPOINT, '$', index, 'title').trim();
-    return {
+    let itemCountFallback = false;
+    const hasExplicitCount = row.itemCount !== undefined;
+    const itemCount = hasExplicitCount
+      ? count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount', () => {
+          itemCountFallback = true;
+        })
+      : 0;
+    const normalized: KavitaCollection = {
       id: idValue,
       title: rawTitle || `Collection ${idValue}`,
       promoted: row.promoted === true,
-      itemCount:
-        row.itemCount === undefined
-          ? 0
-          : count(row.itemCount, COLLECTIONS_ENDPOINT, '$', index, 'itemCount'),
+      itemCount,
     };
+    if (hasExplicitCount && !itemCountFallback && itemCount === 0) {
+      normalized.knownEmpty = true;
+    }
+    return normalized;
   });
 }

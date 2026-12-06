@@ -134,7 +134,425 @@ function normalizeStoredLibraries(libraries: readonly KavitaLibrary[]): StoredLi
       type: library.type,
     });
   }
-  return normalized;
+  return normalized.sort((a, b) => a.id - b.id);
+}
+
+type ShelfKind = BrowserStoredShelfRow['kind'];
+
+export interface ServerShelvesUpdate {
+  libraries?: readonly KavitaLibrary[] | undefined;
+  wantToReadSeriesIds?: readonly number[] | undefined;
+  readingLists?: readonly StoredReadingListShelf[] | undefined;
+  collections?: readonly StoredCollectionShelf[] | undefined;
+}
+
+const MAX_SHELF_SQL_PARAMETERS = 800;
+const LIBRARY_CHUNK_ROWS = Math.floor(MAX_SHELF_SQL_PARAMETERS / 4);
+const SHELF_CHUNK_ROWS = Math.floor(MAX_SHELF_SQL_PARAMETERS / 8);
+const SHELF_ITEM_CHUNK_ROWS = Math.floor(MAX_SHELF_SQL_PARAMETERS / 4);
+
+export const GET_SERVER_LIBRARIES_SQL =
+  'SELECT library_id, name, library_type FROM server_libraries WHERE server_id=? ORDER BY library_id';
+
+export const GET_SERVER_SHELVES_SQL = `SELECT id, server_id, kind, remote_id, title, promoted, sort_order, updated_at
+       FROM shelves WHERE server_id=? ORDER BY kind, sort_order`;
+
+export const GET_SERVER_SHELF_ITEMS_SQL = `SELECT shelf_items.shelf_id, shelf_items.item_order, shelf_items.series_id, shelf_items.chapter_id
+       FROM shelves INNER JOIN shelf_items ON shelf_items.shelf_id=shelves.id
+       WHERE shelves.server_id=?
+       ORDER BY shelves.kind, shelves.sort_order, shelves.rowid, shelf_items.item_order`;
+
+function chunkRows<T>(rows: readonly T[], chunkSize: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < rows.length; index += chunkSize) {
+    chunks.push(rows.slice(index, index + chunkSize));
+  }
+  return chunks;
+}
+
+function normalizeReadingListItemsForStorage(
+  items: readonly StoredShelfItem[],
+): BrowserStoredShelfItemRow[] {
+  const sorted = [...items].sort((a, b) => a.order - b.order);
+  const seen = new Set<string>();
+  const deduped: BrowserStoredShelfItemRow[] = [];
+  for (const item of sorted) {
+    const key = `${item.order}:${item.seriesId}:${item.chapterId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({
+      order: item.order,
+      seriesId: item.seriesId,
+      chapterId: item.chapterId,
+    });
+  }
+  return deduped;
+}
+
+function normalizeReadingListShelvesForSnapshot(
+  lists: readonly StoredReadingListShelf[],
+): StoredReadingListShelf[] {
+  return lists.map((list) => ({
+    id: list.id,
+    title: list.title,
+    promoted: list.promoted,
+    items: normalizeReadingListItemsForStorage(list.items),
+  }));
+}
+
+function normalizeCollectionShelvesForSnapshot(
+  collections: readonly StoredCollectionShelf[],
+): StoredCollectionShelf[] {
+  return collections.map((collection) => ({
+    id: collection.id,
+    title: collection.title,
+    promoted: collection.promoted,
+    seriesIds: [...new Set(collection.seriesIds)],
+  }));
+}
+
+function numberArraysEqual(left: readonly number[], right: readonly number[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function librariesEqual(left: readonly StoredLibrary[], right: readonly StoredLibrary[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.id !== b.id || a.name !== b.name || a.type !== b.type) return false;
+  }
+  return true;
+}
+
+function readingListsEqual(
+  left: readonly StoredReadingListShelf[],
+  right: readonly StoredReadingListShelf[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (
+      a.id !== b.id ||
+      a.title !== b.title ||
+      a.promoted !== b.promoted ||
+      a.items.length !== b.items.length
+    ) {
+      return false;
+    }
+    for (let itemIndex = 0; itemIndex < a.items.length; itemIndex += 1) {
+      const leftItem = a.items[itemIndex]!;
+      const rightItem = b.items[itemIndex]!;
+      if (
+        leftItem.order !== rightItem.order ||
+        leftItem.seriesId !== rightItem.seriesId ||
+        leftItem.chapterId !== rightItem.chapterId
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function collectionsEqual(
+  left: readonly StoredCollectionShelf[],
+  right: readonly StoredCollectionShelf[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (
+      a.id !== b.id ||
+      a.title !== b.title ||
+      a.promoted !== b.promoted ||
+      !numberArraysEqual(a.seriesIds, b.seriesIds)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function toWantToReadRow(
+  serverId: string,
+  uniqueSeriesIds: readonly number[],
+  now: string,
+): BrowserStoredShelfRow {
+  return {
+    id: `${serverId}:want-to-read`,
+    serverId,
+    kind: 'want-to-read',
+    remoteId: 0,
+    title: 'Want to Read',
+    promoted: false,
+    sortOrder: 0,
+    updatedAt: now,
+    items: uniqueSeriesIds.map((seriesId, index) => ({
+      order: index,
+      seriesId,
+      chapterId: 0,
+    })),
+  };
+}
+
+function toReadingListRows(
+  serverId: string,
+  lists: readonly StoredReadingListShelf[],
+  now: string,
+): BrowserStoredShelfRow[] {
+  return lists.map((list, index) => ({
+    id: `${serverId}:reading-list:${list.id}`,
+    serverId,
+    kind: 'reading-list',
+    remoteId: list.id,
+    title: list.title,
+    promoted: list.promoted,
+    sortOrder: index,
+    updatedAt: now,
+    items: normalizeReadingListItemsForStorage(list.items),
+  }));
+}
+
+function toCollectionRows(
+  serverId: string,
+  collections: readonly StoredCollectionShelf[],
+  now: string,
+): BrowserStoredShelfRow[] {
+  return collections.map((collection, index) => ({
+    id: `${serverId}:collection:${collection.id}`,
+    serverId,
+    kind: 'collection',
+    remoteId: collection.id,
+    title: collection.title,
+    promoted: collection.promoted,
+    sortOrder: index,
+    updatedAt: now,
+    items: [...new Set(collection.seriesIds)].map((seriesId, itemIndex) => ({
+      order: itemIndex,
+      seriesId,
+      chapterId: 0,
+    })),
+  }));
+}
+
+function buildLibraryWriteTasks(serverId: string, normalized: readonly StoredLibrary[]): capTask[] {
+  const tasks: capTask[] = [
+    {
+      statement: 'DELETE FROM server_libraries WHERE server_id=?',
+      values: [serverId],
+    },
+  ];
+  for (const chunk of chunkRows(normalized, LIBRARY_CHUNK_ROWS)) {
+    const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+    const values: unknown[] = [];
+    for (const item of chunk) {
+      values.push(serverId, item.id, item.name, item.type);
+    }
+    tasks.push({
+      statement: `INSERT INTO server_libraries (server_id, library_id, name, library_type) VALUES ${placeholders}`,
+      values,
+    });
+  }
+  return tasks;
+}
+
+function buildShelvesWriteTasks(
+  serverId: string,
+  kinds: readonly ShelfKind[],
+  rows: readonly BrowserStoredShelfRow[],
+): capTask[] {
+  if (kinds.length === 0) return [];
+  const tasks: capTask[] = [
+    kinds.length === 1
+      ? {
+          statement: 'DELETE FROM shelves WHERE server_id=? AND kind=?',
+          values: [serverId, kinds[0]!],
+        }
+      : {
+          statement: `DELETE FROM shelves WHERE server_id=? AND kind IN (${kinds.map(() => '?').join(', ')})`,
+          values: [serverId, ...kinds],
+        },
+  ];
+
+  for (const chunk of chunkRows(rows, SHELF_CHUNK_ROWS)) {
+    const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?)').join(', ');
+    const values: unknown[] = [];
+    for (const shelf of chunk) {
+      values.push(
+        shelf.id,
+        serverId,
+        shelf.kind,
+        shelf.remoteId,
+        shelf.title,
+        shelf.promoted ? 1 : 0,
+        shelf.sortOrder,
+        shelf.updatedAt,
+      );
+    }
+    tasks.push({
+      statement: `INSERT INTO shelves
+        (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
+        VALUES ${placeholders}`,
+      values,
+    });
+  }
+
+  const flatItems: Array<{
+    shelfId: string;
+    order: number;
+    seriesId: number;
+    chapterId: number;
+  }> = [];
+  for (const shelf of rows) {
+    for (const item of shelf.items) {
+      flatItems.push({
+        shelfId: shelf.id,
+        order: item.order,
+        seriesId: item.seriesId,
+        chapterId: item.chapterId,
+      });
+    }
+  }
+
+  for (const chunk of chunkRows(flatItems, SHELF_ITEM_CHUNK_ROWS)) {
+    const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+    const values: unknown[] = [];
+    for (const item of chunk) {
+      values.push(item.shelfId, item.order, item.seriesId, item.chapterId);
+    }
+    tasks.push({
+      statement: `INSERT INTO shelf_items
+        (shelf_id, item_order, series_id, chapter_id)
+        VALUES ${placeholders}
+        ON CONFLICT(shelf_id, item_order, series_id, chapter_id) DO NOTHING`,
+      values,
+    });
+  }
+
+  return tasks;
+}
+
+export async function saveServerShelves(
+  serverId: string,
+  update: ServerShelvesUpdate,
+  previousSnapshot: ServerShelvesSnapshot | null = null,
+): Promise<{ snapshot: ServerShelvesSnapshot; changed: boolean }> {
+  const baseline = previousSnapshot ?? emptyServerShelves();
+
+  const nextLibraries =
+    update.libraries !== undefined
+      ? normalizeStoredLibraries(update.libraries)
+      : baseline.libraries;
+  const nextWantToReadSeriesIds =
+    update.wantToReadSeriesIds !== undefined
+      ? [...new Set(update.wantToReadSeriesIds)]
+      : baseline.wantToReadSeriesIds;
+  const nextWantToReadSynced =
+    update.wantToReadSeriesIds !== undefined ? true : baseline.wantToReadSynced;
+  const nextReadingLists =
+    update.readingLists !== undefined
+      ? normalizeReadingListShelvesForSnapshot(update.readingLists)
+      : baseline.readingLists;
+  const nextCollections =
+    update.collections !== undefined
+      ? normalizeCollectionShelvesForSnapshot(update.collections)
+      : baseline.collections;
+
+  const librariesChanged =
+    update.libraries !== undefined &&
+    (previousSnapshot === null || !librariesEqual(previousSnapshot.libraries, nextLibraries));
+  const wantToReadChanged =
+    update.wantToReadSeriesIds !== undefined &&
+    (previousSnapshot === null ||
+      !previousSnapshot.wantToReadSynced ||
+      !numberArraysEqual(previousSnapshot.wantToReadSeriesIds, nextWantToReadSeriesIds));
+  const readingListsChanged =
+    update.readingLists !== undefined &&
+    (previousSnapshot === null ||
+      !readingListsEqual(previousSnapshot.readingLists, nextReadingLists));
+  const collectionsChanged =
+    update.collections !== undefined &&
+    (previousSnapshot === null || !collectionsEqual(previousSnapshot.collections, nextCollections));
+
+  const changedKinds: ShelfKind[] = [];
+  if (wantToReadChanged) changedKinds.push('want-to-read');
+  if (readingListsChanged) changedKinds.push('reading-list');
+  if (collectionsChanged) changedKinds.push('collection');
+
+  if (!librariesChanged && changedKinds.length === 0) {
+    return {
+      snapshot: previousSnapshot ?? {
+        libraries: nextLibraries,
+        wantToReadSynced: nextWantToReadSynced,
+        wantToReadSeriesIds: nextWantToReadSeriesIds,
+        readingLists: nextReadingLists,
+        collections: nextCollections,
+      },
+      changed: false,
+    };
+  }
+
+  const nextSnapshot: ServerShelvesSnapshot = {
+    libraries: nextLibraries,
+    wantToReadSynced: nextWantToReadSynced,
+    wantToReadSeriesIds: nextWantToReadSeriesIds,
+    readingLists: nextReadingLists,
+    collections: nextCollections,
+  };
+
+  if (!hasDatabaseShelfSupport()) {
+    return { snapshot: nextSnapshot, changed: true };
+  }
+
+  const now = new Date().toISOString();
+  const changedShelfRows: BrowserStoredShelfRow[] = [];
+  if (wantToReadChanged) {
+    changedShelfRows.push(toWantToReadRow(serverId, nextWantToReadSeriesIds, now));
+  }
+  if (readingListsChanged) {
+    changedShelfRows.push(...toReadingListRows(serverId, nextReadingLists, now));
+  }
+  if (collectionsChanged) {
+    changedShelfRows.push(...toCollectionRows(serverId, nextCollections, now));
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    const changedKindSet = new Set<ShelfKind>(changedKinds);
+    db.updateBrowserShelfData(serverId, (current) => ({
+      ...(librariesChanged
+        ? {
+            libraries: nextLibraries.map((item): BrowserStoredLibraryRow => ({
+              libraryId: item.id,
+              name: item.name,
+              type: item.type,
+            })),
+          }
+        : {}),
+      ...(changedKinds.length > 0
+        ? {
+            shelves: [
+              ...current.shelves.filter((shelf) => !changedKindSet.has(shelf.kind)),
+              ...changedShelfRows,
+            ],
+          }
+        : {}),
+    }));
+    return { snapshot: nextSnapshot, changed: true };
+  }
+
+  const tasks: capTask[] = [
+    ...(librariesChanged ? buildLibraryWriteTasks(serverId, nextLibraries) : []),
+    ...buildShelvesWriteTasks(serverId, changedKinds, changedShelfRows),
+  ];
+  await db.runNativeShelfTransaction(tasks);
+  return { snapshot: nextSnapshot, changed: true };
 }
 
 export async function saveServerLibraries(
@@ -154,23 +572,12 @@ export async function saveServerLibraries(
     return;
   }
 
-  const tasks: capTask[] = [
-    {
-      statement: 'DELETE FROM server_libraries WHERE server_id=?',
-      values: [serverId],
-    },
-    ...normalized.map((item): capTask => ({
-      statement:
-        'INSERT INTO server_libraries (server_id, library_id, name, library_type) VALUES (?, ?, ?, ?)',
-      values: [serverId, item.id, item.name, item.type],
-    })),
-  ];
-  await db.runNativeShelfTransaction(tasks);
+  await db.runNativeShelfTransaction(buildLibraryWriteTasks(serverId, normalized));
 }
 
 async function replaceShelvesByKind(
   serverId: string,
-  kind: 'want-to-read' | 'reading-list' | 'collection',
+  kind: ShelfKind,
   rows: readonly BrowserStoredShelfRow[],
 ): Promise<void> {
   if (!hasDatabaseShelfSupport()) return;
@@ -181,39 +588,7 @@ async function replaceShelvesByKind(
     return;
   }
 
-  const tasks: capTask[] = [
-    {
-      statement: 'DELETE FROM shelves WHERE server_id=? AND kind=?',
-      values: [serverId, kind],
-    },
-  ];
-  for (const shelf of rows) {
-    tasks.push({
-      statement: `INSERT INTO shelves
-        (id, server_id, kind, remote_id, title, promoted, sort_order, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      values: [
-        shelf.id,
-        serverId,
-        shelf.kind,
-        shelf.remoteId,
-        shelf.title,
-        shelf.promoted ? 1 : 0,
-        shelf.sortOrder,
-        shelf.updatedAt,
-      ],
-    });
-    for (const item of shelf.items) {
-      tasks.push({
-        statement: `INSERT INTO shelf_items
-          (shelf_id, item_order, series_id, chapter_id)
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT(shelf_id, item_order, series_id, chapter_id) DO NOTHING`,
-        values: [shelf.id, item.order, item.seriesId, item.chapterId],
-      });
-    }
-  }
-  await db.runNativeShelfTransaction(tasks);
+  await db.runNativeShelfTransaction(buildShelvesWriteTasks(serverId, [kind], rows));
 }
 
 export async function saveWantToReadShelf(
@@ -222,23 +597,8 @@ export async function saveWantToReadShelf(
 ): Promise<void> {
   const uniqueSeriesIds = [...new Set(seriesIds)];
   const now = new Date().toISOString();
-  const items: BrowserStoredShelfItemRow[] = uniqueSeriesIds.map((seriesId, index) => ({
-    order: index,
-    seriesId,
-    chapterId: 0,
-  }));
   await replaceShelvesByKind(serverId, 'want-to-read', [
-    {
-      id: `${serverId}:want-to-read`,
-      serverId,
-      kind: 'want-to-read',
-      remoteId: 0,
-      title: 'Want to Read',
-      promoted: false,
-      sortOrder: 0,
-      updatedAt: now,
-      items,
-    },
+    toWantToReadRow(serverId, uniqueSeriesIds, now),
   ]);
 }
 
@@ -247,18 +607,7 @@ export async function saveReadingListShelves(
   lists: readonly StoredReadingListShelf[],
 ): Promise<void> {
   const now = new Date().toISOString();
-  const rows: BrowserStoredShelfRow[] = lists.map((list, index) => ({
-    id: `${serverId}:reading-list:${list.id}`,
-    serverId,
-    kind: 'reading-list',
-    remoteId: list.id,
-    title: list.title,
-    promoted: list.promoted,
-    sortOrder: index,
-    updatedAt: now,
-    items: [...list.items].sort((a, b) => a.order - b.order),
-  }));
-  await replaceShelvesByKind(serverId, 'reading-list', rows);
+  await replaceShelvesByKind(serverId, 'reading-list', toReadingListRows(serverId, lists, now));
 }
 
 export async function saveCollectionShelves(
@@ -266,33 +615,20 @@ export async function saveCollectionShelves(
   collections: readonly StoredCollectionShelf[],
 ): Promise<void> {
   const now = new Date().toISOString();
-  const rows: BrowserStoredShelfRow[] = collections.map((collection, index) => ({
-    id: `${serverId}:collection:${collection.id}`,
-    serverId,
-    kind: 'collection',
-    remoteId: collection.id,
-    title: collection.title,
-    promoted: collection.promoted,
-    sortOrder: index,
-    updatedAt: now,
-    items: [...new Set(collection.seriesIds)].map((seriesId, itemIndex) => ({
-      order: itemIndex,
-      seriesId,
-      chapterId: 0,
-    })),
-  }));
-  await replaceShelvesByKind(serverId, 'collection', rows);
+  await replaceShelvesByKind(serverId, 'collection', toCollectionRows(serverId, collections, now));
 }
 
 function buildSnapshot(
   libraries: readonly BrowserStoredLibraryRow[],
   shelves: readonly BrowserStoredShelfRow[],
 ): ServerShelvesSnapshot {
-  const sortedLibraries: StoredLibrary[] = libraries.map((row) => ({
-    id: row.libraryId,
-    name: row.name,
-    type: row.type,
-  }));
+  const sortedLibraries: StoredLibrary[] = [...libraries]
+    .sort((a, b) => a.libraryId - b.libraryId)
+    .map((row) => ({
+      id: row.libraryId,
+      name: row.name,
+      type: row.type,
+    }));
 
   const wantToReadRow = shelves.find((row) => row.kind === 'want-to-read');
   const wantToReadSeriesIds = wantToReadRow
@@ -306,7 +642,7 @@ function buildSnapshot(
       id: row.remoteId,
       title: row.title,
       promoted: row.promoted,
-      items: [...row.items].sort((a, b) => a.order - b.order),
+      items: normalizeReadingListItemsForStorage(row.items),
     }));
 
   const collections: StoredCollectionShelf[] = shelves
@@ -336,21 +672,9 @@ export async function getServerShelves(serverId: string): Promise<ServerShelvesS
   }
 
   const [libraryRows, shelfRows, itemRows] = await Promise.all([
-    db.runNativeShelfQuery(
-      'SELECT library_id, name, library_type FROM server_libraries WHERE server_id=? ORDER BY rowid',
-      [serverId],
-    ),
-    db.runNativeShelfQuery(
-      `SELECT id, server_id, kind, remote_id, title, promoted, sort_order, updated_at
-       FROM shelves WHERE server_id=? ORDER BY kind, sort_order`,
-      [serverId],
-    ),
-    db.runNativeShelfQuery(
-      `SELECT shelf_items.shelf_id, shelf_items.item_order, shelf_items.series_id, shelf_items.chapter_id
-       FROM shelf_items INNER JOIN shelves ON shelves.id=shelf_items.shelf_id
-       WHERE shelves.server_id=? ORDER BY shelf_items.shelf_id, shelf_items.item_order`,
-      [serverId],
-    ),
+    db.runNativeShelfQuery(GET_SERVER_LIBRARIES_SQL, [serverId]),
+    db.runNativeShelfQuery(GET_SERVER_SHELVES_SQL, [serverId]),
+    db.runNativeShelfQuery(GET_SERVER_SHELF_ITEMS_SQL, [serverId]),
   ]);
 
   const itemsByShelfId = new Map<string, BrowserStoredShelfItemRow[]>();

@@ -1239,6 +1239,38 @@ describe('normalizeReadingLists, normalizeReadingListItems, and normalizeCollect
     ]);
   });
 
+  it('distinguishes explicit zero itemCount from omitted or malformed itemCount while preserving return fields', () => {
+    expect(
+      normalizeReadingLists([
+        { id: 1, title: 'Empty Numeric', promoted: false, itemCount: 0 },
+        { id: 2, title: 'Empty String', promoted: true, itemCount: '0' },
+        { id: 3, title: 'Omitted Count', promoted: false },
+        { id: 4, title: 'Malformed Count', promoted: false, itemCount: 'unknown' },
+        { id: 5, title: 'Populated', promoted: false, itemCount: 3 },
+      ]),
+    ).toEqual([
+      { id: 1, title: 'Empty Numeric', promoted: false, itemCount: 0, knownEmpty: true },
+      { id: 2, title: 'Empty String', promoted: true, itemCount: 0, knownEmpty: true },
+      { id: 3, title: 'Omitted Count', promoted: false, itemCount: 0 },
+      { id: 4, title: 'Malformed Count', promoted: false, itemCount: 0 },
+      { id: 5, title: 'Populated', promoted: false, itemCount: 3 },
+    ]);
+
+    expect(
+      normalizeCollections([
+        { id: 11, title: 'Empty Collection', promoted: false, itemCount: 0 },
+        { id: 12, title: 'Empty String Collection', promoted: true, itemCount: '0' },
+        { id: 13, title: 'Legacy Collection', promoted: false },
+        { id: 14, title: 'Malformed Collection', promoted: false, itemCount: null },
+      ]),
+    ).toEqual([
+      { id: 11, title: 'Empty Collection', promoted: false, itemCount: 0, knownEmpty: true },
+      { id: 12, title: 'Empty String Collection', promoted: true, itemCount: 0, knownEmpty: true },
+      { id: 13, title: 'Legacy Collection', promoted: false, itemCount: 0 },
+      { id: 14, title: 'Malformed Collection', promoted: false, itemCount: 0 },
+    ]);
+  });
+
   it('sorts reading list items by curated order and drops known non-EPUB media', () => {
     const items = normalizeReadingListItems([
       { id: 1, order: 2, seriesId: 20, chapterId: 200, seriesFormat: 3 },

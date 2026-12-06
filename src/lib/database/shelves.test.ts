@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as databaseModule from './database';
 import {
   getBooks,
   reconcileBooks,
@@ -12,10 +13,12 @@ import {
 } from './database';
 import {
   computeReadingListBookOrder,
+  emptyServerShelves,
   getServerShelves,
   saveCollectionShelves,
   saveReadingListShelves,
   saveServerLibraries,
+  saveServerShelves,
   saveWantToReadShelf,
   writersOfBook,
 } from './shelves';
@@ -242,5 +245,68 @@ describe('offline shelf and co-author persistence', () => {
       ['b2', 1],
       ['b3', 0],
     ]);
+  });
+
+  it('diffs incoming shelf sections against previousSnapshot and preserves omitted sections on partial failures', async () => {
+    const updateBrowserSpy = vi.spyOn(databaseModule, 'updateBrowserShelfData');
+
+    const initial = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [{ id: 8, title: 'Classics', promoted: true, seriesIds: [10] }],
+      },
+      emptyServerShelves(),
+    );
+    expect(initial.changed).toBe(true);
+    expect(initial.snapshot.wantToReadSynced).toBe(true);
+    expect(updateBrowserSpy).toHaveBeenCalledTimes(1);
+
+    updateBrowserSpy.mockClear();
+
+    // Unchanged refresh performs zero browser writes
+    const second = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [{ id: 8, title: 'Classics', promoted: true, seriesIds: [10] }],
+      },
+      initial.snapshot,
+    );
+    expect(second.changed).toBe(false);
+    expect(updateBrowserSpy).not.toHaveBeenCalled();
+
+    // Partial failure (readingLists and collections undefined) keeps prior sections intact
+    const partialFallback = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [10],
+      },
+      initial.snapshot,
+    );
+    expect(partialFallback.changed).toBe(true);
+    expect(partialFallback.snapshot.wantToReadSeriesIds).toEqual([10]);
+    expect(partialFallback.snapshot.readingLists).toEqual(initial.snapshot.readingLists);
+    expect(partialFallback.snapshot.collections).toEqual(initial.snapshot.collections);
+    expect(await getServerShelves(server.id)).toEqual(partialFallback.snapshot);
   });
 });

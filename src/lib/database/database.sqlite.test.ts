@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { capSQLiteSet } from '@capacitor-community/sqlite';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Capacitor } from '@capacitor/core';
+import * as databaseModule from './database';
 import {
   migrateDatabase,
   reconcileBooksInTransaction,
@@ -13,6 +15,13 @@ import {
   type BookRecord,
   type SeriesFingerprint,
 } from './database';
+import {
+  GET_SERVER_LIBRARIES_SQL,
+  GET_SERVER_SHELF_ITEMS_SQL,
+  GET_SERVER_SHELVES_SQL,
+  getServerShelves,
+  saveServerShelves,
+} from './shelves';
 import {
   createMemorySqliteDatabase,
   createSqliteTestAdapter,
@@ -4248,5 +4257,146 @@ describe('populated v11-to-v12 shelf migration', () => {
       { shelf_id: 'primary:reading-list:7', series_id: 42 },
     ]);
     expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+});
+
+describe('SQLite shelf query plans and diffed batched multi-row persistence', () => {
+  let activeDb: DatabaseSync | null = null;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    activeDb?.close();
+    activeDb = null;
+  });
+
+  it('executes getServerShelves queries without temporary B-tree sorts while preserving V16_MIGRATION_VERSION', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase();
+    activeDb = db;
+
+    expect(await adapter.getVersion()).toEqual({ version: V16_MIGRATION_VERSION });
+
+    for (const sql of [
+      GET_SERVER_LIBRARIES_SQL,
+      GET_SERVER_SHELVES_SQL,
+      GET_SERVER_SHELF_ITEMS_SQL,
+    ]) {
+      const planRows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as Array<{
+        detail?: string;
+      }>;
+      expect(planRows.length).toBeGreaterThan(0);
+      for (const row of planRows) {
+        expect(String(row.detail ?? '')).not.toContain('USE TEMP B-TREE');
+      }
+    }
+  });
+
+  it('commits changed shelf sections in one transaction with <900 bound parameters per statement and skips unchanged writes', async () => {
+    const { db, adapter } = await createMemorySqliteDatabase(testServer);
+    activeDb = db;
+
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    const txSpy = vi
+      .spyOn(databaseModule, 'runNativeShelfTransaction')
+      .mockImplementation(async (tasks) => {
+        for (const task of tasks) {
+          expect((task.values ?? []).length).toBeLessThan(900);
+        }
+        await adapter.executeSet(
+          tasks.map((task) => ({
+            statement: task.statement,
+            values: task.values ?? [],
+          })),
+        );
+      });
+    const querySpy = vi
+      .spyOn(databaseModule, 'runNativeShelfQuery')
+      .mockImplementation(async (statement, values) => {
+        const result = await adapter.query(statement, values);
+        return result.values;
+      });
+
+    const libraries = Array.from({ length: 240 }, (_, index) => ({
+      id: 240 - index,
+      name: `Library ${240 - index}`,
+      type: 2,
+    }));
+    const readingLists = Array.from({ length: 130 }, (_, index) => ({
+      id: index + 1,
+      title: `Reading List ${index + 1}`,
+      promoted: index % 2 === 0,
+      items: Array.from({ length: 5 }, (__, itemIndex) => ({
+        order: itemIndex,
+        seriesId: index * 10 + itemIndex + 1,
+        chapterId: index * 100 + itemIndex + 1,
+      })),
+    }));
+    const collections = Array.from({ length: 120 }, (_, index) => ({
+      id: index + 1,
+      title: `Collection ${index + 1}`,
+      promoted: false,
+      seriesIds: [index + 1, index + 2, index + 3],
+    }));
+
+    const first = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [10, 20, 30],
+        readingLists,
+        collections,
+      },
+      null,
+    );
+
+    expect(first.changed).toBe(true);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Cold-start readback matches the in-memory snapshot identically
+    const coldStart = await getServerShelves(testServer.id);
+    expect(coldStart).toEqual(first.snapshot);
+    expect(querySpy).toHaveBeenCalledTimes(3);
+
+    txSpy.mockClear();
+    querySpy.mockClear();
+
+    // Unchanged refresh skips SQLite writes and readback queries completely
+    const unchanged = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [10, 20, 30, 10],
+        readingLists,
+        collections,
+      },
+      first.snapshot,
+    );
+    expect(unchanged.changed).toBe(false);
+    expect(unchanged.snapshot).toBe(first.snapshot);
+    expect(txSpy).not.toHaveBeenCalled();
+    expect(querySpy).not.toHaveBeenCalled();
+
+    // Modifying two sections commits both in a single transaction while leaving unchanged tables untouched
+    const updatedCollections = collections.slice(0, 2);
+    const partial = await saveServerShelves(
+      testServer.id,
+      {
+        libraries,
+        wantToReadSeriesIds: [99],
+        readingLists,
+        collections: updatedCollections,
+      },
+      first.snapshot,
+    );
+    expect(partial.changed).toBe(true);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    const partialStatements = txSpy.mock.calls[0]![0].map((task) => task.statement);
+    expect(partialStatements.some((sql) => sql.includes('server_libraries'))).toBe(false);
+    expect(txSpy.mock.calls[0]![0][0]?.values).toEqual([
+      testServer.id,
+      'want-to-read',
+      'collection',
+    ]);
+    expect(await getServerShelves(testServer.id)).toEqual(partial.snapshot);
   });
 });

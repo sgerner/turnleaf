@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: overlap shelf fetches and diff SQLite shelf writes
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release
