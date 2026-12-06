@@ -153,7 +153,13 @@
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
-  import type { KavitaAccountIdentity, KavitaLibrary, KavitaProgress } from '../kavita/types';
+  import type {
+    KavitaAccountIdentity,
+    KavitaChapter,
+    KavitaLibrary,
+    KavitaProgress,
+    KavitaSeriesDetail,
+  } from '../kavita/types';
   import {
     extractPastedOpdsUrl,
     hasSameServerOrigin,
@@ -1282,11 +1288,16 @@
   }
   const cleanups: Array<() => Promise<void>> = [];
   const SERIES_DETAIL_BATCH_SIZE = 8;
+  const PROGRESSIVE_COMMIT_SERIES_INTERVAL = 250;
+  const SYNOPSIS_CACHE_LIMIT = 64;
   const VIRTUALIZATION_OVERSCAN_ROWS = 2;
   const OFFSCREEN_COVER_LIMIT = 48;
   let destroyed = false;
   let coverLoadController: AbortController | null = null;
   let coverLoadGeneration = 0;
+  let actionMenuSynopsisController: AbortController | null = null;
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive LRU cache for lazy menu synopses
+  const cachedBookSynopses = new Map<string, string>();
 
   function progressOf(book: BookRecord): number {
     return book.pages ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
@@ -4178,6 +4189,8 @@
     initialNetworkHandoff?.dispose();
     activeDownloadController?.abort();
     activeDownloadController = null;
+    actionMenuSynopsisController?.abort();
+    actionMenuSynopsisController = null;
     cancelActiveOpen();
     abortReaderSyncControllers();
     apiKeyTestController?.abort();
@@ -4368,8 +4381,14 @@
       const allFetchedBooks: BookRecord[] = [];
       const allFetchedFingerprints: SeriesFingerprint[] = [];
       const unpersistedFingerprints: SeriesFingerprint[] = [];
+      const pendingBatchBooks: BookRecord[] = [];
+      const pendingBatchFingerprints: SeriesFingerprint[] = [];
+      let seriesProcessedSinceCommit = 0;
       const sweep = createCatalogSweepTracker();
       let incomplete = false;
+      if (seriesToFetch.length > 0) {
+        cachedBookSynopses.clear();
+      }
 
       for (let index = 0; index < seriesToFetch.length; index += SERIES_DETAIL_BATCH_SIZE) {
         if (
@@ -4496,17 +4515,35 @@
           return false;
         }
 
+        pendingBatchBooks.push(...batchBooks);
+        pendingBatchFingerprints.push(...batchFingerprints);
+        seriesProcessedSinceCommit += batch.length;
+
         const hasMoreBatches = index + SERIES_DETAIL_BATCH_SIZE < seriesToFetch.length;
-        const persistBatchProgressively =
-          hasMoreBatches || incomplete || sweep.failedSeriesIds.size > 0;
-        if (
-          !gateActiveAtStart &&
-          !pendingServerIdentityVerification &&
-          (batchBooks.length > 0 || batchFingerprints.length > 0)
-        ) {
-          if (!persistBatchProgressively) {
-            unpersistedFingerprints.push(...batchFingerprints);
-          } else {
+        const isFirstBatch = index === 0;
+        const reachedCoalescedInterval =
+          seriesProcessedSinceCommit >= PROGRESSIVE_COMMIT_SERIES_INTERVAL;
+        const shouldFlushPendingBatch = hasMoreBatches
+          ? isFirstBatch || reachedCoalescedInterval
+          : incomplete || sweep.failedSeriesIds.size > 0;
+        if (!gateActiveAtStart && !pendingServerIdentityVerification) {
+          if (!hasMoreBatches && !shouldFlushPendingBatch) {
+            if (pendingBatchFingerprints.length > 0) {
+              unpersistedFingerprints.push(...pendingBatchFingerprints);
+              pendingBatchFingerprints.length = 0;
+            }
+            pendingBatchBooks.length = 0;
+            seriesProcessedSinceCommit = 0;
+          } else if (
+            shouldFlushPendingBatch &&
+            (pendingBatchBooks.length > 0 || pendingBatchFingerprints.length > 0)
+          ) {
+            const commitBooks = pendingBatchBooks.splice(0, pendingBatchBooks.length);
+            const commitFingerprints = pendingBatchFingerprints.splice(
+              0,
+              pendingBatchFingerprints.length,
+            );
+            seriesProcessedSinceCommit = 0;
             diagnosticEndpoint = '/api/unknown';
             let skippedBatchReconcile = false;
             const batchRemapped = await enqueueCatalogMutationWork(async () => {
@@ -4518,10 +4555,12 @@
                 skippedBatchReconcile = true;
                 return undefined;
               }
-              return reconcileBooks(targetServerId, batchBooks, {
+              return reconcileBooks(targetServerId, commitBooks, {
                 preserveMissing: true,
                 snapshotStartedAt,
-                ...(batchFingerprints.length > 0 ? { seriesFingerprints: batchFingerprints } : {}),
+                ...(commitFingerprints.length > 0
+                  ? { seriesFingerprints: commitFingerprints }
+                  : {}),
               });
             });
             if (
@@ -4541,10 +4580,10 @@
                 }
               }
             }
-            if (batchBooks.length > 0) {
+            if (commitBooks.length > 0) {
               const persistedBatch = await getBooks(targetServerId, {
                 includeDescription: false,
-                ids: batchBooks.map((book) => book.id),
+                ids: commitBooks.map((book) => book.id),
               });
               if (
                 controller.signal.aborted ||
@@ -4975,6 +5014,7 @@
           refreshCredentialRef,
           mapped: allFetchedBooks,
           incomplete: !completeSweep,
+          unchangedCatalog,
           snapshotStartedAt,
           signal: controller.signal,
           priorRemapped: progressiveRemapped,
@@ -5134,6 +5174,7 @@
     refreshCredentialRef: string;
     mapped: BookRecord[];
     incomplete: boolean;
+    unchangedCatalog?: boolean | undefined;
     snapshotStartedAt: string;
     signal?: AbortSignal | undefined;
     priorRemapped?: ReadonlyMap<string, string> | undefined;
@@ -5145,6 +5186,7 @@
       refreshCredentialRef,
       mapped,
       incomplete,
+      unchangedCatalog,
       snapshotStartedAt,
       signal,
       priorRemapped,
@@ -5190,21 +5232,44 @@
       return combined;
     })();
     const refreshCleanupRevision = cleanupRevision;
-    const savedBooks = await getBooks(targetServerId, { includeDescription: false });
-    if (
-      destroyed ||
-      !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-    ) {
-      return false;
-    }
-    let reconciledBooks = await reconcileLocalDownloads(savedBooks);
-    if (
-      destroyed ||
-      !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-    ) {
-      return false;
-    }
-    if (cleanupRevision !== refreshCleanupRevision) {
+    const skipUnchangedBooksReload =
+      Boolean(unchangedCatalog) && (!remapped || remapped.size === 0) && !downloadNeedsRefresh;
+    if (!skipUnchangedBooksReload) {
+      const savedBooks = await getBooks(targetServerId, { includeDescription: false });
+      if (
+        destroyed ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        return false;
+      }
+      let reconciledBooks = await reconcileLocalDownloads(savedBooks);
+      if (
+        destroyed ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        return false;
+      }
+      if (cleanupRevision !== refreshCleanupRevision) {
+        await localReconcileWork;
+        if (
+          destroyed ||
+          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          return false;
+        }
+        reconciledBooks = await getBooks(targetServerId, { includeDescription: false });
+        if (
+          destroyed ||
+          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          return false;
+        }
+      }
+      const cleanedDuringRefresh = cleanupRevision !== refreshCleanupRevision;
+      books = cleanedDuringRefresh
+        ? reconciledBooks
+        : mergeConcurrentDownloads(reconciledBooks, remapped);
+    } else if (cleanupRevision !== refreshCleanupRevision) {
       await localReconcileWork;
       if (
         destroyed ||
@@ -5212,7 +5277,7 @@
       ) {
         return false;
       }
-      reconciledBooks = await getBooks(targetServerId, { includeDescription: false });
+      books = await getBooks(targetServerId, { includeDescription: false });
       if (
         destroyed ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
@@ -5220,10 +5285,6 @@
         return false;
       }
     }
-    const cleanedDuringRefresh = cleanupRevision !== refreshCleanupRevision;
-    books = cleanedDuringRefresh
-      ? reconciledBooks
-      : mergeConcurrentDownloads(reconciledBooks, remapped);
     if (!incomplete) clearUnavailableFacets();
     sharedCoverLoader.clearMissing();
     const resolveRefreshedBook = (id: string) => {
@@ -5324,15 +5385,17 @@
             ? await shelfClient.getBookLibraries(signal)
             : null);
         if (!libraries || !isCurrent()) return;
-        await saveServerLibraries(targetServerId, libraries);
-        updatedShelves = true;
+        if (await saveServerLibraries(targetServerId, libraries)) {
+          updatedShelves = true;
+        }
       })().catch((cause) => recordOptionalShelfFailure('/api/Library/libraries', cause, signal)),
       (async () => {
         if (typeof shelfClient.getWantToReadSeriesIds !== 'function') return;
         const seriesIds = await shelfClient.getWantToReadSeriesIds(signal);
         if (!isCurrent()) return;
-        await saveWantToReadShelf(targetServerId, seriesIds);
-        updatedShelves = true;
+        if (await saveWantToReadShelf(targetServerId, seriesIds)) {
+          updatedShelves = true;
+        }
       })().catch((cause) => recordOptionalShelfFailure('/api/want-to-read/v2', cause, signal)),
       (async () => {
         if (typeof shelfClient.getReadingLists !== 'function') return;
@@ -5357,8 +5420,9 @@
           populated.push(...batchItems);
         }
         if (!isCurrent()) return;
-        await saveReadingListShelves(targetServerId, populated);
-        updatedShelves = true;
+        if (await saveReadingListShelves(targetServerId, populated)) {
+          updatedShelves = true;
+        }
       })().catch((cause) => recordOptionalShelfFailure('/api/ReadingList/lists', cause, signal)),
       (async () => {
         if (typeof shelfClient.getCollections !== 'function') return;
@@ -5379,8 +5443,9 @@
           populated.push(...batchSeries);
         }
         if (!isCurrent()) return;
-        await saveCollectionShelves(targetServerId, populated);
-        updatedShelves = true;
+        if (await saveCollectionShelves(targetServerId, populated)) {
+          updatedShelves = true;
+        }
       })().catch((cause) => recordOptionalShelfFailure('/api/Collection', cause, signal)),
     ]);
 
@@ -7740,7 +7805,39 @@
     });
   }
 
+  function setCachedBookSynopsis(key: string, synopsis: string): void {
+    if (cachedBookSynopses.has(key)) {
+      cachedBookSynopses.delete(key);
+    } else if (cachedBookSynopses.size >= SYNOPSIS_CACHE_LIMIT) {
+      const oldestKey = cachedBookSynopses.keys().next().value;
+      if (oldestKey !== undefined) cachedBookSynopses.delete(oldestKey);
+    }
+    cachedBookSynopses.set(key, synopsis);
+  }
+
+  function collectSeriesDetailChapters(detail: KavitaSeriesDetail): KavitaChapter[] {
+    const seen = new SvelteSet<number>();
+    const collected: KavitaChapter[] = [];
+    const appendChapters = (chapters: readonly KavitaChapter[] | undefined) => {
+      if (!chapters) return;
+      for (const chapter of chapters) {
+        if (seen.has(chapter.id)) continue;
+        seen.add(chapter.id);
+        collected.push(chapter);
+      }
+    };
+    appendChapters(detail.chapters);
+    appendChapters(detail.specials);
+    appendChapters(detail.storylineChapters);
+    for (const volume of detail.volumes ?? []) {
+      appendChapters(volume.chapters);
+    }
+    return collected;
+  }
+
   function openMenu(book: BookRecord): void {
+    actionMenuSynopsisController?.abort();
+    actionMenuSynopsisController = null;
     const sequence = ++actionMenuSequence;
     pendingMenuCloseFilterFocus = null;
     actionMenuError = '';
@@ -7749,14 +7846,62 @@
     actionMenuBook = book;
     focusModal(() => actionMenuDialog);
     void getBookById(book.id)
-      .then((saved) => {
+      .then(async (saved) => {
         if (destroyed || actionMenuSequence !== sequence || actionMenuBook?.id !== book.id) return;
-        actionMenuSynopsis = sanitizeSynopsisToPlainText(saved?.descriptionHtml);
+        const savedSynopsis = sanitizeSynopsisToPlainText(saved?.descriptionHtml);
+        if (savedSynopsis) {
+          actionMenuSynopsis = savedSynopsis;
+          return;
+        }
+        const cacheKey = `${book.serverId}:${book.seriesId}:${book.chapterId}`;
+        const cached = cachedBookSynopses.get(cacheKey);
+        if (cached !== undefined) {
+          actionMenuSynopsis = cached;
+          return;
+        }
+        if (
+          Capacitor.isNativePlatform() ||
+          book.remoteAvailable === false ||
+          offline ||
+          localAccessBlocked ||
+          pendingServerIdentityVerification ||
+          book.serverId !== activeServer.id ||
+          !activeApiKey.trim() ||
+          !canAttemptKavitaRequest(reachability)
+        ) {
+          return;
+        }
+        const controller = new AbortController();
+        actionMenuSynopsisController = controller;
+        try {
+          const detail = await client.getSeriesDetail(book.seriesId, controller.signal);
+          if (
+            destroyed ||
+            controller.signal.aborted ||
+            actionMenuSequence !== sequence ||
+            actionMenuBook?.id !== book.id
+          ) {
+            return;
+          }
+          for (const chapter of collectSeriesDetailChapters(detail)) {
+            setCachedBookSynopsis(
+              `${book.serverId}:${book.seriesId}:${chapter.id}`,
+              sanitizeSynopsisToPlainText(chapter.summary),
+            );
+          }
+          actionMenuSynopsis = cachedBookSynopses.get(cacheKey) ?? '';
+        } finally {
+          if (actionMenuSynopsisController === controller) {
+            actionMenuSynopsisController = null;
+          }
+        }
       })
       .catch(() => {});
   }
 
   function dismissMenuForHandoff(): FocusHandoff {
+    actionMenuSynopsisController?.abort();
+    actionMenuSynopsisController = null;
     const handoff = beginFocusHandoff(actionMenuOpener, actionMenuDialog, libraryConfirmDialog);
     actionMenuSequence += 1;
     actionMenuError = '';

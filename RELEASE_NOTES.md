@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: coalesce progressive sync batches and compact web storage
+
 ## 0.5.0
 
 - docs: update README for 0.5.0 release

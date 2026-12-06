@@ -137,22 +137,90 @@ function normalizeStoredLibraries(libraries: readonly KavitaLibrary[]): StoredLi
   return normalized;
 }
 
+function areStoredLibrariesEqual(
+  left: readonly BrowserStoredLibraryRow[],
+  right: readonly BrowserStoredLibraryRow[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.libraryId !== b.libraryId || a.name !== b.name || a.type !== b.type) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStoredShelfItemsEqual(
+  left: readonly BrowserStoredShelfItemRow[],
+  right: readonly BrowserStoredShelfItemRow[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.order !== b.order || a.seriesId !== b.seriesId || a.chapterId !== b.chapterId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function areStoredShelvesEqual(
+  left: readonly Omit<BrowserStoredShelfRow, 'updatedAt'>[],
+  right: readonly Omit<BrowserStoredShelfRow, 'updatedAt'>[],
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (
+      a.id !== b.id ||
+      a.kind !== b.kind ||
+      a.remoteId !== b.remoteId ||
+      a.title !== b.title ||
+      a.promoted !== b.promoted ||
+      a.sortOrder !== b.sortOrder ||
+      !areStoredShelfItemsEqual(a.items, b.items)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function saveServerLibraries(
   serverId: string,
   libraries: readonly KavitaLibrary[],
-): Promise<void> {
-  if (!hasDatabaseShelfSupport()) return;
+): Promise<boolean> {
+  if (!hasDatabaseShelfSupport()) return false;
   const normalized = normalizeStoredLibraries(libraries);
+  const nextRows = normalized.map((item): BrowserStoredLibraryRow => ({
+    libraryId: item.id,
+    name: item.name,
+    type: item.type,
+  }));
   if (!Capacitor.isNativePlatform()) {
-    db.updateBrowserShelfData(serverId, () => ({
-      libraries: normalized.map((item): BrowserStoredLibraryRow => ({
-        libraryId: item.id,
-        name: item.name,
-        type: item.type,
-      })),
-    }));
-    return;
+    const current = db.readBrowserShelfData(serverId);
+    if (areStoredLibrariesEqual(current.libraries, nextRows)) return false;
+    const result = db.updateBrowserShelfData(serverId, (latest) => {
+      if (areStoredLibrariesEqual(latest.libraries, nextRows)) return undefined;
+      return { libraries: nextRows };
+    });
+    return result !== false;
   }
+
+  const existingRows = await db.runNativeShelfQuery(
+    'SELECT library_id, name, library_type FROM server_libraries WHERE server_id = ? ORDER BY rowid ASC',
+    [serverId],
+  );
+  const existingLibraries: BrowserStoredLibraryRow[] = existingRows.map((row) => ({
+    libraryId: Number(row.library_id),
+    name: String(row.name ?? ''),
+    type: Number(row.library_type ?? 0),
+  }));
+  if (areStoredLibrariesEqual(existingLibraries, nextRows)) return false;
 
   const tasks: capTask[] = [
     {
@@ -166,20 +234,74 @@ export async function saveServerLibraries(
     })),
   ];
   await db.runNativeShelfTransaction(tasks);
+  return true;
 }
 
 async function replaceShelvesByKind(
   serverId: string,
   kind: 'want-to-read' | 'reading-list' | 'collection',
   rows: readonly BrowserStoredShelfRow[],
-): Promise<void> {
-  if (!hasDatabaseShelfSupport()) return;
+): Promise<boolean> {
+  if (!hasDatabaseShelfSupport()) return false;
   if (!Capacitor.isNativePlatform()) {
-    db.updateBrowserShelfData(serverId, (current) => ({
-      shelves: [...current.shelves.filter((shelf) => shelf.kind !== kind), ...rows],
-    }));
-    return;
+    const current = db.readBrowserShelfData(serverId);
+    const currentKindRows = current.shelves.filter((shelf) => shelf.kind === kind);
+    if (areStoredShelvesEqual(currentKindRows, rows)) return false;
+    const result = db.updateBrowserShelfData(serverId, (latest) => {
+      const latestKindRows = latest.shelves.filter((shelf) => shelf.kind === kind);
+      if (areStoredShelvesEqual(latestKindRows, rows)) return undefined;
+      return {
+        shelves: [...latest.shelves.filter((shelf) => shelf.kind !== kind), ...rows],
+      };
+    });
+    return result !== false;
   }
+
+  const [existingShelfRows, existingItemRows] = await Promise.all([
+    db.runNativeShelfQuery(
+      `SELECT id, remote_id, title, promoted, sort_order
+       FROM shelves
+       WHERE server_id = ? AND kind = ?
+       ORDER BY sort_order ASC, id ASC`,
+      [serverId, kind],
+    ),
+    db.runNativeShelfQuery(
+      `SELECT si.shelf_id, si.item_order, si.series_id, si.chapter_id
+       FROM shelf_items si
+       INNER JOIN shelves s ON s.id = si.shelf_id
+       WHERE s.server_id = ? AND s.kind = ?
+       ORDER BY si.shelf_id ASC, si.item_order ASC, si.series_id ASC, si.chapter_id ASC`,
+      [serverId, kind],
+    ),
+  ]);
+  const itemsByShelfId = new Map<string, BrowserStoredShelfItemRow[]>();
+  for (const row of existingItemRows) {
+    const shelfId = String(row.shelf_id ?? '');
+    if (!shelfId) continue;
+    const list = itemsByShelfId.get(shelfId) ?? [];
+    list.push({
+      order: Number(row.item_order ?? 0),
+      seriesId: Number(row.series_id ?? 0),
+      chapterId: Number(row.chapter_id ?? 0),
+    });
+    itemsByShelfId.set(shelfId, list);
+  }
+  const existingShelves: Omit<BrowserStoredShelfRow, 'updatedAt'>[] = existingShelfRows.map(
+    (row) => {
+      const id = String(row.id ?? '');
+      return {
+        id,
+        serverId,
+        kind,
+        remoteId: Number(row.remote_id ?? 0),
+        title: String(row.title ?? ''),
+        promoted: Number(row.promoted ?? 0) === 1,
+        sortOrder: Number(row.sort_order ?? 0),
+        items: itemsByShelfId.get(id) ?? [],
+      };
+    },
+  );
+  if (areStoredShelvesEqual(existingShelves, rows)) return false;
 
   const tasks: capTask[] = [
     {
@@ -214,12 +336,13 @@ async function replaceShelvesByKind(
     }
   }
   await db.runNativeShelfTransaction(tasks);
+  return true;
 }
 
 export async function saveWantToReadShelf(
   serverId: string,
   seriesIds: readonly number[],
-): Promise<void> {
+): Promise<boolean> {
   const uniqueSeriesIds = [...new Set(seriesIds)];
   const now = new Date().toISOString();
   const items: BrowserStoredShelfItemRow[] = uniqueSeriesIds.map((seriesId, index) => ({
@@ -227,7 +350,7 @@ export async function saveWantToReadShelf(
     seriesId,
     chapterId: 0,
   }));
-  await replaceShelvesByKind(serverId, 'want-to-read', [
+  return replaceShelvesByKind(serverId, 'want-to-read', [
     {
       id: `${serverId}:want-to-read`,
       serverId,
@@ -245,7 +368,7 @@ export async function saveWantToReadShelf(
 export async function saveReadingListShelves(
   serverId: string,
   lists: readonly StoredReadingListShelf[],
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date().toISOString();
   const rows: BrowserStoredShelfRow[] = lists.map((list, index) => ({
     id: `${serverId}:reading-list:${list.id}`,
@@ -258,13 +381,13 @@ export async function saveReadingListShelves(
     updatedAt: now,
     items: [...list.items].sort((a, b) => a.order - b.order),
   }));
-  await replaceShelvesByKind(serverId, 'reading-list', rows);
+  return replaceShelvesByKind(serverId, 'reading-list', rows);
 }
 
 export async function saveCollectionShelves(
   serverId: string,
   collections: readonly StoredCollectionShelf[],
-): Promise<void> {
+): Promise<boolean> {
   const now = new Date().toISOString();
   const rows: BrowserStoredShelfRow[] = collections.map((collection, index) => ({
     id: `${serverId}:collection:${collection.id}`,
@@ -281,7 +404,7 @@ export async function saveCollectionShelves(
       chapterId: 0,
     })),
   }));
-  await replaceShelvesByKind(serverId, 'collection', rows);
+  return replaceShelvesByKind(serverId, 'collection', rows);
 }
 
 function buildSnapshot(

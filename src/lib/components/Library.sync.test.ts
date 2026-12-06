@@ -6,6 +6,7 @@ import type * as CapacitorCoreModule from '@capacitor/core';
 import { Network } from '@capacitor/network';
 import { flushSync, mount, unmount } from 'svelte';
 import type * as DatabaseModule from '../database/database';
+import type * as ShelvesModule from '../database/shelves';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
@@ -34,6 +35,12 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import {
+  saveCollectionShelves,
+  saveReadingListShelves,
+  saveServerLibraries,
+  saveWantToReadShelf,
+} from '../database/shelves';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { cacheCover } from '../downloads/native-download';
 import {
@@ -55,6 +62,9 @@ const nativeRuntime = vi.hoisted(() => ({
   enabled: false,
   inDatabase: false,
   getSyncStatusGate: null as (() => Promise<void>) | null,
+  reconcileCalls: [] as Array<{ count: number; preserveMissing: boolean }>,
+  getBooksCalls: 0,
+  getServerShelvesCalls: 0,
 }));
 
 vi.mock('@capacitor/core', async (importOriginal) => {
@@ -99,12 +109,36 @@ vi.mock('../database/database', async (importOriginal) => {
     saveLocalProgressInterceptor
       ? saveLocalProgressInterceptor(wrappedSaveLocalProgress, ...args)
       : wrappedSaveLocalProgress(...args);
+  const wrappedReconcileBooks = wrap(actual.reconcileBooks);
+  wrapped.reconcileBooks = (...args: Parameters<typeof DatabaseModule.reconcileBooks>) => {
+    nativeRuntime.reconcileCalls.push({
+      count: args[1].length,
+      preserveMissing: args[2]?.preserveMissing === true,
+    });
+    return wrappedReconcileBooks(...args);
+  };
+  const wrappedGetBooks = wrap(actual.getBooks);
+  wrapped.getBooks = (...args: Parameters<typeof DatabaseModule.getBooks>) => {
+    nativeRuntime.getBooksCalls += 1;
+    return wrappedGetBooks(...args);
+  };
   wrapped.getSyncStatus = async (serverId: string) => {
     await nativeRuntime.getSyncStatusGate?.();
     return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
   };
   wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
   return wrapped;
+});
+
+vi.mock('../database/shelves', async (importOriginal) => {
+  const actual = await importOriginal<typeof ShelvesModule>();
+  return {
+    ...actual,
+    getServerShelves: (...args: Parameters<typeof ShelvesModule.getServerShelves>) => {
+      nativeRuntime.getServerShelvesCalls += 1;
+      return actual.getServerShelves(...args);
+    },
+  };
 });
 
 let useRealReader = false;
@@ -476,12 +510,14 @@ async function seedLegacySyncedProgress(
     null,
     cfi,
   );
-  const browserState = JSON.parse(localStorage.getItem('turnleaf_browser_database_v1') ?? '{}') as {
+  const browserState = JSON.parse(
+    localStorage.getItem('turnleaf_browser_reading_state_v1') ?? '{}',
+  ) as {
     readingState: Record<string, Record<string, unknown>>;
   };
   delete browserState.readingState[seededBook.id]!.serverPageNum;
   delete browserState.readingState[seededBook.id]!.serverXpath;
-  localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(browserState));
+  localStorage.setItem('turnleaf_browser_reading_state_v1', JSON.stringify(browserState));
 }
 
 function mockProgressApi(pageNum: number, xpath: string): void {
@@ -5406,5 +5442,281 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       pendingSync: true,
     });
     expect(await getPendingSync(server.id)).toHaveLength(1);
+  });
+
+  it('persists the first 8-series batch immediately and coalesces a 10,000-book progressive sync into at most 41 intermediate commits', async () => {
+    const catalogSize = 10_000;
+    const pageSize = 500;
+    const remoteCatalog = Array.from({ length: catalogSize }, (_, idx) => ({
+      id: idx + 1,
+      libraryId: 1,
+      name: `Series ${idx + 1}`,
+      format: 3,
+      pages: 200,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-10T00:00:00Z',
+    }));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        const start = (pageNumber - 1) * pageSize;
+        return jsonResponse(remoteCatalog.slice(start, start + pageSize));
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Book ${seriesId}`,
+                  titleName: `Book ${seriesId}`,
+                  pages: 200,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId * 100, format: 3, extension: '.epub', bytes: 4096 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    // Clear initial seeded book so we measure a clean 10,000-book progressive sync
+    await reconcileBooks(server.id, [], { preserveMissing: false });
+    nativeRuntime.reconcileCalls.length = 0;
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(
+        refreshBtn &&
+        !refreshBtn.disabled &&
+        nativeRuntime.reconcileCalls.some((call) => !call.preserveMissing),
+      );
+    }, 15_000);
+
+    const intermediateCommits = nativeRuntime.reconcileCalls.filter((call) => call.preserveMissing);
+    const finalCommits = nativeRuntime.reconcileCalls.filter((call) => !call.preserveMissing);
+
+    expect(intermediateCommits[0]?.count).toBe(8);
+    expect(intermediateCommits.length).toBeLessThanOrEqual(41);
+    expect(finalCommits).toHaveLength(1);
+    expect(finalCommits[0]?.count).toBe(10_000);
+    expect((await getBooks(server.id)).length).toBe(10_000);
+  }, 20_000);
+
+  it('skips getBooks and getServerShelves during a refresh when the catalog and shelves are unchanged', async () => {
+    const remoteSeries = {
+      id: 1,
+      libraryId: 1,
+      name: seededBook.title,
+      format: 3,
+      pages: seededBook.pages,
+      pagesRead: seededBook.pagesRead,
+      created: seededBook.createdAt,
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+    };
+
+    await reconcileBooks(server.id, [seededBook], {
+      preserveMissing: false,
+      seriesFingerprints: [
+        {
+          seriesId: remoteSeries.id,
+          libraryId: remoteSeries.libraryId,
+          name: remoteSeries.name,
+          format: remoteSeries.format,
+          pages: remoteSeries.pages,
+          pagesRead: remoteSeries.pagesRead,
+          created: remoteSeries.created,
+          latestReadDate: remoteSeries.latestReadDate,
+          lastChapterAddedUtc: remoteSeries.lastChapterAddedUtc,
+        },
+      ],
+    });
+    await saveServerLibraries(server.id, [{ id: 1, name: 'Books', type: 2 }]);
+    await saveWantToReadShelf(server.id, [1]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 5,
+        title: 'Favorites',
+        promoted: false,
+        items: [{ order: 0, seriesId: 1, chapterId: 10 }],
+      },
+    ]);
+    await saveCollectionShelves(server.id, [
+      { id: 9, title: 'Classics', promoted: false, seriesIds: [1] },
+    ]);
+
+    let seriesPageCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        seriesPageCalls += 1;
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [remoteSeries] : []);
+      }
+      if (url.pathname === '/api/WantToRead/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [{ id: 1 }] : []);
+      }
+      if (url.pathname === '/api/ReadingList/lists') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(
+          pageNumber === 1 ? [{ id: 5, title: 'Favorites', promoted: false }] : [],
+        );
+      }
+      if (url.pathname === '/api/ReadingList/items') {
+        return jsonResponse([{ id: 1, order: 0, seriesId: 1, chapterId: 10 }]);
+      }
+      if (url.pathname === '/api/Collection/all') {
+        return jsonResponse([{ id: 9, title: 'Classics', promoted: false }]);
+      }
+      if (url.pathname === '/api/Series/all-v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [{ id: 1 }] : []);
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => seriesPageCalls >= 1);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    nativeRuntime.getBooksCalls = 0;
+    nativeRuntime.getServerShelvesCalls = 0;
+    const callsBeforeRefresh = seriesPageCalls;
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => seriesPageCalls > callsBeforeRefresh);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    expect(nativeRuntime.getBooksCalls).toBe(0);
+    expect(nativeRuntime.getServerShelvesCalls).toBe(0);
+  });
+
+  it('loads browser book synopses lazily on demand in openMenu and caches them across re-opens', async () => {
+    const remoteSeries = {
+      id: 1,
+      libraryId: 1,
+      name: seededBook.title,
+      format: 3,
+      pages: seededBook.pages,
+      pagesRead: seededBook.pagesRead,
+      created: seededBook.createdAt,
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-05T00:00:00Z',
+    };
+    await reconcileBooks(
+      server.id,
+      [{ ...seededBook, descriptionHtml: '<p>Dropped at save</p>' }],
+      {
+        preserveMissing: false,
+        seriesFingerprints: [
+          {
+            seriesId: remoteSeries.id,
+            libraryId: remoteSeries.libraryId,
+            name: remoteSeries.name,
+            format: remoteSeries.format,
+            pages: remoteSeries.pages,
+            pagesRead: remoteSeries.pagesRead,
+            created: remoteSeries.created,
+            latestReadDate: remoteSeries.latestReadDate,
+            lastChapterAddedUtc: remoteSeries.lastChapterAddedUtc,
+          },
+        ],
+      },
+    );
+
+    let detailCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [remoteSeries] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        return jsonResponse({
+          volumes: [
+            {
+              id: seededBook.volumeId,
+              chapters: [
+                {
+                  id: seededBook.chapterId,
+                  volumeId: seededBook.volumeId,
+                  title: seededBook.title,
+                  titleName: seededBook.title,
+                  summary: '<p>Lazily loaded <strong>chapter</strong> synopsis.</p>',
+                  pages: seededBook.pages,
+                  pagesRead: seededBook.pagesRead,
+                  format: 3,
+                  files: [{ id: 100, format: 3, extension: '.epub', bytes: 2048 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-actions]')));
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+    expect(detailCalls).toBe(0);
+
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Lazily loaded chapter synopsis.')),
+    );
+    expect(detailCalls).toBe(1);
+
+    // Close and re-open menu: synopsis comes from LRU cache without a second network request
+    target.querySelector<HTMLButtonElement>('button[title="Close"]')!.click();
+    await waitForCondition(() => !target.textContent?.includes('Lazily loaded chapter synopsis.'));
+
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    await waitForCondition(() =>
+      Boolean(target.textContent?.includes('Lazily loaded chapter synopsis.')),
+    );
+    expect(detailCalls).toBe(1);
   });
 });

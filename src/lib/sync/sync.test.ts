@@ -9,6 +9,14 @@ import * as unconfirmedUploads from './unconfirmed-uploads';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
+function readStoredSyncState<T>(): T {
+  return JSON.parse(
+    localStorage.getItem(database.BROWSER_READING_STATE_STORAGE_KEY) ??
+      localStorage.getItem(STORAGE_KEY) ??
+      '{}',
+  ) as T;
+}
+
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
 
@@ -33,6 +41,12 @@ class MemoryStorage implements Storage {
   }
 
   setItem(key: string, value: string): void {
+    if (key === STORAGE_KEY) {
+      this.values.delete(database.BROWSER_BOOKS_STORAGE_KEY);
+      this.values.delete(database.BROWSER_FINGERPRINTS_STORAGE_KEY);
+      this.values.delete(database.BROWSER_SHELVES_STORAGE_KEY);
+      this.values.delete(database.BROWSER_READING_STATE_STORAGE_KEY);
+    }
     this.values.set(key, value);
   }
 }
@@ -135,7 +149,7 @@ it('keeps and uploads a newer local relocation when an older upload completes', 
     expect.objectContaining({ pageNum: 20, bookScrollId: 'xpath-b' }),
     expect.any(AbortSignal),
   );
-  const acknowledged = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof first;
+  const acknowledged = readStoredSyncState<typeof first>();
   expect(acknowledged.syncQueue['book-1']).toBeUndefined();
   expect(acknowledged.readingState['book-1']).toMatchObject({
     pendingSync: false,
@@ -176,7 +190,7 @@ it('continues syncing later items when an earlier item fails', async () => {
   );
   expect(saveProgress).toHaveBeenCalledTimes(2);
 
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']?.lastError).toBe('first item failed');
   expect(saved.syncQueue['book-2']).toBeUndefined();
   expect(saved.readingState['book-2']?.pendingSync).toBe(false);
@@ -278,7 +292,7 @@ it('aborts a stalled upload and syncs via the new client when the client instanc
     expect.objectContaining({ pageNum: 3 }),
     expect.any(AbortSignal),
   );
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']).toBeUndefined();
   expect(saved.readingState['book-1']?.pendingSync).toBe(false);
 });
@@ -305,9 +319,7 @@ it('never increments retry counts on caller cancellation while recording timeout
   cancelProgressFlush('server');
   await expect(cancelledFlush).resolves.toBeUndefined();
 
-  const afterCancel = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterCancel = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterCancel.syncQueue['book-1']).toMatchObject({
     attemptCount: 0,
     lastError: null,
@@ -318,9 +330,7 @@ it('never increments retry counts on caller cancellation while recording timeout
     '1 reading progress item failed to sync.',
   );
 
-  const afterTimeout = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterTimeout = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterTimeout.syncQueue['book-1']).toMatchObject({
     attemptCount: 1,
     lastError: 'Kavita did not respond in time.',
@@ -365,7 +375,7 @@ it('isolates SQLITE_BUSY during confirmSync and confirms locally on retry withou
   expect(saveProgress).toHaveBeenCalledTimes(2);
   expect(markFailureSpy).not.toHaveBeenCalled();
 
-  const afterBusy = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterBusy = readStoredSyncState<typeof state>();
   expect(afterBusy.syncQueue['book-1']?.attemptCount).toBe(0);
   expect(afterBusy.syncQueue['book-1']?.lastError).toBeNull();
   expect(afterBusy.syncQueue['book-2']).toBeUndefined();
@@ -376,7 +386,7 @@ it('isolates SQLITE_BUSY during confirmSync and confirms locally on retry withou
   expect(saveProgress).toHaveBeenCalledTimes(2);
   expect(confirmSpy).toHaveBeenCalledTimes(3);
 
-  const afterRetry = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterRetry = readStoredSyncState<typeof state>();
   expect(afterRetry.syncQueue['book-1']).toBeUndefined();
   expect(afterRetry.readingState['book-1']?.pendingSync).toBe(false);
 });
@@ -417,7 +427,7 @@ it('continues syncing remaining books when markSyncFailure throws SQLITE_BUSY', 
   );
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']).toBeDefined();
   expect(saved.syncQueue['book-2']).toBeUndefined();
   expect(saved.readingState['book-2']?.pendingSync).toBe(false);
@@ -461,9 +471,7 @@ it('uses caller-local cancellation when two callers share a flush and only one a
   resolveUpload1();
   await expect(flushA).resolves.toBeUndefined();
 
-  const afterJoinerAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterJoinerAbort = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterJoinerAbort.syncQueue['book-1']).toBeUndefined();
   expect(afterJoinerAbort.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -504,9 +512,7 @@ it('uses caller-local cancellation when two callers share a flush and only one a
   resolveUpload2();
   await expect(joinerFlush).resolves.toBeUndefined();
 
-  const afterInitiatorAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterInitiatorAbort = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterInitiatorAbort.syncQueue['book-1']).toBeUndefined();
   expect(afterInitiatorAbort.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -571,9 +577,7 @@ it('suppresses duplicate uploads after an app restart when confirmSync previousl
   expect(saveProgressAfterRestart).not.toHaveBeenCalled();
   expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
-  const confirmed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const confirmed = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(confirmed.syncQueue['book-1']).toBeUndefined();
   expect(confirmed.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -710,7 +714,7 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
 
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  const saved = readStoredSyncState<ExpandableFixture>();
   expect(saved.syncQueue['book-1']).toBeUndefined();
   expect(saved.syncQueue['book-2']).toMatchObject({
     attemptCount: 0,
@@ -778,9 +782,7 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
   ).rejects.toThrow('1 reading progress item failed to sync.');
   expect(saveBlockedAgain).toHaveBeenCalledOnce();
 
-  const stillPending = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const stillPending = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(stillPending.syncQueue['book-1']).toBeDefined();
   expect(stillPending.readingState['book-1']?.pendingSync).toBe(true);
 
