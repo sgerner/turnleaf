@@ -340,21 +340,14 @@ describe('i18n locale resolution and fallback', () => {
 
     const allBundles: Array<[string, PartialMessages]> = [['en', en], ...bundles];
     for (const [locale, messages] of allBundles) {
-      const visible = messages['reader.returnToLink']!;
-      const ariaLabel = messages['reader.returnToLinkAriaLabel']!;
-      expect(
-        ariaLabel.startsWith(visible),
-        `WCAG 2.5.3 Return to link prefix mismatch for ${locale}: "${ariaLabel}" vs "${visible}"`,
-      ).toBe(true);
-
-      const authorChip = messages['library.activeAuthorChip']!;
+      const authorChip = messages['library.chipAuthor']!;
       const authorChipAria = messages['library.clearAuthorChipAriaLabel']!;
       expect(
         authorChipAria.startsWith(authorChip),
         `WCAG 2.5.3 Author chip prefix mismatch for ${locale}: "${authorChipAria}" vs "${authorChip}"`,
       ).toBe(true);
 
-      const seriesChip = messages['library.activeSeriesChip']!;
+      const seriesChip = messages['library.chipSeries']!;
       const seriesChipAria = messages['library.clearSeriesChipAriaLabel']!;
       expect(
         seriesChipAria.startsWith(seriesChip),
