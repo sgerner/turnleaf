@@ -4065,17 +4065,81 @@ export async function reconcileBooksInTransaction(
     if (typeof db.query === 'function') {
       const queryDb = { query: db.query.bind(db) };
       if (books.length > 0) {
-        const existingRows =
-          (
-            await queryDb.query(
-              `SELECT id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
+        const selectColumns = `id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
-                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image
+                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image`;
+        let existingRows: NonNullable<DBSQLiteValues['values']>;
+        if (!preserveMissing) {
+          existingRows =
+            (
+              await queryDb.query(
+                `SELECT ${selectColumns}
               FROM books WHERE server_id=?`,
-              [serverId],
-            )
-          ).values ?? [];
+                [serverId],
+              )
+            ).values ?? [];
+        } else {
+          const seriesIds = new Set<number>();
+          const fileIds = new Set<number>();
+          const lookupBookIds = new Set<string>();
+          for (const book of books) {
+            seriesIds.add(book.seriesId);
+            if (book.fileId != null) {
+              fileIds.add(book.fileId);
+            }
+            lookupBookIds.add(book.id);
+            lookupBookIds.add(legacyChapterBookId(serverId, book));
+          }
+          const branchChunkSize = SQLITE_PARAMETER_CHUNK_SIZE - 1;
+          const branches: Array<{ statement: string; values: unknown[] }> = [];
+          for (const chunk of chunkValues(seriesIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND series_id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          for (const chunk of chunkValues(fileIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND file_id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          for (const chunk of chunkValues(lookupBookIds, branchChunkSize)) {
+            branches.push({
+              statement: `SELECT ${selectColumns} FROM books WHERE server_id=? AND id IN (${placeholders(chunk.length)})`,
+              values: [serverId, ...chunk],
+            });
+          }
+          const unionQueries: Array<{ statement: string; values: unknown[] }> = [];
+          let currentStatements: string[] = [];
+          let currentValues: unknown[] = [];
+          for (const branch of branches) {
+            if (
+              currentStatements.length > 0 &&
+              currentValues.length + branch.values.length > SQLITE_PARAMETER_CHUNK_SIZE
+            ) {
+              unionQueries.push({
+                statement: currentStatements.join('\nUNION\n'),
+                values: currentValues,
+              });
+              currentStatements = [];
+              currentValues = [];
+            }
+            currentStatements.push(branch.statement);
+            currentValues.push(...branch.values);
+          }
+          if (currentStatements.length > 0) {
+            unionQueries.push({
+              statement: currentStatements.join('\nUNION\n'),
+              values: currentValues,
+            });
+          }
+          const bookQueryResults = await Promise.all(
+            unionQueries.map(({ statement, values }) => queryDb.query(statement, values)),
+          );
+          existingRows = bookQueryResults.flatMap((result) => result.values ?? []);
+        }
         for (const row of existingRows) {
           const snapshot: ExistingBookSnapshot = {
             id: String(row.id),
@@ -4199,6 +4263,38 @@ export async function reconcileBooksInTransaction(
           return prior && prior.pages > 0 && book.pages > 0 && prior.pages !== book.pages;
         });
         if (remapped.size > 0 || displacedCandidates.length > 0 || hasInPlacePageChange) {
+          const stateBookIds = new Set<string>();
+          for (const oldId of remapped.keys()) {
+            if (existingById.has(oldId)) {
+              stateBookIds.add(oldId);
+            }
+          }
+          for (const candidate of displacedCandidates) {
+            if (existingById.has(candidate.id)) {
+              stateBookIds.add(candidate.id);
+            }
+          }
+          for (const book of books) {
+            const matchedOldId = matchedOldIdByIncomingId?.get(book.id) ?? book.id;
+            if (existingById.has(matchedOldId)) {
+              stateBookIds.add(matchedOldId);
+            }
+          }
+          const stateBookIdChunks = stateBookIds.size > 0 ? chunkValues(stateBookIds) : [];
+          const readingChunks = stateBookIdChunks.map((chunk) =>
+            queryDb.query(
+              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
+              FROM reading_state WHERE book_id IN (${placeholders(chunk.length)})`,
+              chunk,
+            ),
+          );
+          const queueChunks = stateBookIdChunks.map((chunk) =>
+            queryDb.query(
+              `SELECT book_id, payload_json
+              FROM sync_queue WHERE book_id IN (${placeholders(chunk.length)})`,
+              chunk,
+            ),
+          );
           const prefChunks: Promise<DBSQLiteValues>[] = [];
           for (let offset = 0; offset < prefKeysToLoad.length; offset += 450) {
             const chunk = prefKeysToLoad.slice(offset, offset + 450);
@@ -4232,34 +4328,40 @@ export async function reconcileBooksInTransaction(
               );
             }
           }
-          const [readingRows, queueRows, ...restResults] = await Promise.all([
-            queryDb.query(
-              `SELECT book_id, local_updated_at, local_synced_at, pending_sync, percentage
-              FROM reading_state WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-              [serverId],
-            ),
-            queryDb.query(
-              `SELECT book_id, payload_json
-              FROM sync_queue WHERE book_id IN (SELECT id FROM books WHERE server_id=?)`,
-              [serverId],
-            ),
+          const queryResults = await Promise.all([
+            ...readingChunks,
+            ...queueChunks,
             ...prefChunks,
             ...studyQueries,
           ]);
-          const prefResults = restResults.slice(0, prefChunks.length);
-          const studyResults = restResults.slice(prefChunks.length);
-          for (const row of readingRows.values ?? []) {
-            readingByBookId.set(String(row.book_id), {
-              localUpdatedAt: String(row.local_updated_at),
-              localSyncedAt: row.local_synced_at
-                ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
-                : null,
-              pendingSync: Number(row.pending_sync) === 1,
-              percentage: row.percentage == null ? null : Number(row.percentage),
-            });
+          const readingResults = queryResults.slice(0, readingChunks.length);
+          const queueResults = queryResults.slice(
+            readingChunks.length,
+            readingChunks.length + queueChunks.length,
+          );
+          const prefResults = queryResults.slice(
+            readingChunks.length + queueChunks.length,
+            readingChunks.length + queueChunks.length + prefChunks.length,
+          );
+          const studyResults = queryResults.slice(
+            readingChunks.length + queueChunks.length + prefChunks.length,
+          );
+          for (const readingRows of readingResults) {
+            for (const row of readingRows.values ?? []) {
+              readingByBookId.set(String(row.book_id), {
+                localUpdatedAt: String(row.local_updated_at),
+                localSyncedAt: row.local_synced_at
+                  ? normalizeKavitaUtcTimestamp(String(row.local_synced_at))
+                  : null,
+                pendingSync: Number(row.pending_sync) === 1,
+                percentage: row.percentage == null ? null : Number(row.percentage),
+              });
+            }
           }
-          for (const row of queueRows.values ?? []) {
-            syncPayloadByBookId.set(String(row.book_id), String(row.payload_json));
+          for (const queueRows of queueResults) {
+            for (const row of queueRows.values ?? []) {
+              syncPayloadByBookId.set(String(row.book_id), String(row.payload_json));
+            }
           }
           for (const prefRows of prefResults) {
             for (const row of prefRows.values ?? []) {
