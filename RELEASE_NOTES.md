@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: cache light-mode surface state per chapter document
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
