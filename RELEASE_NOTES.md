@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: normalize EPUB language tags before spine serialization
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
