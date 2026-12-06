@@ -211,6 +211,7 @@ export const de: PartialMessages = {
   'library.refreshLibraryAriaLabel': 'Bibliothek aktualisieren',
   'library.refreshTitle': 'Aktualisieren',
   'library.continueReadingNextVolume': 'Weiterlesen · Nächster Band',
+  'library.continueReadingNextInList': 'Weiterlesen · Nächstes in der Liste',
   'library.downloadToResumeSuffix': '· Zum Weiterlesen herunterladen',
   'library.continueReading': 'Weiterlesen',
   'library.unknownAuthor': 'Unbekannter Autor',

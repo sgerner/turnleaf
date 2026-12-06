@@ -2280,6 +2280,41 @@ it('fetches Want to Read, Reading Lists, and Collections for offline shelf synci
   );
 });
 
+it('scopes Want to Read and Collection series fetches to bookLibraryIds and skips network calls when empty', async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 9, format: 3 },
+      ],
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      json: async () => [
+        { id: 11, libraryId: 2, format: 3 },
+        { id: 13, libraryId: 4, format: 3 },
+        { id: 99, libraryId: 9, format: 3 },
+      ],
+    });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getWantToReadSeriesIds(undefined, [])).resolves.toEqual([]);
+  await expect(client.getCollectionSeriesIds(8, undefined, [])).resolves.toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  await expect(client.getWantToReadSeriesIds(undefined, [2])).resolves.toEqual([11]);
+  await expect(client.getCollectionSeriesIds(8, undefined, [4])).resolves.toEqual([13]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it('filters non-book libraries across out-of-order concurrent Pagination pages', async () => {
   const resolvers = new Map<number, () => void>();
   const fetchMock = vi.fn((input: string | URL | Request, _init?: RequestInit) => {
