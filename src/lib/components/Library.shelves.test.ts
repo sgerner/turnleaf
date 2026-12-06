@@ -7,6 +7,7 @@ import {
   getPreferences,
   reconcileBooks,
   saveServer,
+  setPreference,
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
@@ -263,9 +264,20 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
   function clickShelf(label: string): void {
     const group = target.querySelector('[role="group"][aria-label="Library shelves"]');
     expect(group).not.toBeNull();
-    const btn = [...group!.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
-    expect(btn).toBeDefined();
-    btn!.click();
+    const inlineButtons = [...group!.querySelectorAll('button')];
+    expect(inlineButtons.length).toBeLessThanOrEqual(5);
+    const btn = inlineButtons.find((b) => b.textContent?.trim() === label);
+    if (btn) {
+      btn.click();
+      flushSync();
+      return;
+    }
+    const picker = group!.querySelector<HTMLSelectElement>('select[data-shelf-picker]');
+    expect(picker).not.toBeNull();
+    const option = [...picker!.options].find((opt) => opt.textContent?.trim() === label);
+    expect(option).toBeDefined();
+    picker!.value = option!.value;
+    picker!.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
   }
 
@@ -779,6 +791,12 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     seriesInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     flushSync();
 
+    // While #library-filter-panel is still open, [data-active-filters-status] announces the true active count
+    // (shelf Modern + sort Recently added + author Octavia E. Butler + series Earthseed + Hide completed toggle = 5)
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      '5 active filters',
+    );
+
     // Collapse More filters panel -> removable chips appear and announce active count
     target
       .querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')!
@@ -792,7 +810,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     expect(chipRegion!.textContent).toContain('Author: Octavia E. Butler');
     expect(chipRegion!.textContent).toContain('Series: Earthseed');
     expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
-      '4 active filters',
+      '5 active filters',
     );
 
     // Remount Library.svelte (simulating App.svelte server address edit flow / app restart)
@@ -841,11 +859,14 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     flushSync();
     expect(renderedTitles()).toEqual(['Parable of the Sower']);
 
-    // Switching to an empty shelf with blank search shows No books in <shelf> + Show all books
-    clickShelf('Want to Read');
-    expect(target.querySelector('#library-results')?.textContent).toContain(
-      'No books in Want to Read.',
-    );
+    // Zero-EPUB Want to Read is excluded while inactive; switching to an empty library shelf shows No books in <shelf> + Show all books
+    const shelfButtons = [
+      ...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button'),
+    ].map((b) => b.textContent?.trim());
+    expect(shelfButtons).not.toContain('Want to Read');
+
+    clickShelf('Archive');
+    expect(target.querySelector('#library-results')?.textContent).toContain('No books in Archive.');
     [...target.querySelectorAll<HTMLButtonElement>('#library-results button')]
       .find((b) => b.textContent?.includes('Show all books'))!
       .click();
@@ -935,5 +956,138 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       expect(target.querySelector('#library-results')).not.toBeNull();
     });
     expect(stage.scrollTop).toBeGreaterThan(0);
+  });
+
+  it('hides zero-EPUB shelves unless active, renders #library-search above a 5-pill bounded shelf switcher, reaches #library-search via skip link, and counts active toggles', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({
+        id: 'server-1:1:1',
+        libraryId: 1,
+        seriesId: 1,
+        chapterId: 101,
+        title: 'Book One',
+        author: 'Author One',
+        writers: ['Author One'],
+      }),
+      makeBook({
+        id: 'server-1:2:2',
+        libraryId: 2,
+        seriesId: 2,
+        chapterId: 202,
+        title: 'Book Two',
+        author: 'Author Two',
+        writers: ['Author Two'],
+      }),
+    ]);
+    await saveServerLibraries(server.id, [
+      { id: 1, name: 'Sci-Fi', type: 2 },
+      { id: 2, name: 'Fantasy', type: 2 },
+    ]);
+    await saveWantToReadShelf(server.id, [999]); // zero matching EPUB books
+    await saveReadingListShelves(server.id, [
+      {
+        id: 1,
+        title: 'Manga Only List',
+        promoted: false,
+        items: [{ order: 0, seriesId: 888, chapterId: 888 }],
+      },
+      {
+        id: 2,
+        title: 'EPUB List A',
+        promoted: false,
+        items: [{ order: 0, seriesId: 1, chapterId: 101 }],
+      },
+      {
+        id: 3,
+        title: 'EPUB List B',
+        promoted: false,
+        items: [{ order: 0, seriesId: 2, chapterId: 202 }],
+      },
+      {
+        id: 4,
+        title: 'EPUB List C',
+        promoted: false,
+        items: [{ order: 0, seriesId: 1, chapterId: 101 }],
+      },
+    ]);
+    await saveCollectionShelves(server.id, [
+      { id: 10, title: 'Comics Only Collection', promoted: false, seriesIds: [777] },
+      { id: 11, title: 'EPUB Collection D', promoted: false, seriesIds: [2] },
+    ]);
+
+    await mountLibrary();
+
+    // Skip link reaches #library-search directly
+    const skipToSearch = target.querySelector<HTMLAnchorElement>('a[href="#library-search"]');
+    expect(skipToSearch).not.toBeNull();
+    skipToSearch!.click();
+    flushSync();
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    expect(document.activeElement).toBe(searchInput);
+
+    // #library-search renders above the shelf switcher
+    const shelfGroup = target.querySelector<HTMLElement>(
+      '[role="group"][aria-label="Library shelves"]',
+    )!;
+    expect(shelfGroup).not.toBeNull();
+    expect(
+      Boolean(searchInput.compareDocumentPosition(shelfGroup) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Zero-EPUB Want to Read, Manga Only List, and Comics Only Collection are hidden
+    const inlineButtons = [...shelfGroup.querySelectorAll('button')];
+    expect(inlineButtons).toHaveLength(5);
+    expect(inlineButtons.map((b) => b.textContent?.trim())).toEqual([
+      'All books',
+      'Sci-Fi',
+      'Fantasy',
+      'List: EPUB List A',
+      'List: EPUB List B',
+    ]);
+
+    const shelfPicker = shelfGroup.querySelector<HTMLSelectElement>('select[data-shelf-picker]')!;
+    expect(shelfPicker).not.toBeNull();
+    const pickerLabels = [...shelfPicker.options].map((opt) => opt.textContent?.trim());
+    expect(pickerLabels).toEqual([
+      'More shelves (2)',
+      'List: EPUB List C',
+      'Collection: EPUB Collection D',
+    ]);
+    expect(shelfGroup.textContent).not.toContain('Want to Read');
+    expect(shelfGroup.textContent).not.toContain('Manga Only List');
+    expect(shelfGroup.textContent).not.toContain('Comics Only Collection');
+
+    // Selecting an overflow shelf from the inline picker filters books and updates active filter count even with panel open
+    clickShelf('Collection: EPUB Collection D');
+    expect(renderedTitles()).toEqual(['Book Two']);
+    expect(shelfPicker.value).toBe('collection:11');
+
+    target
+      .querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')!
+      .click();
+    flushSync();
+    // Active shelf (1) + Hide completed toggle (1) = 2 active filters while #library-filter-panel is open
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      '2 active filters',
+    );
+
+    // Clearing all filters resets active count to No active filters
+    target.querySelector<HTMLButtonElement>('button[aria-label="Clear library filters"]')!.click();
+    flushSync();
+    expect(target.querySelector('[data-active-filters-status]')?.textContent).toContain(
+      'No active filters.',
+    );
+
+    // If a zero-EPUB shelf is currently active via saved preference, it stays visible until switched away
+    await setPreference('libraryShelf', 'want-to-read');
+    await mountLibrary();
+    expect(target.querySelector('#library-results')?.textContent).toContain(
+      'No books in Want to Read.',
+    );
+    expect(
+      [...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button')].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toContain('Want to Read');
   });
 });

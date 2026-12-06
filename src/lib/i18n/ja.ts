@@ -194,6 +194,7 @@ export const ja: PartialMessages = {
   'diagnostics.cleared': '診断情報を消去しました。',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'ライブラリ検索へスキップ',
   'library.skipToBooks': 'ライブラリの書籍へスキップ',
   'library.openingReader': 'リーダーを開いています…',
   'library.readerLoadError':
@@ -239,6 +240,8 @@ export const ja: PartialMessages = {
   'library.shelfReadingListLabel': 'リスト: {title}',
   'library.shelfCollectionLabel': 'コレクション: {title}',
   'library.fallbackLibraryName': 'ライブラリ {id}',
+  'library.moreShelvesAriaLabel': 'その他のライブラリ棚',
+  'library.moreShelvesPlaceholder': 'その他の棚 ({count})',
   'library.author': '著者',
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
@@ -250,6 +253,7 @@ export const ja: PartialMessages = {
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
+  'library.filterMatchesTruncated': '{total} 件中 {shown} 件の候補を表示中。入力して絞り込めます。',
   'library.filterNoMatches': '一致する候補がありません。',
   'library.activeFiltersAriaLabel': '適用中のフィルター',
   'library.activeFiltersCountNone': '適用中のフィルターはありません。',
@@ -429,6 +433,8 @@ export const ja: PartialMessages = {
   'bookActions.filterByAuthor': '著者で絞り込む: {author}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
+  'bookActions.showMoreSynopsis': 'あらすじをすべて表示',
+  'bookActions.showLessSynopsis': 'あらすじを折りたたむ',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',

@@ -184,6 +184,7 @@ export const hi: PartialMessages = {
   'diagnostics.cleared': 'निदान साफ किया गया।',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'लाइब्रेरी खोज पर जाएं',
   'library.skipToBooks': 'लाइब्रेरी की पुस्तकों पर जाएं',
   'library.openingReader': 'रीडर खुल रहा है…',
   'library.readerLoadError': 'Turnleaf रीडर लोड नहीं कर सका। पुनः प्रयास करने के लिए ऐप रीलोड करें।',
@@ -228,6 +229,8 @@ export const hi: PartialMessages = {
   'library.shelfReadingListLabel': 'सूची: {title}',
   'library.shelfCollectionLabel': 'संग्रह: {title}',
   'library.fallbackLibraryName': 'लाइब्रेरी {id}',
+  'library.moreShelvesAriaLabel': 'अधिक लाइब्रेरी शेल्फ़',
+  'library.moreShelvesPlaceholder': 'अधिक शेल्फ़ ({count})',
   'library.author': 'लेखक',
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
@@ -239,6 +242,8 @@ export const hi: PartialMessages = {
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
+  'library.filterMatchesTruncated':
+    '{total} में से {shown} विकल्प दिखाए जा रहे हैं। सीमित करने के लिए टाइप करें।',
   'library.filterNoMatches': 'कोई मेल खाता विकल्प नहीं।',
   'library.activeFiltersAriaLabel': 'सक्रिय फ़िल्टर',
   'library.activeFiltersCountNone': 'कोई सक्रिय फ़िल्टर नहीं।',
@@ -399,6 +404,8 @@ export const hi: PartialMessages = {
   'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
+  'bookActions.showMoreSynopsis': 'पूरा सारांश दिखाएं',
+  'bookActions.showLessSynopsis': 'कम सारांश दिखाएं',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'क्या “{title}” को पढ़ा हुआ चिह्नित करें?',

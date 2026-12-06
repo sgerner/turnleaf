@@ -141,6 +141,7 @@ export const en = {
   'diagnostics.cleared': 'Diagnostics cleared.',
 
   // Library header, search, filters & views
+  'library.skipToSearch': 'Skip to library search',
   'library.skipToBooks': 'Skip to library books',
   'library.openingReader': 'Opening reader…',
   'library.readerLoadError': 'Turnleaf could not load the reader. Reload the app to try again.',
@@ -185,6 +186,8 @@ export const en = {
   'library.shelfReadingListLabel': 'List: {title}',
   'library.shelfCollectionLabel': 'Collection: {title}',
   'library.fallbackLibraryName': 'Library {id}',
+  'library.moreShelvesAriaLabel': 'More library shelves',
+  'library.moreShelvesPlaceholder': 'More shelves ({count})',
   'library.author': 'Author',
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
@@ -196,6 +199,7 @@ export const en = {
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
+  'library.filterMatchesTruncated': 'Showing {shown} of {total} options. Type to narrow.',
   'library.filterNoMatches': 'No matching options.',
   'library.activeFiltersAriaLabel': 'Active filters',
   'library.activeFiltersCountNone': 'No active filters.',
@@ -365,6 +369,8 @@ export const en = {
   'bookActions.filterByAuthor': 'Filter by author: {author}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
+  'bookActions.showMoreSynopsis': 'Show full synopsis',
+  'bookActions.showLessSynopsis': 'Show less synopsis',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
