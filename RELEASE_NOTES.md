@@ -3,6 +3,7 @@
 ## Unreleased
 
 - perf: scope SQLite queries for progressive catalog batches
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
