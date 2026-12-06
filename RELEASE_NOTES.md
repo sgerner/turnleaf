@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: revalidate catalog on manual refresh and download errors
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
