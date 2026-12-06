@@ -5283,6 +5283,64 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(16);
   });
 
+  it('records pages_read = pages on native SQLite final linear page while preserving cfi and xpath in reading_state and sync_queue', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+    const eightSpineBook = createTestBook({
+      id: `${server.id}:21:210`,
+      serverId: server.id,
+      seriesId: 21,
+      volumeId: 2,
+      chapterId: 210,
+      pages: 12,
+      pagesRead: 0,
+      downloadPath: 'books/eight-plus-four.epub',
+      downloadStatus: 'available',
+      downloadedPages: 12,
+    });
+    await database.reconcileBooks(server.id, [eightSpineBook]);
+
+    // Mid-final-chapter save stays at zero-based spineIndex 7 < pages (12)
+    await database.saveLocalProgress(
+      eightSpineBook,
+      'epubcfi(/6/16!/4/2/2:0)',
+      '//body/DocFragment[8]/body/p[1]',
+      7 / 8,
+      7,
+      'Chapter 8',
+      false,
+    );
+    expect((await database.getBookById(eightSpineBook.id))?.pagesRead).toBe(7);
+
+    // Final linear page sets pages_read = pages (12) even when raw spineIndex is 7 (followed by 4 linear="no" endnotes)
+    const finalCfi = 'epubcfi(/6/16!/4/2/18:0)';
+    const finalXPath = '//body/DocFragment[8]/body/p[9]';
+    await database.saveLocalProgress(eightSpineBook, finalCfi, finalXPath, 1, 7, 'Chapter 8', true);
+
+    const completedBook = await database.getBookById(eightSpineBook.id);
+    expect(completedBook?.pagesRead).toBe(12);
+    expect(await database.getReadingState(eightSpineBook.id)).toMatchObject({
+      cfi: finalCfi,
+      xpath: finalXPath,
+      percentage: 1,
+      chapterLabel: 'Chapter 8',
+      pendingSync: true,
+    });
+
+    const pending = await database.getPendingSync(server.id);
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+      chapterId: 210,
+      pageNum: 12,
+      bookScrollId: '//body/p[9]',
+    });
+
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(16);
+  });
+
   it('falls back to 8-column routing queries across getPendingSync and getActivePendingSyncItem when SQLite lacks V8 book columns', async () => {
     const database = await importDatabase();
     await database.saveServer(server);

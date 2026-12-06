@@ -3233,6 +3233,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       size: sampleEpub.byteLength,
       transferredSize: sampleEpub.byteLength,
       spineCount: 2,
+      linearSpineCount: 2,
     });
 
     native.body = sampleEpub;
@@ -3241,6 +3242,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       relativePath: 'books/spine-check.epub',
       size: sampleEpub.byteLength,
       spineCount: 2,
+      linearSpineCount: 2,
     });
   });
 

@@ -1033,8 +1033,8 @@ it('matches accepted receipts across routing rewrites and same-chapter rekeys wh
   expect(saveProgress).toHaveBeenCalledTimes(1);
   expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
   await expect(database.getReadingState('primary:1:10:501')).resolves.toMatchObject({
-    serverPageNum: 3,
-    serverXpath: '//body/DocFragment[3]/body/p[4]',
+    serverPageNum: 2,
+    serverXpath: '//body/p[4]',
     pendingSync: false,
   });
 });

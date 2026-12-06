@@ -1699,7 +1699,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => fixture.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 2 });
+    ).resolves.toEqual({ spineCount: 2, linearSpineCount: 2 });
 
     // Build a 25-chapter standard EPUB, missing-mimetype EPUB, and missing-container repairable EPUB.
     const containerXml = new TextEncoder().encode(
@@ -1741,7 +1741,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => standard25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
 
     // Node fallback without DOMParser still parses 25 spine itemrefs.
     vi.stubGlobal('DOMParser', undefined);
@@ -1751,7 +1751,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => standard25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
 
     const missingMimetype25 = makeZip([
       { name: 'META-INF/container.xml', data: containerXml },
@@ -1764,7 +1764,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => missingMimetype25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
     vi.unstubAllGlobals();
     vi.stubGlobal('Blob', NodeBlob);
 
@@ -1781,6 +1781,7 @@ describe('EPUB container validation', () => {
     );
     expect(repairedResult.repaired).toBeInstanceOf(Uint8Array);
     expect(repairedResult.spineCount).toBe(25);
+    expect(repairedResult.linearSpineCount).toBe(25);
 
     // Multi-file outer CBZ reports inner EPUB transferredSize and spineCount = 25.
     const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
@@ -1844,7 +1845,80 @@ describe('EPUB container validation', () => {
     );
     expect(preparedCbz.transferredSize).toBe(standard25.length);
     expect(preparedCbz.spineCount).toBe(25);
+    expect(preparedCbz.linearSpineCount).toBe(25);
     expect(preparedCbz.bytes?.length).toBe(standard25.length);
+
+    // EPUB with 8 linear chapters + 4 linear="no" endnotes exposes linearSpineCount = 8 alongside total spineCount = 12.
+    const mixedOpf12 = new TextEncoder().encode(
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">' +
+        '<metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Mixed Linear</dc:title></metadata>' +
+        `<manifest>${chapterEntries
+          .slice(0, 12)
+          .map(
+            (_, i) =>
+              `<item id="c${i + 1}" href="text/ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+          )
+          .join('')}</manifest>` +
+        `<spine>${chapterEntries
+          .slice(0, 12)
+          .map((_, i) => `<itemref idref="c${i + 1}"${i >= 8 ? ' linear="no"' : ''}/>`)
+          .join('')}</spine>` +
+        '</package>',
+    );
+    const mixedArchive = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: mixedOpf12 },
+      ...chapterEntries.slice(0, 12),
+    ]);
+    await expect(
+      validateEpubArchive(
+        mixedArchive.length,
+        async (offset, length) => mixedArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 12, linearSpineCount: 8 });
+    vi.stubGlobal('DOMParser', undefined);
+    await expect(
+      validateEpubArchive(
+        mixedArchive.length,
+        async (offset, length) => mixedArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 12, linearSpineCount: 8 });
+    vi.unstubAllGlobals();
+    vi.stubGlobal('Blob', NodeBlob);
+
+    // All-linear="no" OPF falls back to total spineCount.
+    const allLinearNoOpf = new TextEncoder().encode(
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">' +
+        '<metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">All Non-Linear</dc:title></metadata>' +
+        `<manifest>${chapterEntries
+          .slice(0, 3)
+          .map(
+            (_, i) =>
+              `<item id="c${i + 1}" href="text/ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+          )
+          .join('')}</manifest>` +
+        `<spine>${chapterEntries
+          .slice(0, 3)
+          .map((_, i) => `<itemref idref="c${i + 1}" linear="no"/>`)
+          .join('')}</spine>` +
+        '</package>',
+    );
+    const allLinearNoArchive = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: allLinearNoOpf },
+      ...chapterEntries.slice(0, 3),
+    ]);
+    await expect(
+      validateEpubArchive(
+        allLinearNoArchive.length,
+        async (offset, length) => allLinearNoArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 3, linearSpineCount: 3 });
 
     // Oversized OPF (> MAX_CONTAINER_XML_SIZE = 1 MiB) is never read into memory during spine inspection.
     const oversizedOpfPadding = ' '.repeat(1024 * 1024 + 64);
@@ -1868,7 +1942,7 @@ describe('EPUB container validation', () => {
       },
       { includeMetadata: true },
     );
-    expect(oversizedResult).toEqual({ spineCount: null });
+    expect(oversizedResult).toEqual({ spineCount: null, linearSpineCount: null });
     expect(readOffsets.every((r) => r.length <= 66_000)).toBe(true);
   });
 

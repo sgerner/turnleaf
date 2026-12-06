@@ -5565,14 +5565,22 @@ describe('ReaderSession', () => {
       await nextPromise;
 
       expect(onLocation).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 1,
+          atLinearEnd: true,
+        }),
         'page',
       );
 
       // Subsequent 2-rAF reportLocation() for Chapter 2 reports idempotent 'restore'.
       relocated(chapterTwoLocation);
       expect(onLocation).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 1,
+          atLinearEnd: true,
+        }),
         'restore',
       );
 
@@ -6038,7 +6046,8 @@ describe('ReaderSession', () => {
         cfi: 'epubcfi(/6/4!/4/2/1:0)',
         href: 'second.xhtml',
         spineIndex: 1,
-        percentage: 0.5,
+        percentage: 1,
+        atLinearEnd: true,
       }),
       'page',
     );
@@ -6164,14 +6173,15 @@ describe('ReaderSession', () => {
     resolveNext();
     await nextPromise;
 
-    // Actual destination of next() in Chapter 2 must still emit 'page' so 50% progress persists.
+    // Actual destination of next() on the single-page final chapter emits 'page' with 100% progress.
     relocated(chapter2Location);
     expect(onLocation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         cfi: 'epubcfi(/6/4!/4/2/1:0)',
         href: 'second.xhtml',
         spineIndex: 1,
-        percentage: 0.5,
+        percentage: 1,
+        atLinearEnd: true,
       }),
       'page',
     );

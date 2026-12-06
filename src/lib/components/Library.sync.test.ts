@@ -5324,10 +5324,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       .click();
 
     await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
-    expect(progressEvents).toEqual([
-      'upload://body/p[2]',
-      'get://body/p[2]',
-    ]);
+    expect(progressEvents).toEqual(['upload://body/p[2]', 'get://body/p[2]']);
     expect(target.querySelector('#reader-sync-confirm-title')).toBeNull();
     const stateAfterSync = await getReadingState(seededBook.id);
     expect(stateAfterSync).toMatchObject({

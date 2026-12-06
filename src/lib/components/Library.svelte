@@ -7628,11 +7628,10 @@
     const rawRemoteXPath = remote.bookScrollId?.trim().replace(/\/+$/, '') || null;
     if (!rawRemoteXPath && remote.pageNum <= 0) return false;
     if (
-      !rawLocalXPath &&
-      !rawRemoteXPath &&
       local.percentage >= 1 &&
       book.pages > 0 &&
-      remote.pageNum >= book.pages
+      remote.pageNum >= book.pages &&
+      (!outdated || (!rawLocalXPath && !rawRemoteXPath))
     ) {
       return true;
     }
@@ -7644,7 +7643,13 @@
     const localPageForScope =
       local.serverPageNum ??
       (book.pages > 0
-        ? toKavitaPageNumber(local.percentage, book.pages, localSpineIndex, downloadedPages)
+        ? toKavitaPageNumber(
+            local.percentage,
+            book.pages,
+            localSpineIndex,
+            downloadedPages,
+            !outdated && local.percentage >= 1,
+          )
         : null);
     const localXPath =
       (!outdated && book.pages > 0
@@ -7815,6 +7820,7 @@
       ) {
         return false;
       }
+      const completed = Boolean(location.atLinearEnd);
       await saveLocalProgress(
         activeBook,
         location.cfi,
@@ -7822,6 +7828,7 @@
         location.percentage,
         location.spineIndex,
         location.chapterLabel,
+        completed,
       );
       return true;
     });
@@ -7841,6 +7848,7 @@
       activeBook.pages,
       location.spineIndex,
       activeBook.downloadPath ? activeBook.downloadedPages : null,
+      Boolean(location.atLinearEnd),
     );
     const lastReadAt = new Date().toISOString();
     const localPercentage = location.percentage;

@@ -2,13 +2,17 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
+import { openBookLabel } from '../src/lib/a11y/book-labels';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import { mapSeriesToBooks } from '../src/lib/kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import {
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
   chapterLinkClick,
   chapterPosition,
+  continueReadingNextVolume,
   createJourneyEpub,
   excursionControlsVisible,
   followChapterLinkExcursion,
@@ -18,15 +22,21 @@ import {
   isOutboundWebViewRequest,
   jumpViaContents,
   returnFromExcursion,
+  seriesTitle,
   setReaderFontSize,
   settledChapter,
   startFixture,
   stepBackToChapter,
   styledChapter,
+  title,
   triggerManualReaderSync,
+  turnUntilBookEnd,
   turnUntilChapter,
   turnUntilMidChapter,
+  volumeTwoTitle,
   waitForStableChapterPosition,
+  waitForStableCompletionUpload,
+  waitForStableMidChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
@@ -646,6 +656,145 @@ describe('Android reading journey fixture', () => {
     expect(fixture.notFoundPaths).toEqual([]);
   });
 
+  it('serves a two-volume series, tracks final-page completion uploads, and verifies Volume 2 continuation', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const detailBefore = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=1`, {
+        headers,
+      })
+    ).json();
+    expect(detailBefore.volumes).toHaveLength(2);
+    expect(detailBefore.volumes[0].chapters[0]).toMatchObject({
+      id: 1,
+      title,
+      pages: 2,
+      pagesRead: 0,
+    });
+    expect(detailBefore.volumes[1].chapters[0]).toMatchObject({
+      id: 2,
+      title: volumeTwoTitle,
+      pages: 2,
+      pagesRead: 0,
+    });
+
+    let progressPercent = 50;
+    const web = {
+      evaluate: vi.fn(async (expression) => {
+        if (expression.includes('.reader-progress')) return progressPercent;
+        if (expression.includes('Next page')) {
+          progressPercent = Math.min(100, progressPercent + 25);
+          return true;
+        }
+        return false;
+      }),
+    };
+    await expect(turnUntilBookEnd(web)).resolves.toBe(100);
+
+    await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 2,
+        bookScrollId: '//body/p[12]',
+      }),
+    });
+    await expect(waitForStableCompletionUpload(fixture.uploads, 0, 2)).resolves.toMatchObject({
+      chapterId: 1,
+      pageNum: 2,
+      bookScrollId: '//body/p[12]',
+    });
+
+    const chapterOneProgress = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=1`, {
+        headers,
+      })
+    ).json();
+    const chapterTwoProgress = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=2`, {
+        headers,
+      })
+    ).json();
+    expect(chapterOneProgress.pageNum).toBe(2);
+    expect(chapterTwoProgress.pageNum).toBe(0);
+
+    const dom = new JSDOM(
+      `<main>
+        <button type="button">
+          <p>Continue reading · Next volume</p>
+          <h2>${volumeTwoTitle}</h2>
+        </button>
+        <article>
+          <button data-book-open aria-label="Open ${volumeTwoTitle}, 0% complete"></button>
+        </article>
+      </main>`,
+      { runScripts: 'outside-only' },
+    );
+    expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(true);
+
+    const unfinishedCard = dom.window.document.createElement('button');
+    unfinishedCard.setAttribute('data-book-open', '');
+    unfinishedCard.setAttribute('aria-label', `Open ${title}, ${seriesTitle}, 50% complete`);
+    dom.window.document.querySelector('main').append(unfinishedCard);
+    expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(false);
+    dom.window.close();
+
+    const seriesJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
+    ).json();
+    const mappedBooks = mapSeriesToBooks(
+      'ci-server',
+      normalizeSeriesPage(seriesJson)[0],
+      normalizeSeriesDetail(detailBefore),
+    );
+    expect(mappedBooks).toHaveLength(2);
+    const downloadedMidVolumeOne = {
+      ...mappedBooks[0],
+      downloadPath: 'books/ci-vol1.epub',
+      pagesRead: 1,
+    };
+    expect(openBookLabel(downloadedMidVolumeOne)).toBe(
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+    );
+
+    const startPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'Start passage',
+      progress: 50,
+    };
+    const midCandidate = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Mid passage',
+      progress: 60,
+    };
+    const midSamples = [
+      { ...midCandidate, progress: 100 },
+      midCandidate,
+      midCandidate,
+      midCandidate,
+      midCandidate,
+    ];
+    let midIdx = 0;
+    await expect(
+      waitForStableMidChapterPosition(
+        { evaluate: async () => midSamples[midIdx++] ?? midCandidate },
+        2,
+        startPage,
+      ),
+    ).resolves.toEqual(midCandidate);
+    expect(midIdx).toBe(5);
+  });
+
   it('gates EPUB downloads until aborted or released and exposes the optional secondary catalog book', async () => {
     const fixture = await startFixture({ gateDownloads: true });
     fixtures.push(fixture);
@@ -655,13 +804,27 @@ describe('Android reading journey fixture', () => {
       headers: { 'x-api-key': 'turnleaf-ci-only' },
     });
     expect(await seriesResponse.json()).toEqual([
-      expect.objectContaining({ id: 1, name: 'Turnleaf CI EPUB' }),
+      expect.objectContaining({ id: 1, name: seriesTitle }),
       expect.objectContaining({ id: 2, name: 'Zz Pending EPUB' }),
     ]);
 
+    const secondaryDetail = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=2`, {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      })
+    ).json();
+    expect(secondaryDetail.volumes).toHaveLength(1);
+    expect(secondaryDetail.volumes[0].chapters[0]).toMatchObject({
+      id: 3,
+      volumeId: 3,
+      title: 'Zz Pending EPUB',
+      pages: 2,
+      pagesRead: 0,
+    });
+
     const abortController = new AbortController();
     const cancelledFetch = fetch(
-      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=2`,
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=3`,
       {
         headers: { 'x-api-key': 'turnleaf-ci-only' },
         signal: abortController.signal,

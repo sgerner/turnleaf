@@ -5845,6 +5845,7 @@ export async function saveLocalProgress(
   percentage: number,
   spineIndex?: number,
   chapterLabel?: string | null,
+  completed?: boolean,
 ): Promise<void> {
   const now = new Date().toISOString();
   const normalizedChapterLabel = normalizeChapterLabel(chapterLabel);
@@ -5868,7 +5869,13 @@ export async function saveLocalProgress(
         downloadedPages > 0 &&
         totalPages > 0 &&
         downloadedPages !== totalPages;
-      const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
+      const pagesRead = toKavitaPageNumber(
+        percentage,
+        totalPages,
+        spineIndex,
+        downloadedPages,
+        completed,
+      );
       const previousReadingState = state.readingState[effectiveId];
       const syncRevision =
         Math.max(
@@ -5945,7 +5952,13 @@ export async function saveLocalProgress(
       downloadedPages > 0 &&
       totalPages > 0 &&
       downloadedPages !== totalPages;
-    const pagesRead = toKavitaPageNumber(percentage, totalPages, spineIndex, downloadedPages);
+    const pagesRead = toKavitaPageNumber(
+      percentage,
+      totalPages,
+      spineIndex,
+      downloadedPages,
+      completed,
+    );
     if (!shouldSync) {
       await runNativeStatementSet(db, [
         createReadingStateTask(
@@ -6188,18 +6201,28 @@ function updatePendingProgressRouting(
       totalPages > 0 &&
       rawPageNum !== null &&
       rawPageNum > 0 &&
-      ((rawScrollId === null &&
+      ((!incompatibleSpine &&
         ((typeof book.pagesRead === 'number' && book.pagesRead >= totalPages) ||
           (typeof book.percentage === 'number' && book.percentage >= 1) ||
-          (effectiveSourcePages !== null && rawPageNum >= effectiveSourcePages) ||
-          (incompatibleSpine &&
-            downloadedPages !== null &&
-            rawPageNum === downloadedPages &&
-            (book.percentage == null || book.percentage >= 1) &&
-            (book.pagesRead == null ||
-              book.pagesRead === downloadedPages ||
-              book.pagesRead >= totalPages)))) ||
-        (incompatibleSpine && typeof book.pagesRead === 'number' && book.pagesRead >= totalPages));
+          (effectiveSourcePages !== null && rawPageNum >= effectiveSourcePages))) ||
+        (rawScrollId === null &&
+          ((typeof book.pagesRead === 'number' && book.pagesRead >= totalPages) ||
+            (typeof book.percentage === 'number' && book.percentage >= 1) ||
+            (effectiveSourcePages !== null && rawPageNum >= effectiveSourcePages) ||
+            (incompatibleSpine &&
+              downloadedPages !== null &&
+              rawPageNum === downloadedPages &&
+              (book.percentage == null || book.percentage >= 1) &&
+              (book.pagesRead == null ||
+                book.pagesRead === downloadedPages ||
+                book.pagesRead >= totalPages)))) ||
+        (incompatibleSpine &&
+          ((typeof book.pagesRead === 'number' && book.pagesRead >= totalPages) ||
+            (downloadedPages !== null &&
+              rawPageNum === downloadedPages &&
+              typeof book.percentage === 'number' &&
+              book.percentage >= 1 &&
+              (effectiveSourcePages === null || effectiveSourcePages === downloadedPages)))));
 
     let nextPageNum = rawPageNum;
     if (completed) {
@@ -6260,7 +6283,12 @@ function updatePendingProgressRouting(
       chapterId: book.chapterId,
       ...(nextPageNum !== null ? { pageNum: nextPageNum } : {}),
     };
-    if (completed || incompatibleSpine) {
+    const clearScrollIdForPageCountChange =
+      completed &&
+      (incompatibleSpine ||
+        rawScrollId === null ||
+        (effectiveSourcePages !== null && totalPages > 0 && effectiveSourcePages !== totalPages));
+    if (clearScrollIdForPageCountChange || incompatibleSpine) {
       if (incompatibleSpine || 'bookScrollId' in nextRecord) {
         nextRecord.bookScrollId = null;
       }

@@ -4,7 +4,14 @@ import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defaultAppearance } from './appearance';
 
-type MockSection = { href: string; index: number; pageCount: number };
+type MockSection = {
+  href: string;
+  index: number;
+  pageCount: number;
+  linear?: boolean;
+  hooks?: { content: ReturnType<typeof state.createMockSpineContentHook> };
+  load?: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+};
 
 const state = vi.hoisted(() => {
   let sections: MockSection[] = [];
@@ -125,20 +132,43 @@ const state = vi.hoisted(() => {
     }),
     next: vi.fn(async () => {
       const section = sections[sectionIndex]!;
-      if (page < section.pageCount) page += 1;
-      else if (sectionIndex < sections.length - 1) {
-        sectionIndex += 1;
-        page = 1;
+      if (page + spreadDivisor <= section.pageCount) {
+        page += spreadDivisor;
+        syncLocation();
+        return;
       }
-      syncLocation();
+      if (section.linear === false) {
+        return;
+      }
+      for (let idx = sectionIndex + 1; idx < sections.length; idx += 1) {
+        if (sections[idx]!.linear !== false) {
+          sectionIndex = idx;
+          page = 1;
+          syncLocation();
+          return;
+        }
+      }
     }),
     prev: vi.fn(async () => {
-      if (page > 1) page -= 1;
-      else if (sectionIndex > 0) {
-        sectionIndex -= 1;
-        page = sections[sectionIndex]!.pageCount;
+      const section = sections[sectionIndex]!;
+      if (page > 1) {
+        page = Math.max(1, page - spreadDivisor);
+        syncLocation();
+        return;
       }
-      syncLocation();
+      if (section.linear === false) {
+        return;
+      }
+      for (let idx = sectionIndex - 1; idx >= 0; idx -= 1) {
+        if (sections[idx]!.linear !== false) {
+          sectionIndex = idx;
+          const prevCount = sections[idx]!.pageCount;
+          const lastSpreadIndex = Math.max(0, Math.ceil(prevCount / spreadDivisor) - 1);
+          page = lastSpreadIndex * spreadDivisor + 1;
+          syncLocation();
+          return;
+        }
+      }
     }),
     resize: vi.fn(),
     destroy: vi.fn(),
@@ -190,9 +220,27 @@ const state = vi.hoisted(() => {
     packaging: { navPath: '', ncxPath: '' },
     spine: {
       hooks: { content: spineContentHook },
-      each: vi.fn((visit: (section: { href: string; index: number }) => void) => {
-        for (const section of sections) visit({ href: section.href, index: section.index });
-      }),
+      each: vi.fn(
+        (
+          visit: (section: {
+            href: string;
+            index: number;
+            linear?: boolean;
+            hooks?: { content: ReturnType<typeof createMockSpineContentHook> };
+            load?: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+          }) => void,
+        ) => {
+          for (const section of sections) {
+            visit({
+              href: section.href,
+              index: section.index,
+              ...(section.linear !== undefined ? { linear: section.linear } : {}),
+              ...(section.hooks ? { hooks: section.hooks } : {}),
+              ...(section.load ? { load: section.load } : {}),
+            });
+          }
+        },
+      ),
     },
     navigation: { toc: [] },
   };
@@ -204,6 +252,7 @@ const state = vi.hoisted(() => {
     manager,
     emit,
     locationAt,
+    createMockSpineContentHook,
     setPosition(nextSectionIndex: number, nextPage: number, nextWidth = pageWidth) {
       sectionIndex = nextSectionIndex;
       page = nextPage;
@@ -237,7 +286,12 @@ const state = vi.hoisted(() => {
 
 vi.mock('epubjs', () => ({ default: vi.fn(() => state.book) }));
 
-import { ReaderSession, resolveSectionPageIndex, resolveSpinePercentageTarget } from './session';
+import {
+  ReaderSession,
+  resolveSectionPageIndex,
+  resolveSpinePercentageTarget,
+  type ReaderLocation,
+} from './session';
 
 function makeContents(collapsed = true): Contents {
   const frame = document.createElement('iframe');
@@ -509,12 +563,341 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
         cfi: 'epubcfi(/6/4!/4/2:9)',
         pageIndex: 4,
         pageCount: 6,
+        atLinearEnd: false,
       }),
       'jump',
       { cfi: 'epubcfi(/6/4!/4/2:7)', href: 'chapter-2.xhtml' },
     );
 
     session.destroy();
+  });
+
+  it('reports atLinearEnd = true and 100% on the final linear page across single-spine, multi-spine, spread, and linear="no" EPUBs', async () => {
+    // 1. Single-spine EPUB (3 pages)
+    state.reset([{ href: 'story.xhtml', index: 0, pageCount: 3 }]);
+    const singleLocations: ReaderLocation[] = [];
+    const singleSession = new ReaderSession('single.epub');
+    await singleSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => singleLocations.push(loc),
+      vi.fn(),
+    );
+    expect(singleLocations.at(-1)).toMatchObject({
+      pageIndex: 0,
+      percentage: 0,
+      atLinearEnd: false,
+    });
+    await singleSession.next();
+    expect(singleLocations.at(-1)).toMatchObject({
+      pageIndex: 1,
+      percentage: 1 / 3,
+      atLinearEnd: false,
+    });
+    await singleSession.next();
+    expect(singleLocations.at(-1)).toMatchObject({
+      pageIndex: 2,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    singleSession.destroy();
+
+    // 2. Multi-spine EPUB (3 chapters, 2 pages each)
+    state.reset([
+      { href: 'ch1.xhtml', index: 0, pageCount: 2, linear: true },
+      { href: 'ch2.xhtml', index: 1, pageCount: 2, linear: true },
+      { href: 'ch3.xhtml', index: 2, pageCount: 2, linear: true },
+    ]);
+    const multiLocations: ReaderLocation[] = [];
+    const multiSession = new ReaderSession('multi.epub');
+    await multiSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => multiLocations.push(loc),
+      vi.fn(),
+    );
+    for (let step = 0; step < 4; step += 1) {
+      await multiSession.next();
+    }
+    // First page of final chapter is not yet atLinearEnd
+    expect(multiLocations.at(-1)).toMatchObject({
+      href: 'ch3.xhtml',
+      spineIndex: 2,
+      percentage: 2 / 3,
+      atLinearEnd: false,
+    });
+    await multiSession.next();
+    expect(multiLocations.at(-1)).toMatchObject({
+      href: 'ch3.xhtml',
+      spineIndex: 2,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    multiSession.destroy();
+
+    // 3. 2-column spread EPUB (including odd column count on final chapter)
+    state.reset(
+      [
+        { href: 'spread-1.xhtml', index: 0, pageCount: 4, linear: true },
+        { href: 'spread-2.xhtml', index: 1, pageCount: 5, linear: true },
+      ],
+      2,
+    );
+    const spreadViewport = document.createElement('div');
+    vi.spyOn(spreadViewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 800));
+    const spreadLocations: ReaderLocation[] = [];
+    const spreadSession = new ReaderSession('spread.epub');
+    await spreadSession.open(
+      spreadViewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => spreadLocations.push(loc),
+      vi.fn(),
+    );
+    await spreadSession.next(); // spread-1 spread 2
+    await spreadSession.next(); // spread-2 spread 1
+    await spreadSession.next(); // spread-2 spread 2 (intermediate)
+    expect(spreadLocations.at(-1)).toMatchObject({
+      href: 'spread-2.xhtml',
+      pageIndex: 1,
+      pageCount: 3,
+      atLinearEnd: false,
+    });
+    await spreadSession.next(); // spread-2 spread 3 (final spread)
+    expect(spreadLocations.at(-1)).toMatchObject({
+      href: 'spread-2.xhtml',
+      pageIndex: 2,
+      pageCount: 3,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    spreadSession.destroy();
+
+    // 4. EPUB with linear="no" backmatter + all-linear="no" fallback
+    state.reset([
+      { href: 'main-1.xhtml', index: 0, pageCount: 2, linear: true },
+      { href: 'main-2.xhtml', index: 1, pageCount: 2, linear: true },
+      { href: 'notes.xhtml', index: 2, pageCount: 3, linear: false },
+    ]);
+    const linearNoLocations: ReaderLocation[] = [];
+    const linearNoSession = new ReaderSession('linear-no.epub');
+    await linearNoSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => linearNoLocations.push(loc),
+      vi.fn(),
+    );
+    await linearNoSession.next();
+    await linearNoSession.next();
+    expect(linearNoLocations.at(-1)).toMatchObject({
+      href: 'main-2.xhtml',
+      spineIndex: 1,
+      percentage: 0.5,
+      atLinearEnd: false,
+    });
+    await linearNoSession.next();
+    expect(linearNoLocations.at(-1)).toMatchObject({
+      href: 'main-2.xhtml',
+      spineIndex: 1,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    linearNoSession.destroy();
+
+    state.reset([
+      { href: 'all-no-1.xhtml', index: 0, pageCount: 1, linear: false },
+      { href: 'all-no-2.xhtml', index: 1, pageCount: 1, linear: false },
+    ]);
+    const fallbackLocations: ReaderLocation[] = [];
+    const fallbackSession = new ReaderSession('all-no.epub');
+    await fallbackSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => fallbackLocations.push(loc),
+      vi.fn(),
+    );
+    await fallbackSession.next();
+    expect(fallbackLocations.at(-1)).toMatchObject({
+      href: 'all-no-2.xhtml',
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    fallbackSession.destroy();
+  });
+
+  it('keeps 85% and 100% scrubs in linear chapters on an 8-linear + 4-endnote EPUB, steps turns across linear="no" sections, and sanitizes every spine item', async () => {
+    const eightPlusFour: MockSection[] = [
+      ...Array.from({ length: 8 }, (_, idx) => {
+        const hooks = { content: state.createMockSpineContentHook() };
+        return {
+          href: `chapter-${idx + 1}.xhtml`,
+          index: idx,
+          pageCount: 5,
+          linear: true,
+          hooks,
+          async load(this: { document?: Document }) {
+            const doc = new DOMParser().parseFromString(
+              `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Chapter ${idx + 1}</p><img src="https://evil.example/ch-${idx + 1}.png"/></body></html>`,
+              'application/xhtml+xml',
+            );
+            this.document = doc;
+            await hooks.content.trigger(doc, this);
+            return doc.documentElement;
+          },
+        };
+      }),
+      ...Array.from({ length: 4 }, (_, idx) => {
+        const hooks = { content: state.createMockSpineContentHook() };
+        return {
+          href: `endnote-${idx + 1}.xhtml`,
+          index: 8 + idx,
+          pageCount: 2,
+          linear: false,
+          hooks,
+          async load(this: { document?: Document }) {
+            const doc = new DOMParser().parseFromString(
+              `<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Endnote ${idx + 1}</p><img src="https://evil.example/en-${idx + 1}.png"/></body></html>`,
+              'application/xhtml+xml',
+            );
+            this.document = doc;
+            await hooks.content.trigger(doc, this);
+            return doc.documentElement;
+          },
+        };
+      }),
+    ];
+    state.reset(eightPlusFour);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('eight-plus-four.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+
+    // Every spine section (including linear="no" endnotes) was wrapped by guardSpineSections
+    const spineSnapshot = (
+      session as unknown as {
+        getSpine: () => {
+          sections: Array<{
+            href: string;
+            linear?: boolean;
+            load: (req: () => Promise<Document>) => Promise<Element>;
+          }>;
+          linearSections: Array<{ href: string }>;
+        };
+      }
+    ).getSpine();
+    expect(spineSnapshot.sections).toHaveLength(12);
+    expect(spineSnapshot.linearSections).toHaveLength(8);
+    const endnoteSection = spineSnapshot.sections[8]!;
+    const sanitizedEndnoteRoot = await endnoteSection.load(async () => document);
+    expect(sanitizedEndnoteRoot.outerHTML).not.toContain('https://evil.example');
+
+    // Scrub to 85% -> lands in linear chapter-7.xhtml (index 6, pageIndex 4), never in endnotes
+    onLocation.mockClear();
+    expect(await session.jumpToPercentage(0.85)).toBe(true);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-7.xhtml',
+      spineIndex: 6,
+      pageIndex: 4,
+      pageCount: 5,
+      atLinearEnd: false,
+    });
+
+    // Forward turn from chapter-7 final page advances into chapter-8 page 1
+    onLocation.mockClear();
+    await session.next();
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-8.xhtml',
+      spineIndex: 7,
+      pageIndex: 0,
+      atLinearEnd: false,
+    });
+
+    // Scrub to 100% -> lands on the final page of chapter-8.xhtml with atLinearEnd = true and percentage = 1
+    onLocation.mockClear();
+    expect(await session.jumpToPercentage(1)).toBe(true);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-8.xhtml',
+      spineIndex: 7,
+      pageIndex: 4,
+      pageCount: 5,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+
+    // Previous turn from 100% steps cleanly to the preceding page in chapter-8.xhtml
+    onLocation.mockClear();
+    await session.previous();
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-8.xhtml',
+      spineIndex: 7,
+      pageIndex: 3,
+      pageCount: 5,
+      atLinearEnd: false,
+    });
+
+    // Turning backward from the first page of a linear="no" endnote steps back to the final page of chapter-8.xhtml
+    state.setPosition(8, 1);
+    onLocation.mockClear();
+    await session.previous();
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-8.xhtml',
+      spineIndex: 7,
+      pageIndex: 4,
+      pageCount: 5,
+      percentage: 1,
+      atLinearEnd: true,
+    });
+    expect(onLocation.mock.calls.at(-1)?.[1]).toBe('page');
+
+    session.destroy();
+
+    // Turning forward past an interleaved linear="no" insert steps to the next linear chapter
+    state.reset([
+      { href: 'ch1.xhtml', index: 0, pageCount: 1, linear: true },
+      { href: 'plate.xhtml', index: 1, pageCount: 1, linear: false },
+      { href: 'ch2.xhtml', index: 2, pageCount: 2, linear: true },
+    ]);
+    const interleavedLocations: ReaderLocation[] = [];
+    const interleavedSession = new ReaderSession('interleaved.epub');
+    await interleavedSession.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      (loc) => interleavedLocations.push(loc),
+      vi.fn(),
+    );
+    state.setPosition(1, 1);
+    await interleavedSession.next();
+    expect(interleavedLocations.at(-1)).toMatchObject({
+      href: 'ch2.xhtml',
+      spineIndex: 2,
+      pageIndex: 0,
+    });
+    interleavedSession.destroy();
   });
 
   it('binds relocation and return targets to the active jump when earlier page turns, resizes, or overlapping jumps emit delayed relocations', async () => {

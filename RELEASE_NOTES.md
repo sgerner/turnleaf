@@ -23,6 +23,8 @@
 - feat(reader): commit excursions on page turns and flushes
 - fix(reader): scope display abort state and stabilize android journey
 - fix: harden recovery for file-backed upload receipts
+- test: keep Android reading journey mid-chapter checkpoint before final page
+- feat(reader): complete linear EPUBs automatically on final linear pages
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0
