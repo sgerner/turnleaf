@@ -16,6 +16,16 @@ import {
   validateContainerImage,
   validateUsesReference,
 } from './check-workflow-pins.mjs';
+import {
+  auditDuplicateMappingKeys,
+  auditJobTimeoutMinutes,
+  buildAliasContext,
+  collectMappingEntries,
+  getEntryMap,
+  MAX_JOB_TIMEOUT_MINUTES,
+  MIN_JOB_TIMEOUT_MINUTES,
+  parseBoundedTimeoutMinutes,
+} from './workflow-yaml-ast.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
@@ -1403,6 +1413,182 @@ describe('workflow SHA pin verification', () => {
         line: 21,
         reason:
           'job "missing-timeout" must set an explicit integer timeout-minutes between 1 and 360',
+      },
+    ]);
+  });
+
+  it('preserves flowMapping trailing comments, rejects block scalars in inline-only fields, and reuses primary aliasContext for android-release.yml', async () => {
+    const flowMapCommentsYaml = [
+      'concurrency: { group: flow-ci, cancel-in-progress: false }',
+      'jobs:',
+      '  reusable-flow: { uses: "org/shared/.github/workflows/ci.yml@1111111111111111111111111111111111111111", permissions: {} } # v1.2.0',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - { uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { persist-credentials: false } } # v7.0.1',
+      '      - { uses: "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" }',
+    ].join('\n');
+
+    const flowResult = auditWorkflowContent(flowMapCommentsYaml, '.github/workflows/flow-map.yml');
+    expect(flowResult.checkedCount).toBe(3);
+    expect(flowResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/flow-map.yml',
+        line: 10,
+        reason:
+          'external action "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" must include a "# vX.Y.Z" version comment',
+      },
+    ]);
+
+    const blockScalarBypassYaml = [
+      'concurrency: { group: block-scalars, cancel-in-progress: false }',
+      'permissions: |-',
+      '  contents: read',
+      'jobs:',
+      '  bad-scalars:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions:',
+      '      contents: >-',
+      '        read',
+      '    container: |-',
+      '      node:22-alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      '    steps:',
+      '      - uses: |-',
+      '          actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with:',
+      '          persist-credentials: >-',
+      '            false',
+    ].join('\n');
+
+    const blockScalarResult = auditWorkflowContent(
+      blockScalarBypassYaml,
+      '.github/workflows/block-scalars.yml',
+    );
+    expect(blockScalarResult.checkedCount).toBe(3);
+    expect(blockScalarResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 2,
+        reason:
+          'workflow root permissions must be an explicit mapping (or {} for zero permissions)',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 9,
+        reason: 'permission "contents" in job "bad-scalars" must specify read, write, or none',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 11,
+        reason: 'empty or multiline container image reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 14,
+        reason: 'empty or multiline uses reference is not allowed',
+      },
+      {
+        filePath: '.github/workflows/block-scalars.yml',
+        line: 18,
+        reason: 'actions/checkout persist-credentials must be false',
+      },
+    ]);
+
+    const validRelease = await readFile(join(workflowsDir, 'android-release.yml'), 'utf8');
+    const anchoredRelease = validRelease.replace(
+      'permissions:\n  contents: read\n',
+      'x-root-perms: &root_perms\n  contents: read\npermissions: *root_perms\n',
+    );
+    const multiDocRelease = `${anchoredRelease}\n---\npermissions:\n  contents: read\n`;
+    const multiDocResult = auditWorkflowContent(
+      multiDocRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(multiDocResult.violations).toEqual([]);
+
+    const unresolvedRelease = validRelease.replace(
+      '    permissions:\n      contents: read\n',
+      '    permissions: *missing_perms\n',
+    );
+    const unresolvedReleaseResult = auditWorkflowContent(
+      unresolvedRelease,
+      '.github/workflows/android-release.yml',
+    );
+    expect(
+      unresolvedReleaseResult.violations.filter((violation) =>
+        violation.reason.includes('unresolved YAML alias "*missing_perms"'),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('exposes shared duplicate-key and bounded timeout helpers in workflow-yaml-ast.mjs', () => {
+    expect(MIN_JOB_TIMEOUT_MINUTES).toBe(1);
+    expect(MAX_JOB_TIMEOUT_MINUTES).toBe(360);
+
+    const ast = parsers.yaml.parse(
+      [
+        'x-timeout: &valid_timeout 25',
+        'jobs:',
+        '  anchored:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: *valid_timeout',
+        '  block-timeout:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: |-',
+        '      10',
+        '  duplicate:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 15',
+        '    "timeout-minutes": 0',
+      ].join('\n'),
+    );
+    const documentNode = ast.children[0];
+    const aliasCtx = buildAliasContext(documentNode, 'shared-helpers.yml', [], false);
+    const dupViolations = auditDuplicateMappingKeys(documentNode, aliasCtx, 'shared-helpers.yml');
+    expect(dupViolations).toEqual([
+      {
+        filePath: 'shared-helpers.yml',
+        line: 13,
+        reason: 'duplicate YAML key "timeout-minutes"',
+      },
+    ]);
+
+    const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+    const rootEntries = getEntryMap(collectMappingEntries(bodyNode.children[0], aliasCtx));
+    const jobsNode = rootEntries.get('jobs').valueWrapper.children[0];
+    const jobEntries = collectMappingEntries(jobsNode, aliasCtx);
+
+    const anchoredJob = jobEntries.find((entry) => entry.keyName === 'anchored');
+    const anchoredFields = collectMappingEntries(anchoredJob.valueWrapper.children[0], aliasCtx);
+    expect(
+      parseBoundedTimeoutMinutes(getEntryMap(anchoredFields).get('timeout-minutes'), aliasCtx),
+    ).toEqual({
+      ok: true,
+      missing: false,
+      invalidAlias: false,
+      minutes: 25,
+      line: 5,
+    });
+
+    const timeoutViolations = [];
+    for (const jobEntry of jobEntries) {
+      const fields = collectMappingEntries(jobEntry.valueWrapper.children[0], aliasCtx);
+      auditJobTimeoutMinutes(jobEntry, fields, aliasCtx, 'shared-helpers.yml', timeoutViolations);
+    }
+    expect(timeoutViolations).toEqual([
+      {
+        filePath: 'shared-helpers.yml',
+        line: 8,
+        reason: 'job "block-timeout" timeout-minutes must be an integer between 1 and 360',
+      },
+      {
+        filePath: 'shared-helpers.yml',
+        line: 13,
+        reason: 'job "duplicate" timeout-minutes must be an integer between 1 and 360',
       },
     ]);
   });

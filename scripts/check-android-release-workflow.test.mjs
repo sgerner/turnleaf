@@ -2,12 +2,18 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   auditAndroidReleaseWorkflow,
   isAndroidReleaseWorkflowPath,
 } from './check-android-release-workflow.mjs';
 import { auditWorkflowContent } from './check-workflow-pins.mjs';
+import {
+  ALL_SCALAR_NODE_TYPES,
+  BLOCK_SCALAR_NODE_TYPES,
+  INLINE_SCALAR_NODE_TYPES,
+  buildAliasContext,
+} from './workflow-yaml-ast.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const releaseWorkflowPath = join(
@@ -501,6 +507,180 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     ].join('\n');
 
     expect(auditAndroidReleaseWorkflow(anchoredYaml, 'android-release.yml')).toEqual([]);
+
+    // Reuses caller-provided aliasContext when ast is also supplied without re-walking documentNode
+    const anchoredAst = parsers.yaml.parse(anchoredYaml);
+    const aliasViolations = [];
+    const aliasContext = buildAliasContext(
+      anchoredAst.children[0],
+      'android-release.yml',
+      aliasViolations,
+    );
+    expect(aliasViolations).toEqual([]);
+
+    let documentAnchorReads = 0;
+    const originalAnchor = anchoredAst.children[0].anchor;
+    Object.defineProperty(anchoredAst.children[0], 'anchor', {
+      configurable: true,
+      get() {
+        documentAnchorReads += 1;
+        return originalAnchor;
+      },
+    });
+    const resolvedGetSpy = vi.spyOn(aliasContext.resolvedAliases, 'get');
+    expect(
+      auditAndroidReleaseWorkflow(anchoredYaml, 'android-release.yml', {
+        ast: anchoredAst,
+        aliasContext,
+      }),
+    ).toEqual([]);
+    expect(documentAnchorReads).toBe(0);
+    expect(resolvedGetSpy).toHaveBeenCalled();
+
+    // Standalone { ast } without aliasContext builds its own aliasContext with unresolved diagnostics suppressed
+    expect(
+      auditAndroidReleaseWorkflow(anchoredYaml, 'android-release.yml', {
+        ast: anchoredAst,
+      }),
+    ).toEqual([]);
+    expect(documentAnchorReads).toBe(1);
+
+    // Ignores aliasContext when ast is not provided so newly parsed AST nodes stay aligned
+    expect(
+      auditAndroidReleaseWorkflow(anchoredYaml, 'android-release.yml', {
+        aliasContext: { resolvedAliases: new Map(), invalidAliases: new Set() },
+      }),
+    ).toEqual([]);
+
+    const unresolvedGuardYaml = anchoredYaml.replace('<<: *post_sign', '<<: *missing_guard');
+    const unresolvedAst = parsers.yaml.parse(unresolvedGuardYaml);
+    expect(auditAndroidReleaseWorkflow(unresolvedGuardYaml, 'android-release.yml')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: 'unresolved YAML alias "*missing_guard"',
+        }),
+      ]),
+    );
+    expect(
+      auditAndroidReleaseWorkflow(unresolvedGuardYaml, 'android-release.yml', {
+        ast: unresolvedAst,
+      }).some((violation) => violation.reason.includes('unresolved YAML alias')),
+    ).toBe(false);
+  });
+
+  it('separates ALL_SCALAR_NODE_TYPES and INLINE_SCALAR_NODE_TYPES for block vs inline fields', () => {
+    expect([...ALL_SCALAR_NODE_TYPES]).toEqual([
+      'plain',
+      'quoteSingle',
+      'quoteDouble',
+      'blockLiteral',
+      'blockFolded',
+    ]);
+    expect([...INLINE_SCALAR_NODE_TYPES]).toEqual(['plain', 'quoteSingle', 'quoteDouble']);
+    expect([...BLOCK_SCALAR_NODE_TYPES]).toEqual(['blockLiteral', 'blockFolded']);
+
+    const blockIfAndRunYaml = [
+      'on: [workflow_dispatch]',
+      'concurrency:',
+      '  group: |-',
+      '    android-apk-release',
+      '  cancel-in-progress: false',
+      'jobs:',
+      '  build-release-apk:',
+      '    if: >-',
+      "      github.event_name == 'workflow_dispatch' &&",
+      "      github.ref == 'refs/heads/master'",
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 35',
+      '    permissions: { contents: read }',
+      '    outputs:',
+      '      already_released: ${{ steps.release_preflight.outputs.already_released }}',
+      '      tested_revision: ${{ github.sha }}',
+      '      apk_sha256: ${{ steps.stage_release.outputs.apk_sha256 }}',
+      '      notes_sha256: ${{ steps.stage_release.outputs.notes_sha256 }}',
+      '    steps:',
+      '      - name: Confirm release revision is current master',
+      '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ github.sha }}" }',
+      '        run: |',
+      '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+      '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then exit 1; fi',
+      '      - if: >-',
+      "          steps.release_preflight.outputs.already_released != 'true'",
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with: { name: turnleaf-release-staged, path: release-payload, retention-days: 1 }',
+      '  attest-release-apk:',
+      '    needs: build-release-apk',
+      '    if: >-',
+      "      needs.build-release-apk.outputs.already_released != 'true'",
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read, id-token: write, attestations: write }',
+      '    outputs:',
+      '      bundle_sha256: ${{ steps.stage_bundle.outputs.bundle_sha256 }}',
+      '    steps:',
+      '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
+      '        with: { name: turnleaf-release-staged, path: release-payload }',
+      '      - name: Verify staged release artifacts',
+      '        env:',
+      '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}',
+      '          EXPECTED_APK_SHA256: ${{ needs.build-release-apk.outputs.apk_sha256 }}',
+      '          EXPECTED_NOTES_SHA256: ${{ needs.build-release-apk.outputs.notes_sha256 }}',
+      '        run: |',
+      '          test "$(cat release-payload/tested-revision.txt)" = "$TESTED_REVISION"',
+      '          sha256sum release-payload/app-release.apk release-payload/turnleaf-release-notes.md',
+      '      - id: confirm_current_before_attestation',
+      '        env: { GH_TOKEN: "${{ github.token }}", TESTED_REVISION: "${{ needs.build-release-apk.outputs.tested_revision }}" }',
+      '        run: |',
+      '          CURRENT_MASTER="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/master" --jq \'.object.sha\')"',
+      '          if [ "$CURRENT_MASTER" != "$TESTED_REVISION" ]; then echo "is_current=false" >> "$GITHUB_OUTPUT"; exit 0; fi',
+      '          echo "is_current=true" >> "$GITHUB_OUTPUT"',
+      '      - if: >-',
+      "          steps.confirm_current_before_attestation.outputs.is_current == 'true'",
+      '        id: attest_apk',
+      '        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2',
+      '        with: { subject-path: release-payload/app-release.apk }',
+      '      - if: >-',
+      "          steps.confirm_current_before_attestation.outputs.is_current == 'true'",
+      '        id: stage_bundle',
+      '        env: { BUNDLE_PATH: "${{ steps.attest_apk.outputs.bundle-path }}" }',
+      '        run: >-',
+      '          cp "$BUNDLE_PATH" release-payload/app-release.apk.intoto.jsonl',
+      '      - if: >-',
+      "          steps.confirm_current_before_attestation.outputs.is_current == 'true'",
+      '        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2',
+      '        with: { name: turnleaf-release, path: release-payload, retention-days: 1 }',
+      '  publish-github-release:',
+      '    needs: [build-release-apk, attest-release-apk]',
+      "    if: needs.build-release-apk.outputs.already_released != 'true'",
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: write, attestations: read }',
+      '    steps:',
+      '      - name: Verify release provenance',
+      '        env:',
+      '          EXPECTED_BUNDLE_SHA256: ${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
+      '        run: test -s release-payload/app-release.apk.intoto.jsonl',
+      '      - name: Verify APK provenance attestation',
+      '        env:',
+      '          TESTED_REVISION: ${{ needs.build-release-apk.outputs.tested_revision }}',
+      '        run: |',
+      '          SOURCE_REF="refs/heads/master"',
+      '          SIGNER_WORKFLOW="${GITHUB_REPOSITORY}/.github/workflows/android-release.yml@refs/heads/master"',
+      '          gh attestation verify "release-payload/app-release.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --source-digest "$TESTED_REVISION" --deny-self-hosted-runners',
+      '          gh attestation verify "release-payload/app-release.apk" --bundle "release-payload/app-release.apk.intoto.jsonl" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER_WORKFLOW" --source-ref "$SOURCE_REF" --source-digest "$TESTED_REVISION" --deny-self-hosted-runners',
+    ].join('\n');
+
+    expect(auditAndroidReleaseWorkflow(blockIfAndRunYaml, 'android-release.yml')).toEqual([]);
+
+    const blockNeedsYaml = blockIfAndRunYaml.replace(
+      '    needs: build-release-apk',
+      '    needs: |-\n      build-release-apk',
+    );
+    expect(auditAndroidReleaseWorkflow(blockNeedsYaml, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: 'attest-release-apk must declare needs: build-release-apk',
+      }),
+    ]);
   });
 
   it('rejects duplicate YAML keys and missing or unbounded timeout-minutes across all release jobs without duplicate reporting', async () => {

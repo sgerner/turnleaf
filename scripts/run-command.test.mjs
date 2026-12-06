@@ -1,10 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it, vi } from 'vitest';
-import { auditWorkflowContent } from './check-workflow-pins.mjs';
 import { runCommand } from './run-command.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -277,6 +275,30 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
   });
 
   it('sets PR concurrency and bounded timeout-minutes across all workflow jobs while keeping capacitor-open unbounded', async () => {
+    const [
+      { readdir },
+      { parsers },
+      { auditWorkflowContent },
+      {
+        auditDuplicateMappingKeys,
+        buildAliasContext,
+        collectMappingEntries,
+        getEntryMap,
+        INLINE_SCALAR_NODE_TYPES,
+        isMappingNode,
+        isMultilineScalar,
+        isSequenceNode,
+        MAX_JOB_TIMEOUT_MINUTES,
+        MIN_JOB_TIMEOUT_MINUTES,
+        parseBoundedTimeoutMinutes,
+        unwrapNode,
+      },
+    ] = await Promise.all([
+      import('node:fs/promises'),
+      import('prettier/plugins/yaml'),
+      import('./check-workflow-pins.mjs'),
+      import('./workflow-yaml-ast.mjs'),
+    ]);
     const workflowsDir = join(projectRoot, '.github', 'workflows');
     const [dirEntries, capacitorOpenSource] = await Promise.all([
       readdir(workflowsDir, { withFileTypes: true }),
@@ -290,50 +312,58 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
 
     expect(workflowFiles.length).toBeGreaterThanOrEqual(5);
 
-    function getMappingChildren(mapNode) {
-      if (!mapNode || (mapNode.type !== 'mapping' && mapNode.type !== 'flowMapping')) {
-        return new Map();
-      }
-      const entries = new Map();
-      for (const item of mapNode.children ?? []) {
-        const keyNode = item.children?.[0]?.children?.[0] ?? null;
-        const valNode = item.children?.[1]?.children?.[0] ?? null;
-        if (keyNode && typeof keyNode.value === 'string') {
-          expect(
-            entries.has(keyNode.value),
-            `unexpected duplicate YAML key "${keyNode.value}"`,
-          ).toBe(false);
-          entries.set(keyNode.value, valNode);
-        }
-      }
-      return entries;
+    function unwrapEntryNode(entry, aliasCtx) {
+      if (!entry) return null;
+      const rawNode = entry.valueWrapper?.children?.[0] ?? null;
+      if (!rawNode) return null;
+      const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+      return invalidAlias ? null : node;
     }
 
-    function extractTriggerNames(onNode) {
+    function extractTriggerNames(onNode, aliasCtx) {
       if (!onNode) return new Set();
-      if (typeof onNode.value === 'string') return new Set([onNode.value.trim()]);
-      if (onNode.type === 'sequence' || onNode.type === 'flowSequence') {
+      if (INLINE_SCALAR_NODE_TYPES.has(onNode.type) && typeof onNode.value === 'string') {
+        return new Set([onNode.value.trim()]);
+      }
+      if (isSequenceNode(onNode)) {
         return new Set(
-          (onNode.children ?? []).map((item) => item.children?.[0]?.value?.trim()).filter(Boolean),
+          (onNode.children ?? [])
+            .map((item) => {
+              const rawItem = item.children?.[0] ?? null;
+              const { node } = unwrapNode(rawItem, aliasCtx);
+              return INLINE_SCALAR_NODE_TYPES.has(node?.type) ? node.value.trim() : '';
+            })
+            .filter(Boolean),
         );
       }
-      if (onNode.type === 'mapping' || onNode.type === 'flowMapping') {
-        return new Set(getMappingChildren(onNode).keys());
+      if (isMappingNode(onNode)) {
+        return new Set(getEntryMap(collectMappingEntries(onNode, aliasCtx)).keys());
       }
       return new Set();
     }
 
-    function assertValidConcurrencyNode(concNode, label, { hasPullRequestTrigger }) {
+    function assertValidConcurrencyNode(concNode, aliasCtx, label, { hasPullRequestTrigger }) {
       expect(concNode, `${label} must define concurrency`).toBeTruthy();
-      expect(['mapping', 'flowMapping']).toContain(concNode.type);
-      const concFields = getMappingChildren(concNode);
-      const groupNode = concFields.get('group');
-      const cancelNode = concFields.get('cancel-in-progress');
+      expect(isMappingNode(concNode)).toBe(true);
+      const concFields = getEntryMap(collectMappingEntries(concNode, aliasCtx));
+      const groupNode = unwrapEntryNode(concFields.get('group'), aliasCtx);
+      const cancelNode = unwrapEntryNode(concFields.get('cancel-in-progress'), aliasCtx);
 
       expect(
-        groupNode && typeof groupNode.value === 'string' && groupNode.value.trim().length > 0,
+        Boolean(
+          groupNode &&
+          INLINE_SCALAR_NODE_TYPES.has(groupNode.type) &&
+          !isMultilineScalar(groupNode) &&
+          groupNode.value.trim().length > 0,
+        ),
       ).toBe(true);
-      expect(cancelNode && typeof cancelNode.value === 'string').toBe(true);
+      expect(
+        Boolean(
+          cancelNode &&
+          INLINE_SCALAR_NODE_TYPES.has(cancelNode.type) &&
+          !isMultilineScalar(cancelNode),
+        ),
+      ).toBe(true);
 
       const cancelVal = cancelNode.value.trim();
       if (hasPullRequestTrigger) {
@@ -364,43 +394,57 @@ describe('workflow concurrency, timeout-minutes, and CodeQL retarget guards', ()
 
       const ast = parsers.yaml.parse(source);
       expect(ast.children).toHaveLength(1);
-      const bodyNode = ast.children[0].children.find((node) => node.type === 'documentBody');
-      const rootNode = bodyNode?.children?.[0];
-      const rootMap = getMappingChildren(rootNode);
+      const documentNode = ast.children[0];
+      const aliasViolations = [];
+      const aliasCtx = buildAliasContext(documentNode, relPath, aliasViolations);
+      expect(aliasViolations, `${relPath} alias violations`).toEqual([]);
+      expect(
+        auditDuplicateMappingKeys(documentNode, aliasCtx, relPath),
+        `${relPath} duplicate YAML keys`,
+      ).toEqual([]);
 
-      const triggers = extractTriggerNames(rootMap.get('on'));
+      const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+      const rootNode = unwrapNode(bodyNode?.children?.[0] ?? null, aliasCtx).node;
+      const rootMap = getEntryMap(collectMappingEntries(rootNode, aliasCtx));
+
+      const triggers = extractTriggerNames(unwrapEntryNode(rootMap.get('on'), aliasCtx), aliasCtx);
       const hasPullRequestTrigger = triggers.has('pull_request');
-      const rootConcurrency = rootMap.get('concurrency');
+      const rootConcurrency = unwrapEntryNode(rootMap.get('concurrency'), aliasCtx);
 
       if (hasPullRequestTrigger || rootConcurrency) {
-        assertValidConcurrencyNode(rootConcurrency, `${relPath} root`, {
+        assertValidConcurrencyNode(rootConcurrency, aliasCtx, `${relPath} root`, {
           hasPullRequestTrigger,
         });
       }
 
-      const jobsNode = rootMap.get('jobs');
-      const jobsMap = getMappingChildren(jobsNode);
-      expect(jobsMap.size, `${relPath} must define at least one job`).toBeGreaterThan(0);
+      const jobsNode = unwrapEntryNode(rootMap.get('jobs'), aliasCtx);
+      const jobEntries = collectMappingEntries(jobsNode, aliasCtx);
+      expect(jobEntries.length, `${relPath} must define at least one job`).toBeGreaterThan(0);
 
-      for (const [jobId, jobNode] of jobsMap.entries()) {
-        const jobFields = getMappingChildren(jobNode);
-        const jobConcurrency = jobFields.get('concurrency');
+      for (const jobEntry of jobEntries) {
+        const jobId = jobEntry.keyName;
+        const jobNode = unwrapEntryNode(jobEntry, aliasCtx);
+        const jobFields = getEntryMap(collectMappingEntries(jobNode, aliasCtx));
+        const jobConcurrency = unwrapEntryNode(jobFields.get('concurrency'), aliasCtx);
 
         if (!rootConcurrency || jobConcurrency) {
-          assertValidConcurrencyNode(jobConcurrency, `${relPath} job "${jobId}"`, {
+          assertValidConcurrencyNode(jobConcurrency, aliasCtx, `${relPath} job "${jobId}"`, {
             hasPullRequestTrigger: false,
           });
         }
 
         if (jobFields.has('runs-on')) {
           totalRunsOnJobs += 1;
-          const timeoutNode = jobFields.get('timeout-minutes');
-          expect(timeoutNode, `${relPath} job "${jobId}" must set timeout-minutes`).toBeTruthy();
-          expect(timeoutNode.type).toBe('plain');
-          expect(timeoutNode.value.trim()).toMatch(/^[1-9]\d*$/);
-          const minutes = Number(timeoutNode.value.trim());
-          expect(minutes).toBeGreaterThan(0);
-          expect(minutes).toBeLessThan(360);
+          const parsedTimeout = parseBoundedTimeoutMinutes(
+            jobFields.get('timeout-minutes'),
+            aliasCtx,
+          );
+          expect(
+            parsedTimeout.ok,
+            `${relPath} job "${jobId}" must set bounded integer timeout-minutes`,
+          ).toBe(true);
+          expect(parsedTimeout.minutes).toBeGreaterThanOrEqual(MIN_JOB_TIMEOUT_MINUTES);
+          expect(parsedTimeout.minutes).toBeLessThan(MAX_JOB_TIMEOUT_MINUTES);
         }
       }
     }
