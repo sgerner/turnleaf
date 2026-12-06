@@ -26,8 +26,10 @@ import {
 } from './fixtures/session-test-helpers';
 import {
   measureClampedContentsTextWidth,
+  normalizeEpubLanguageTag,
   ReaderSession,
   resolveReaderPaginationLayout,
+  sanitizeEpubDocument,
 } from './session';
 
 const testState = {
@@ -5618,6 +5620,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
 
       // Vertical Japanese chapters often declare inline <html dir="ltr"> alongside OPF <spine page-progression-direction="rtl">.
       const verticalDoc = manager.views.first()?.contents?.document;
+      expect(verticalDoc?.documentElement.getAttribute('lang')).toBe('ja');
       verticalDoc?.documentElement.setAttribute('dir', 'ltr');
       expect(session.readingDirection(manager.views.first()?.contents)).toBe('rtl');
 
@@ -5679,5 +5682,84 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       session.destroy();
       dom.cleanup();
     }
+  });
+});
+
+describe('EPUB language tag normalization and XHTML serialization', () => {
+  it('normalizes valid BCP 47 tags while rejecting empty, undetermined, and malformed tokens', () => {
+    expect(normalizeEpubLanguageTag('ja')).toBe('ja');
+    expect(normalizeEpubLanguageTag('  fr_ca  ')).toBe('fr-CA');
+    expect(normalizeEpubLanguageTag('zh_hans_cn')).toBe('zh-Hans-CN');
+    expect(normalizeEpubLanguageTag('zh-cmn-Hans-CN')).toBe('zh-cmn-Hans-CN');
+    expect(normalizeEpubLanguageTag('es_419')).toBe('es-419');
+    expect(normalizeEpubLanguageTag('de_CH_1996')).toBe('de-CH-1996');
+    expect(normalizeEpubLanguageTag('en-u-co-phonebk')).toBe('en-u-co-phonebk');
+    expect(normalizeEpubLanguageTag('en-x-custom')).toBe('en-x-custom');
+
+    expect(normalizeEpubLanguageTag('')).toBeNull();
+    expect(normalizeEpubLanguageTag('   ')).toBeNull();
+    expect(normalizeEpubLanguageTag(null)).toBeNull();
+    expect(normalizeEpubLanguageTag(undefined)).toBeNull();
+    expect(normalizeEpubLanguageTag('und')).toBeNull();
+    expect(normalizeEpubLanguageTag('UND')).toBeNull();
+    expect(normalizeEpubLanguageTag('und_Latn')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-')).toBeNull();
+    expect(normalizeEpubLanguageTag('-en')).toBeNull();
+    expect(normalizeEpubLanguageTag('en--US')).toBeNull();
+    expect(normalizeEpubLanguageTag('en_US.UTF-8')).toBeNull();
+    expect(normalizeEpubLanguageTag('en US')).toBeNull();
+    expect(normalizeEpubLanguageTag('123')).toBeNull();
+    expect(normalizeEpubLanguageTag('x-private')).toBeNull();
+    expect(normalizeEpubLanguageTag('unknown')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-US-Latn')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-u')).toBeNull();
+  });
+
+  it('mirrors valid xml:lang onto missing lang, preserves explicit HTML lang precedence, and survives HTML srcdoc reparse', async () => {
+    const xhtml = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml" xml:lang=" fr_CA ">
+        <head><title xml:lang="fr_CA">Chapitre</title></head>
+        <body>
+          <p id="prose">Texte principal <span id="inline-de" xml:lang="de_DE">Zeitgeist</span>.</p>
+          <p id="both" lang=" en_GB " xml:lang="fr">Explicit HTML wins.</p>
+          <p id="empty-html" lang="   " xml:lang="es_MX">Empty HTML falls back to XML.</p>
+          <p id="und-html" lang="und" xml:lang="it">Undetermined HTML falls back to XML.</p>
+          <p id="invalid-both" lang="und" xml:lang="bad_tag!">Inherits root language.</p>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <title id="svg-title" xml:lang="ja_JP">図表タイトル</title>
+          </svg>
+        </body>
+      </html>`,
+      'application/xhtml+xml',
+    );
+
+    await sanitizeEpubDocument(xhtml, new Map(), undefined, { fallbackLanguage: 'pt_BR' });
+
+    const serialized = new XMLSerializer().serializeToString(xhtml.documentElement);
+    const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
+
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('fr-CA');
+    expect(reparsed.querySelector('head > title')?.getAttribute('lang')).toBe('fr-CA');
+    expect(reparsed.getElementById('inline-de')?.getAttribute('lang')).toBe('de-DE');
+    expect(reparsed.getElementById('both')?.getAttribute('lang')).toBe('en-GB');
+    expect(reparsed.getElementById('empty-html')?.getAttribute('lang')).toBe('es-MX');
+    expect(reparsed.getElementById('und-html')?.getAttribute('lang')).toBe('it');
+    expect(reparsed.getElementById('invalid-both')?.hasAttribute('lang')).toBe(false);
+    expect(reparsed.getElementById('svg-title')?.getAttribute('lang')).toBe('ja-JP');
+  });
+
+  it('keeps explicit HTML lang authoritative when un-namespaced XML elements are normalized to XHTML', async () => {
+    const bareXml = new DOMParser().parseFromString(
+      '<html><head></head><body><p id="conflict" lang="en_US" xml:lang="fr_FR">Hello</p></body></html>',
+      'text/xml',
+    );
+
+    await sanitizeEpubDocument(bareXml, new Map(), undefined, { fallbackLanguage: ' zh_CN ' });
+
+    const serialized = new XMLSerializer().serializeToString(bareXml.documentElement);
+    const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
+
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('zh-CN');
+    expect(reparsed.getElementById('conflict')?.getAttribute('lang')).toBe('en-US');
   });
 });

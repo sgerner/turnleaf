@@ -162,6 +162,59 @@
       : '',
   );
   const hasMetadataFooter = $derived(Boolean(primaryCaption));
+  const imageTextSource = $derived<'alt' | 'caption' | 'fallback'>(
+    illustration.alt ? 'alt' : illustration.caption ? 'caption' : 'fallback',
+  );
+  const imageLang = $derived(
+    imageTextSource === 'alt'
+      ? illustration.altLang || undefined
+      : imageTextSource === 'caption'
+        ? illustration.captionLang || undefined
+        : undefined,
+  );
+  const imageDir = $derived(
+    imageTextSource === 'alt'
+      ? illustration.altDir || undefined
+      : imageTextSource === 'caption'
+        ? illustration.captionDir || undefined
+        : undefined,
+  );
+  const primaryCaptionLang = $derived(
+    illustration.caption
+      ? illustration.captionLang || undefined
+      : illustration.alt
+        ? illustration.altLang || undefined
+        : undefined,
+  );
+  const primaryCaptionDir = $derived(
+    illustration.caption
+      ? illustration.captionDir || undefined
+      : illustration.alt
+        ? illustration.altDir || undefined
+        : undefined,
+  );
+  const secondaryDescriptionLang = $derived(
+    secondaryDescription ? illustration.altLang || undefined : undefined,
+  );
+  const secondaryDescriptionDir = $derived(
+    secondaryDescription ? illustration.altDir || undefined : undefined,
+  );
+
+  function buildLocaleAttrs(
+    lang: string | undefined,
+    dir: ReaderIllustration['altDir'],
+  ): { lang?: string; dir?: 'ltr' | 'rtl' | 'auto' } {
+    return {
+      ...(lang ? { lang } : {}),
+      ...(dir ? { dir } : {}),
+    };
+  }
+
+  const imageTextAttrs = $derived(buildLocaleAttrs(imageLang, imageDir));
+  const primaryCaptionAttrs = $derived(buildLocaleAttrs(primaryCaptionLang, primaryCaptionDir));
+  const secondaryDescriptionAttrs = $derived(
+    buildLocaleAttrs(secondaryDescriptionLang, secondaryDescriptionDir),
+  );
 
   function measureStage(): void {
     const el = stageElement;
@@ -942,6 +995,7 @@
       class:viewer-image-light-surface={lightSurface}
       src={illustration.src}
       alt={illustration.alt || illustration.caption || t('reader.imageViewer.illustrationAlt')}
+      {...imageTextAttrs}
       draggable="false"
       onload={handleImageLoad}
       style:width={`${renderedWidth}px`}
@@ -962,9 +1016,13 @@
       tabindex={captionOverflowing ? 0 : undefined}
       onkeydown={handleCaptionKeydown}
     >
-      <p class="viewer-caption-primary">{primaryCaption}</p>
+      <p class="viewer-caption-primary" {...primaryCaptionAttrs}>
+        {primaryCaption}
+      </p>
       {#if secondaryDescription}
-        <p class="viewer-caption-secondary">{secondaryDescription}</p>
+        <p class="viewer-caption-secondary" {...secondaryDescriptionAttrs}>
+          {secondaryDescription}
+        </p>
       {/if}
     </footer>
   {/if}

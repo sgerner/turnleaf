@@ -163,10 +163,16 @@ export interface ReaderSelection {
 
 export { hasInteractiveReaderFocus } from './interactive-focus';
 
+export type ReaderTextDirection = 'ltr' | 'rtl' | 'auto';
+
 export interface ReaderIllustration {
   src: string;
   alt: string;
+  altLang?: string | undefined;
+  altDir?: ReaderTextDirection | undefined;
   caption: string;
+  captionLang?: string | undefined;
+  captionDir?: ReaderTextDirection | undefined;
   naturalWidth: number;
   naturalHeight: number;
   revokeOnClose: boolean;
@@ -325,9 +331,22 @@ interface EpubResourcesLike {
     | undefined;
 }
 
+interface EpubMetadataLike {
+  language?: unknown;
+  direction?: string | null | undefined;
+}
+
+interface EpubPackagingLike {
+  navPath?: string | false | undefined;
+  ncxPath?: string | false | undefined;
+  metadata?: EpubMetadataLike | undefined;
+}
+
 export interface EpubBookLike {
   archived?: boolean | undefined;
   archive?: EpubArchiveLike | undefined;
+  packaging?: EpubPackagingLike | undefined;
+  package?: EpubPackagingLike | undefined;
   loaded?:
     | {
         resources?: Promise<unknown> | undefined;
@@ -3492,6 +3511,263 @@ function isLocalContentUrl(
   }
 }
 
+const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
+const BCP47_SUBTAG_PATTERN = /^[A-Za-z0-9]{1,8}$/;
+const BCP47_PRIMARY_LANGUAGE_PATTERN = /^[A-Za-z]{2,3}$/;
+const BCP47_EXTLANG_PATTERN = /^[A-Za-z]{3}$/;
+const BCP47_SCRIPT_PATTERN = /^[A-Za-z]{4}$/;
+const BCP47_REGION_PATTERN = /^(?:[A-Za-z]{2}|\d{3})$/;
+const BCP47_VARIANT_PATTERN = /^(?:[A-Za-z0-9]{5,8}|\d[A-Za-z0-9]{3})$/;
+const BCP47_SINGLETON_PATTERN = /^[0-9A-WY-Za-wy-z]$/;
+const BCP47_EXTENSION_SUBTAG_PATTERN = /^[A-Za-z0-9]{2,8}$/;
+const INLINE_DIRECTION_DECLARATION =
+  /(?:^|;)\s*direction\s*:\s*(ltr|rtl)\s*(?:!important)?\s*(?=;|$)/gi;
+
+export function normalizeEpubLanguageTag(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().replaceAll('_', '-');
+  if (!cleaned) return null;
+  const subtags = cleaned.split('-');
+  if (subtags.some((part) => !BCP47_SUBTAG_PATTERN.test(part))) return null;
+
+  const primaryRaw = subtags[0];
+  if (!primaryRaw || !BCP47_PRIMARY_LANGUAGE_PATTERN.test(primaryRaw)) return null;
+  const primary = primaryRaw.toLowerCase();
+  if (primary === 'und') return null;
+
+  const normalized: string[] = [primary];
+  let index = 1;
+
+  let extlangCount = 0;
+  while (
+    index < subtags.length &&
+    extlangCount < 3 &&
+    BCP47_EXTLANG_PATTERN.test(subtags[index]!)
+  ) {
+    normalized.push(subtags[index]!.toLowerCase());
+    index += 1;
+    extlangCount += 1;
+  }
+
+  if (index < subtags.length && BCP47_SCRIPT_PATTERN.test(subtags[index]!)) {
+    const script = subtags[index]!;
+    normalized.push(`${script.slice(0, 1).toUpperCase()}${script.slice(1).toLowerCase()}`);
+    index += 1;
+  }
+
+  if (index < subtags.length && BCP47_REGION_PATTERN.test(subtags[index]!)) {
+    const region = subtags[index]!;
+    normalized.push(region.length === 2 ? region.toUpperCase() : region);
+    index += 1;
+  }
+
+  const seenVariants = new Set<string>();
+  while (index < subtags.length && BCP47_VARIANT_PATTERN.test(subtags[index]!)) {
+    const variant = subtags[index]!.toLowerCase();
+    if (seenVariants.has(variant)) return null;
+    seenVariants.add(variant);
+    normalized.push(variant);
+    index += 1;
+  }
+
+  const seenSingletons = new Set<string>();
+  while (index < subtags.length && BCP47_SINGLETON_PATTERN.test(subtags[index]!)) {
+    const singleton = subtags[index]!.toLowerCase();
+    if (seenSingletons.has(singleton)) return null;
+    seenSingletons.add(singleton);
+    normalized.push(singleton);
+    index += 1;
+    let extensionSubtagCount = 0;
+    while (index < subtags.length && BCP47_EXTENSION_SUBTAG_PATTERN.test(subtags[index]!)) {
+      normalized.push(subtags[index]!.toLowerCase());
+      index += 1;
+      extensionSubtagCount += 1;
+    }
+    if (extensionSubtagCount === 0) return null;
+  }
+
+  if (index < subtags.length && subtags[index]!.toLowerCase() === 'x') {
+    normalized.push('x');
+    index += 1;
+    let privateSubtagCount = 0;
+    while (index < subtags.length && BCP47_SUBTAG_PATTERN.test(subtags[index]!)) {
+      normalized.push(subtags[index]!.toLowerCase());
+      index += 1;
+      privateSubtagCount += 1;
+    }
+    if (privateSubtagCount === 0) return null;
+  }
+
+  return index === subtags.length ? normalized.join('-') : null;
+}
+
+function extractNormalizedPrimaryLanguage(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    return normalizeEpubLanguageTag(raw);
+  }
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      const normalized = normalizeEpubLanguageTag(entry);
+      if (normalized) return normalized;
+    }
+  }
+  return null;
+}
+
+function resolveBookPrimaryLanguage(book: EpubBookLike | null | undefined): string | null {
+  if (!book || typeof book !== 'object') return null;
+  return (
+    extractNormalizedPrimaryLanguage(book.packaging?.metadata?.language) ??
+    extractNormalizedPrimaryLanguage(book.package?.metadata?.language)
+  );
+}
+
+function isXmlLangAttribute(attribute: Attr): boolean {
+  const lowerName = attribute.name.toLowerCase();
+  if (lowerName === 'xml:lang') return true;
+  return attribute.namespaceURI === XML_NAMESPACE && attribute.localName.toLowerCase() === 'lang';
+}
+
+function isHtmlLangAttribute(attribute: Attr): boolean {
+  if (isXmlLangAttribute(attribute)) return false;
+  return (
+    attribute.name.toLowerCase() === 'lang' &&
+    (attribute.namespaceURI === null || attribute.namespaceURI === XHTML_NAMESPACE)
+  );
+}
+
+function readDirectElementLanguage(element: Element): string | null {
+  let rawHtmlLang: string | null = null;
+  let rawXmlLang: string | null = null;
+  for (const attribute of element.attributes) {
+    if (isHtmlLangAttribute(attribute) && rawHtmlLang === null) {
+      rawHtmlLang = attribute.value;
+    } else if (isXmlLangAttribute(attribute) && rawXmlLang === null) {
+      rawXmlLang = attribute.value;
+    }
+  }
+  return normalizeEpubLanguageTag(rawHtmlLang) ?? normalizeEpubLanguageTag(rawXmlLang);
+}
+
+function normalizeElementLanguageAttributes(element: Element): string | null {
+  const htmlLangAttrs: Attr[] = [];
+  let rawHtmlLang: string | null = null;
+  let rawXmlLang: string | null = null;
+
+  for (const attribute of [...element.attributes]) {
+    if (isHtmlLangAttribute(attribute)) {
+      htmlLangAttrs.push(attribute);
+      if (rawHtmlLang === null) {
+        rawHtmlLang = attribute.value;
+      }
+    } else if (isXmlLangAttribute(attribute) && rawXmlLang === null) {
+      rawXmlLang = attribute.value;
+    }
+  }
+
+  if (htmlLangAttrs.length === 0 && rawXmlLang === null) {
+    return null;
+  }
+
+  const normalizedHtmlLang = normalizeEpubLanguageTag(rawHtmlLang);
+  const normalizedXmlLang = normalizeEpubLanguageTag(rawXmlLang);
+  const resolved = normalizedHtmlLang ?? normalizedXmlLang;
+
+  for (const attribute of htmlLangAttrs) {
+    if (!resolved || attribute.name !== 'lang' || attribute.namespaceURI !== null) {
+      element.removeAttributeNode(attribute);
+    }
+  }
+
+  if (resolved) {
+    if (element.getAttribute('lang') !== resolved) {
+      element.setAttribute('lang', resolved);
+    }
+    return resolved;
+  }
+
+  return null;
+}
+
+function applyFallbackDocumentLanguage(
+  document: Document | null | undefined,
+  fallbackLanguage?: string | null | undefined,
+): void {
+  const root = document?.documentElement;
+  if (!root) return;
+  if (readDirectElementLanguage(root)) return;
+  const normalizedFallback = normalizeEpubLanguageTag(fallbackLanguage);
+  if (normalizedFallback) {
+    root.setAttribute('lang', normalizedFallback);
+  }
+}
+
+function normalizeTextDirection(raw: unknown, allowAuto = true): ReaderTextDirection | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (cleaned === 'ltr' || cleaned === 'rtl') return cleaned;
+  if (allowAuto && cleaned === 'auto') return 'auto';
+  return null;
+}
+
+function extractInlineDirection(styleText: string | null): 'ltr' | 'rtl' | null {
+  if (!styleText) return null;
+  let resolved: 'ltr' | 'rtl' | null = null;
+  for (const match of styleText.matchAll(INLINE_DIRECTION_DECLARATION)) {
+    const value = match[1]?.trim().toLowerCase();
+    if (value === 'ltr' || value === 'rtl') {
+      resolved = value;
+    }
+  }
+  return resolved;
+}
+
+function unwrapSingleTextWrapper(
+  container: Element | null,
+  expectedNormalizedText: string,
+): Element | null {
+  if (!container || !expectedNormalizedText) return container;
+  let current: Element = container;
+  while (current.children.length === 1) {
+    const child = current.firstElementChild;
+    if (!child) break;
+    if (normalizePassageText(child.textContent ?? '') !== expectedNormalizedText) {
+      break;
+    }
+    current = child;
+  }
+  return current;
+}
+
+function resolveAncestorLanguage(
+  source: Element | null,
+  fallbackLanguage?: string | null | undefined,
+): string | undefined {
+  for (let current = source; current; current = current.parentElement) {
+    const direct = readDirectElementLanguage(current);
+    if (direct) return direct;
+  }
+  return normalizeEpubLanguageTag(fallbackLanguage) ?? undefined;
+}
+
+function resolveAncestorDirection(source: Element | null): ReaderTextDirection | undefined {
+  for (let current = source; current; current = current.parentElement) {
+    const attrDir = normalizeTextDirection(getAttributeCaseInsensitive(current, 'dir'), true);
+    if (attrDir) return attrDir;
+    const inlineDir = extractInlineDirection(getAttributeCaseInsensitive(current, 'style'));
+    if (inlineDir) return inlineDir;
+    if (current.namespaceURI === SVG_NAMESPACE || current.localName.toLowerCase() === 'svg') {
+      const svgDir = normalizeTextDirection(
+        getAttributeCaseInsensitive(current, 'direction'),
+        false,
+      );
+      if (svgDir) return svgDir;
+    }
+  }
+  const docDir = normalizeTextDirection(source?.ownerDocument?.dir, true);
+  return docDir ?? undefined;
+}
+
 const SVG_NON_RENDERED_SUBTREE_TAGS = new Set([
   'defs',
   'symbol',
@@ -3504,14 +3780,33 @@ const SVG_NON_RENDERED_SUBTREE_TAGS = new Set([
   'style',
 ]);
 
-function resolveElementAriaLabelledBy(element: Element): string {
+function resolveElementAriaLabelledByWithSource(element: Element): {
+  text: string;
+  source: Element | null;
+} {
   const ids = (element.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).filter(Boolean);
-  if (ids.length === 0) return '';
+  if (ids.length === 0) return { text: '', source: null };
   const ownerDoc = element.ownerDocument;
-  return ids
-    .map((id) => ownerDoc?.getElementById(id)?.textContent ?? '')
-    .filter(Boolean)
-    .join(' ');
+  const parts: string[] = [];
+  let firstSource: Element | null = null;
+  for (const id of ids) {
+    const referenced = ownerDoc?.getElementById(id) ?? null;
+    const text = referenced?.textContent ?? '';
+    if (text) {
+      if (!firstSource && normalizePassageText(text)) {
+        firstSource = referenced;
+      }
+      parts.push(text);
+    }
+  }
+  return {
+    text: parts.join(' '),
+    source: firstSource,
+  };
+}
+
+function resolveElementAriaLabelledBy(element: Element): string {
+  return resolveElementAriaLabelledByWithSource(element).text;
 }
 
 function isSkippedSvgSubtreeElement(element: Element): boolean {
@@ -3522,7 +3817,10 @@ function isSkippedSvgSubtreeElement(element: Element): boolean {
   return (element.getAttribute('aria-hidden') ?? '').trim().toLowerCase() === 'true';
 }
 
-function findRenderedSvgDescriptionText(svg: Element, targetTag: 'title' | 'desc'): string {
+function findRenderedSvgDescriptionElement(
+  svg: Element,
+  targetTag: 'title' | 'desc',
+): { text: string; element: Element } | null {
   const stack: Element[] = [];
   for (let i = svg.children.length - 1; i >= 0; i -= 1) {
     const child = svg.children[i];
@@ -3534,7 +3832,7 @@ function findRenderedSvgDescriptionText(svg: Element, targetTag: 'title' | 'desc
     const tag = (node.localName || node.tagName).toLowerCase();
     if (tag === targetTag) {
       const text = normalizePassageText(node.textContent ?? '');
-      if (text) return text;
+      if (text) return { text, element: node };
       continue;
     }
     for (let i = node.children.length - 1; i >= 0; i -= 1) {
@@ -3542,7 +3840,7 @@ function findRenderedSvgDescriptionText(svg: Element, targetTag: 'title' | 'desc
       if (child) stack.push(child);
     }
   }
-  return '';
+  return null;
 }
 
 function collectRenderedSvgTextPieces(node: Node, pieces: string[]): void {
@@ -3560,44 +3858,116 @@ function collectRenderedSvgTextPieces(node: Node, pieces: string[]): void {
   }
 }
 
-function extractRenderedSvgText(svg: Element): string {
+function extractRenderedSvgTextWithSource(svg: Element): {
+  text: string;
+  source: Element | null;
+} {
   const pieces: string[] = [];
+  let firstSource: Element | null = null;
   const walk = (parent: Element): void => {
     for (let i = 0; i < parent.children.length; i += 1) {
       const child = parent.children[i]!;
       if (isSkippedSvgSubtreeElement(child)) continue;
       const tag = (child.localName || child.tagName).toLowerCase();
       if (tag === 'text') {
+        const beforeCount = pieces.length;
         collectRenderedSvgTextPieces(child, pieces);
+        if (!firstSource && pieces.length > beforeCount) {
+          firstSource = child;
+        }
         continue;
       }
       walk(child);
     }
   };
   walk(svg);
-  return pieces.join(' ');
+  return { text: pieces.join(' '), source: firstSource };
 }
 
-export function extractIllustrationText(element: Element): { alt: string; caption: string } {
+export interface ExtractedIllustrationMetadata {
+  alt: string;
+  altLang?: string | undefined;
+  altDir?: ReaderTextDirection | undefined;
+  caption: string;
+  captionLang?: string | undefined;
+  captionDir?: ReaderTextDirection | undefined;
+}
+
+export function extractIllustrationText(
+  element: Element,
+  fallbackLanguage?: string | null | undefined,
+): ExtractedIllustrationMetadata {
   const authoredAriaLabel = element.hasAttribute(ILLUSTRATION_FALLBACK_LABEL_ATTR)
     ? ''
     : (element.getAttribute('aria-label') ?? '').trim();
-  const labelledBy = resolveElementAriaLabelledBy(element).trim();
+  const labelledBy = resolveElementAriaLabelledByWithSource(element);
   let rawAlt = '';
+  let altSource: Element | null = null;
   if (element.localName === 'img') {
     const explicitAlt = (element.getAttribute('alt') ?? '').trim();
-    rawAlt = explicitAlt || authoredAriaLabel || labelledBy;
+    if (explicitAlt) {
+      rawAlt = explicitAlt;
+      altSource = element;
+    } else if (authoredAriaLabel) {
+      rawAlt = authoredAriaLabel;
+      altSource = element;
+    } else if (labelledBy.text.trim()) {
+      rawAlt = labelledBy.text;
+      altSource = labelledBy.source ?? element;
+    }
   } else if (element.localName === 'svg') {
-    const titleText = findRenderedSvgDescriptionText(element, 'title');
-    const descText = findRenderedSvgDescriptionText(element, 'desc');
-    rawAlt =
-      authoredAriaLabel || labelledBy || titleText || descText || extractRenderedSvgText(element);
+    if (authoredAriaLabel) {
+      rawAlt = authoredAriaLabel;
+      altSource = element;
+    } else if (labelledBy.text.trim()) {
+      rawAlt = labelledBy.text;
+      altSource = labelledBy.source ?? element;
+    } else {
+      const titleMatch = findRenderedSvgDescriptionElement(element, 'title');
+      if (titleMatch) {
+        rawAlt = titleMatch.text;
+        altSource = titleMatch.element;
+      } else {
+        const descMatch = findRenderedSvgDescriptionElement(element, 'desc');
+        if (descMatch) {
+          rawAlt = descMatch.text;
+          altSource = descMatch.element;
+        } else {
+          const renderedText = extractRenderedSvgTextWithSource(element);
+          if (renderedText.text) {
+            rawAlt = renderedText.text;
+            altSource = renderedText.source ?? element;
+          }
+        }
+      }
+    }
   }
+
+  const alt = normalizePassageText(rawAlt);
+  const resolvedAltSource = alt ? unwrapSingleTextWrapper(altSource, alt) : null;
+  const altLang = resolvedAltSource
+    ? resolveAncestorLanguage(resolvedAltSource, fallbackLanguage)
+    : undefined;
+  const altDir = resolvedAltSource ? resolveAncestorDirection(resolvedAltSource) : undefined;
+
   const figure = element.closest('figure');
-  const rawCaption = figure?.querySelector('figcaption')?.textContent ?? '';
+  const figcaption = figure?.querySelector('figcaption') ?? null;
+  const caption = normalizePassageText(figcaption?.textContent ?? '');
+  const resolvedCaptionSource = caption ? unwrapSingleTextWrapper(figcaption, caption) : null;
+  const captionLang = resolvedCaptionSource
+    ? resolveAncestorLanguage(resolvedCaptionSource, fallbackLanguage)
+    : undefined;
+  const captionDir = resolvedCaptionSource
+    ? resolveAncestorDirection(resolvedCaptionSource)
+    : undefined;
+
   return {
-    alt: normalizePassageText(rawAlt),
-    caption: normalizePassageText(rawCaption),
+    alt,
+    ...(altLang ? { altLang } : {}),
+    ...(altDir ? { altDir } : {}),
+    caption,
+    ...(captionLang ? { captionLang } : {}),
+    ...(captionDir ? { captionDir } : {}),
   };
 }
 
@@ -4799,7 +5169,11 @@ function normalizeXmlElementNamespaces(document: Document): void {
     for (const attribute of [...element.attributes]) {
       if (attribute.name === 'xmlns' || attribute.name.startsWith('xmlns:')) continue;
       try {
-        replacement.setAttribute(attribute.localName || attribute.name, attribute.value);
+        if (isXmlLangAttribute(attribute)) {
+          replacement.setAttributeNS(XML_NAMESPACE, 'xml:lang', attribute.value);
+        } else {
+          replacement.setAttribute(attribute.localName || attribute.name, attribute.value);
+        }
       } catch {
         // Drop invalid XML-only qualified attribute names during namespace normalization.
       }
@@ -5104,6 +5478,7 @@ function assertSafeHtmlReparse(document: Document): void {
 export interface SanitizeEpubDocumentOptions {
   resolveAssetUrl?:
     ((reference: string, kind: 'resource' | 'media') => string | undefined) | undefined;
+  fallbackLanguage?: string | null | undefined;
 }
 
 export async function sanitizeEpubDocument(
@@ -5174,6 +5549,7 @@ export async function sanitizeEpubDocument(
       element.remove();
       return;
     }
+    const normalizedLang = normalizeElementLanguageAttributes(element);
     if (tag === 'title') {
       const titleText = element.textContent ?? '';
       if (!titleText) {
@@ -5183,6 +5559,9 @@ export async function sanitizeEpubDocument(
         const normalizedTitle = ns
           ? document.createElementNS(ns, 'title')
           : document.createElement('title');
+        if (normalizedLang) {
+          normalizedTitle.setAttribute('lang', normalizedLang);
+        }
         normalizedTitle.textContent = titleText;
         element.replaceWith(normalizedTitle);
       } else if (
@@ -5418,6 +5797,7 @@ export async function sanitizeEpubDocument(
     );
   }
   await stylesheetsTask;
+  applyFallbackDocumentLanguage(document, options?.fallbackLanguage);
   syncDocumentWritingMode(document);
   installEpubContentPolicy(document);
   try {
@@ -5931,14 +6311,17 @@ export function registerEpubSpineSanitizer(
           }
           return null;
         },
-        manifestAssets && archiveSectionUrl
-          ? {
-              resolveAssetUrl: (reference) => {
-                const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
-                return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
-              },
-            }
-          : undefined,
+        {
+          fallbackLanguage: resolveBookPrimaryLanguage(book),
+          ...(manifestAssets && archiveSectionUrl
+            ? {
+                resolveAssetUrl: (reference: string) => {
+                  const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
+                  return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
+                },
+              }
+            : {}),
+        },
       );
     } catch (error) {
       clearSpineSectionState(section);
@@ -6542,9 +6925,22 @@ export class ReaderSession {
         }
         if (sectionHook !== this.installedSpineContentHook) {
           const sectionInstalled = this.installSpineSanitizerOnBookTarget({
-            archived: book.archived,
-            archive: book.archive,
-            spine: { hooks: section.hooks },
+            get archived() {
+              return book.archived;
+            },
+            get archive() {
+              return book.archive;
+            },
+            get packaging() {
+              return book.packaging;
+            },
+            get package() {
+              return book.package;
+            },
+            get resources() {
+              return book.resources;
+            },
+            spine: { hooks: section.hooks, spineItems: [section] },
           });
           if (!sectionInstalled) {
             throw (
@@ -9844,6 +10240,7 @@ export class ReaderSession {
     if (this.destroyed) return;
     const doc = contents.document;
     if (!doc) return;
+    const fallbackLanguage = resolveBookPrimaryLanguage(this.book as unknown as EpubBookLike);
     if (!this.sanitizedDocuments.has(doc)) {
       await sanitizeEpubDocument(
         doc,
@@ -9865,9 +10262,12 @@ export class ReaderSession {
           if (loaded !== null) return loaded;
           return this.loadArchiveStylesheet(targetUrl);
         },
+        { fallbackLanguage },
       );
       if (this.destroyed || !this.isContentsAlive(contents)) return;
       this.sanitizedDocuments.add(doc);
+    } else {
+      applyFallbackDocumentLanguage(doc, fallbackLanguage);
     }
     if (this.themeCss) {
       this.applyThemeCssToDocument(doc, this.themeCss);
@@ -12192,6 +12592,7 @@ export class ReaderSession {
     const doc = contents.document ?? element.ownerDocument;
     const win = contents.window ?? doc?.defaultView ?? null;
     if (!doc) return null;
+    const fallbackLanguage = resolveBookPrimaryLanguage(this.book as unknown as EpubBookLike);
 
     if (element.localName === 'img') {
       const img = element as HTMLImageElement;
@@ -12221,12 +12622,11 @@ export class ReaderSession {
         1,
         Math.round(img.naturalHeight || attrHeight || rect?.height || 600),
       );
-      const { alt, caption } = extractIllustrationText(img);
+      const textMetadata = extractIllustrationText(img, fallbackLanguage);
       const isDarkMode = this.appearance?.mode === 'dark';
       return {
         src: resolvedSrc,
-        alt,
-        caption,
+        ...textMetadata,
         naturalWidth,
         naturalHeight,
         revokeOnClose: false,
@@ -12241,7 +12641,7 @@ export class ReaderSession {
       }
       if (isDecorativeOrHiddenIllustration(rootSvg)) return null;
       const { naturalWidth, naturalHeight } = measureSvgDimensions(rootSvg);
-      const { alt, caption } = extractIllustrationText(rootSvg);
+      const textMetadata = extractIllustrationText(rootSvg, fallbackLanguage);
       const mode = this.appearance?.mode ?? 'light';
       const publisherStyles = this.appearance?.publisherStyles !== false;
       const palette = this.resolvePalette(mode);
@@ -12432,8 +12832,7 @@ export class ReaderSession {
       const src = URL.createObjectURL(blob);
       return {
         src,
-        alt,
-        caption,
+        ...textMetadata,
         naturalWidth,
         naturalHeight,
         revokeOnClose: true,
