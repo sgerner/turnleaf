@@ -4,6 +4,7 @@
 
 - fix(reader): scope display abort state and stabilize android journey
 - feat(reader): commit excursions on page turns and flushes
+- test: replace obsolete Svelte teardown shims in Library tests
 
 ## 0.5.0
 
