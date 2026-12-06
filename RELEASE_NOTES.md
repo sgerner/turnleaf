@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: revalidate catalog on manual refresh and download errors
+- ci: harden AST checks in workflow linters
 
 ## 0.6.0
 
