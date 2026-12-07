@@ -7788,4 +7788,274 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       expect.objectContaining({ flow: 'paginated' }),
     );
   });
+
+  it('coalesces continuous scroll progress and history writes on settle while flushing immediately on exit, visibilitychange, appStateChange, and jumps', async () => {
+    vi.useFakeTimers();
+    const previousIsNative = nativeState.isNative;
+    const previousPlatform = nativeState.platform;
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+    const relocatedCalls: ReaderLocation[] = [];
+    const onBack = vi.fn();
+    appAddListenerMock.mockClear();
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-coalesce',
+          bookId: 'book-scroll-coalesce',
+          title: 'Scroll Coalesce Book',
+          onBack,
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Rapid scroll ticks update UI chrome live without flooding onRelocated or SQLite history
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/4/1:0)', percentage: 0.12, pageIndex: 1 }),
+        'page',
+      );
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/6/1:0)', percentage: 0.18, pageIndex: 2 }),
+        'page',
+      );
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/8/1:0)', percentage: 0.25, pageIndex: 3 }),
+        'page',
+      );
+      await tick();
+
+      expect(relocatedCalls).toHaveLength(0);
+      // Show controls and confirm live UI chrome reflects the 25% scrolled position before settle
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+        ?.click();
+      await tick();
+      expect(target.textContent).toContain('25%');
+
+      // Once scrolling settles, progress commits once with the latest position
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+      expect(relocatedCalls[0]?.cfi).toBe('epubcfi(/6/2!/4/8/1:0)');
+
+      // Unsettled scroll flushes immediately on visibilitychange -> hidden
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/10/1:0)', percentage: 0.3, pageIndex: 4 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(1);
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(relocatedCalls).toHaveLength(2);
+      expect(relocatedCalls[1]?.cfi).toBe('epubcfi(/6/2!/4/10/1:0)');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+
+      // Unsettled scroll flushes immediately on appStateChange -> background
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/12/1:0)', percentage: 0.35, pageIndex: 5 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(2);
+      const appStateCall = (appAddListenerMock.mock.calls as unknown[][]).find(
+        (call) => call[0] === 'appStateChange',
+      );
+      const appStateListener = appStateCall?.[1] as
+        ((state: { isActive: boolean }) => void) | undefined;
+      expect(appStateListener).toBeTypeOf('function');
+      appStateListener?.({ isActive: false });
+      expect(relocatedCalls).toHaveLength(3);
+      expect(relocatedCalls[2]?.cfi).toBe('epubcfi(/6/2!/4/12/1:0)');
+
+      // Unsettled scroll flushes immediately before an explicit jump/link
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/14/1:0)', percentage: 0.4, pageIndex: 6 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(3);
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 0.6,
+          spineIndex: 1,
+          href: 'ch2.xhtml',
+        }),
+        'link',
+        { cfi: 'epubcfi(/6/2!/4/14/1:0)', href: 'ch1.xhtml' },
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(4);
+      expect(relocatedCalls[3]?.cfi).toBe('epubcfi(/6/2!/4/14/1:0)');
+
+      // Unsettled scroll flushes immediately on exit (Back button)
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/6!/4/2/1:0)',
+          percentage: 0.75,
+          spineIndex: 2,
+          href: 'ch3.xhtml',
+        }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(4);
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+        ?.click();
+      await tick();
+      const backBtn = target.querySelector<HTMLButtonElement>(
+        '.reader-toolbar-actions button[aria-label="Back to library"]',
+      );
+      expect(backBtn).not.toBeNull();
+      backBtn!.click();
+      expect(relocatedCalls).toHaveLength(5);
+      expect(relocatedCalls[4]?.cfi).toBe('epubcfi(/6/6!/4/2/1:0)');
+    } finally {
+      nativeState.isNative = previousIsNative;
+      nativeState.platform = previousPlatform;
+      vi.useRealTimers();
+    }
+  });
+
+  it('gates scrolled link excursions by two viewport heights of cumulative scroll or a spine change', async () => {
+    vi.useFakeTimers();
+    const relocatedCalls: ReaderLocation[] = [];
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-excursion',
+          bookId: 'book-scroll-excursion',
+          title: 'Scroll Excursion Book',
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      let currentScrollTop = 100;
+      const activeInstance = sessionInstances[sessionInstances.length - 1]! as unknown as {
+        getScrollMetrics?: () => { scrollTop: number; viewportHeight: number };
+      };
+      activeInstance.getScrollMetrics = () => ({
+        scrollTop: currentScrollTop,
+        viewportHeight: 500,
+      });
+
+      // Initial reading location
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', percentage: 0.1, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+
+      // Tap internal footnote link within same chapter
+      currentScrollTop = 1000;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/20/1:0)', percentage: 0.4, spineIndex: 0 }),
+        'link',
+        { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'ch1.xhtml' },
+      );
+      await tick();
+
+      // Minor scroll ticks totaling 900px (<= 2 * 500 = 1000px) keep returnStack intact and withhold progress
+      for (const delta of [300, 300, 300]) {
+        currentScrollTop += delta;
+        sessionHooks.onLocation?.(
+          makeLocation({
+            cfi: `epubcfi(/6/2!/4/${20 + currentScrollTop}/1:0)`,
+            percentage: 0.42,
+            spineIndex: 0,
+          }),
+          'page',
+        );
+        await vi.advanceTimersByTimeAsync(350);
+      }
+      expect(relocatedCalls).toHaveLength(1);
+      expect(target.querySelector('.reader-link-return')).not.toBeNull();
+
+      // Next scroll tick pushes cumulative displacement to 1100px (> 1000px), committing and clearing returnStack
+      currentScrollTop += 200;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/40/1:0)', percentage: 0.48, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(2);
+      expect(relocatedCalls[1]?.cfi).toBe('epubcfi(/6/2!/4/40/1:0)');
+      expect(target.querySelector('.reader-link-return')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reuses the cached archive ArrayBuffer across reading mode switches without re-fetching', async () => {
+    const cachedBuffer = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 9, 8, 7, 6]).buffer;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'https://example.test/books/cached.epub',
+        bookId: 'book-archive-cache',
+        title: 'Cached Archive Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    await settle();
+
+    const firstSession = sessionInstances[sessionInstances.length - 1]! as unknown as {
+      getArchiveBuffer?: () => ArrayBuffer | null;
+    };
+    firstSession.getArchiveBuffer = () => cachedBuffer;
+    fetchSpy.mockClear();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Reading mode'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(modeSelect).not.toBeNull();
+    expect(modeSelect).toBeDefined();
+
+    modeSelect!.value = 'scrolled';
+    modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(2));
+    await settle();
+
+    expect(sessionState.bookUrls.slice(-2)).toEqual([
+      'https://example.test/books/cached.epub',
+      cachedBuffer,
+    ]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });

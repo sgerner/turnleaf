@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): patch scroll state, seams, vertical bucketing, and archive cache
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

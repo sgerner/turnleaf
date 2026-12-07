@@ -497,7 +497,24 @@
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
   type ActiveExcursion =
-    { origin: 'jump' } | { origin: 'link'; spineIndex: number; pageTurns: number };
+    | { origin: 'jump' }
+    | {
+        origin: 'link';
+        spineIndex: number;
+        pageTurns: number;
+        scrollDistancePx?: number;
+        lastScrollTop?: number | null;
+      };
+
+  const SCROLL_SETTLE_DEBOUNCE_MS = 300;
+  let scrollSettleTimer: number | null = null;
+  let pendingScrolledCommit: {
+    location: ReaderLocation;
+    session: ReaderSession | null;
+    commitProgress: boolean;
+    recordHistory: boolean;
+  } | null = null;
+  let cachedBookArchive: { url: string; buffer: ArrayBuffer } | null = null;
 
   let returnStack = $state<StoredReturnLocation[]>([]);
   let excursionControls = $state<HTMLElement | null>(null);
@@ -691,6 +708,87 @@
     await Promise.all([chromeEnabling, listenForReaderResume()]);
   });
 
+  function captureSessionArchiveBuffer(
+    activeSession: ReaderSession | null,
+    targetUrl: string,
+  ): void {
+    const buffer = activeSession?.getArchiveBuffer?.() ?? null;
+    if (buffer && buffer.byteLength > 0) {
+      cachedBookArchive = { url: targetUrl, buffer };
+    }
+  }
+
+  function readCurrentScrollMetrics(
+    activeSession: ReaderSession | null = session,
+  ): { scrollTop: number; viewportHeight: number } | null {
+    const fromSession = activeSession?.getScrollMetrics?.();
+    if (fromSession && fromSession.viewportHeight > 0) {
+      return fromSession;
+    }
+    const container = viewport?.querySelector<HTMLElement>('.epub-container') ?? viewport ?? null;
+    if (!container) return fromSession ?? null;
+    const viewportHeight =
+      container.clientHeight || container.getBoundingClientRect?.().height || 0;
+    const scrollTop = Number.isFinite(container.scrollTop) ? container.scrollTop : 0;
+    if (viewportHeight > 0) {
+      return { scrollTop, viewportHeight };
+    }
+    return fromSession ?? null;
+  }
+
+  function createLinkExcursion(
+    spineIndex: number,
+    activeSession: ReaderSession | null = session,
+  ): ActiveExcursion {
+    const metrics = readCurrentScrollMetrics(activeSession);
+    return {
+      origin: 'link',
+      spineIndex,
+      pageTurns: 0,
+      scrollDistancePx: 0,
+      lastScrollTop: metrics?.scrollTop ?? null,
+    };
+  }
+
+  function scheduleScrolledLocationCommit(
+    next: ReaderLocation,
+    activeSession: ReaderSession | null,
+    commitProgress: boolean,
+    recordHistory: boolean,
+  ): void {
+    const priorCommitProgress = pendingScrolledCommit?.commitProgress ?? false;
+    const priorRecordHistory = pendingScrolledCommit?.recordHistory ?? false;
+    pendingScrolledCommit = {
+      location: next,
+      session: activeSession,
+      commitProgress: priorCommitProgress || commitProgress,
+      recordHistory: priorRecordHistory || recordHistory,
+    };
+    if (scrollSettleTimer !== null) {
+      window.clearTimeout(scrollSettleTimer);
+    }
+    scrollSettleTimer = window.setTimeout(() => {
+      scrollSettleTimer = null;
+      flushPendingScrolledCommit();
+    }, SCROLL_SETTLE_DEBOUNCE_MS);
+  }
+
+  function flushPendingScrolledCommit(): void {
+    if (scrollSettleTimer !== null) {
+      window.clearTimeout(scrollSettleTimer);
+      scrollSettleTimer = null;
+    }
+    const pending = pendingScrolledCommit;
+    pendingScrolledCommit = null;
+    if (!pending) return;
+    if (pending.commitProgress) {
+      commitLocationProgress(pending.location, pending.session);
+    }
+    if (pending.recordHistory) {
+      recordHistoryLocation(pending.location);
+    }
+  }
+
   async function openReaderSession(restoreOverride?: {
     cfi?: string | null;
     xpath?: string | null;
@@ -703,7 +801,10 @@
     sessionDirection = 'ltr';
     sessionAxis = 'horizontal';
     readingDirection = 'ltr';
-    const nextSession = new ReaderSession(bookUrl, title);
+    const targetBookUrl = bookUrl;
+    const archiveSource =
+      cachedBookArchive?.url === targetBookUrl ? cachedBookArchive.buffer : targetBookUrl;
+    const nextSession = new ReaderSession(archiveSource, title);
     session = nextSession;
     spineHrefs = [];
     selectedTocHref = null;
@@ -821,16 +922,13 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = {
-                origin: 'link',
-                spineIndex: resolvedNext.spineIndex,
-                pageTurns: 0,
-              };
+              activeExcursion = createLinkExcursion(resolvedNext.spineIndex, nextSession);
             }
           }
           return;
         }
         if (origin === 'search') {
+          flushPendingScrolledCommit();
           seedPendingOnRestore = false;
           recordSyncedLocationOnRestore = false;
           if (!nextSession.hasPendingNavigation?.('return')) {
@@ -862,6 +960,7 @@
         localNavigationDuringSession = true;
         localNavigationRevision += 1;
         if (origin === 'jump' || origin === 'link') {
+          flushPendingScrolledCommit();
           if (!nextSession.hasPendingNavigation?.('return')) {
             pendingReturn = null;
             staySupersededReturn = false;
@@ -902,7 +1001,7 @@
               activeExcursion =
                 origin === 'jump'
                   ? { origin: 'jump' }
-                  : { origin: 'link', spineIndex: next.spineIndex, pageTurns: 0 };
+                  : createLinkExcursion(next.spineIndex, nextSession);
               if (!existingReturnOrigin) {
                 setReturnStack(pushReturnLocation(returnStack, originTarget));
               }
@@ -913,10 +1012,19 @@
           return;
         }
         if (origin === 'page') {
+          const isScrolled = appearance.flow === 'scrolled';
           if (returnStack.length === 0) {
+            if (isScrolled) {
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+              return;
+            }
             commitLocationProgress(resolvedNext, nextSession);
           } else if (activeExcursion?.origin === 'jump') {
             clearExcursionReturnStack(nextSession);
+            if (isScrolled) {
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+              return;
+            }
             commitLocationProgress(resolvedNext, nextSession);
           } else {
             const baseSpineIndex =
@@ -931,6 +1039,58 @@
               previous.pageIndex !== resolvedNext.pageIndex ||
               previous.spineIndex !== resolvedNext.spineIndex;
             const nextTurns = movedPage ? previousTurns + 1 : previousTurns;
+            if (isScrolled) {
+              const scrollMetrics = readCurrentScrollMetrics(nextSession);
+              if (resolvedNext.spineIndex !== baseSpineIndex) {
+                clearExcursionReturnStack(nextSession);
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                return;
+              }
+              if (scrollMetrics && scrollMetrics.viewportHeight > 0) {
+                const prevScrollTop =
+                  activeExcursion?.origin === 'link'
+                    ? (activeExcursion.lastScrollTop ?? null)
+                    : null;
+                const deltaPx =
+                  prevScrollTop !== null ? Math.abs(scrollMetrics.scrollTop - prevScrollTop) : 0;
+                const nextScrollDistancePx =
+                  (activeExcursion?.origin === 'link'
+                    ? (activeExcursion.scrollDistancePx ?? 0)
+                    : 0) + deltaPx;
+                if (nextScrollDistancePx > scrollMetrics.viewportHeight * 2) {
+                  clearExcursionReturnStack(nextSession);
+                  scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                  return;
+                }
+                activeExcursion = {
+                  origin: 'link',
+                  spineIndex: baseSpineIndex,
+                  pageTurns: previousTurns,
+                  scrollDistancePx: nextScrollDistancePx,
+                  lastScrollTop: scrollMetrics.scrollTop,
+                };
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
+                return;
+              }
+              if (nextTurns > 2) {
+                clearExcursionReturnStack(nextSession);
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                return;
+              }
+              activeExcursion = {
+                origin: 'link',
+                spineIndex: baseSpineIndex,
+                pageTurns: nextTurns,
+                scrollDistancePx:
+                  activeExcursion?.origin === 'link' ? (activeExcursion.scrollDistancePx ?? 0) : 0,
+                lastScrollTop:
+                  activeExcursion?.origin === 'link'
+                    ? (activeExcursion.lastScrollTop ?? null)
+                    : null,
+              };
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
+              return;
+            }
             if (resolvedNext.spineIndex !== baseSpineIndex || nextTurns > 2) {
               clearExcursionReturnStack(nextSession);
               commitLocationProgress(resolvedNext, nextSession);
@@ -946,6 +1106,7 @@
           return;
         }
         if (origin === 'return') {
+          flushPendingScrolledCommit();
           if (staySupersededReturn) {
             staySupersededReturn = false;
             pendingReturn = null;
@@ -978,6 +1139,7 @@
       handleFocusTransition,
     );
     if (!destroyed && session === nextSession) {
+      captureSessionArchiveBuffer(nextSession, targetBookUrl);
       let adoptedInitialRemote = false;
       if (pendingInitialRemoteAdoption) {
         const hasRemoteTarget = Boolean(
@@ -1060,11 +1222,7 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = {
-              origin: 'link',
-              spineIndex: currentLocation.spineIndex,
-              pageTurns: 0,
-            };
+            activeExcursion = createLinkExcursion(currentLocation.spineIndex, nextSession);
           }
         }
       } else {
@@ -1329,6 +1487,7 @@
       await tick();
       if (destroyed) return;
       error = '';
+      cachedBookArchive = null;
       const chromeEnabling = enableNativeReaderChrome();
       await openReaderSession();
       if (destroyed) return;
@@ -1354,8 +1513,10 @@
   onDestroy(() => {
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
+    flushPendingScrolledCommit();
     commitPendingSearchLocation();
     flushPendingAppearance();
+    cachedBookArchive = null;
     session?.destroy();
     session = null;
     destroyed = true;
@@ -4126,10 +4287,12 @@
 
   async function reopenSessionForFlowChange(): Promise<void> {
     if (destroyed || !viewport) return;
+    flushPendingReaderState();
     const preservedCfi = location?.cfi ?? initialCfi;
     const preservedXPath = location?.xpath ?? initialXPath;
     const preservedPercentage = location?.percentage ?? initialPercentage;
     const prior = session;
+    captureSessionArchiveBuffer(prior, bookUrl);
     session = null;
     prior?.destroy();
     try {
@@ -4343,8 +4506,7 @@
       return;
     }
     const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
-    activeExcursion =
-      topOrigin === 'jump' ? { origin: 'jump' } : { origin: 'link', spineIndex, pageTurns: 0 };
+    activeExcursion = topOrigin === 'jump' ? { origin: 'jump' } : createLinkExcursion(spineIndex);
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -4524,6 +4686,7 @@
   function flushPendingReaderState(): void {
     if (destroyed) return;
     session?.flushPendingNavigation?.();
+    flushPendingScrolledCommit();
     commitPendingSearchLocation();
     commitPendingJumpExcursion();
     flushPendingAppearance();
