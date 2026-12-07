@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- test(reader): harden Chromium process-group teardown and profile cleanup
+- fix(reader): resolve excluded publisher fonts via browser cascade
+- fix(reader): preserve publisher heading fonts when publisherStyles is enabled
+- fix(reader): enforce selected prose fonts with language-aware stacks
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
