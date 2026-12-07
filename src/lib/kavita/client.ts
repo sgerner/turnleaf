@@ -15,6 +15,7 @@ import type {
   KavitaReadingListItem,
   KavitaSeries,
   KavitaSeriesDetail,
+  KavitaSeriesMetadata,
 } from './types';
 import {
   isInteger,
@@ -32,6 +33,7 @@ import {
   normalizeReadingLists,
   normalizeSeriesPage,
   normalizeSeriesDetail,
+  normalizeSeriesMetadata,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
 import { abortError, settleOnAbort } from './abort';
@@ -550,6 +552,18 @@ export class KavitaClient {
     return normalizePayload(
       '/api/Series/series-detail',
       () => normalizeSeriesDetail(detail),
+      `series[${seriesId}]`,
+    );
+  }
+
+  async getSeriesMetadata(seriesId: number, signal?: AbortSignal): Promise<KavitaSeriesMetadata> {
+    const metadata = await this.request<unknown>(
+      `/api/Series/metadata?seriesId=${seriesId}`,
+      signal ? { signal } : {},
+    );
+    return normalizePayload(
+      '/api/Series/metadata',
+      () => normalizeSeriesMetadata(metadata),
       `series[${seriesId}]`,
     );
   }

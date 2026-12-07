@@ -8,8 +8,10 @@ import { EMPTY_DATE } from './validation';
 import type {
   KavitaChapter,
   KavitaFile,
+  KavitaPerson,
   KavitaSeries,
   KavitaSeriesDetail,
+  KavitaSeriesMetadata,
   KavitaVolume,
 } from './types';
 
@@ -160,10 +162,52 @@ export function mergeBooksBatch(
   return [...merged.values()];
 }
 
+function uniqueWriterNames(writers: readonly KavitaPerson[] | null | undefined): string[] {
+  if (!writers || writers.length === 0) return [];
+  return [...new Set(writers.map((writer) => writer.name.trim()).filter(Boolean))];
+}
+
+function isMappableEpubChapter(chapter: KavitaChapter): boolean {
+  const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+  if (
+    !multiFileChapter &&
+    chapter.format !== undefined &&
+    chapter.format !== null &&
+    chapter.format !== 3
+  ) {
+    return false;
+  }
+  return chapter.files.some(isEpubFile);
+}
+
+export function seriesDetailNeedsMetadata(detail: KavitaSeriesDetail): boolean {
+  const seen = new Set<number>();
+  const needsMetadata = (chapters: readonly KavitaChapter[] | undefined): boolean => {
+    if (!chapters) return false;
+    for (const chapter of chapters) {
+      if (seen.has(chapter.id)) continue;
+      if (!isMappableEpubChapter(chapter)) continue;
+      seen.add(chapter.id);
+      const hasWriters = chapter.writers.some((writer) => writer.name.trim().length > 0);
+      const hasSummary = chapter.summary.trim().length > 0;
+      if (!hasWriters || !hasSummary) return true;
+    }
+    return false;
+  };
+  if (needsMetadata(detail.chapters)) return true;
+  if (needsMetadata(detail.specials)) return true;
+  if (needsMetadata(detail.storylineChapters)) return true;
+  for (const volume of detail.volumes ?? []) {
+    if (needsMetadata(volume.chapters)) return true;
+  }
+  return false;
+}
+
 export function mapSeriesToBooks(
   serverId: string,
   series: KavitaSeries,
   detail: KavitaSeriesDetail,
+  metadata?: KavitaSeriesMetadata | null,
 ): BookRecord[] {
   // Keep flat arrays first so their representation wins if Kavita exposes the
   // same chapter both flat and nested. IDs include the chapter ID, so existing
@@ -258,6 +302,7 @@ export function mapSeriesToBooks(
             volume,
             multiChapterVolume,
             coverVolume,
+            metadata,
           ),
         );
       }
@@ -343,6 +388,7 @@ function mapFileToBook(
   volume?: KavitaVolume,
   multiChapterVolume = false,
   coverVolume: KavitaVolume | undefined = volume,
+  metadata?: KavitaSeriesMetadata | null,
 ): MappedBookCandidate {
   const chapterKey = extractChapterKey(chapter);
   const isSpecial = chapter.isSpecial === true;
@@ -350,10 +396,16 @@ function mapFileToBook(
     usableSequenceNumber(volume?.minNumber) ??
     usableSequenceNumber(volume?.number) ??
     usableSequenceNumber(chapter.volumeNumber);
-  const writerNames = [
-    ...new Set(chapter.writers.map((writer) => writer.name.trim()).filter(Boolean)),
-  ];
+  const chapterWriterNames = uniqueWriterNames(chapter.writers);
+  const writerNames =
+    chapterWriterNames.length > 0 ? chapterWriterNames : uniqueWriterNames(metadata?.writers);
   const author = writerNames.length === 0 ? null : writerNames.join(', ');
+  const descriptionHtml =
+    chapter.summary.trim().length > 0
+      ? chapter.summary
+      : metadata?.summary.trim()
+        ? metadata.summary
+        : null;
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
   const rawPagesRead = chapter.pagesRead ?? 0;
   const pagesRead = syncProgress ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
@@ -380,7 +432,7 @@ function mapFileToBook(
     title,
     author,
     series: bookSeries,
-    descriptionHtml: chapter.summary || null,
+    descriptionHtml,
     coverKey: computeCoverKey(series, chapter, coverVolume),
     format: 'epub',
     pages,

@@ -240,6 +240,7 @@
     mergeBooksBatch,
     partitionSeriesDelta,
     remapCatalogBooksToServer,
+    seriesDetailNeedsMetadata,
     toSeriesFingerprint,
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
@@ -251,6 +252,7 @@
     KavitaProgress,
     KavitaSeries,
     KavitaSeriesDetail,
+    KavitaSeriesMetadata,
   } from '../kavita/types';
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { returnStackPreferenceKey } from '../reader/bookmarks';
@@ -1135,8 +1137,8 @@
   let refreshing = $state(false);
   let refreshWork: Promise<boolean> | null = null;
   let refreshController: AbortController | null = null;
-  let activeRefreshBypassedDeltaCache = false;
-  let pendingBypassRefresh: {
+  let activeRefreshForcedFull = false;
+  let pendingForceFullRefresh: {
     preserveMessage: boolean;
     requestedRevision: number;
     requestedMessage: string;
@@ -4650,7 +4652,7 @@
   }
 
   async function refresh(): Promise<void> {
-    await startRefresh(false, messageRevision, message, { bypassDeltaCache: true });
+    await startRefresh(false, messageRevision, message, { forceFull: true });
   }
 
   async function refreshConnectionBeforeSync(): Promise<void> {
@@ -4665,9 +4667,9 @@
     preserveMessage: boolean,
     requestedRevision = messageRevision,
     requestedMessage = message,
-    options: { bypassDeltaCache?: boolean } = {},
+    options: { forceFull?: boolean } = {},
   ): Promise<boolean> {
-    const bypassDeltaCache = options.bypassDeltaCache === true;
+    const forceFull = options.forceFull === true;
     const callerGeneration = connectionGeneration;
     const callerServerId = activeServer.id;
     const callerCredentialRef = activeServer.credentialRef;
@@ -4688,10 +4690,10 @@
       );
     }
     if (refreshWork) {
-      if (bypassDeltaCache && !activeRefreshBypassedDeltaCache) {
-        pendingBypassRefresh = {
-          preserveMessage: pendingBypassRefresh
-            ? pendingBypassRefresh.preserveMessage && preserveMessage
+      if (forceFull && !activeRefreshForcedFull) {
+        pendingForceFullRefresh = {
+          preserveMessage: pendingForceFullRefresh
+            ? pendingForceFullRefresh.preserveMessage && preserveMessage
             : preserveMessage,
           requestedRevision,
           requestedMessage,
@@ -4702,14 +4704,14 @@
       }
       return refreshWork;
     }
-    activeRefreshBypassedDeltaCache = bypassDeltaCache;
+    activeRefreshForcedFull = forceFull;
     const work = (async () => {
       let result = await refreshCatalog(preserveMessage, requestedRevision, requestedMessage, {
-        bypassDeltaCache,
+        forceFull,
       });
-      while (pendingBypassRefresh !== null) {
-        const next = pendingBypassRefresh;
-        pendingBypassRefresh = null;
+      while (pendingForceFullRefresh !== null) {
+        const next = pendingForceFullRefresh;
+        pendingForceFullRefresh = null;
         if (
           destroyed ||
           transitioningConnection ||
@@ -4721,12 +4723,12 @@
           result = false;
           break;
         }
-        activeRefreshBypassedDeltaCache = true;
+        activeRefreshForcedFull = true;
         result = await refreshCatalog(
           next.preserveMessage,
           next.requestedRevision,
           next.requestedMessage,
-          { bypassDeltaCache: true },
+          { forceFull: true },
         );
       }
       return result;
@@ -4735,8 +4737,8 @@
         initialRefreshPending = false;
         refreshController = null;
         refreshWork = null;
-        activeRefreshBypassedDeltaCache = false;
-        pendingBypassRefresh = null;
+        activeRefreshForcedFull = false;
+        pendingForceFullRefresh = null;
         refreshing = false;
       }
     });
@@ -4763,9 +4765,9 @@
     preserveMessage: boolean,
     initialRevision: number,
     initialMessage: string,
-    options: { bypassDeltaCache?: boolean } = {},
+    options: { forceFull?: boolean } = {},
   ): Promise<boolean> {
-    const bypassDeltaCache = options.bypassDeltaCache === true;
+    const forceFull = options.forceFull === true;
     let refreshGeneration = connectionGeneration;
     let targetServerId = activeServer.id;
     const refreshCredentialRef = activeServer.credentialRef;
@@ -4822,7 +4824,7 @@
       }
       diagnosticEndpoint = '/api/Series/v2';
       const gateActiveAtStart = pendingServerIdentityVerification;
-      const skipDeltaCache = gateActiveAtStart || bypassDeltaCache;
+      const skipDeltaCache = gateActiveAtStart || forceFull;
       const [remoteSeries, syncState] = await Promise.all([
         refreshClient.getBookSeries(controller.signal),
         gateActiveAtStart
@@ -4905,15 +4907,9 @@
         try {
           const batchResults = await Promise.all(
             batch.map(async (item) => {
+              let detail: KavitaSeriesDetail;
               try {
-                const detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
-                const mappedBooks = mapSeriesToBooks(targetServerId, item, detail);
-                return {
-                  kind: 'ok' as const,
-                  item,
-                  incomplete: Boolean(detail.incomplete),
-                  books: mappedBooks,
-                };
+                detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
               } catch (cause) {
                 if (
                   controller.signal.aborted ||
@@ -4958,6 +4954,68 @@
                 recordRefreshDiagnostic('/api/Series/series-detail', cause);
                 return { kind: 'failed' as const, seriesId: item.id };
               }
+
+              let metadata: KavitaSeriesMetadata | null = null;
+              let metadataFailed = false;
+              if (seriesDetailNeedsMetadata(detail)) {
+                try {
+                  metadata = await refreshClient.getSeriesMetadata(item.id, batchController.signal);
+                } catch (metadataCause) {
+                  metadataFailed = true;
+                  if (
+                    controller.signal.aborted ||
+                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    return { kind: 'aborted' as const };
+                  }
+                  if (metadataCause instanceof KavitaError && metadataCause.transportDenied) {
+                    batchController.abort();
+                    throw metadataCause;
+                  }
+                  if (batchController.signal.aborted) {
+                    return { kind: 'aborted' as const };
+                  }
+                  if (
+                    !(await refreshTransportGuard(batchController.signal)) ||
+                    controller.signal.aborted ||
+                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    if (
+                      !controller.signal.aborted &&
+                      !batchController.signal.aborted &&
+                      isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                    ) {
+                      batchController.abort();
+                      throw new KavitaError('No network connection.', 'network', undefined, true);
+                    }
+                    return { kind: 'aborted' as const };
+                  }
+                  if (!(
+                    metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
+                  )) {
+                    recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
+                  }
+                }
+              }
+
+              const mappedBooks = mapSeriesToBooks(targetServerId, item, detail, metadata);
+              if (!Capacitor.isNativePlatform()) {
+                for (const mappedBook of mappedBooks) {
+                  const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
+                  if (synopsis || !metadataFailed) {
+                    setCachedBookSynopsis(
+                      `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
+                      synopsis,
+                    );
+                  }
+                }
+              }
+              return {
+                kind: 'ok' as const,
+                item,
+                incomplete: Boolean(detail.incomplete),
+                books: mappedBooks,
+              };
             }),
           );
 
@@ -5543,7 +5601,7 @@
       const completeSweep = !incomplete && sweep.failedSeriesIds.size === 0;
       const unchangedCatalog =
         !gateActiveAtStart &&
-        !bypassDeltaCache &&
+        !forceFull &&
         completeSweep &&
         allLocalSeriesUnchanged &&
         unchangedSeriesIds.size > 0;
@@ -5629,7 +5687,7 @@
                 ...(allFetchedFingerprints.length > 0
                   ? { seriesFingerprints: allFetchedFingerprints }
                   : {}),
-                ...(!bypassDeltaCache ? { retainedSeriesIds: finalRetainedSeriesIds } : {}),
+                ...(!forceFull ? { retainedSeriesIds: finalRetainedSeriesIds } : {}),
                 keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
               });
             }
@@ -6083,6 +6141,41 @@
           ) {
             return;
           }
+          let metadata: KavitaSeriesMetadata | null = null;
+          let metadataFailed = false;
+          if (seriesDetailNeedsMetadata(detail)) {
+            try {
+              metadata = await recoveryClient.getSeriesMetadata(book.seriesId, controller.signal);
+            } catch (metadataCause) {
+              metadataFailed = true;
+              if (
+                controller.signal.aborted ||
+                destroyed ||
+                !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+              ) {
+                return;
+              }
+              if (
+                !(metadataCause instanceof KavitaError && metadataCause.transportDenied) &&
+                !(
+                  metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
+                ) &&
+                (await ensureRecoveryTransport(controller.signal)) &&
+                !controller.signal.aborted &&
+                !destroyed &&
+                isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+              ) {
+                recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
+              }
+            }
+          }
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
           const seriesPeers = books.filter((item) => item.seriesId === book.seriesId);
           const inferredSeriesName =
             priorFingerprint?.name ??
@@ -6107,7 +6200,18 @@
               : {}),
             ...(allPeersCoverless ? { hasCoverImage: false } : {}),
           };
-          const mappedBooks = mapSeriesToBooks(targetServerId, seriesSummary, detail);
+          const mappedBooks = mapSeriesToBooks(targetServerId, seriesSummary, detail, metadata);
+          if (!Capacitor.isNativePlatform()) {
+            for (const mappedBook of mappedBooks) {
+              const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
+              if (synopsis || !metadataFailed) {
+                setCachedBookSynopsis(
+                  `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
+                  synopsis,
+                );
+              }
+            }
+          }
           if (detail.incomplete) {
             if (mappedBooks.length > 0) {
               await applyFetchedCatalog({
@@ -9291,13 +9395,38 @@
           ) {
             return;
           }
-          for (const chapter of collectSeriesDetailChapters(detail)) {
-            setCachedBookSynopsis(
-              `${book.serverId}:${book.seriesId}:${chapter.id}`,
-              sanitizeSynopsisToPlainText(chapter.summary),
-            );
+          const chapters = collectSeriesDetailChapters(detail);
+          let metadata: KavitaSeriesMetadata | null = null;
+          let metadataFailed = false;
+          if (chapters.some((chapter) => chapter.summary.trim().length === 0)) {
+            try {
+              metadata = await client.getSeriesMetadata(book.seriesId, controller.signal);
+            } catch {
+              metadataFailed = true;
+            }
+            if (
+              destroyed ||
+              controller.signal.aborted ||
+              actionMenuSequence !== sequence ||
+              actionMenuBook?.id !== book.id
+            ) {
+              return;
+            }
           }
-          actionMenuSynopsis = cachedBookSynopses.get(cacheKey) ?? '';
+          const seriesSynopsis = sanitizeSynopsisToPlainText(metadata?.summary);
+          for (const chapter of chapters) {
+            const chapterSynopsis = sanitizeSynopsisToPlainText(chapter.summary);
+            const resolvedSynopsis = chapterSynopsis || seriesSynopsis;
+            if (resolvedSynopsis || !metadataFailed) {
+              setCachedBookSynopsis(
+                `${book.serverId}:${book.seriesId}:${chapter.id}`,
+                resolvedSynopsis,
+              );
+            }
+          }
+          actionMenuSynopsis =
+            cachedBookSynopses.get(cacheKey) ??
+            (chapters.some((chapter) => chapter.id === book.chapterId) ? seriesSynopsis : '');
         } finally {
           if (actionMenuSynopsisController === controller) {
             actionMenuSynopsisController = null;
