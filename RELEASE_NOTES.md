@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: defer inactive root views and download modules
+- fix(reader): prevent skipping final chapter page on subpixel scroll
 
 ## 0.7.0
 
