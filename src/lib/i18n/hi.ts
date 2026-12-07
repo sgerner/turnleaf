@@ -635,9 +635,13 @@ export const hi: PartialMessages = {
   'reader.appearance.alignment': 'संरेखण',
   'reader.appearance.alignmentNatural': 'स्वाभाविक',
   'reader.appearance.alignmentJustified': 'जस्टिफ़ाइड',
+  'reader.appearance.readingMode': 'पठन मोड',
+  'reader.appearance.readingModePaginated': 'पृष्ठ',
+  'reader.appearance.readingModeScrolled': 'निरंतर स्क्रॉल',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',
+  'reader.appearance.readingShortcuts': 'पठन शॉर्टकट दिखाएं',
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',
   'reader.appearance.volumeButtons': 'वॉल्यूम बटन से पृष्ठ पलटें',
 

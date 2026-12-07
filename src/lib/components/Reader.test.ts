@@ -7676,4 +7676,116 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     ).toBe(5);
     expect(searchDock.querySelector('.reader-search-bar-meta[dir="ltr"]')).not.toBeNull();
   });
+
+  it('hides the corner bookmark button and floating progress pill when Show reading shortcuts is turned off', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:reading-shortcuts',
+        bookId: 'book-reading-shortcuts',
+        title: 'Reading Shortcuts Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).not.toBeNull();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    const shortcutsCheckbox = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Show reading shortcuts'))
+      ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(shortcutsCheckbox).not.toBeNull();
+    expect(shortcutsCheckbox?.checked).toBe(true);
+
+    shortcutsCheckbox!.checked = false;
+    shortcutsCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).toBeNull();
+
+    shortcutsCheckbox!.checked = true;
+    shortcutsCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).not.toBeNull();
+  });
+
+  it('switches between Pages and Continuous scroll mode in Appearance while preserving reading position', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:continuous-scroll',
+        bookId: 'book-continuous-scroll',
+        title: 'Webnovel Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    await settle();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.flow).toBe('paginated');
+
+    sessionHooks.onLocation?.(
+      makeLocation({
+        cfi: 'epubcfi(/6/4!/4/6/1:10)',
+        xpath: '//body/DocFragment[2]/body/p[3]',
+        percentage: 0.42,
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+      }),
+      'page',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Reading mode'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(modeSelect).not.toBeNull();
+    expect(modeSelect?.value).toBe('paginated');
+
+    modeSelect!.value = 'scrolled';
+    modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(2));
+    await settle();
+
+    expect(shell.dataset.flow).toBe('scrolled');
+    const reopenArgs = openSessionMock.mock.calls[1]!;
+    expect(reopenArgs[1]).toBe('epubcfi(/6/4!/4/6/1:10)');
+    expect(reopenArgs[2]).toBe('//body/DocFragment[2]/body/p[3]');
+    expect(reopenArgs[3]).toBe(0.42);
+    expect(reopenArgs[4]).toEqual(expect.objectContaining({ flow: 'scrolled' }));
+
+    modeSelect!.value = 'paginated';
+    modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(3));
+    await settle();
+
+    expect(shell.dataset.flow).toBe('paginated');
+    expect(openSessionMock.mock.calls[2]![4]).toEqual(
+      expect.objectContaining({ flow: 'paginated' }),
+    );
+  });
 });

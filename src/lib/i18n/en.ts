@@ -590,9 +590,13 @@ export const en = {
   'reader.appearance.alignment': 'Alignment',
   'reader.appearance.alignmentNatural': 'Natural',
   'reader.appearance.alignmentJustified': 'Justified',
+  'reader.appearance.readingMode': 'Reading mode',
+  'reader.appearance.readingModePaginated': 'Pages',
+  'reader.appearance.readingModeScrolled': 'Continuous scroll',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
+  'reader.appearance.readingShortcuts': 'Show reading shortcuts',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
 

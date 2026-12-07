@@ -7171,6 +7171,7 @@ export class ReaderSession {
   private epubContainer: HTMLElement | null = null;
   private lockedScrollLeft = 0;
   private lockedScrollTop = 0;
+  private userScrolledSinceRelocation = false;
   private displayOperationCount = 0;
   private syncingColumnLinksDepth = 0;
   private aligningFocusTarget: Element | null = null;
@@ -7226,9 +7227,21 @@ export class ReaderSession {
     | null = null;
   private onSelection: ((selection: ReaderSelection | null) => void) | undefined = undefined;
 
+  private isScrolledFlow(): boolean {
+    return this.appearance?.flow === 'scrolled';
+  }
+
   private readonly handleContainerScroll = (): void => {
     const container = this.epubContainer;
     if (!container) return;
+    if (this.isScrolledFlow()) {
+      this.lockedScrollLeft = container.scrollLeft;
+      this.lockedScrollTop = container.scrollTop;
+      if (!this.isProgrammaticScrollAllowed()) {
+        this.userScrolledSinceRelocation = true;
+      }
+      return;
+    }
     if (this.isProgrammaticScrollAllowed()) {
       this.lockedScrollLeft = container.scrollLeft;
       this.lockedScrollTop = container.scrollTop;
@@ -7582,10 +7595,12 @@ export class ReaderSession {
         appearance,
       );
       const hasInitialBounds = initialLayout.stageWidth > 0 && initialLayout.stageHeight > 0;
+      const isScrolled = appearance.flow === 'scrolled';
+      this.appearance = appearance;
       this.appliedStageSize = hasInitialBounds
         ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
         : null;
-      this.appliedStageAxis = 'horizontal';
+      this.appliedStageAxis = isScrolled ? 'vertical' : 'horizontal';
       type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
         gap?: number;
       };
@@ -7594,9 +7609,9 @@ export class ReaderSession {
         height: hasInitialBounds ? initialLayout.stageHeight : '100%',
         gap: initialLayout.gap,
         minSpreadWidth: initialLayout.minSpreadWidth,
-        manager: 'default',
-        flow: 'paginated',
-        spread: 'auto',
+        manager: isScrolled ? 'continuous' : 'default',
+        flow: isScrolled ? 'scrolled' : 'paginated',
+        spread: isScrolled ? 'none' : 'auto',
         resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
         allowScriptedContent: false,
       };
@@ -7946,7 +7961,22 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
-        origin = isUserNavigation && head ? head.origin : 'restore';
+        const isUserScrollNavigation =
+          this.isScrolledFlow() &&
+          this.userScrolledSinceRelocation &&
+          !isNonUserReport &&
+          !isAbortedUserReport &&
+          !isInFlightNavigationReflow &&
+          head === null &&
+          prevStart !== null &&
+          (prevStart.cfi !== location.start.cfi ||
+            prevStart.index !== location.start.index ||
+            prevStart.displayed.page !== location.start.displayed.page);
+        if (isUserScrollNavigation || isUserNavigation) {
+          this.userScrolledSinceRelocation = false;
+        }
+        origin =
+          isUserNavigation && head ? head.origin : isUserScrollNavigation ? 'page' : 'restore';
         returnTarget =
           isUserNavigation && (origin === 'link' || origin === 'jump') ? previousStart : null;
         if (startCfi !== location.start.cfi) {
@@ -8109,6 +8139,10 @@ export class ReaderSession {
     this.rendition.on('removed', this.removedListener);
     this.rendition.on('resized', this.resizedListener);
     const emitTapAtClientPoint = (clientX: number, clientY: number, contents?: Contents): void => {
+      if (this.isScrolledFlow()) {
+        onTap('center');
+        return;
+      }
       const boundsElement = this.tapBoundsTarget ?? target;
       const bounds = boundsElement.getBoundingClientRect();
       if (bounds.width <= 0) return;
@@ -8220,7 +8254,13 @@ export class ReaderSession {
       } else if (point && !event.defaultPrevented) {
         this.suppressClickUntil = 0;
       }
-      if (!point || gesture.aborted || nonCollapsed || event.defaultPrevented) {
+      if (
+        !point ||
+        gesture.aborted ||
+        nonCollapsed ||
+        event.defaultPrevented ||
+        this.isScrolledFlow()
+      ) {
         return;
       }
       const wallElapsed = Math.max(0, now - gesture.startWallTime);
@@ -8685,13 +8725,36 @@ export class ReaderSession {
     return 'horizontal';
   }
 
+  private scrollContinuousBy(direction: 'next' | 'previous'): boolean {
+    if (!this.isScrolledFlow()) return false;
+    const container = this.bindEpubContainer();
+    if (!container || container.clientHeight <= 0) return false;
+    const step = Math.max(120, Math.round(container.clientHeight * 0.85));
+    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const nextTop =
+      direction === 'next'
+        ? Math.min(maxTop, container.scrollTop + step)
+        : Math.max(0, container.scrollTop - step);
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior: 'smooth' });
+    } else {
+      container.scrollTop = nextTop;
+    }
+    this.lockedScrollTop = nextTop;
+    this.userScrolledSinceRelocation = true;
+    void this.rendition?.reportLocation?.();
+    return true;
+  }
+
   async next(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    if (this.scrollContinuousBy('next')) return;
     await this.turnByDirection('next');
   }
 
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
+    if (this.scrollContinuousBy('previous')) return;
     await this.turnByDirection('previous');
   }
 
@@ -10261,6 +10324,7 @@ export class ReaderSession {
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
     this.lockedScrollTop = 0;
+    this.userScrolledSinceRelocation = false;
     this.displayOperationCount = 0;
     this.enqueuingAwaitedDisplay = false;
     this.currentDisplayOwnedBySession = null;
@@ -13926,6 +13990,7 @@ export class ReaderSession {
   }
 
   private restoreLockedScrollLeft(container: HTMLElement | null): void {
+    if (this.isScrolledFlow()) return;
     if (container && !this.isProgrammaticScrollAllowed()) {
       if (container.scrollLeft !== this.lockedScrollLeft) {
         container.scrollLeft = this.lockedScrollLeft;
@@ -18155,7 +18220,11 @@ export class ReaderSession {
   ): string {
     const family = getReaderFontStack(value.fontFamily);
     const hyphens = value.hyphenation ? 'auto' : 'none';
-    const touchAction = axis === 'vertical' ? 'pan-x' : 'pan-y';
+    const isScrolled = value.flow === 'scrolled';
+    const touchAction = isScrolled ? 'pan-y' : axis === 'vertical' ? 'pan-x' : 'pan-y';
+    const bodyPaddingRules = isScrolled
+      ? `padding-top: 1rem !important; padding-bottom: ${Math.max(24, value.bottomMargin)}px !important; padding-left: ${value.margin}px !important; padding-right: ${value.margin}px !important;`
+      : `padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important;`;
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
     const darkCalloutTint =
       value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
@@ -18173,7 +18242,7 @@ export class ReaderSession {
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
       ...(family ? [`:where(html) { font-family: ${family}; }`] : []),
-      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: ${touchAction}; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
     if (shouldResetDescendantColors) {

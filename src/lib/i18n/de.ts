@@ -684,9 +684,13 @@ export const de: PartialMessages = {
   'reader.appearance.alignment': 'Ausrichtung',
   'reader.appearance.alignmentNatural': 'Natürlich',
   'reader.appearance.alignmentJustified': 'Blocksatz',
+  'reader.appearance.readingMode': 'Lesemodus',
+  'reader.appearance.readingModePaginated': 'Seiten',
+  'reader.appearance.readingModeScrolled': 'Endlos-Scrollen',
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',
+  'reader.appearance.readingShortcuts': 'Lese-Kurzbefehle anzeigen',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',
 

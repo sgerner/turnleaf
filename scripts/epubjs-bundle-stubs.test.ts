@@ -2,7 +2,6 @@ import { fileURLToPath } from 'node:url';
 import { build, type Rollup } from 'vite';
 import { describe, expect, it } from 'vitest';
 import {
-  EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
   EPUBJS_LOCALFORAGE_STUB_ID,
   EPUBJS_STORE_STUB_ID,
   EPUBJS_XMLDOM_STUB_ID,
@@ -26,8 +25,6 @@ const UNREACHABLE_EPUBJS_BUNDLE_MODULES = [
   '/node_modules/@xmldom/xmldom/lib/sax.js',
   '/node_modules/localforage/dist/localforage.js',
   '/node_modules/epubjs/src/store.js',
-  '/node_modules/epubjs/src/managers/continuous/index.js',
-  '/node_modules/epubjs/src/managers/helpers/snap.js',
 ] as const;
 
 function getOutputChunks(result: Awaited<ReturnType<typeof build>>): Rollup.OutputChunk[] {
@@ -78,26 +75,12 @@ describe('epubjs bundle stub plugin', () => {
   });
 
   it('resolves .js and /index.js specifier variants from epubjs importers', () => {
-    const posixImporter = '/app/turnleaf/node_modules/epubjs/src/rendition.js';
     const windowsImporter = 'C:\\turnleaf\\node_modules\\epubjs\\src\\book.js';
 
     expect(resolveEpubjsStubId('./store', windowsImporter)).toBe(EPUBJS_STORE_STUB_ID);
     expect(resolveEpubjsStubId('./store.js', windowsImporter)).toBe(EPUBJS_STORE_STUB_ID);
     expect(resolveEpubjsStubId('./store/index', windowsImporter)).toBe(EPUBJS_STORE_STUB_ID);
     expect(resolveEpubjsStubId('./store/index.js', windowsImporter)).toBe(EPUBJS_STORE_STUB_ID);
-
-    expect(resolveEpubjsStubId('./managers/continuous', posixImporter)).toBe(
-      EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
-    );
-    expect(resolveEpubjsStubId('./managers/continuous.js', posixImporter)).toBe(
-      EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
-    );
-    expect(resolveEpubjsStubId('./managers/continuous/index', posixImporter)).toBe(
-      EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
-    );
-    expect(resolveEpubjsStubId('./managers/continuous/index.js', posixImporter)).toBe(
-      EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
-    );
   });
 
   it('passes through non-epubjs importers and active epubjs modules untouched', () => {
@@ -127,6 +110,8 @@ describe('epubjs bundle stub plugin', () => {
     const epubImporter = '/app/turnleaf/node_modules/epubjs/src/rendition.js';
     expect(resolveEpubjsStubId('./managers/default', epubImporter)).toBeNull();
     expect(resolveEpubjsStubId('./managers/default/index', epubImporter)).toBeNull();
+    expect(resolveEpubjsStubId('./managers/continuous', epubImporter)).toBeNull();
+    expect(resolveEpubjsStubId('./managers/continuous/index', epubImporter)).toBeNull();
     expect(resolveEpubjsStubId('./managers/views/iframe', epubImporter)).toBeNull();
     expect(resolveEpubjsStubId('./epubcfi', epubImporter)).toBeNull();
     expect(resolveEpubjsStubId('jszip', epubImporter)).toBeNull();
@@ -142,17 +127,13 @@ describe('epubjs bundle stub plugin', () => {
     expect('DOMParser' in xmldomModule).toBe(true);
     expect('XMLSerializer' in xmldomModule).toBe(true);
 
-    for (const stubId of [
-      EPUBJS_LOCALFORAGE_STUB_ID,
-      EPUBJS_STORE_STUB_ID,
-      EPUBJS_CONTINUOUS_MANAGER_STUB_ID,
-    ]) {
+    for (const stubId of [EPUBJS_LOCALFORAGE_STUB_ID, EPUBJS_STORE_STUB_ID]) {
       expect(loadEpubjsStubModule(stubId)).toBe('export default undefined;\n');
     }
     expect(loadEpubjsStubModule('\0unknown')).toBeNull();
   });
 
-  it('strips all 12 unreachable epubjs modules in vite.build while keeping paginated reader modules', async () => {
+  it('strips all 10 unreachable epubjs modules in vite.build while keeping paginated and continuous reader modules', async () => {
     const [stubbedBuild, unstubbedBuild] = await Promise.all([
       build({
         root: REPO_ROOT,
@@ -193,7 +174,7 @@ describe('epubjs bundle stub plugin', () => {
       Object.keys(chunk.modules).map(normalizeModulePath),
     );
 
-    expect(UNREACHABLE_EPUBJS_BUNDLE_MODULES).toHaveLength(12);
+    expect(UNREACHABLE_EPUBJS_BUNDLE_MODULES).toHaveLength(10);
     for (const deadModuleSuffix of UNREACHABLE_EPUBJS_BUNDLE_MODULES) {
       expect(
         unstubbedReaderModules.some((id) => id.endsWith(deadModuleSuffix)),
@@ -208,7 +189,7 @@ describe('epubjs bundle stub plugin', () => {
     const removedRealModules = unstubbedReaderModules.filter(
       (id) => !id.startsWith('\0') && !stubbedReaderModules.includes(id),
     );
-    expect(removedRealModules).toHaveLength(12);
+    expect(removedRealModules).toHaveLength(10);
 
     for (const activeModuleSuffix of [
       '/node_modules/epubjs/src/book.js',
@@ -216,6 +197,7 @@ describe('epubjs bundle stub plugin', () => {
       '/node_modules/epubjs/src/section.js',
       '/node_modules/epubjs/src/utils/core.js',
       '/node_modules/epubjs/src/managers/default/index.js',
+      '/node_modules/epubjs/src/managers/continuous/index.js',
       '/node_modules/epubjs/src/managers/views/iframe.js',
     ]) {
       expect(

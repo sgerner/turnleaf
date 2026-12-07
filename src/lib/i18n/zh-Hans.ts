@@ -599,9 +599,13 @@ export const zhHans: PartialMessages = {
   'reader.appearance.alignment': '对齐方式',
   'reader.appearance.alignmentNatural': '默认对齐',
   'reader.appearance.alignmentJustified': '两端对齐',
+  'reader.appearance.readingMode': '阅读模式',
+  'reader.appearance.readingModePaginated': '分页',
+  'reader.appearance.readingModeScrolled': '连续滚动',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '断字连字符',
   'reader.appearance.progressBar': '进度条',
+  'reader.appearance.readingShortcuts': '显示阅读快捷按钮',
   'reader.appearance.keepAwake': '阅读时保持屏幕常亮',
   'reader.appearance.volumeButtons': '使用音量键翻页',
 

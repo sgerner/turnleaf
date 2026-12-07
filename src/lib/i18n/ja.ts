@@ -667,9 +667,13 @@ export const ja: PartialMessages = {
   'reader.appearance.alignment': '文字揃え',
   'reader.appearance.alignmentNatural': '標準',
   'reader.appearance.alignmentJustified': '両端揃え',
+  'reader.appearance.readingMode': '読書モード',
+  'reader.appearance.readingModePaginated': 'ページめくり',
+  'reader.appearance.readingModeScrolled': '連続スクロール',
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',
   'reader.appearance.progressBar': '進捗バー',
+  'reader.appearance.readingShortcuts': '読書ショートカットを表示',
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
 

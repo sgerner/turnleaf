@@ -1528,6 +1528,92 @@ describe('ReaderSession XPath restoration', () => {
       else delete epubRuntime.CFI;
     }
   });
+
+  it('opens continuous vertical scroll mode, unlocks vertical scrolling, reports user scroll relocations as page origin, and scrolls on next/previous', async () => {
+    const host = document.createElement('div');
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    Object.defineProperty(container, 'clientHeight', { configurable: true, value: 600 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 3000 });
+    container.scrollTo = vi.fn((options?: ScrollToOptions | number, y?: number) => {
+      if (typeof options === 'object' && options !== null) {
+        if (typeof options.top === 'number') container.scrollTop = options.top;
+        if (typeof options.left === 'number') container.scrollLeft = options.left;
+      } else if (typeof y === 'number') {
+        container.scrollTop = y;
+      }
+    }) as typeof container.scrollTo;
+    host.appendChild(container);
+    document.body.appendChild(host);
+
+    const reported: Array<{ cfi: string; origin: string }> = [];
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        host,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, flow: 'scrolled' },
+        (loc, origin) => {
+          reported.push({ cfi: loc.cfi, origin });
+        },
+        vi.fn(),
+      );
+
+      expect(mockBook.renderTo).toHaveBeenCalledWith(
+        host,
+        expect.objectContaining({
+          manager: 'continuous',
+          flow: 'scrolled',
+          spread: 'none',
+        }),
+      );
+
+      // User scrolls vertically in continuous mode: scrollTop is preserved (not snapped back to 0)
+      container.scrollTop = 420;
+      container.dispatchEvent(new Event('scroll'));
+      expect(container.scrollTop).toBe(420);
+
+      // Relocation triggered by user scrolling reports origin 'page' so progress & Kavita sync update
+      const relocatedHandler = mockRendition.on.mock.calls.find(
+        (call) => call[0] === 'relocated',
+      )?.[1] as ((location: Location) => void) | undefined;
+      expect(relocatedHandler).toBeDefined();
+
+      const nextCfi = 'epubcfi(/6/2!/4/4/1:0)';
+      relocatedHandler?.({
+        start: {
+          href: 'chapter-one.xhtml',
+          index: 0,
+          cfi: nextCfi,
+          displayed: { page: 2, total: 5 },
+        },
+        end: {
+          href: 'chapter-one.xhtml',
+          index: 0,
+          cfi: nextCfi,
+          displayed: { page: 2, total: 5 },
+        },
+      } as unknown as Location);
+
+      expect(reported.at(-1)).toEqual({ cfi: nextCfi, origin: 'page' });
+
+      // next() and previous() scroll vertically instead of calling rendition.next()/prev()
+      mockRendition.next.mockClear();
+      mockRendition.prev.mockClear();
+      await session.next();
+      expect(mockRendition.next).not.toHaveBeenCalled();
+      expect(container.scrollTop).toBe(420 + Math.round(600 * 0.85));
+
+      await session.previous();
+      expect(mockRendition.prev).not.toHaveBeenCalled();
+      expect(container.scrollTop).toBe(420);
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
 });
 
 describe('ReaderSession publisher formatting cascade', () => {

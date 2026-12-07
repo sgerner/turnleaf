@@ -97,6 +97,7 @@ describe('appearance serialization', () => {
       parseAppearance(
         JSON.stringify({
           mode: 'sepia',
+          flow: 'infinite',
           fontFamily: 'cursive',
           fontSize: null,
           lineHeight: 'invalid',
@@ -107,6 +108,7 @@ describe('appearance serialization', () => {
           publisherStyles: 'no',
           hyphenation: 'yes',
           progressBar: null,
+          readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',
         }),
@@ -137,6 +139,13 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"progressBar":false}').progressBar).toBe(false);
   });
 
+  it('defaults reading shortcuts on while preserving an explicit opt-out', () => {
+    expect(defaultAppearance.readingShortcuts).toBe(true);
+    expect(parseAppearance('{}').readingShortcuts).toBe(true);
+    expect(parseAppearance('{"readingShortcuts":null}').readingShortcuts).toBe(true);
+    expect(parseAppearance('{"readingShortcuts":false}').readingShortcuts).toBe(false);
+  });
+
   it('defaults keeping the screen awake off', () => {
     expect(parseAppearance('{}').keepAwake).toBe(false);
     expect(parseAppearance('{"keepAwake":true}').keepAwake).toBe(true);
@@ -155,6 +164,17 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').volumeButtons).toBe(false);
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
+  });
+
+  it('defaults reading flow to paginated and round trips continuous scroll mode', () => {
+    expect(defaultAppearance.flow).toBe('paginated');
+    expect(parseAppearance('{}').flow).toBe('paginated');
+    expect(parseAppearance('{"flow":"scrolled"}').flow).toBe('scrolled');
+    expect(parseAppearance('{"flow":"paginated"}').flow).toBe('paginated');
+    expect(parseAppearance('{"flow":"invalid"}').flow).toBe('paginated');
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })).flow,
+    ).toBe('scrolled');
   });
 });
 
