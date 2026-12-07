@@ -11,6 +11,7 @@ import {
   normalizeReadingListItems,
   normalizeReadingLists,
   normalizeSeriesDetail,
+  normalizeSeriesMetadata,
   normalizeSeriesPage,
   sanitizeEpubFileName,
 } from './normalization';
@@ -1398,4 +1399,84 @@ it('drops malformed cover metadata without copying raw values into diagnostics',
   expect(normalizedDetail.volumes![0]!.chapters[0]!.hasCoverImage).toBe(false);
   expect(JSON.stringify({ normalizedSeries, normalizedDetail })).not.toContain(secret);
   expect(exportDiagnostics({ appVersion: 'test', platform: 'web' })).not.toContain(secret);
+});
+
+describe('normalizeSeriesMetadata', () => {
+  it('normalizes SeriesMetadataDto summary and writers while ignoring unrelated fields', () => {
+    clearDiagnostics();
+    const metadata = normalizeSeriesMetadata({
+      id: 14,
+      seriesId: 82,
+      summary: '<p>Curated series synopsis from Kavita Web.</p>',
+      writers: [{ id: 1, name: 'George Rawlinson' }, { name: 'Ursula K. Le Guin' }],
+      genres: [{ title: 'History' }],
+      releaseYear: 1885,
+    });
+
+    expect(metadata).toEqual({
+      summary: '<p>Curated series synopsis from Kavita Web.</p>',
+      writers: [{ name: 'George Rawlinson' }, { name: 'Ursula K. Le Guin' }],
+    });
+    expect(getDiagnosticCount()).toBe(0);
+  });
+
+  it('defaults omitted or null summary and writers without recording diagnostics', () => {
+    clearDiagnostics();
+    expect(normalizeSeriesMetadata({})).toEqual({ summary: '', writers: [] });
+    expect(normalizeSeriesMetadata({ summary: null, writers: null })).toEqual({
+      summary: '',
+      writers: [],
+    });
+    expect(getDiagnosticCount()).toBe(0);
+  });
+
+  it('records sanitized validation diagnostics on malformed summary and writers without leaking values', () => {
+    clearDiagnostics();
+    const secret = 'PRIVATE-SERIES-METADATA-772';
+    const nonArrayWriters = normalizeSeriesMetadata({
+      summary: { secret },
+      writers: secret,
+    });
+    expect(nonArrayWriters).toEqual({ summary: '', writers: [] });
+
+    const mixedWriters = normalizeSeriesMetadata({
+      summary: 'Valid summary',
+      writers: [{ name: 'Octavia E. Butler' }, { name: 42, secret }, secret, null],
+    });
+    expect(mixedWriters).toEqual({
+      summary: 'Valid summary',
+      writers: [{ name: 'Octavia E. Butler' }],
+    });
+
+    const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
+    expect(exported).toContain('endpoint=/api/Series/metadata');
+    expect(exported).toContain('path=$.summary');
+    expect(exported).toContain('path=$.writers');
+    expect(exported).toContain('path=$.writers[1]');
+    expect(exported).toContain('path=$.writers[2]');
+    expect(exported).toContain('path=$.writers[3]');
+    expect(exported).not.toContain(secret);
+  });
+
+  it.each([
+    [null, 'null'],
+    [[], 'array'],
+    ['text', 'string'],
+    [42, 'number'],
+  ] as const)('rejects non-object root payload (%s)', (payload, actualType) => {
+    clearDiagnostics();
+    let caught: unknown;
+    try {
+      normalizeSeriesMetadata(payload);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(KavitaPayloadError);
+    expect(caught).toMatchObject({
+      path: '$',
+      expected: 'object',
+      actualType,
+    });
+    expect(getDiagnosticCount()).toBe(0);
+  });
 });

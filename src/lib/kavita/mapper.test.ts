@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { expect, it, vi } from 'vitest';
 import { bookActionsLabel, distinctBookSeries, openBookLabel } from '../a11y/book-labels';
+import { writersOfBook } from '../database/shelves';
 import {
   buildBookArchiveTarget,
   EpubValidationError,
@@ -22,10 +23,11 @@ import {
   parseCoverKey,
   partitionSeriesDelta,
   remapCatalogBooksToServer,
+  seriesDetailNeedsMetadata,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
-import type { KavitaSeries, KavitaSeriesDetail } from './types';
+import type { KavitaSeries, KavitaSeriesDetail, KavitaSeriesMetadata } from './types';
 
 it.each([
   {
@@ -2054,4 +2056,175 @@ it('maps Issue #51 multi-book catalog mutations while SeriesDto summary fingerpr
   );
   expect(updated1409.descriptionHtml).toBe('Revised sixth volume metadata.');
   expect(bookCoverKey(updated1409)).not.toBe(bookCoverKey(initial1409));
+});
+
+it('detects when EPUB chapters need SeriesMetadataDto and applies series fallback without overriding chapter fields', () => {
+  const series: KavitaSeries = {
+    id: 42,
+    name: 'Earthsea Cycle',
+    libraryId: 1,
+    format: 3,
+    pages: 600,
+    pagesRead: 0,
+    created: '2026-09-01T00:00:00Z',
+    latestReadDate: '0001-01-01T00:00:00',
+  };
+  const completeDetail: KavitaSeriesDetail = {
+    chapters: [],
+    specials: [],
+    storylineChapters: [
+      // Non-EPUB chapter missing writers/summary must not trigger series metadata requests
+      {
+        id: 999,
+        volumeId: 9,
+        format: 1,
+        files: [{ id: 999, format: 1, extension: '.cbz', bytes: 1024 }],
+        writers: [],
+        title: 'Comic Bonus',
+        titleName: 'Comic Bonus',
+        summary: '',
+        pages: 20,
+        lastReadingProgressUtc: null,
+      },
+    ],
+    volumes: [
+      {
+        id: 10,
+        number: 1,
+        minNumber: 1,
+        chapters: [
+          {
+            id: 101,
+            volumeId: 10,
+            format: 3,
+            files: [{ id: 1001, format: 3, extension: '.epub', bytes: 4096 }],
+            writers: [{ name: 'Ursula K. Le Guin' }],
+            title: 'A Wizard of Earthsea',
+            titleName: 'A Wizard of Earthsea',
+            summary: '<p>Chapter OPF summary.</p>',
+            pages: 200,
+            lastReadingProgressUtc: null,
+          },
+        ],
+      },
+    ],
+  };
+
+  expect(seriesDetailNeedsMetadata(completeDetail)).toBe(false);
+  expect(
+    seriesDetailNeedsMetadata({
+      chapters: [],
+      specials: [],
+      storylineChapters: [],
+      volumes: [],
+    }),
+  ).toBe(false);
+
+  const mixedDetail: KavitaSeriesDetail = {
+    chapters: [],
+    specials: [],
+    storylineChapters: [],
+    volumes: [
+      {
+        id: 10,
+        number: 1,
+        minNumber: 1,
+        chapters: [
+          // Volume 1: OPF-sparse (both writers and summary empty/whitespace)
+          {
+            id: 101,
+            volumeId: 10,
+            format: 3,
+            files: [{ id: 1001, format: 3, extension: '.epub', bytes: 4096 }],
+            writers: [{ name: '   ' }],
+            title: 'A Wizard of Earthsea',
+            titleName: 'A Wizard of Earthsea',
+            summary: '   ',
+            pages: 200,
+            lastReadingProgressUtc: null,
+          },
+        ],
+      },
+      {
+        id: 11,
+        number: 2,
+        minNumber: 2,
+        chapters: [
+          // Volume 2: chapter writers present, summary missing
+          {
+            id: 102,
+            volumeId: 11,
+            format: 3,
+            files: [{ id: 1002, format: 3, extension: '.epub', bytes: 4096 }],
+            writers: [{ name: 'Chapter Co-Author' }],
+            title: 'The Tombs of Atuan',
+            titleName: 'The Tombs of Atuan',
+            summary: '',
+            pages: 200,
+            lastReadingProgressUtc: null,
+          },
+        ],
+      },
+      {
+        id: 12,
+        number: 3,
+        minNumber: 3,
+        chapters: [
+          // Volume 3: chapter writers missing, chapter summary present
+          {
+            id: 103,
+            volumeId: 12,
+            format: 3,
+            files: [{ id: 1003, format: 3, extension: '.epub', bytes: 4096 }],
+            writers: [],
+            title: 'The Farthest Shore',
+            titleName: 'The Farthest Shore',
+            summary: '<p>Third book chapter-specific synopsis.</p>',
+            pages: 200,
+            lastReadingProgressUtc: null,
+          },
+        ],
+      },
+    ],
+  };
+
+  expect(seriesDetailNeedsMetadata(mixedDetail)).toBe(true);
+
+  const seriesMetadata: KavitaSeriesMetadata = {
+    summary: '<p>Series-wide curated Earthsea synopsis.</p>',
+    writers: [
+      { name: '  Le Guin, Ursula K. ' },
+      { name: 'Le Guin, Ursula K.' },
+      { name: 'Margaret Atwood' },
+    ],
+  };
+
+  const mapped = mapSeriesToBooks('primary', series, mixedDetail, seriesMetadata);
+  expect(mapped).toHaveLength(3);
+
+  // Volume 1 inherits both writers and summary from SeriesMetadataDto
+  expect(mapped[0]).toMatchObject({
+    id: 'primary:42:101',
+    author: 'Le Guin, Ursula K., Margaret Atwood',
+    writers: ['Le Guin, Ursula K.', 'Margaret Atwood'],
+    descriptionHtml: '<p>Series-wide curated Earthsea synopsis.</p>',
+  });
+  expect(writersOfBook(mapped[0]!)).toEqual(['Le Guin, Ursula K.', 'Margaret Atwood']);
+
+  // Volume 2 keeps chapter writers and inherits series summary
+  expect(mapped[1]).toMatchObject({
+    id: 'primary:42:102',
+    author: 'Chapter Co-Author',
+    writers: ['Chapter Co-Author'],
+    descriptionHtml: '<p>Series-wide curated Earthsea synopsis.</p>',
+  });
+  expect(writersOfBook(mapped[1]!)).toEqual(['Chapter Co-Author']);
+
+  // Volume 3 inherits series writers and keeps chapter summary
+  expect(mapped[2]).toMatchObject({
+    id: 'primary:42:103',
+    author: 'Le Guin, Ursula K., Margaret Atwood',
+    writers: ['Le Guin, Ursula K.', 'Margaret Atwood'],
+    descriptionHtml: '<p>Third book chapter-specific synopsis.</p>',
+  });
 });

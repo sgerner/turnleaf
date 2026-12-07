@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: force full manual refresh and fetch series metadata fallback
+
 ## 0.8.0
 
 - feat(reader): add continuous vertical scroll mode
