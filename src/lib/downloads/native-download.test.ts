@@ -1884,8 +1884,10 @@ describe('native cover cache', () => {
       ),
     ).resolves.toBe(`web://file://${directory}/s5-v1-c1--v1.img`);
 
-    // 0 superseded candidates for s5-v1-c1 across 200+ cached files -> 0 cleanup callbacks (only claim + pre/post sync = 3)
+    // 0 superseded candidates for s5-v1-c1 across 200+ cached files -> 0 cleanup callbacks (only claim + pre/post sync = 3), and 1 total readdir across both publishes
     expect(resolveCurrentCoverKey).toHaveBeenCalledTimes(3);
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+    await clearCoverCache(namespace);
   });
 
   it('rechecks live slot authority per matching candidate across held readdir in serialized cache-hit cleanup while ignoring unrelated files', async () => {
@@ -1998,6 +2000,7 @@ describe('native cover cache', () => {
     expect(storedFiles.has(`${directory}/s6-v1-c1--v2.img`)).toBe(true);
     expect(storedFiles.has(`${directory}/s100-v1-c100--v1.img`)).toBe(true);
     expect(storedFiles.has(`${directory}/s249-v1-c249--v1.img`)).toBe(true);
+    await clearCoverCache(namespace);
   });
 
   it('skips beforeTransfer on local cache hits and throws transportDenied EpubTransferError when beforeTransfer denies remote cover transfers', async () => {
@@ -2073,6 +2076,417 @@ describe('native cover cache', () => {
     });
     expect(beforeTransfer).toHaveBeenCalledTimes(2);
     expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('memoizes verified raster headers by path, size, and mtime, deletes corrupt cold files, and resets on clearCoverCache', async () => {
+    let mtime = 100;
+    let bodyBytes: Uint8Array = PNG_COVER;
+    let fileExists = true;
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'covers/hdr-memo/1.img' && fileExists) {
+        return {
+          type: 'file',
+          size: bodyBytes.length,
+          name: '1.img',
+          mtime,
+          uri: `file://${path}`,
+        };
+      }
+      if (path === 'covers/hdr-memo-sibling/2.img') {
+        return {
+          type: 'file',
+          size: PNG_COVER.length,
+          name: '2.img',
+          mtime: 50,
+          uri: `file://${path}`,
+        };
+      }
+      throw new Error('missing');
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
+      const source = path === 'covers/hdr-memo-sibling/2.img' ? PNG_COVER : bodyBytes;
+      return {
+        data: encoded(source.slice(offset, length > 0 ? offset + length : undefined)),
+      };
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      if (path === 'covers/hdr-memo/1.img') fileExists = false;
+    });
+
+    // Cold read validates the 16-byte raster header once.
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover/1',
+        'secret',
+        1,
+        undefined,
+        'hdr-memo',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/hdr-memo/1.img');
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover/2',
+        'secret',
+        2,
+        undefined,
+        'hdr-memo-sibling',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/hdr-memo-sibling/2.img');
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(2);
+
+    // Warm hits with identical (path, size, mtime) skip Filesystem.readFile.
+    for (let repeat = 0; repeat < 5; repeat += 1) {
+      await expect(
+        cacheCover(
+          'https://books.example.com/cover/1',
+          'secret',
+          1,
+          undefined,
+          'hdr-memo',
+          false,
+          'https://books.example.com',
+        ),
+      ).resolves.toBe('web://file://covers/hdr-memo/1.img');
+    }
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(2);
+
+    // Scoped clearCoverCache('hdr-memo') resets verified headers for hdr-memo without touching sibling namespace.
+    await clearCoverCache('hdr-memo');
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover/2',
+        'secret',
+        2,
+        undefined,
+        'hdr-memo-sibling',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/hdr-memo-sibling/2.img');
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(2);
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover/1',
+        'secret',
+        1,
+        undefined,
+        'hdr-memo',
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe('web://file://covers/hdr-memo/1.img');
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(3);
+
+    // Changing mtime + corrupting header triggers re-verification and deletes the corrupt file.
+    mtime = 200;
+    bodyBytes = new TextEncoder().encode('<html>not an image at all</html>');
+    await expect(
+      cacheCover(
+        'https://books.example.com/cover/1',
+        'secret',
+        1,
+        undefined,
+        'hdr-memo',
+        false,
+        'https://books.example.com',
+      ),
+    ).rejects.toThrow('Offline');
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(4);
+    expect(native.deleted).toContain('covers/hdr-memo/1.img');
+  });
+
+  it('populates a lazy single-flight directory index across 10,000 files for offline fallbacks and slot-scoped cleanup', async () => {
+    const namespace = 'ten-k-index';
+    const directory = `covers/${namespace}`;
+    const storedFiles = new Map<string, { size: number; mtime: number }>();
+    for (let index = 1; index <= 10_000; index += 1) {
+      storedFiles.set(`${directory}/s${index}-v1-c${index}--v1.img`, {
+        size: PNG_COVER.length,
+        mtime: 10,
+      });
+    }
+    storedFiles.set(`${directory}/77777.img`, {
+      size: PNG_COVER.length,
+      mtime: 15,
+    });
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === directory) {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' });
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.readdir).mockImplementation(async ({ path }) => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return {
+        files: [...storedFiles.entries()]
+          .filter(([filePath]) => filePath.startsWith(`${path}/`))
+          .map(([filePath, meta]) => ({
+            name: filePath.slice(path.length + 1),
+            type: 'file' as const,
+            size: meta.size,
+            mtime: meta.mtime,
+            uri: `file://${filePath}`,
+          })),
+      };
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const existing = storedFiles.get(from) ?? { size: PNG_COVER.length, mtime: 30 };
+      storedFiles.delete(from);
+      storedFiles.set(to, existing);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      native.deleted.push(path);
+      storedFiles.delete(path);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      storedFiles.set(path.replace(/^file:\/\//, ''), { size: PNG_COVER.length, mtime: 30 });
+      return {} as never;
+    });
+
+    // Fire 12 concurrent offline lookups: slot fallback, legacy series fallback, and 10 complete misses.
+    const offlineLookups = await Promise.allSettled([
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=5000',
+        'secret',
+        's5000-v1-c5000.cvs--v2',
+        undefined,
+        namespace,
+        false,
+        'https://books.example.com',
+      ),
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=77777',
+        'secret',
+        's77777-v1-c77777.cvs--v1',
+        undefined,
+        namespace,
+        false,
+        'https://books.example.com',
+      ),
+      ...Array.from({ length: 10 }, (_, idx) => {
+        const id = 20_001 + idx;
+        return cacheCover(
+          `https://books.example.com/api/Image/chapter-cover?chapterId=${id}`,
+          'secret',
+          `s${id}-v1-c${id}.cvs--v1`,
+          undefined,
+          namespace,
+          false,
+          'https://books.example.com',
+        );
+      }),
+    ]);
+
+    expect(offlineLookups[0]).toEqual({
+      status: 'fulfilled',
+      value: `web://file://${directory}/s5000-v1-c5000--v1.img`,
+    });
+    expect(offlineLookups[1]).toEqual({
+      status: 'fulfilled',
+      value: `web://file://${directory}/77777.img`,
+    });
+    for (const miss of offlineLookups.slice(2)) {
+      expect(miss.status).toBe('rejected');
+    }
+    // Single-flight directory read populated the index once across all 12 concurrent offline misses.
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(2);
+
+    // Repeating offline fallback hits reuses both the directory index and memoized headers.
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=5000',
+        'secret',
+        's5000-v1-c5000.cvs--v2',
+        undefined,
+        namespace,
+        false,
+        'https://books.example.com',
+      ),
+    ).resolves.toBe(`web://file://${directory}/s5000-v1-c5000--v1.img`);
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+    expect(Filesystem.readFile).toHaveBeenCalledTimes(2);
+
+    // Single-cover online refresh across 10,000 indexed files inspects only s42-v1-c42 without re-listing.
+    const resolverCalls: string[] = [];
+    const resolveCurrentCoverKey = (slotPrefix: string): string => {
+      resolverCalls.push(slotPrefix);
+      return `${slotPrefix}.cvs--v2`;
+    };
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=42&rev=v2',
+        'secret',
+        's42-v1-c42.cvs--v2',
+        undefined,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolveCurrentCoverKey,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s42-v1-c42--v2.img`);
+
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+    expect(storedFiles.has(`${directory}/s42-v1-c42--v1.img`)).toBe(false);
+    expect(storedFiles.has(`${directory}/s42-v1-c42--v2.img`)).toBe(true);
+    expect(new Set(resolverCalls)).toEqual(new Set(['s42-v1-c42']));
+    // Claim + lock authority + 1 superseded candidate + post-cleanup authority = 4 targeted lookups, zero 10k scan.
+    expect(resolverCalls.length).toBeLessThanOrEqual(4);
+
+    // Missing cover directory (OS-PLUG-FILE-0008) also caches an empty index so offline misses do not re-run readdir.
+    vi.mocked(Filesystem.readdir).mockRejectedValue({ code: 'OS-PLUG-FILE-0008' });
+    for (let idx = 0; idx < 5; idx += 1) {
+      await expect(
+        cacheCover(
+          `https://books.example.com/api/Image/chapter-cover?chapterId=${idx + 1}`,
+          'secret',
+          `s${idx + 1}-v1-c${idx + 1}.cvs--v1`,
+          undefined,
+          'empty-missing-dir',
+          false,
+          'https://books.example.com',
+        ),
+      ).rejects.toThrow('Offline');
+    }
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(2);
+
+    await clearCoverCache(namespace);
+    await clearCoverCache('empty-missing-dir');
+  });
+
+  it('reuses verified miss state when an online load follows a local cache miss for the same revision and invalidates on revision change', async () => {
+    const namespace = 'verified-miss-reuse';
+    const directory = `covers/${namespace}`;
+    const storedFiles = new Map<string, { size: number; mtime: number }>();
+    const statPaths: string[] = [];
+
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      statPaths.push(path);
+      if (path === directory) {
+        return {
+          type: 'directory',
+          size: 0,
+          name: path,
+          mtime: 0,
+          uri: `file://${path}`,
+        };
+      }
+      const entry = storedFiles.get(path);
+      if (!entry) throw new Error('uncached');
+      return {
+        type: 'file',
+        size: entry.size,
+        name: path.split('/').at(-1) ?? path,
+        mtime: entry.mtime,
+        uri: `file://${path}`,
+      };
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const existing = storedFiles.get(from) ?? { size: PNG_COVER.length, mtime: 20 };
+      storedFiles.delete(from);
+      storedFiles.set(to, existing);
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      storedFiles.set(path.replace(/^file:\/\//, ''), { size: PNG_COVER.length, mtime: 20 });
+      return {} as never;
+    });
+
+    const sameRevController = new AbortController();
+    let activeKey = 's9-v1-c1.cvs--r1';
+    const resolver = () => activeKey;
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r1',
+        'secret',
+        activeKey,
+        sameRevController.signal,
+        namespace,
+        false,
+        'https://books.example.com',
+        { offlineFallback: false },
+        resolver,
+      ),
+    ).rejects.toThrow('Offline');
+    expect(statPaths).toEqual([`${directory}/s9-v1-c1--r1.img`]);
+
+    statPaths.length = 0;
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r1',
+        'secret',
+        activeKey,
+        sameRevController.signal,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolver,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s9-v1-c1--r1.img`);
+    // Skips the duplicate stat on s9-v1-c1--r1.img before starting FileTransfer.
+    expect(statPaths).toEqual([directory, `${directory}/s9-v1-c1--r1.img.partial`]);
+
+    // When catalog revision changes before the online call, the stale verified miss is invalidated.
+    const changedRevController = new AbortController();
+    activeKey = 's9-v1-c1.cvs--r2';
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2',
+        'secret',
+        's9-v1-c1.cvs--r2',
+        changedRevController.signal,
+        namespace,
+        false,
+        'https://books.example.com',
+        { offlineFallback: false },
+        resolver,
+      ),
+    ).rejects.toThrow('Offline');
+
+    activeKey = 's9-v1-c1.cvs--r3';
+    storedFiles.set(`${directory}/s9-v1-c1--r3.img`, { size: PNG_COVER.length, mtime: 25 });
+    statPaths.length = 0;
+
+    await expect(
+      cacheCover(
+        'https://books.example.com/api/Image/chapter-cover?chapterId=1&rev=r2',
+        'secret',
+        's9-v1-c1.cvs--r2',
+        changedRevController.signal,
+        namespace,
+        true,
+        'https://books.example.com',
+        undefined,
+        resolver,
+      ),
+    ).resolves.toBe(`web://file://${directory}/s9-v1-c1--r3.img`);
+    expect(statPaths).toContain(`${directory}/s9-v1-c1--r3.img`);
+
+    await clearCoverCache(namespace);
   });
 });
 
@@ -2819,6 +3233,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       size: sampleEpub.byteLength,
       transferredSize: sampleEpub.byteLength,
       spineCount: 2,
+      linearSpineCount: 2,
     });
 
     native.body = sampleEpub;
@@ -2827,6 +3242,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       relativePath: 'books/spine-check.epub',
       size: sampleEpub.byteLength,
       spineCount: 2,
+      linearSpineCount: 2,
     });
   });
 

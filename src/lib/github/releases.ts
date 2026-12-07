@@ -170,8 +170,28 @@ function resolveTrustedReleasesPageUrl(): string {
 
 export const GITHUB_RELEASES_PAGE_URL = resolveTrustedReleasesPageUrl();
 
+const CANONICAL_RELEASE_APK_NAME = 'app-release.apk';
+
 function isSafeAssetName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$/i.test(name);
+}
+
+function isTrustedApkAsset(asset: unknown, tagName: string): asset is GithubReleaseAsset {
+  if (
+    !asset ||
+    typeof asset !== 'object' ||
+    typeof (asset as GithubReleaseAsset).name !== 'string' ||
+    typeof (asset as GithubReleaseAsset).browser_download_url !== 'string'
+  ) {
+    return false;
+  }
+  const candidate = asset as GithubReleaseAsset;
+  if (!isSafeAssetName(candidate.name)) return false;
+
+  return isTrustedGithubUrl(
+    candidate.browser_download_url,
+    `${githubRepositoryPath}/releases/download/${tagName}/${candidate.name}`,
+  );
 }
 
 function pickApkAsset(
@@ -179,22 +199,28 @@ function pickApkAsset(
   tagName: string,
 ): { downloadUrl: string; sizeBytes: number | null } | null {
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const apkAsset = assets.find((asset) => {
-    if (
-      !asset ||
-      typeof asset !== 'object' ||
-      typeof asset.name !== 'string' ||
-      typeof asset.browser_download_url !== 'string'
-    ) {
-      return false;
-    }
-    if (!isSafeAssetName(asset.name)) return false;
+  const canonicalAssets = assets.filter(
+    (asset) =>
+      Boolean(asset) &&
+      typeof asset === 'object' &&
+      typeof asset.name === 'string' &&
+      asset.name.trim().toLowerCase() === CANONICAL_RELEASE_APK_NAME,
+  );
 
-    return isTrustedGithubUrl(
-      asset.browser_download_url,
-      `${githubRepositoryPath}/releases/download/${tagName}/${asset.name}`,
-    );
-  });
+  let apkAsset: GithubReleaseAsset | undefined;
+  if (canonicalAssets.length > 0) {
+    if (
+      canonicalAssets.length !== 1 ||
+      canonicalAssets[0]?.name !== CANONICAL_RELEASE_APK_NAME ||
+      !isTrustedApkAsset(canonicalAssets[0], tagName)
+    ) {
+      return null;
+    }
+    apkAsset = canonicalAssets[0];
+  } else {
+    apkAsset = assets.find((asset) => isTrustedApkAsset(asset, tagName));
+  }
+
   if (!apkAsset) return null;
   const sizeBytes =
     typeof apkAsset.size === 'number' && Number.isSafeInteger(apkAsset.size) && apkAsset.size > 0

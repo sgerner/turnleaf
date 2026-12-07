@@ -733,10 +733,6 @@ it('does not treat a differing remote position under clock skew as an accepted r
     const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
     const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
 
-    await dbProcess1.saveServer(server);
-    await dbProcess1.reconcileBooks(server.id, [book]);
-    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/25)', '//body/p[25]', 0.25);
-
     // Server clock is skewed 2 hours ahead of the device clock on an older chapter position.
     let remoteProgress = {
       libraryId: book.libraryId,
@@ -747,6 +743,11 @@ it('does not treat a differing remote position under clock skew as an accepted r
       bookScrollId: '//body/p[5]' as string | null,
       lastModifiedUtc: '2026-09-07T12:00:00.000Z',
     };
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveRemoteProgress(book, remoteProgress, null, 'epubcfi(/6/2!/4/5)');
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/25)', '//body/p[25]', 0.25);
     let failPost = true;
     let postCount = 0;
     let getCount = 0;
@@ -818,6 +819,8 @@ it('does not treat a differing remote position under clock skew as an accepted r
     expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
     expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
       xpath: '//body/p[25]',
+      serverPageNum: 25,
+      serverXpath: '//body/p[25]',
       pendingSync: false,
     });
   } finally {
@@ -846,14 +849,30 @@ it('keeps receipt confirmation separate from conflict resolution when another de
       bookScrollId: null as string | null,
       lastModifiedUtc: '0001-01-01T00:00:00',
     };
-    const postCount = 0;
+    let failFirstPost = true;
+    let postCount = 0;
     let getCount = 0;
 
     nativeEnv.httpRequest.mockImplementation(
       async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
         const method = (options.method ?? 'GET').toUpperCase();
         if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
-          throw new Error('Interrupted before POST reached Kavita');
+          if (failFirstPost) {
+            failFirstPost = false;
+            throw new Error('Interrupted before POST reached Kavita');
+          }
+          postCount += 1;
+          const body = options.data ?? {};
+          remoteProgress = {
+            libraryId: Number(body.libraryId ?? book.libraryId),
+            seriesId: Number(body.seriesId ?? book.seriesId),
+            volumeId: Number(body.volumeId ?? book.volumeId),
+            chapterId: Number(body.chapterId ?? book.chapterId),
+            pageNum: Number(body.pageNum ?? 0),
+            bookScrollId: typeof body.bookScrollId === 'string' ? body.bookScrollId : null,
+            lastModifiedUtc: '2026-09-07T10:07:00.000Z',
+          };
+          return { status: 200, headers: {}, url: options.url, data: '' };
         }
         if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
           getCount += 1;
@@ -881,7 +900,7 @@ it('keeps receipt confirmation separate from conflict resolution when another de
       lastModifiedUtc: '2026-09-07T10:05:00.000Z',
     };
 
-    // Process #2 reconciles the surviving intent via GET: must NOT treat page 80 as a receipt for page 20.
+    // Process #2 reconciles the surviving intent via GET: must clear the stale intent, skip POST, and keep pendingSync true.
     resetNativeProcess();
     const dbProcess2 = await import('../database/database');
     const { chooseOpenProgress } = await import('./conflict');
@@ -890,10 +909,23 @@ it('keeps receipt confirmation separate from conflict resolution when another de
 
     await expect(
       flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
-    ).rejects.toThrow('1 reading progress item failed to sync.');
+    ).resolves.toBeUndefined();
 
     expect(getCount).toBe(1);
     expect(postCount).toBe(0);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(remoteProgress).toMatchObject({
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+    });
+
+    // Follow-up background/post-refresh flushes before conflict resolution still send zero POSTs.
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).resolves.toBeUndefined();
+    expect(getCount).toBe(1);
+    expect(postCount).toBe(0);
+
     const pendingAfterReconcile = await dbProcess2.getPendingSync(server.id);
     expect(pendingAfterReconcile).toHaveLength(1);
     const localState = await dbProcess2.getReadingState(book.id);
@@ -903,10 +935,10 @@ it('keeps receipt confirmation separate from conflict resolution when another de
       pendingSync: true,
     });
 
-    // Because pendingSync was preserved instead of falsely confirmed, open-progress resolution surfaces 'conflict'.
+    // Because pendingSync was preserved instead of falsely confirmed or overwritten, open-progress resolution surfaces 'conflict'.
     expect(chooseOpenProgress(localState, remoteProgress, book.pages, false)).toBe('conflict');
 
-    // Adopting the remote position via conflict resolution clears both the queue row and the surviving intent.
+    // Adopting the remote position via conflict resolution clears the queue row and updates reading_state.
     await expect(
       dbProcess2.acceptRemoteProgress(
         book,
@@ -1025,3 +1057,259 @@ it.each(['reset-empty', 'reset-replacement', 'remove-empty', 'remove-replacement
     }
   },
 );
+
+it('uploads pending local progress after conflict resolution acknowledges the newer remote baseline', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { flushProgress: flushProcess1 } = await import('./sync');
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [book]);
+    await dbProcess1.saveLocalProgress(book, 'epubcfi(/6/2!/4/20)', '//body/p[20]', 0.2);
+
+    let failFirstPost = true;
+    let postCount = 0;
+    let remoteProgress = {
+      libraryId: book.libraryId,
+      seriesId: book.seriesId,
+      volumeId: book.volumeId,
+      chapterId: book.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]' as string | null,
+      lastModifiedUtc: '2026-09-07T10:05:00.000Z',
+    };
+
+    nativeEnv.httpRequest.mockImplementation(
+      async (options: { url?: string; method?: string; data?: Record<string, unknown> }) => {
+        const method = (options.method ?? 'GET').toUpperCase();
+        if (method === 'POST' && options.url?.includes('/api/Reader/progress')) {
+          if (failFirstPost) {
+            failFirstPost = false;
+            throw new Error('Interrupted before POST reached Kavita');
+          }
+          postCount += 1;
+          const body = options.data ?? {};
+          remoteProgress = {
+            libraryId: Number(body.libraryId ?? book.libraryId),
+            seriesId: Number(body.seriesId ?? book.seriesId),
+            volumeId: Number(body.volumeId ?? book.volumeId),
+            chapterId: Number(body.chapterId ?? book.chapterId),
+            pageNum: Number(body.pageNum ?? 0),
+            bookScrollId: typeof body.bookScrollId === 'string' ? body.bookScrollId : null,
+            lastModifiedUtc: '2026-09-07T10:08:00.000Z',
+          };
+          return { status: 200, headers: {}, url: options.url, data: '' };
+        }
+        if (method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+          return { status: 200, headers: {}, url: options.url, data: { ...remoteProgress } };
+        }
+        throw new Error(`Unexpected request: ${method} ${options.url ?? ''}`);
+      },
+    );
+
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    vi.setSystemTime(new Date('2026-09-07T10:06:00.000Z'));
+    resetNativeProcess();
+    const dbProcess2 = await import('../database/database');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+    const client = new ClientProcess2(server.baseUrl, 'native-key');
+
+    await expect(flushProcess2(client, server.id)).resolves.toBeUndefined();
+    expect(postCount).toBe(0);
+
+    const localState = await dbProcess2.getReadingState(book.id);
+    expect(localState?.pendingSync).toBe(true);
+    await expect(
+      dbProcess2.acknowledgeConflictBaseline(book, remoteProgress, localState!),
+    ).resolves.toBe(true);
+    expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+      serverPageNum: 80,
+      serverXpath: '//body/p[80]',
+      pendingSync: true,
+    });
+
+    await expect(flushProcess2(client, server.id)).resolves.toBeUndefined();
+    expect(postCount).toBe(1);
+    expect(remoteProgress).toMatchObject({
+      pageNum: 20,
+      bookScrollId: '//body/p[20]',
+    });
+    expect(await dbProcess2.getReadingState(book.id)).toMatchObject({
+      serverPageNum: 20,
+      serverXpath: '//body/p[20]',
+      pendingSync: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['volume-refresh', 'incompatible-spine', 'multi-file-rekey'] as const)(
+  'confirms a file-backed accepted receipt across %s after SQLITE_BUSY without re-uploading',
+  async (scenario) => {
+    const dbProcess1 = await import('../database/database');
+    const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+    const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+    const initialBook =
+      scenario === 'incompatible-spine'
+        ? {
+            ...book,
+            downloadPath: 'books/primary-1-10.epub',
+            downloadStatus: 'available' as const,
+            fileSize: 4096,
+            remoteFileSize: 4096,
+            downloadedBytes: 4096,
+            downloadedPages: 100,
+          }
+        : book;
+
+    await dbProcess1.saveServer(server);
+    await dbProcess1.reconcileBooks(server.id, [initialBook]);
+    await dbProcess1.saveLocalProgress(
+      initialBook,
+      'epubcfi(/6/2!/4/8)',
+      '//body/DocFragment[8]/body/p[2]',
+      0.4,
+      7,
+    );
+
+    let postCount = 0;
+    let acceptedBody = null as { pageNum?: number; bookScrollId?: string | null } | null;
+    nativeEnv.httpRequest.mockImplementation(
+      async (options: { method?: string; data?: Record<string, unknown> }) => {
+        if ((options.method ?? 'GET').toUpperCase() === 'POST') {
+          postCount += 1;
+          acceptedBody = { ...(options.data ?? {}) } as {
+            pageNum?: number;
+            bookScrollId?: string | null;
+          };
+        }
+        return { status: 200, headers: {}, url: '', data: '' };
+      },
+    );
+    nativeEnv.failConfirmSyncOnce = true;
+
+    await expect(
+      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+    ).rejects.toThrow('1 reading progress item failed to sync.');
+
+    expect(postCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+
+    if (scenario === 'volume-refresh') {
+      await dbProcess1.reconcileBooks(server.id, [{ ...initialBook, volumeId: 22 }]);
+    } else if (scenario === 'incompatible-spine') {
+      await dbProcess1.reconcileBooks(server.id, [
+        {
+          ...initialBook,
+          pages: 150,
+          fileSize: 8192,
+          remoteFileSize: 8192,
+        },
+      ]);
+    } else {
+      await dbProcess1.reconcileBooks(server.id, [
+        {
+          ...initialBook,
+          id: 'primary:1:10:501',
+          fileId: 501,
+          chapterEpubIndex: 0,
+          multiFileChapter: true,
+          syncProgress: true,
+        },
+      ]);
+    }
+
+    resetNativeProcess();
+    const dbProcess2 = await import('../database/database');
+    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+    const { flushProgress: flushProcess2 } = await import('./sync');
+
+    await expect(
+      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+    ).resolves.toBeUndefined();
+
+    expect(postCount).toBe(1);
+    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+    expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
+
+    const finalBookId = scenario === 'multi-file-rekey' ? 'primary:1:10:501' : initialBook.id;
+    expect(await dbProcess2.getReadingState(finalBookId)).toMatchObject({
+      serverPageNum: Number(acceptedBody?.pageNum),
+      serverXpath: acceptedBody?.bookScrollId ?? null,
+      pendingSync: false,
+    });
+  },
+);
+
+it('deletes unconfirmed upload receipts when reconcileBooks disables syncProgress on a multi-file split', async () => {
+  const db = await import('../database/database');
+  const { KavitaClient } = await import('../kavita/client');
+  const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress } = await import('./sync');
+
+  await db.saveServer(server);
+  await db.reconcileBooks(server.id, [
+    {
+      ...book,
+      id: 'primary:1:10:501',
+      fileId: 501,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    },
+  ]);
+  await db.saveLocalProgress(
+    {
+      ...book,
+      id: 'primary:1:10:501',
+      fileId: 501,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    },
+    'epubcfi(/6/2!/4/4)',
+    '//body/p[4]',
+    0.2,
+  );
+
+  nativeEnv.httpRequest.mockResolvedValue({ status: 200, headers: {}, url: '', data: '' });
+  nativeEnv.failConfirmSyncOnce = true;
+
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+
+  await db.reconcileBooks(server.id, [
+    {
+      ...book,
+      id: 'primary:1:10:500',
+      fileId: 500,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: true,
+    },
+    {
+      ...book,
+      id: 'primary:1:10:501',
+      fileId: 501,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+    },
+  ]);
+
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+  expect(await db.getPendingSync(server.id)).toEqual([]);
+  expect(await db.getReadingState('primary:1:10:501')).toMatchObject({
+    pendingSync: false,
+  });
+});

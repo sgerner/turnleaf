@@ -8,8 +8,15 @@
   const ZOOM_STEP = 1.35;
   const KEYBOARD_PAN_STEP_PX = 64;
   const KEYBOARD_PAN_FAST_STEP_PX = 160;
+  const CAPTION_LINE_SCROLL_PX = 40;
+  const CAPTION_PAGE_SCROLL_RATIO = 0.875;
+  const MIN_STAGE_HEIGHT_PX = 120;
   const FALLBACK_STAGE_WIDTH = 390;
   const FALLBACK_STAGE_HEIGHT = 700;
+  const TAP_SLOP_PX = 10;
+  const DOUBLE_TAP_MAX_DELAY_MS = 320;
+  const DOUBLE_TAP_MAX_DISTANCE_PX = 32;
+  const TOUCH_DBLCLICK_SUPPRESS_MS = 400;
 
   type ActivePointer = {
     id: number;
@@ -26,29 +33,60 @@
     startPanY: number;
   };
 
+  type SingleTapCandidate = {
+    pointerId: number;
+    pointerType: string;
+    startX: number;
+    startY: number;
+    startedInsideImage: boolean;
+    maxTravel: number;
+    invalidated: boolean;
+  };
+
   let {
     illustration,
     inert = false,
     onClose,
+    onOutroEnd,
     dialogElement = $bindable<HTMLElement | null>(null),
   }: {
     illustration: ReaderIllustration;
     inert?: boolean;
     onClose: () => void;
+    onOutroEnd?: () => void;
     dialogElement?: HTMLElement | null;
   } = $props();
 
   let stageElement = $state<HTMLDivElement | null>(null);
-  let stageWidth = $state(FALLBACK_STAGE_WIDTH);
-  let stageHeight = $state(FALLBACK_STAGE_HEIGHT);
+  let captionElement = $state<HTMLElement | null>(null);
+  let captionOverflowing = $state(false);
+  let imageElement = $state<HTMLImageElement | null>(null);
+  let zoomOutButton = $state<HTMLButtonElement | null>(null);
+  let zoomInButton = $state<HTMLButtonElement | null>(null);
+  let stageWidth = $state(
+    typeof window !== 'undefined' && window.innerWidth > 0
+      ? window.innerWidth
+      : FALLBACK_STAGE_WIDTH,
+  );
+  let stageHeight = $state(
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? Math.max(MIN_STAGE_HEIGHT_PX, window.innerHeight - 140)
+      : FALLBACK_STAGE_HEIGHT,
+  );
   let loadedDimensions = $state<{ src: string; width: number; height: number } | null>(null);
   let userScale = $state<{ src: string; value: number } | null>(null);
   let userPan = $state<{ src: string; x: number; y: number }>({ src: '', x: 0, y: 0 });
+  let surfaceOverride = $state<{ src: string; initial: boolean; value: boolean } | null>(null);
   let isDragging = $state(false);
 
   let activePointers: ActivePointer[] = [];
   let dragLastPoint: { x: number; y: number } | null = null;
   let pinchGesture: PinchGesture | null = null;
+  let singleTapCandidate: SingleTapCandidate | null = null;
+  let lastTouchTap: { time: number; x: number; y: number } | null = null;
+  let lastTouchDoubleTapAt = 0;
+  let lastPointerDragAt = 0;
+  let backdropClosedByPointerAt = 0;
 
   const naturalWidth = $derived(
     loadedDimensions?.src === illustration.src && loadedDimensions.width > 0
@@ -108,6 +146,12 @@
   const canZoomOut = $derived(scale > minScale + 0.002);
   const canZoomIn = $derived(scale < maxScale - 0.002);
   const zoomPercent = $derived(Math.max(1, Math.round(scale * 100)));
+  const defaultLightSurface = $derived(Boolean(illustration.preferLightSurface));
+  const lightSurface = $derived(
+    surfaceOverride?.src === illustration.src && surfaceOverride.initial === defaultLightSurface
+      ? surfaceOverride.value
+      : defaultLightSurface,
+  );
 
   const primaryCaption = $derived(illustration.caption || illustration.alt);
   const secondaryDescription = $derived(
@@ -118,6 +162,59 @@
       : '',
   );
   const hasMetadataFooter = $derived(Boolean(primaryCaption));
+  const imageTextSource = $derived<'alt' | 'caption' | 'fallback'>(
+    illustration.alt ? 'alt' : illustration.caption ? 'caption' : 'fallback',
+  );
+  const imageLang = $derived(
+    imageTextSource === 'alt'
+      ? illustration.altLang || undefined
+      : imageTextSource === 'caption'
+        ? illustration.captionLang || undefined
+        : undefined,
+  );
+  const imageDir = $derived(
+    imageTextSource === 'alt'
+      ? illustration.altDir || undefined
+      : imageTextSource === 'caption'
+        ? illustration.captionDir || undefined
+        : undefined,
+  );
+  const primaryCaptionLang = $derived(
+    illustration.caption
+      ? illustration.captionLang || undefined
+      : illustration.alt
+        ? illustration.altLang || undefined
+        : undefined,
+  );
+  const primaryCaptionDir = $derived(
+    illustration.caption
+      ? illustration.captionDir || undefined
+      : illustration.alt
+        ? illustration.altDir || undefined
+        : undefined,
+  );
+  const secondaryDescriptionLang = $derived(
+    secondaryDescription ? illustration.altLang || undefined : undefined,
+  );
+  const secondaryDescriptionDir = $derived(
+    secondaryDescription ? illustration.altDir || undefined : undefined,
+  );
+
+  function buildLocaleAttrs(
+    lang: string | undefined,
+    dir: ReaderIllustration['altDir'],
+  ): { lang?: string; dir?: 'ltr' | 'rtl' | 'auto' } {
+    return {
+      ...(lang ? { lang } : {}),
+      ...(dir ? { dir } : {}),
+    };
+  }
+
+  const imageTextAttrs = $derived(buildLocaleAttrs(imageLang, imageDir));
+  const primaryCaptionAttrs = $derived(buildLocaleAttrs(primaryCaptionLang, primaryCaptionDir));
+  const secondaryDescriptionAttrs = $derived(
+    buildLocaleAttrs(secondaryDescriptionLang, secondaryDescriptionDir),
+  );
 
   function measureStage(): void {
     const el = stageElement;
@@ -132,18 +229,66 @@
     }
     if (typeof window !== 'undefined') {
       stageWidth = Math.max(240, window.innerWidth || FALLBACK_STAGE_WIDTH);
-      stageHeight = Math.max(240, (window.innerHeight || 844) - 140);
+      stageHeight = Math.max(MIN_STAGE_HEIGHT_PX, (window.innerHeight || 844) - 140);
     }
   }
 
-  onMount(() => {
-    measureStage();
-    if (stageElement && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(() => measureStage());
-      observer.observe(stageElement);
-      return () => observer.disconnect();
+  function measureCaptionOverflow(): boolean {
+    const el = captionElement;
+    if (!el) {
+      captionOverflowing = false;
+      return false;
     }
-    return undefined;
+    const clientHeight = el.clientHeight;
+    const overflowing = clientHeight > 0 && el.scrollHeight - clientHeight > 1;
+    if (captionOverflowing !== overflowing) {
+      captionOverflowing = overflowing;
+    }
+    if (overflowing) {
+      if (el.getAttribute('tabindex') !== '0') {
+        el.setAttribute('tabindex', '0');
+      }
+    } else if (el.hasAttribute('tabindex')) {
+      el.removeAttribute('tabindex');
+    }
+    return overflowing;
+  }
+
+  $effect(() => {
+    void primaryCaption;
+    void secondaryDescription;
+    const currentCaption = captionElement;
+    if (!currentCaption) {
+      captionOverflowing = false;
+      return;
+    }
+    queueMicrotask(() => {
+      measureStage();
+      measureCaptionOverflow();
+    });
+  });
+
+  onMount(() => {
+    const syncMeasurements = () => {
+      measureStage();
+      measureCaptionOverflow();
+    };
+    syncMeasurements();
+    const el = stageElement;
+    el?.addEventListener('click', handleStageClick);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMeasurements) : null;
+    if (observer) {
+      if (dialogElement) observer.observe(dialogElement);
+      if (el) observer.observe(el);
+      if (captionElement) observer.observe(captionElement);
+    }
+    window.addEventListener('resize', syncMeasurements);
+    return () => {
+      el?.removeEventListener('click', handleStageClick);
+      observer?.disconnect();
+      window.removeEventListener('resize', syncMeasurements);
+    };
   });
 
   function handleImageLoad(event: Event): void {
@@ -157,6 +302,21 @@
       };
     }
     measureStage();
+    measureCaptionOverflow();
+  }
+
+  function captureZoomButtonFocus(): { outFocused: boolean; inFocused: boolean } {
+    const focused = typeof document !== 'undefined' ? document.activeElement : null;
+    return {
+      outFocused: Boolean(zoomOutButton && focused === zoomOutButton),
+      inFocused: Boolean(zoomInButton && focused === zoomInButton),
+    };
+  }
+
+  function syncDisabledZoomFocus(focusState: { outFocused: boolean; inFocused: boolean }): void {
+    if ((focusState.outFocused && !canZoomOut) || (focusState.inFocused && !canZoomIn)) {
+      stageElement?.focus({ preventScroll: true });
+    }
   }
 
   function applyScaleAtOffset(
@@ -167,6 +327,7 @@
     basePanX = panX,
     basePanY = panY,
   ): void {
+    const focusState = captureZoomButtonFocus();
     const nextScale = clampScaleValue(targetScale);
     const nextMaxPanX = maxPanFor(naturalWidth * nextScale, stageWidth);
     const nextMaxPanY = maxPanFor(naturalHeight * nextScale, stageHeight);
@@ -179,6 +340,7 @@
       x: clampPanValue(rawNextPanX, nextMaxPanX),
       y: clampPanValue(rawNextPanY, nextMaxPanY),
     };
+    syncDisabledZoomFocus(focusState);
   }
 
   function zoomIn(): void {
@@ -192,13 +354,25 @@
   }
 
   function resetToFit(): void {
+    const focusState = captureZoomButtonFocus();
     userScale = null;
     userPan = { src: illustration.src, x: 0, y: 0 };
+    syncDisabledZoomFocus(focusState);
   }
 
   function resetToActualSize(): void {
+    const focusState = captureZoomButtonFocus();
     userScale = { src: illustration.src, value: 1 };
     userPan = { src: illustration.src, x: 0, y: 0 };
+    syncDisabledZoomFocus(focusState);
+  }
+
+  function toggleLightSurface(): void {
+    surfaceOverride = {
+      src: illustration.src,
+      initial: defaultLightSurface,
+      value: !lightSurface,
+    };
   }
 
   function panBy(deltaX: number, deltaY: number): void {
@@ -251,6 +425,66 @@
     };
   }
 
+  function resolveStageBounds(): { left: number; top: number; width: number; height: number } {
+    const rect = stageElement?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) {
+      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+    return { left: 0, top: 0, width: Math.max(1, stageWidth), height: Math.max(1, stageHeight) };
+  }
+
+  function isPointInsideStage(clientX: number, clientY: number): boolean {
+    const stage = resolveStageBounds();
+    return (
+      clientX >= stage.left &&
+      clientX <= stage.left + stage.width &&
+      clientY >= stage.top &&
+      clientY <= stage.top + stage.height
+    );
+  }
+
+  function isPointInsideImage(
+    clientX: number,
+    clientY: number,
+    target: EventTarget | null,
+  ): boolean {
+    if (target instanceof Node && imageElement && imageElement.contains(target)) {
+      return true;
+    }
+    const imgRect = imageElement?.getBoundingClientRect();
+    if (imgRect && imgRect.width > 0 && imgRect.height > 0) {
+      return (
+        clientX >= imgRect.left &&
+        clientX <= imgRect.right &&
+        clientY >= imgRect.top &&
+        clientY <= imgRect.bottom
+      );
+    }
+    const stage = resolveStageBounds();
+    const centerX = stage.left + stage.width / 2 + panX;
+    const centerY = stage.top + stage.height / 2 + panY;
+    const halfWidth = renderedWidth / 2;
+    const halfHeight = renderedHeight / 2;
+    return (
+      clientX >= centerX - halfWidth &&
+      clientX <= centerX + halfWidth &&
+      clientY >= centerY - halfHeight &&
+      clientY <= centerY + halfHeight
+    );
+  }
+
+  function toggleStageZoomAt(clientX: number, clientY: number): void {
+    measureStage();
+    if (!isFit) {
+      resetToFit();
+      return;
+    }
+    const offset = isPointInsideStage(clientX, clientY)
+      ? stageFocusOffset(clientX, clientY)
+      : { x: 0, y: 0 };
+    applyScaleAtOffset(clampScaleValue(Math.max(1, fitScale * 2)), offset.x, offset.y);
+  }
+
   function handleStagePointerDown(event: PointerEvent): void {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     measureStage();
@@ -268,7 +502,20 @@
       dragLastPoint = { x: event.clientX, y: event.clientY };
       pinchGesture = null;
       isDragging = canPan;
+      singleTapCandidate = {
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        startX: event.clientX,
+        startY: event.clientY,
+        startedInsideImage: isPointInsideImage(event.clientX, event.clientY, event.target),
+        maxTravel: 0,
+        invalidated: false,
+      };
     } else if (activePointers.length >= 2) {
+      if (singleTapCandidate) {
+        singleTapCandidate.invalidated = true;
+      }
+      lastTouchTap = null;
       const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
       pinchGesture = {
         startDistance: metrics.distance,
@@ -292,7 +539,22 @@
       y: event.clientY,
     };
 
+    if (singleTapCandidate && singleTapCandidate.pointerId === event.pointerId) {
+      const travel = Math.hypot(
+        event.clientX - singleTapCandidate.startX,
+        event.clientY - singleTapCandidate.startY,
+      );
+      if (travel > singleTapCandidate.maxTravel) {
+        singleTapCandidate.maxTravel = travel;
+      }
+      if (travel > TAP_SLOP_PX) {
+        singleTapCandidate.invalidated = true;
+        lastPointerDragAt = Date.now();
+      }
+    }
+
     if (activePointers.length >= 2 && pinchGesture) {
+      const focusState = captureZoomButtonFocus();
       const metrics = pointerPairMetrics(activePointers[0]!, activePointers[1]!);
       const targetScale = pinchGesture.startScale * (metrics.distance / pinchGesture.startDistance);
       const startOffset = stageFocusOffset(pinchGesture.startMidX, pinchGesture.startMidY);
@@ -310,6 +572,7 @@
         x: clampPanValue(rawPanX, nextMaxPanX),
         y: clampPanValue(rawPanY, nextMaxPanY),
       };
+      syncDisabledZoomFocus(focusState);
       return;
     }
 
@@ -325,6 +588,14 @@
   }
 
   function handleStagePointerEnd(event: PointerEvent): void {
+    const candidate =
+      singleTapCandidate && singleTapCandidate.pointerId === event.pointerId
+        ? singleTapCandidate
+        : null;
+    if (candidate) {
+      singleTapCandidate = null;
+    }
+
     activePointers = activePointers.filter((entry) => entry.id !== event.pointerId);
     if (stageElement?.hasPointerCapture?.(event.pointerId)) {
       stageElement.releasePointerCapture(event.pointerId);
@@ -339,6 +610,70 @@
       pinchGesture = null;
       isDragging = false;
     }
+
+    if (event.type === 'pointercancel') {
+      lastTouchTap = null;
+      return;
+    }
+    if (
+      event.type !== 'pointerup' ||
+      !candidate ||
+      candidate.invalidated ||
+      activePointers.length > 0
+    ) {
+      return;
+    }
+
+    const totalTravel = Math.max(
+      candidate.maxTravel,
+      Math.hypot(event.clientX - candidate.startX, event.clientY - candidate.startY),
+    );
+    if (totalTravel > TAP_SLOP_PX) return;
+
+    const endedInsideImage = isPointInsideImage(event.clientX, event.clientY, event.target);
+    if (
+      !candidate.startedInsideImage &&
+      !endedInsideImage &&
+      isPointInsideStage(event.clientX, event.clientY)
+    ) {
+      lastTouchTap = null;
+      backdropClosedByPointerAt = Date.now();
+      onClose();
+      return;
+    }
+
+    if (candidate.startedInsideImage && endedInsideImage && candidate.pointerType !== 'mouse') {
+      const now = Date.now();
+      if (
+        lastTouchTap &&
+        now - lastTouchTap.time <= DOUBLE_TAP_MAX_DELAY_MS &&
+        Math.hypot(event.clientX - lastTouchTap.x, event.clientY - lastTouchTap.y) <=
+          DOUBLE_TAP_MAX_DISTANCE_PX
+      ) {
+        lastTouchTap = null;
+        lastTouchDoubleTapAt = now;
+        toggleStageZoomAt(event.clientX, event.clientY);
+      } else {
+        lastTouchTap = { time: now, x: event.clientX, y: event.clientY };
+      }
+    }
+  }
+
+  function handleStageClick(event: MouseEvent): void {
+    const now = Date.now();
+    if (
+      now - backdropClosedByPointerAt < TOUCH_DBLCLICK_SUPPRESS_MS ||
+      now - lastPointerDragAt < TOUCH_DBLCLICK_SUPPRESS_MS
+    ) {
+      return;
+    }
+    measureStage();
+    if (
+      isPointInsideStage(event.clientX, event.clientY) &&
+      !isPointInsideImage(event.clientX, event.clientY, event.target)
+    ) {
+      onClose();
+    }
   }
 
   function handleStageWheel(event: WheelEvent): void {
@@ -350,22 +685,71 @@
   }
 
   function handleStageDoubleClick(event: MouseEvent): void {
+    if (Date.now() - lastTouchDoubleTapAt < TOUCH_DBLCLICK_SUPPRESS_MS) return;
     measureStage();
-    if (isActualSize) {
-      resetToFit();
+    if (
+      isPointInsideStage(event.clientX, event.clientY) &&
+      !isPointInsideImage(event.clientX, event.clientY, event.target)
+    ) {
       return;
     }
-    const offset = stageFocusOffset(event.clientX, event.clientY);
-    applyScaleAtOffset(1, offset.x, offset.y);
+    toggleStageZoomAt(event.clientX, event.clientY);
+  }
+
+  function handleCaptionKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const el = captionElement;
+    if (!el) return;
+    measureCaptionOverflow();
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScrollTop <= 0) return;
+
+    const pageStep = Math.max(
+      CAPTION_LINE_SCROLL_PX,
+      Math.round(el.clientHeight * CAPTION_PAGE_SCROLL_RATIO),
+    );
+    let nextScrollTop: number | null = null;
+    if (event.key === 'ArrowDown') {
+      nextScrollTop = Math.min(maxScrollTop, el.scrollTop + CAPTION_LINE_SCROLL_PX);
+    } else if (event.key === 'ArrowUp') {
+      nextScrollTop = Math.max(0, el.scrollTop - CAPTION_LINE_SCROLL_PX);
+    } else if (event.key === 'PageDown') {
+      nextScrollTop = Math.min(maxScrollTop, el.scrollTop + pageStep);
+    } else if (event.key === 'PageUp') {
+      nextScrollTop = Math.max(0, el.scrollTop - pageStep);
+    } else if (event.key === 'Home') {
+      nextScrollTop = 0;
+    } else if (event.key === 'End') {
+      nextScrollTop = maxScrollTop;
+    }
+    if (nextScrollTop === null) return;
+    event.preventDefault();
+    if (el.scrollTop !== nextScrollTop) {
+      el.scrollTop = nextScrollTop;
+      el.dispatchEvent(new Event('scroll'));
+    }
   }
 
   function handleDialogKeydown(event: KeyboardEvent): void {
+    measureCaptionOverflow();
     if (dialogElement) {
       trapModalKeydown(event, dialogElement, onClose);
     }
     if (event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
+    const inCaption =
+      captionElement !== null &&
+      event.target instanceof Node &&
+      captionElement.contains(event.target);
     const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP_PX : KEYBOARD_PAN_STEP_PX;
     if (event.key === '+' || event.key === '=') {
       event.preventDefault();
@@ -379,16 +763,22 @@
     } else if (event.key === '1') {
       event.preventDefault();
       resetToActualSize();
-    } else if (event.key === 'ArrowLeft') {
+    } else if (
+      !inCaption &&
+      !event.shiftKey &&
+      (event.key === 'PageDown' || event.key === 'PageUp')
+    ) {
+      handleCaptionKeydown(event);
+    } else if (!inCaption && canPan && event.key === 'ArrowLeft') {
       event.preventDefault();
       panBy(step, 0);
-    } else if (event.key === 'ArrowRight') {
+    } else if (!inCaption && canPan && event.key === 'ArrowRight') {
       event.preventDefault();
       panBy(-step, 0);
-    } else if (event.key === 'ArrowUp') {
+    } else if (!inCaption && canPan && event.key === 'ArrowUp') {
       event.preventDefault();
       panBy(0, step);
-    } else if (event.key === 'ArrowDown') {
+    } else if (!inCaption && canPan && event.key === 'ArrowDown') {
       event.preventDefault();
       panBy(0, -step);
     }
@@ -408,6 +798,7 @@
     : 'reader-image-viewer-help'}
   tabindex="-1"
   onkeydown={handleDialogKeydown}
+  onoutroend={onOutroEnd}
   transition:fade={{ duration: 120 }}
 >
   <h2 id="reader-image-viewer-title" class="sr-only">
@@ -420,11 +811,12 @@
   <header class="viewer-toolbar">
     <div class="viewer-controls">
       <button
+        data-viewer-action="zoom-out"
+        bind:this={zoomOutButton}
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
-        class:viewer-btn-limit={!canZoomOut}
         type="button"
+        disabled={!canZoomOut}
         aria-label={t('reader.imageViewer.zoomOut')}
-        aria-disabled={!canZoomOut}
         title={t('reader.imageViewer.zoomOut')}
         onclick={zoomOut}
       >
@@ -438,11 +830,12 @@
       </span>
 
       <button
+        data-viewer-action="zoom-in"
+        bind:this={zoomInButton}
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
-        class:viewer-btn-limit={!canZoomIn}
         type="button"
+        disabled={!canZoomIn}
         aria-label={t('reader.imageViewer.zoomIn')}
-        aria-disabled={!canZoomIn}
         title={t('reader.imageViewer.zoomIn')}
         onclick={zoomIn}
       >
@@ -452,9 +845,11 @@
       </button>
 
       <button
-        class:active-mode={isFit}
-        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
+        class="btn viewer-btn viewer-text-btn {isFit
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
         type="button"
+        data-pressed-indicator
         aria-label={t('reader.imageViewer.fitAriaLabel')}
         aria-pressed={isFit}
         title={t('reader.imageViewer.fitAriaLabel')}
@@ -464,15 +859,31 @@
       </button>
 
       <button
-        class:active-mode={isActualSize}
-        class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-text-btn"
+        class="btn viewer-btn viewer-text-btn {isActualSize
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
         type="button"
+        data-pressed-indicator
         aria-label={t('reader.imageViewer.actualSizeAriaLabel')}
         aria-pressed={isActualSize}
         title={t('reader.imageViewer.actualSizeAriaLabel')}
         onclick={resetToActualSize}
       >
         {t('reader.imageViewer.actualSize')}
+      </button>
+
+      <button
+        class="btn viewer-btn viewer-text-btn {lightSurface
+          ? 'preset-filled-primary-700-300'
+          : 'preset-tonal-surface preset-outlined-surface-300-700'}"
+        type="button"
+        data-pressed-indicator
+        aria-label={t('reader.imageViewer.paperAriaLabel')}
+        aria-pressed={lightSurface}
+        title={t('reader.imageViewer.paperAriaLabel')}
+        onclick={toggleLightSurface}
+      >
+        {t('reader.imageViewer.paper')}
       </button>
 
       <button
@@ -545,7 +956,8 @@
     </div>
 
     <button
-      class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+      data-viewer-action="close"
+      class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-close-btn"
       type="button"
       aria-label={t('reader.imageViewer.closeAriaLabel')}
       title={t('common.close')}
@@ -578,22 +990,39 @@
     ondblclick={handleStageDoubleClick}
   >
     <img
+      bind:this={imageElement}
       class="viewer-image"
+      class:viewer-image-light-surface={lightSurface}
       src={illustration.src}
       alt={illustration.alt || illustration.caption || t('reader.imageViewer.illustrationAlt')}
+      {...imageTextAttrs}
       draggable="false"
       onload={handleImageLoad}
       style:width={`${renderedWidth}px`}
       style:height={`${renderedHeight}px`}
+      style:background-color={lightSurface
+        ? 'color-mix(in oklab, var(--color-surface-50, #ffffff) 35%, #ffffff)'
+        : undefined}
       style:transform={`translate3d(calc(-50% + ${panX}px), calc(-50% + ${panY}px), 0)`}
     />
   </div>
 
   {#if hasMetadataFooter}
-    <footer id="reader-image-viewer-caption" class="viewer-caption">
-      <p class="viewer-caption-primary">{primaryCaption}</p>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <footer
+      bind:this={captionElement}
+      id="reader-image-viewer-caption"
+      class="viewer-caption"
+      tabindex={captionOverflowing ? 0 : undefined}
+      onkeydown={handleCaptionKeydown}
+    >
+      <p class="viewer-caption-primary" {...primaryCaptionAttrs}>
+        {primaryCaption}
+      </p>
       {#if secondaryDescription}
-        <p class="viewer-caption-secondary">{secondaryDescription}</p>
+        <p class="viewer-caption-secondary" {...secondaryDescriptionAttrs}>
+          {secondaryDescription}
+        </p>
       {/if}
     </footer>
   {/if}
@@ -601,11 +1030,13 @@
 
 <style>
   .reader-image-viewer {
+    box-sizing: border-box;
     position: fixed;
     inset: 0;
     z-index: 40;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
     background: var(--reader-background, var(--color-surface-50));
     color: var(--reader-text, var(--color-surface-950));
     color-scheme: inherit;
@@ -614,69 +1045,75 @@
   }
 
   .viewer-toolbar {
+    box-sizing: border-box;
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.375rem;
-    padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-    padding-bottom: 0.5rem;
-    padding-left: max(0.75rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
-    padding-right: max(0.75rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: max(8px, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    padding-bottom: 8px;
+    padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     border-bottom: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     background: var(--reader-background, var(--color-surface-50));
     flex-shrink: 0;
   }
 
   .viewer-controls {
-    display: flex;
-    flex: 1 1 0%;
-    min-width: 0;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem;
+    display: contents;
   }
 
   .viewer-btn {
-    flex: 0 0 auto;
-    min-width: 3rem;
-    min-height: 3rem;
-    padding-inline: 0.625rem;
+    box-sizing: border-box;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 6px 10px;
+    gap: 4px;
+    border-radius: 8px;
+    font-size: clamp(13px, 0.875rem, 15px);
+    line-height: 1.2;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  .viewer-close-btn {
+    margin-inline-start: auto;
   }
 
   .viewer-text-btn {
-    font-size: 0.875rem;
     font-weight: 600;
   }
 
+  .viewer-btn:disabled,
   .viewer-btn-limit {
     opacity: 0.45;
-  }
-
-  .active-mode {
-    border: 2px solid currentColor;
-    font-weight: 600;
+    cursor: default;
   }
 
   .viewer-icon {
-    width: 1.25rem;
-    height: 1.25rem;
+    width: clamp(18px, 1.25rem, 20px);
+    height: clamp(18px, 1.25rem, 20px);
     flex: 0 0 auto;
   }
 
   .viewer-zoom-readout {
-    min-width: 3.25rem;
+    min-width: 42px;
+    padding-inline: 2px;
     text-align: center;
-    font-size: 0.875rem;
+    font-size: clamp(12px, 0.875rem, 14px);
+    line-height: 1.2;
     font-weight: 600;
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
 
   .viewer-stage {
     position: relative;
-    flex: 1 1 0%;
-    min-height: 0;
+    flex: 1 1 120px;
+    min-height: 120px;
     width: 100%;
     overflow: hidden;
     touch-action: none;
@@ -703,35 +1140,73 @@
     -webkit-user-drag: none;
   }
 
+  .viewer-image-light-surface {
+    background-color: #f8fafc;
+    background-color: color-mix(in oklab, var(--color-surface-50, #ffffff) 35%, #ffffff);
+  }
+
   .viewer-caption {
-    flex-shrink: 0;
-    max-height: 28dvh;
+    box-sizing: border-box;
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: clamp(64px, 24vh, 180px);
+    max-height: clamp(64px, 24dvh, 180px);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     user-select: text;
+    outline-offset: -2px;
     border-top: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     background: var(--reader-background, var(--color-surface-50));
-    padding-top: 0.625rem;
-    padding-bottom: max(
-      0.75rem,
-      env(safe-area-inset-bottom, 0px),
-      var(--safe-area-inset-bottom, 0px)
-    );
-    padding-left: max(1rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
-    padding-right: max(1rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    padding-top: 8px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
   }
 
   .viewer-caption-primary {
-    font-size: 0.875rem;
-    line-height: 1.45;
+    font-size: clamp(14px, 0.875rem, 18px);
+    line-height: 1.4;
   }
 
   .viewer-caption-secondary {
-    margin-top: 0.25rem;
-    font-size: 0.8125rem;
-    line-height: 1.4;
+    margin-top: 4px;
+    font-size: clamp(13px, 0.8125rem, 16px);
+    line-height: 1.35;
     opacity: 0.85;
+  }
+
+  @media (max-width: 380px), (max-height: 440px) {
+    .viewer-toolbar {
+      gap: 4px;
+      padding-top: max(6px, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+      padding-bottom: 6px;
+      padding-left: max(6px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+      padding-right: max(6px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    }
+
+    .viewer-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 4px 6px;
+      font-size: clamp(12px, 0.8125rem, 13px);
+    }
+
+    .viewer-zoom-readout {
+      min-width: 34px;
+      font-size: clamp(12px, 0.8125rem, 13px);
+    }
+
+    .viewer-caption {
+      padding-top: 6px;
+      padding-bottom: max(
+        8px,
+        env(safe-area-inset-bottom, 0px),
+        var(--safe-area-inset-bottom, 0px)
+      );
+      padding-left: max(10px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+      padding-right: max(10px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    }
   }
 </style>

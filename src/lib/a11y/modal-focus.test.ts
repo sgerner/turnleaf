@@ -324,6 +324,37 @@ it('preserves focus on an available control when another view mounts', async () 
   expect(document.activeElement).toBe(first);
 });
 
+it('skips aria-disabled controls during initial focus, Tab wrapping, and focus restoration', async () => {
+  first.setAttribute('aria-disabled', 'true');
+  expect(isFocusableElement(first)).toBe(false);
+  expect(isFocusableElement(last)).toBe(true);
+
+  focusFirstElement(dialog);
+  expect(document.activeElement).toBe(last);
+
+  const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  trapModalKeydown(forward, dialog, vi.fn());
+  expect(forward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+
+  first.focus();
+  const fromDisabledBackward = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(fromDisabledBackward, dialog, vi.fn());
+  expect(fromDisabledBackward.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(last);
+
+  const fallback = document.createElement('button');
+  document.body.append(fallback);
+  restoreModalFocus(first, fallback);
+  await tick();
+  expect(document.activeElement).toBe(fallback);
+});
+
 it('restores focus across connected iframes for HTML and SVG controls and falls back when the iframe unloads or becomes inert', async () => {
   const fallback = document.createElement('button');
   document.body.append(fallback);
@@ -333,8 +364,10 @@ it('restores focus across connected iframes for HTML and SVG controls and falls 
   const iframeDoc = iframe.contentDocument!;
   const iframeImg = iframeDoc.createElement('img');
   iframeImg.setAttribute('tabindex', '0');
+  iframeImg.setAttribute('role', 'button');
   const iframeSvg = iframeDoc.createElementNS('http://www.w3.org/2000/svg', 'svg');
   iframeSvg.setAttribute('tabindex', '0');
+  iframeSvg.setAttribute('role', 'button');
   iframeDoc.body.append(iframeImg, iframeSvg);
 
   const frameFocusSpy = vi.spyOn(iframe, 'focus');

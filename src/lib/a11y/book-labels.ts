@@ -9,6 +9,8 @@ export type BookLabelTarget = Pick<
   | 'series'
   | 'pages'
   | 'pagesRead'
+  | 'localPercentage'
+  | 'hasActiveLocator'
   | 'downloadPath'
   | 'downloadOutdated'
   | 'remoteAvailable'
@@ -25,8 +27,28 @@ export interface OpenBookLabelOptions extends BookStatusOptions {
   includeProgress?: boolean;
 }
 
-function progressPercent(book: Pick<BookRecord, 'pages' | 'pagesRead'>): number {
-  return book.pages > 0 ? Math.min(100, (book.pagesRead / book.pages) * 100) : 0;
+function progressPercent(
+  book: Pick<BookRecord, 'pages' | 'pagesRead' | 'localPercentage' | 'hasActiveLocator'>,
+): number {
+  if (book.pages <= 0) return 0;
+  if (book.pages === 1) {
+    if (book.hasActiveLocator) {
+      return typeof book.localPercentage === 'number' && book.localPercentage > 0
+        ? Math.min(99, Math.max(0, book.localPercentage * 100))
+        : 0;
+    }
+    if (book.pagesRead >= 1) return 100;
+    return typeof book.localPercentage === 'number' && book.localPercentage > 0
+      ? Math.min(100, Math.max(0, book.localPercentage * 100))
+      : 0;
+  }
+  if (book.pagesRead > 0) {
+    return Math.min(100, (book.pagesRead / book.pages) * 100);
+  }
+  if (typeof book.localPercentage === 'number' && book.localPercentage > 0) {
+    return Math.min(99, Math.max(0, book.localPercentage * 100));
+  }
+  return 0;
 }
 
 export function distinctBookSeries(book: Pick<BookRecord, 'title' | 'series'>): string | null {

@@ -63,6 +63,7 @@ android {
     lint {
         abortOnError = true
         warningsAsErrors = true
+        checkTestSources = true
         baseline = file('lint-baseline.xml')
         informational += ['AndroidGradlePluginVersion', 'GradleDependency', 'NewerVersionAvailable']
     }

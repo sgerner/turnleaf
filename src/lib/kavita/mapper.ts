@@ -39,7 +39,6 @@ function seriesCoverToken(series: KavitaSeries): string {
     optionalFlagToken(series.hasCoverImage),
     optionalFlagToken(series.coverImageLocked),
     coverTextToken(series.coverImage),
-    coverDateToken(series.lastModifiedUtc),
     coverDateToken(series.lastFolderScanned),
   ];
   if (!parts.some((part) => part.length > 0)) return '';
@@ -124,6 +123,7 @@ export function partitionSeriesDelta(
 
 export interface CatalogSweepTracker {
   readonly fetchedBookIds: Set<string>;
+  readonly reconciledSeriesIds: Set<number>;
   readonly keptFingerprintSeriesIds: Set<number>;
   readonly missingSeriesIds: Set<number>;
   readonly failedSeriesIds: Set<number>;
@@ -132,11 +132,13 @@ export interface CatalogSweepTracker {
 
 export function createCatalogSweepTracker(): CatalogSweepTracker {
   const fetchedBookIds = new Set<string>();
+  const reconciledSeriesIds = new Set<number>();
   const keptFingerprintSeriesIds = new Set<number>();
   const missingSeriesIds = new Set<number>();
   const failedSeriesIds = new Set<number>();
   return {
     fetchedBookIds,
+    reconciledSeriesIds,
     keptFingerprintSeriesIds,
     missingSeriesIds,
     failedSeriesIds,
@@ -174,7 +176,13 @@ export function mapSeriesToBooks(
       volumeById.set(volume.id, volume);
       let epubCount = 0;
       for (const chapter of volume.chapters) {
-        if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) {
+        const multiFile = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+        if (
+          !multiFile &&
+          chapter.format !== undefined &&
+          chapter.format !== null &&
+          chapter.format !== 3
+        ) {
           continue;
         }
         if (!chapter.files.some(isEpubFile)) continue;
@@ -201,7 +209,15 @@ export function mapSeriesToBooks(
   ): void => {
     for (const chapter of chapters) {
       if (seen.has(chapter.id)) continue;
-      if (chapter.format !== undefined && chapter.format !== null && chapter.format !== 3) continue;
+      const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+      if (
+        !multiFileChapter &&
+        chapter.format !== undefined &&
+        chapter.format !== null &&
+        chapter.format !== 3
+      ) {
+        continue;
+      }
       const epubFiles = chapter.files.filter(isEpubFile);
       if (epubFiles.length === 0) continue;
       seen.add(chapter.id);
@@ -222,15 +238,13 @@ export function mapSeriesToBooks(
       const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       const hasMultipleEpubs = epubFiles.length > 1;
-      const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
+      const syncProgress = !multiFileChapter;
       const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
-      const primaryFileId = sortedEpubIds[0]!;
       const epubRankByFileId = new Map<number, number>(
         sortedEpubIds.map((fileId, rank) => [fileId, rank]),
       );
       for (const file of epubFiles) {
         const epubIndex = epubRankByFileId.get(file.id) ?? 0;
-        const isPrimary = !hasMultipleEpubs || file.id === primaryFileId;
         candidates.push(
           mapFileToBook(
             serverId,
@@ -240,7 +254,7 @@ export function mapSeriesToBooks(
             epubIndex,
             multiFileChapter,
             hasMultipleEpubs,
-            isPrimary,
+            syncProgress,
             volume,
             multiChapterVolume,
             coverVolume,
@@ -276,6 +290,47 @@ export function mapSeriesToBooks(
   return books;
 }
 
+export function formatMappedBookId(
+  serverId: string,
+  seriesId: number,
+  chapterId: number,
+  fileId?: number | null,
+  hasMultipleEpubs = false,
+): string {
+  return hasMultipleEpubs && fileId != null
+    ? `${serverId}:${seriesId}:${chapterId}:${fileId}`
+    : `${serverId}:${seriesId}:${chapterId}`;
+}
+
+export function remapCatalogBooksToServer(
+  books: readonly BookRecord[],
+  nextServerId: string,
+): BookRecord[] {
+  const chapterCounts = new Map<string, number>();
+  for (const item of books) {
+    const chapterKey = `${item.seriesId}:${item.chapterId}`;
+    chapterCounts.set(chapterKey, (chapterCounts.get(chapterKey) ?? 0) + 1);
+  }
+  return books.map((item) => {
+    const chapterKey = `${item.seriesId}:${item.chapterId}`;
+    const hadQualifiedId =
+      item.fileId != null &&
+      item.id === `${item.serverId}:${item.seriesId}:${item.chapterId}:${item.fileId}`;
+    const hasMultipleEpubs = (chapterCounts.get(chapterKey) ?? 0) > 1 || hadQualifiedId;
+    return {
+      ...item,
+      id: formatMappedBookId(
+        nextServerId,
+        item.seriesId,
+        item.chapterId,
+        item.fileId,
+        hasMultipleEpubs,
+      ),
+      serverId: nextServerId,
+    };
+  });
+}
+
 function mapFileToBook(
   serverId: string,
   series: KavitaSeries,
@@ -284,7 +339,7 @@ function mapFileToBook(
   epubIndex: number,
   multiFileChapter: boolean,
   hasMultipleEpubs: boolean,
-  isPrimary: boolean,
+  syncProgress: boolean,
   volume?: KavitaVolume,
   multiChapterVolume = false,
   coverVolume: KavitaVolume | undefined = volume,
@@ -301,7 +356,7 @@ function mapFileToBook(
   const author = writerNames.length === 0 ? null : writerNames.join(', ');
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
   const rawPagesRead = chapter.pagesRead ?? 0;
-  const pagesRead = isPrimary ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
+  const pagesRead = syncProgress ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
   const fileName = sanitizeEpubFileName(file.fileName);
   const seriesName = series.name?.trim() ? series.name : null;
   const titleName = cleanTitleName(chapter.titleName);
@@ -314,9 +369,7 @@ function mapFileToBook(
   const title = titleName || untitledFallback || seriesName || `Book ${chapter.id}`;
   const bookSeries = seriesName && !sameTitle(title, seriesName) ? seriesName : null;
   const book: BookRecord = {
-    id: hasMultipleEpubs
-      ? `${serverId}:${series.id}:${chapter.id}:${file.id}`
-      : `${serverId}:${series.id}:${chapter.id}`,
+    id: formatMappedBookId(serverId, series.id, chapter.id, file.id, hasMultipleEpubs),
     serverId,
     libraryId: series.libraryId,
     seriesId: series.id,
@@ -333,14 +386,14 @@ function mapFileToBook(
     pages,
     pagesRead,
     createdAt: series.created,
-    lastReadAt: isPrimary ? lastReadAt(chapter) : null,
+    lastReadAt: syncProgress ? lastReadAt(chapter) : null,
     downloadPath: null,
     downloadStatus: 'none',
     fileSize: file.bytes,
     remoteFileSize: file.bytes,
     chapterEpubIndex: epubIndex,
     multiFileChapter,
-    syncProgress: isPrimary,
+    syncProgress,
     sortOrder: isSpecial ? null : usableSequenceNumber(chapter.sortOrder),
     minNumber: isSpecial ? null : usableSequenceNumber(chapter.minNumber),
     volumeNumber: isSpecial ? null : rawVolumeNumber,
@@ -356,7 +409,7 @@ function mapFileToBook(
       Boolean(coverVolume?.coverImage?.trim());
     book.hasCoverImage = series.hasCoverImage || hasSubCover;
   }
-  if (!isPrimary) {
+  if (!syncProgress) {
     book.remoteProgressKnown = false;
     book.remoteReadDateKnown = false;
   } else {
@@ -498,7 +551,6 @@ export function computeCoverKey(
     optionalFlagToken(series.hasCoverImage),
     optionalFlagToken(series.coverImageLocked),
     coverTextToken(series.coverImage),
-    coverDateToken(series.lastModifiedUtc),
     coverDateToken(series.lastFolderScanned),
   ];
   const base = `s${series.id}-v${chapter.volumeId}-c${chapter.id}.${scopes}`;

@@ -103,6 +103,30 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Filesystem: {
+    stat: vi.fn(),
+    mkdir: vi.fn(async () => {}),
+    getUri: vi.fn(async ({ path }: { path: string }) => ({ uri: `file://${path}` })),
+    readFile: vi.fn(),
+    writeFile: vi.fn(),
+    readdir: vi.fn(async () => ({ files: [] })),
+    rename: vi.fn(async () => {}),
+    deleteFile: vi.fn(async () => {}),
+    rmdir: vi.fn(async () => {}),
+  },
+}));
+
+vi.mock('../native/private-transfer', () => ({
+  AppPrivateTransfer: {
+    downloadFile: vi.fn(async () => ({})),
+    cancelTransfer: vi.fn(async () => {}),
+    addListener: vi.fn(async () => ({ remove: async () => {} })),
+    exportMarkdown: vi.fn(),
+  },
+}));
+
 const cacheCoverMock = vi.fn<
   (
     urls: string | readonly string[],
@@ -905,6 +929,159 @@ describe('Library scroll cover loading and cache clearing', () => {
 
     expect(blobCounter).toBeGreaterThan(50);
     expect(revokedUrls.length).toBeGreaterThan(0);
+    // Lazy $derived.by never builds coverKeysBySlot on Web when currentCoverKeyForSlot is unused
+    expect(indexCoverKeysBySlotCalls).toBe(0);
+  });
+
+  it('calls cacheCover once per offline card and runs at most one Filesystem.readdir across scrolled uncached viewports before retrying on reconnect', async () => {
+    isNativePlatform = true;
+    networkConnected = false;
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+
+    const { Filesystem } = await import('@capacitor/filesystem');
+    const { AppPrivateTransfer } = await import('../native/private-transfer');
+    const actualNativeDownload = await vi.importActual<typeof NativeDownloadModule>(
+      '../downloads/native-download',
+    );
+
+    const pngHeaderBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+    const pngBytes = Uint8Array.from(atob(pngHeaderBase64), (ch) => ch.charCodeAt(0));
+    const directory = `covers/${server.id}`;
+    const storedFiles = new Map<string, { size: number; mtime: number }>([
+      [`${directory}/s1-v1-c1--old.img`, { size: pngBytes.length, mtime: 10 }],
+      [`${directory}/2.img`, { size: pngBytes.length, mtime: 12 }],
+    ]);
+
+    vi.mocked(Filesystem.stat)
+      .mockReset()
+      .mockImplementation(async ({ path }) => {
+        if (path === directory) {
+          return {
+            type: 'directory',
+            size: 0,
+            name: path,
+            mtime: 0,
+            uri: `file://${path}`,
+          };
+        }
+        const entry = storedFiles.get(path);
+        if (!entry) throw Object.assign(new Error('missing'), { code: 'OS-PLUG-FILE-0008' });
+        return {
+          type: 'file',
+          size: entry.size,
+          name: path.split('/').at(-1) ?? path,
+          mtime: entry.mtime,
+          uri: `file://${path}`,
+        };
+      });
+    vi.mocked(Filesystem.readFile)
+      .mockReset()
+      .mockImplementation(async ({ offset = 0, length }: { offset?: number; length?: number }) => {
+        const slice =
+          typeof length === 'number'
+            ? pngBytes.subarray(offset, offset + length)
+            : pngBytes.subarray(offset);
+        return { data: btoa(String.fromCharCode(...slice)) };
+      });
+    vi.mocked(Filesystem.readdir)
+      .mockReset()
+      .mockImplementation(async ({ path }) => ({
+        files: [...storedFiles.entries()]
+          .filter(([filePath]) => filePath.startsWith(`${path}/`))
+          .map(([filePath, meta]) => ({
+            name: filePath.slice(path.length + 1),
+            type: 'file' as const,
+            size: meta.size,
+            mtime: meta.mtime,
+            uri: `file://${filePath}`,
+          })),
+      }));
+    vi.mocked(Filesystem.rename)
+      .mockReset()
+      .mockImplementation(async ({ from, to }) => {
+        const existing = storedFiles.get(from) ?? { size: pngBytes.length, mtime: 20 };
+        storedFiles.delete(from);
+        storedFiles.set(to, existing);
+      });
+    vi.mocked(Filesystem.deleteFile)
+      .mockReset()
+      .mockImplementation(async ({ path }) => {
+        storedFiles.delete(path);
+      });
+    vi.mocked(AppPrivateTransfer.downloadFile)
+      .mockReset()
+      .mockImplementation(async ({ path }) => {
+        storedFiles.set(path.replace(/^file:\/\//, ''), { size: pngBytes.length, mtime: 20 });
+        return { path };
+      });
+
+    const catalog = createCatalog(180).map((book, idx) => ({
+      ...book,
+      coverKey: `s${idx + 1}-v${idx + 1}-c${idx + 1}.cvs--r2`,
+    }));
+    await reconcileBooks(server.id, catalog);
+
+    const callsPerCoverKey = new Map<string, number>();
+    cacheCoverMock.mockImplementation(async (...args) => {
+      const coverKey = args[2];
+      callsPerCoverKey.set(coverKey, (callsPerCoverKey.get(coverKey) ?? 0) + 1);
+      return actualNativeDownload.cacheCover(...args);
+    });
+    clearCoverCacheMock.mockImplementation(() => actualNativeDownload.clearCoverCache());
+
+    try {
+      const { target } = await mountLibrary(vi.fn(), true);
+      await waitForCondition(() => {
+        const srcs = [...target.querySelectorAll('img')].map((img) => img.getAttribute('src'));
+        return (
+          srcs.includes(`file://${directory}/s1-v1-c1--old.img`) &&
+          srcs.includes(`file://${directory}/2.img`)
+        );
+      });
+
+      for (const scrollY of [3000, 6000, 9000, 12000, 15000]) {
+        target.scrollTop = scrollY;
+        target.dispatchEvent(new Event('scroll'));
+        flushSync();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      expect(callsPerCoverKey.size).toBeGreaterThan(30);
+      for (const [, count] of callsPerCoverKey) {
+        expect(count).toBe(1);
+      }
+      expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+
+      // Reconnecting online retries previously offline-uncached covers because they were excluded from the 404 negative cache.
+      target.scrollTop = 0;
+      target.dispatchEvent(new Event('scroll'));
+      flushSync();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      networkConnected = true;
+      Object.defineProperty(window.navigator, 'onLine', {
+        configurable: true,
+        value: true,
+      });
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      window.dispatchEvent(new Event('online'));
+
+      await waitForCondition(() => {
+        const srcs = [...target.querySelectorAll('img')].map((img) => img.getAttribute('src'));
+        return srcs.includes(`file://${directory}/s3-v3-c3--r2.img`);
+      });
+    } finally {
+      Object.defineProperty(window.navigator, 'onLine', {
+        configurable: true,
+        value: true,
+      });
+      await actualNativeDownload.clearCoverCache();
+    }
   });
 
   it('indexes cover slots once per catalog snapshot across scroll passes and observes catalog switches during held cleanup callbacks', async () => {

@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildBookArchiveTarget,
   EpubValidationError,
   type EpubValidationErrorCode,
   MAX_EPUB_ENTRIES,
@@ -1698,7 +1699,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => fixture.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 2 });
+    ).resolves.toEqual({ spineCount: 2, linearSpineCount: 2 });
 
     // Build a 25-chapter standard EPUB, missing-mimetype EPUB, and missing-container repairable EPUB.
     const containerXml = new TextEncoder().encode(
@@ -1740,7 +1741,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => standard25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
 
     // Node fallback without DOMParser still parses 25 spine itemrefs.
     vi.stubGlobal('DOMParser', undefined);
@@ -1750,7 +1751,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => standard25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
 
     const missingMimetype25 = makeZip([
       { name: 'META-INF/container.xml', data: containerXml },
@@ -1763,7 +1764,7 @@ describe('EPUB container validation', () => {
         async (offset, length) => missingMimetype25.slice(offset, offset + length),
         { includeMetadata: true },
       ),
-    ).resolves.toEqual({ spineCount: 25 });
+    ).resolves.toEqual({ spineCount: 25, linearSpineCount: 25 });
     vi.unstubAllGlobals();
     vi.stubGlobal('Blob', NodeBlob);
 
@@ -1780,6 +1781,7 @@ describe('EPUB container validation', () => {
     );
     expect(repairedResult.repaired).toBeInstanceOf(Uint8Array);
     expect(repairedResult.spineCount).toBe(25);
+    expect(repairedResult.linearSpineCount).toBe(25);
 
     // Multi-file outer CBZ reports inner EPUB transferredSize and spineCount = 25.
     const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
@@ -1843,7 +1845,80 @@ describe('EPUB container validation', () => {
     );
     expect(preparedCbz.transferredSize).toBe(standard25.length);
     expect(preparedCbz.spineCount).toBe(25);
+    expect(preparedCbz.linearSpineCount).toBe(25);
     expect(preparedCbz.bytes?.length).toBe(standard25.length);
+
+    // EPUB with 8 linear chapters + 4 linear="no" endnotes exposes linearSpineCount = 8 alongside total spineCount = 12.
+    const mixedOpf12 = new TextEncoder().encode(
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">' +
+        '<metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">Mixed Linear</dc:title></metadata>' +
+        `<manifest>${chapterEntries
+          .slice(0, 12)
+          .map(
+            (_, i) =>
+              `<item id="c${i + 1}" href="text/ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+          )
+          .join('')}</manifest>` +
+        `<spine>${chapterEntries
+          .slice(0, 12)
+          .map((_, i) => `<itemref idref="c${i + 1}"${i >= 8 ? ' linear="no"' : ''}/>`)
+          .join('')}</spine>` +
+        '</package>',
+    );
+    const mixedArchive = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: mixedOpf12 },
+      ...chapterEntries.slice(0, 12),
+    ]);
+    await expect(
+      validateEpubArchive(
+        mixedArchive.length,
+        async (offset, length) => mixedArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 12, linearSpineCount: 8 });
+    vi.stubGlobal('DOMParser', undefined);
+    await expect(
+      validateEpubArchive(
+        mixedArchive.length,
+        async (offset, length) => mixedArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 12, linearSpineCount: 8 });
+    vi.unstubAllGlobals();
+    vi.stubGlobal('Blob', NodeBlob);
+
+    // All-linear="no" OPF falls back to total spineCount.
+    const allLinearNoOpf = new TextEncoder().encode(
+      '<package xmlns="http://www.idpf.org/2007/opf" version="3.0">' +
+        '<metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">All Non-Linear</dc:title></metadata>' +
+        `<manifest>${chapterEntries
+          .slice(0, 3)
+          .map(
+            (_, i) =>
+              `<item id="c${i + 1}" href="text/ch${i + 1}.xhtml" media-type="application/xhtml+xml"/>`,
+          )
+          .join('')}</manifest>` +
+        `<spine>${chapterEntries
+          .slice(0, 3)
+          .map((_, i) => `<itemref idref="c${i + 1}" linear="no"/>`)
+          .join('')}</spine>` +
+        '</package>',
+    );
+    const allLinearNoArchive = makeZip([
+      mimetypeEntry,
+      { name: 'META-INF/container.xml', data: containerXml },
+      { name: 'OEBPS/content.opf', data: allLinearNoOpf },
+      ...chapterEntries.slice(0, 3),
+    ]);
+    await expect(
+      validateEpubArchive(
+        allLinearNoArchive.length,
+        async (offset, length) => allLinearNoArchive.slice(offset, offset + length),
+        { includeMetadata: true },
+      ),
+    ).resolves.toEqual({ spineCount: 3, linearSpineCount: 3 });
 
     // Oversized OPF (> MAX_CONTAINER_XML_SIZE = 1 MiB) is never read into memory during spine inspection.
     const oversizedOpfPadding = ' '.repeat(1024 * 1024 + 64);
@@ -1867,7 +1942,167 @@ describe('EPUB container validation', () => {
       },
       { includeMetadata: true },
     );
-    expect(oversizedResult).toEqual({ spineCount: null });
+    expect(oversizedResult).toEqual({ spineCount: null, linearSpineCount: null });
     expect(readOffsets.every((r) => r.length <= 66_000)).toBe(true);
+  });
+
+  it('extracts a unique .epub basename from a multi-file chapter archive when remoteFileSize is 0 or shifted, while rejecting duplicate basenames', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const duneEpub = makeZip(validEntries());
+    const otherEpub = makeZip(
+      validEntries([{ name: 'OEBPS/appendix.xhtml', data: new Uint8Array(2048) }]),
+    );
+    const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
+      const encodedItems = items.map((item) => ({
+        name: new TextEncoder().encode(item.name),
+        data: item.data,
+        crc: crc32(item.data) >>> 0,
+      }));
+      const localBytes = encodedItems.reduce(
+        (sum, item) => sum + 30 + item.name.length + item.data.length,
+        0,
+      );
+      const centralBytes = encodedItems.reduce((sum, item) => sum + 46 + item.name.length, 0);
+      const zip = new Uint8Array(localBytes + centralBytes + 22);
+      let pos = 0;
+      const offsets: number[] = [];
+      for (const item of encodedItems) {
+        offsets.push(pos);
+        write32(zip, pos, 0x04034b50);
+        write16(zip, pos + 4, 20);
+        write32(zip, pos + 14, item.crc);
+        write32(zip, pos + 18, item.data.length);
+        write32(zip, pos + 22, item.data.length);
+        write16(zip, pos + 26, item.name.length);
+        pos += 30;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+        zip.set(item.data, pos);
+        pos += item.data.length;
+      }
+      const centralPos = pos;
+      encodedItems.forEach((item, idx) => {
+        write32(zip, pos, 0x02014b50);
+        write16(zip, pos + 4, 20);
+        write16(zip, pos + 6, 20);
+        write32(zip, pos + 16, item.crc);
+        write32(zip, pos + 20, item.data.length);
+        write32(zip, pos + 24, item.data.length);
+        write16(zip, pos + 28, item.name.length);
+        write32(zip, pos + 42, offsets[idx]!);
+        pos += 46;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+      });
+      write32(zip, pos, 0x06054b50);
+      write16(zip, pos + 8, encodedItems.length);
+      write16(zip, pos + 10, encodedItems.length);
+      write32(zip, pos + 12, centralBytes);
+      write32(zip, pos + 16, centralPos);
+      return zip;
+    };
+
+    const mixedArchive = makeStoredArchiveWithCrc([
+      { name: 'Dune.pdf', data: new Uint8Array(8192) },
+      { name: 'Dune.epub', data: duneEpub },
+    ]);
+    const mixedBookZeroSize = {
+      id: 'primary:77:7001',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 77,
+      chapterId: 7001,
+      fileId: 8002,
+      fileName: 'Dune.epub',
+      fileSize: 0,
+      remoteFileSize: 0,
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+    const mixedTarget = buildBookArchiveTarget(mixedBookZeroSize, [mixedBookZeroSize]);
+    expect(mixedTarget).toMatchObject({
+      fileName: 'Dune.epub',
+      expectedByteSize: null,
+    });
+    expect(mixedTarget.multiEpub).toBeFalsy();
+    expect(mixedTarget.ambiguous).toBeFalsy();
+    await expect(
+      prepareDownloadedEpub(
+        mixedArchive.length,
+        async (offset, length) => mixedArchive.slice(offset, offset + length),
+        buildBookArchiveTarget(mixedBookZeroSize, [mixedBookZeroSize]),
+      ),
+    ).resolves.toEqual(duneEpub);
+
+    const multiEpubArchive = makeStoredArchiveWithCrc([
+      { name: 'ed1/File-2114.epub', data: duneEpub },
+      { name: 'ed2/File-2115.epub', data: otherEpub },
+    ]);
+    const sibling2114StaleSize = {
+      id: 'primary:82:1406:2114',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2114,
+      fileName: 'File-2114.epub',
+      fileSize: duneEpub.length + 4096,
+      remoteFileSize: duneEpub.length + 4096,
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+    const sibling2115ZeroSize = {
+      id: 'primary:82:1406:2115',
+      serverId: 'primary',
+      libraryId: 1,
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2115,
+      fileName: 'File-2115.epub',
+      fileSize: 0,
+      remoteFileSize: 0,
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+    const siblings = [sibling2114StaleSize, sibling2115ZeroSize];
+    await expect(
+      prepareDownloadedEpub(
+        multiEpubArchive.length,
+        async (offset, length) => multiEpubArchive.slice(offset, offset + length),
+        buildBookArchiveTarget(sibling2114StaleSize, siblings),
+      ),
+    ).resolves.toEqual(duneEpub);
+    await expect(
+      prepareDownloadedEpub(
+        multiEpubArchive.length,
+        async (offset, length) => multiEpubArchive.slice(offset, offset + length),
+        buildBookArchiveTarget(sibling2115ZeroSize, siblings),
+      ),
+    ).resolves.toEqual(otherEpub);
+
+    // Duplicate basenames in archive or catalog fail closed instead of guessing
+    const duplicateArchive = makeStoredArchiveWithCrc([
+      { name: 'disc1/Dune.epub', data: duneEpub },
+      { name: 'disc2/Dune.epub', data: otherEpub },
+    ]);
+    await expect(
+      prepareDownloadedEpub(
+        duplicateArchive.length,
+        async (offset, length) => duplicateArchive.slice(offset, offset + length),
+        buildBookArchiveTarget(mixedBookZeroSize, [mixedBookZeroSize]),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+
+    const duplicateCatalogSiblings = [
+      sibling2114StaleSize,
+      { ...sibling2115ZeroSize, fileName: 'File-2114.epub' },
+    ];
+    await expect(
+      prepareDownloadedEpub(
+        multiEpubArchive.length,
+        async (offset, length) => multiEpubArchive.slice(offset, offset + length),
+        buildBookArchiveTarget(sibling2114StaleSize, duplicateCatalogSiblings),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
   });
 });

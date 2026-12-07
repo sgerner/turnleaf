@@ -1088,8 +1088,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     await waitForCondition(() => fixture!.uploads.length === 1);
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
-      pageNum: 5,
-      bookScrollId: '/body/DocFragment[5]/body/p[1]',
+      pageNum: 4,
+      bookScrollId: '//body/p[1]',
     });
 
     // Queue another reading relocation and rotate API key on server so background sync waits for key update.
@@ -1124,7 +1124,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
-        fixture!.uploads.some((upload) => upload.pageNum === 8) &&
+        fixture!.uploads.some((upload) => upload.pageNum === 7) &&
         fixture!.requests.some(
           (item) => item.path === '/api/Series/v2' && item.apiKey === 'lan-key-2',
         ),
@@ -1292,8 +1292,8 @@ describe('LAN transport and Kavita reachability component journeys', () => {
     );
     expect(fixture.uploads[0]).toMatchObject({
       chapterId: 101,
-      pageNum: 5,
-      bookScrollId: '/body/DocFragment[5]/body/p[1]',
+      pageNum: 4,
+      bookScrollId: '//body/p[1]',
     });
     expect(fixture.requests.some((item) => item.path === '/api/Series/v2')).toBe(true);
     await waitForCondition(() => harness.files.has('covers/primary/s1-v10-c101.img'));
@@ -2824,7 +2824,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 3 });
 
     // Queue new reading progress, then switch to validated cellular while Kavita is unreachable:
     // active-to-active transport change attempts to flush queued progress and marks cellular unreachable.
@@ -2862,7 +2862,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 5 });
 
     // Also verify duplicate unvalidated cellular events stay quiet while unreachable.
     fixture.setDropConnections(true);
@@ -3011,7 +3011,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 5 });
+    expect(fixture.uploads[0]).toMatchObject({ chapterId: 101, pageNum: 4 });
 
     // Healthy reachability guard: when kavitaUnreachable is false, foreground resume sends zero probes.
     fixture.requests.length = 0;
@@ -3052,7 +3052,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         container!.querySelector<HTMLButtonElement>('button[aria-label="Refresh library"]')
           ?.disabled === false,
     );
-    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 7 });
+    expect(fixture.uploads[1]).toMatchObject({ chapterId: 101, pageNum: 6 });
 
     // Offline guard: when connectionType is none (offline), foreground resume sends zero probes.
     harness.emitNetworkChange({ connected: false, connectionType: 'none' });
@@ -3232,7 +3232,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
 
     await waitForCondition(
       () =>
-        fixture!.uploads.some((item) => item.pageNum === 9) &&
+        fixture!.uploads.some((item) => item.pageNum === 8) &&
         harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0 &&
         fixture!.requests.some((item) => item.path === '/api/Series/series-detail'),
     );

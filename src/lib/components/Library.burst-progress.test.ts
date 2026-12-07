@@ -339,8 +339,8 @@ describe('Library + Reader burst turn local progress persistence', () => {
     expect(pendingSync).toHaveLength(1);
     expect(JSON.parse(pendingSync[0]!.payload)).toMatchObject({
       chapterId: seededBook.chapterId,
-      pageNum: 1,
-      bookScrollId: '//body/DocFragment[1]/body/p[15]',
+      pageNum: 0,
+      bookScrollId: '//body/p[15]',
     });
   });
 

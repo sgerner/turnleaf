@@ -6,6 +6,8 @@ import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { calculateVirtualWindow } from '../components/library-virtualization';
 import {
+  acceptRemoteProgress,
+  getBookById,
   getPendingSync,
   getPreferences,
   getReadingState,
@@ -16,6 +18,7 @@ import {
   type BookRecord,
 } from '../database/database';
 import { addAnnotation } from './annotations';
+import { SUPPORTED_LOCALES, setLocalePreference, t } from '../i18n/index.svelte';
 import { cssColorToHex, skeletonThemes, themeTokens } from '../themes/themes';
 import { defaultAppearance, type Appearance } from './appearance';
 import { contrastRatio, parseCssColor } from './color-contrast';
@@ -65,6 +68,7 @@ import {
 import {
   ReaderSession,
   parseCfiSpineIndex,
+  registerEpubSpineSanitizer,
   resolveReaderKeyboardAction,
   resolveReaderSwipeAction,
   resolveReaderTapZone,
@@ -5561,14 +5565,22 @@ describe('ReaderSession', () => {
       await nextPromise;
 
       expect(onLocation).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 1,
+          atLinearEnd: true,
+        }),
         'page',
       );
 
       // Subsequent 2-rAF reportLocation() for Chapter 2 reports idempotent 'restore'.
       relocated(chapterTwoLocation);
       expect(onLocation).toHaveBeenLastCalledWith(
-        expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/2/1:0)', percentage: 0.5 }),
+        expect.objectContaining({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 1,
+          atLinearEnd: true,
+        }),
         'restore',
       );
 
@@ -6034,7 +6046,8 @@ describe('ReaderSession', () => {
         cfi: 'epubcfi(/6/4!/4/2/1:0)',
         href: 'second.xhtml',
         spineIndex: 1,
-        percentage: 0.5,
+        percentage: 1,
+        atLinearEnd: true,
       }),
       'page',
     );
@@ -6160,14 +6173,15 @@ describe('ReaderSession', () => {
     resolveNext();
     await nextPromise;
 
-    // Actual destination of next() in Chapter 2 must still emit 'page' so 50% progress persists.
+    // Actual destination of next() on the single-page final chapter emits 'page' with 100% progress.
     relocated(chapter2Location);
     expect(onLocation).toHaveBeenLastCalledWith(
       expect.objectContaining({
         cfi: 'epubcfi(/6/4!/4/2/1:0)',
         href: 'second.xhtml',
         spineIndex: 1,
-        percentage: 0.5,
+        percentage: 1,
+        atLinearEnd: true,
       }),
       'page',
     );
@@ -8614,6 +8628,494 @@ describe('ReaderSession', () => {
 
     session.destroy();
   });
+
+  it('indexes standalone img and root svg across paginated columns, computes localized fallback accessible names across all 8 locales, opens on Enter/Space without turning pages, and leaves linked illustrations untouched', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:turnleaf-inline-svg');
+    const session = new ReaderSession('blob:test');
+    const onIllustration = vi.fn();
+    const onLocation = vi.fn();
+    const onTap = vi.fn();
+    const keyboardEvents: KeyboardEvent[] = [];
+
+    const viewport = document.createElement('div');
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    Object.defineProperties(container, {
+      clientWidth: { value: 400, configurable: true },
+      clientHeight: { value: 600, configurable: true },
+      scrollLeft: { value: 0, writable: true, configurable: true },
+      scrollTop: { value: 0, writable: true, configurable: true },
+    });
+    const frame = document.createElement('iframe');
+    container.appendChild(frame);
+    viewport.appendChild(container);
+    let frameOffsetLeft = 0;
+    vi.spyOn(frame, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(frameOffsetLeft, 0, 1200, 600),
+    );
+    Object.defineProperties(frame, {
+      clientWidth: { value: 1200, configurable: true },
+      clientHeight: { value: 600, configurable: true },
+    });
+
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      onTap,
+      undefined,
+      (event) => {
+        keyboardEvents.push(event);
+      },
+      onIllustration,
+    );
+
+    try {
+      const relocated = getRenditionListener('relocated');
+      relocated(location('epubcfi(/6/2!/4/2/1:0)'));
+      onLocation.mockClear();
+
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0] as (
+        contents: Contents,
+      ) => Promise<void>;
+      const forwardKeyListeners = mockRendition.hooks.content.register.mock.calls[1]?.[0] as
+        ((contents: Contents) => void) | undefined;
+      const unloaded = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0] as (view: {
+        contents?: Contents;
+      }) => void;
+
+      const doc = frame.contentDocument!;
+      Object.defineProperty(doc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+      doc.body.innerHTML = `
+        <figure>
+          <img id="col0-img" src="images/plate1.png" alt="Plate 1: Boiler feed pump" width="800" height="600" />
+          <figcaption>Figure 1.1: Boiler feed pump.</figcaption>
+        </figure>
+        <svg id="col0-svg-fallback" viewBox="0 0 800 600" focusable="false">
+          <svg id="nested-svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" /></svg>
+        </svg>
+        <img id="col1-img-fallback" src="images/plate2.png" width="800" height="600" />
+        <a id="col0-linked-anchor" href="second.xhtml#note-1">
+          <img id="col0-linked-img" src="images/icon.png" alt="Footnote icon" width="64" height="64" />
+          <svg id="col0-linked-svg" viewBox="0 0 24 24"><path d="M0 0h24v24H0z" /></svg>
+        </a>
+        <svg class="turnleaf-highlight-layer" aria-hidden="true" focusable="false"></svg>
+      `;
+
+      const col0Img = doc.getElementById('col0-img') as HTMLImageElement;
+      const col0Svg = doc.getElementById('col0-svg-fallback') as unknown as SVGSVGElement;
+      const nestedSvg = doc.getElementById('nested-svg')!;
+      const col1Img = doc.getElementById('col1-img-fallback') as HTMLImageElement;
+      const linkedAnchor = doc.getElementById('col0-linked-anchor') as HTMLAnchorElement;
+      const linkedImg = doc.getElementById('col0-linked-img')!;
+      const linkedSvg = doc.getElementById('col0-linked-svg')!;
+      const highlightLayer = doc.querySelector('.turnleaf-highlight-layer')!;
+
+      const mockColumnRect = (el: Element, columnIndex: number) => {
+        const left = columnIndex * 400 + 20;
+        const rect = new DOMRect(left, 40, 320, 200);
+        vi.spyOn(el, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList);
+        vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(rect);
+      };
+      mockColumnRect(col0Img, 0);
+      mockColumnRect(col0Svg, 0);
+      mockColumnRect(linkedAnchor, 0);
+      mockColumnRect(col1Img, 1);
+
+      const contents = {
+        document: doc,
+        content: doc.body,
+        window: doc.defaultView!,
+      } as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([contents]);
+
+      await setLocalePreference('en');
+      await prepare(contents);
+      forwardKeyListeners?.(contents);
+      session.syncVisibleColumnLinks();
+
+      // Column 0 standalone illustrations are focusable buttons; offscreen column 1 is tabindex="-1"
+      expect(col0Img.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col0Img.getAttribute('role')).toBe('button');
+      expect(col0Img.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(col0Img.getAttribute('tabindex')).toBe('0');
+      expect(col0Img.getAttribute('alt')).toBe('Plate 1: Boiler feed pump');
+      expect(col0Img.hasAttribute('aria-label')).toBe(false);
+
+      expect(col0Svg.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col0Svg.getAttribute('role')).toBe('button');
+      expect(col0Svg.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(col0Svg.getAttribute('tabindex')).toBe('0');
+      expect(col0Svg.getAttribute('focusable')).toBe('true');
+      expect(col0Svg.getAttribute('aria-label')).toBe('Book illustration');
+
+      expect(col1Img.hasAttribute('data-turnleaf-illustration')).toBe(true);
+      expect(col1Img.getAttribute('role')).toBe('button');
+      expect(col1Img.getAttribute('tabindex')).toBe('-1');
+      expect(col1Img.getAttribute('data-turnleaf-tabindex')).toBe('0');
+      expect(col1Img.getAttribute('aria-label')).toBe('Book illustration');
+
+      // Nested SVG, linked media, and highlight overlay are NOT indexed as standalone buttons
+      expect(nestedSvg.hasAttribute('tabindex')).toBe(false);
+      expect(nestedSvg.hasAttribute('role')).toBe(false);
+      expect(linkedImg.hasAttribute('tabindex')).toBe(false);
+      expect(linkedImg.hasAttribute('role')).toBe(false);
+      expect(linkedSvg.hasAttribute('tabindex')).toBe(false);
+      expect(linkedSvg.hasAttribute('role')).toBe(false);
+      expect(highlightLayer.hasAttribute('tabindex')).toBe(false);
+
+      // Turning to Column 1 flips tabindex between columns
+      frameOffsetLeft = -400;
+      session.syncVisibleColumnLinks();
+      expect(col0Img.getAttribute('tabindex')).toBe('-1');
+      expect(col0Svg.getAttribute('tabindex')).toBe('-1');
+      expect(col1Img.getAttribute('tabindex')).toBe('0');
+
+      // Localized fallback aria-label updates across all 8 locales without polluting extractIllustration alt
+      frameOffsetLeft = 0;
+      for (const { code } of SUPPORTED_LOCALES) {
+        await setLocalePreference(code);
+        session.syncVisibleColumnLinks();
+        expect(col0Svg.getAttribute('aria-label')).toBe(t('reader.imageViewer.illustrationAlt'));
+        expect(col1Img.getAttribute('aria-label')).toBe(t('reader.imageViewer.illustrationAlt'));
+        expect(col0Img.hasAttribute('aria-label')).toBe(false);
+      }
+      await setLocalePreference('en');
+      session.syncVisibleColumnLinks();
+
+      // Pressing Enter on focused standalone img opens viewer with col0Img as opener and does not turn pages
+      mockRendition.next.mockClear();
+      mockRendition.prev.mockClear();
+      col0Img.focus();
+      const enterEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      col0Img.dispatchEvent(enterEvent);
+      expect(enterEvent.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(1);
+      });
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          alt: 'Plate 1: Boiler feed pump',
+          caption: 'Figure 1.1: Boiler feed pump.',
+        }),
+        col0Img,
+      );
+
+      // Pressing Space on focused unlabeled standalone svg opens viewer with empty alt (fallback not leaked into metadata) and does not turn pages
+      col0Svg.focus();
+      const spaceEvent = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: ' ',
+        bubbles: true,
+        cancelable: true,
+      });
+      col0Svg.dispatchEvent(spaceEvent);
+      expect(spaceEvent.defaultPrevented).toBe(true);
+      const actionFromSpace = resolveReaderKeyboardAction(spaceEvent, {
+        hasOpenPanel: false,
+        hasSelection: false,
+        container: viewport,
+      });
+      expect(actionFromSpace).toBeNull();
+      await vi.waitFor(() => {
+        expect(onIllustration).toHaveBeenCalledTimes(2);
+      });
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          src: 'blob:turnleaf-inline-svg',
+          alt: '',
+          caption: '',
+          revokeOnClose: true,
+        }),
+        col0Svg,
+      );
+      expect(mockRendition.next).not.toHaveBeenCalled();
+      expect(mockRendition.prev).not.toHaveBeenCalled();
+
+      // Pressing Enter on a[href] > img activates link navigation instead of illustration viewer
+      mockRendition.display.mockClear();
+      linkedAnchor.focus();
+      const linkEnter = new doc.defaultView!.KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      linkedImg.dispatchEvent(linkEnter);
+      expect(linkEnter.defaultPrevented).toBe(true);
+      expect(onIllustration).toHaveBeenCalledTimes(2);
+      expect(mockRendition.display).toHaveBeenCalled();
+
+      // Chapter unload restores saved offscreen tabindex attributes cleanly
+      unloaded({ contents });
+      expect(col1Img.getAttribute('tabindex')).toBe('0');
+      expect(col1Img.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+    } finally {
+      await setLocalePreference('en');
+      session.destroy();
+      viewport.remove();
+    }
+  });
+
+  it('applies normalized OPF dc:language across spine hooks, per-section hooks, and harden while ignoring undetermined metadata', async () => {
+    const spineHook = createMockSpineContentHook();
+    const standaloneBook = {
+      packaging: { navPath: '', ncxPath: '', metadata: { language: ' zh_Hans_CN ' } },
+      spine: { hooks: { content: spineHook } },
+    };
+    registerEpubSpineSanitizer(standaloneBook);
+
+    const bareXhtml = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>简体中文段落</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const standaloneSection = {
+      href: 'chapter-zh.xhtml',
+      index: 0,
+      document: bareXhtml,
+      contents: bareXhtml.documentElement,
+      hooks: standaloneBook.spine.hooks,
+      async load() {
+        await spineHook.trigger(bareXhtml, standaloneSection);
+        return bareXhtml.documentElement;
+      },
+      render: async () => '',
+    };
+    standaloneBook.spine = {
+      ...standaloneBook.spine,
+      spineItems: [standaloneSection],
+    } as typeof standaloneBook.spine;
+    registerEpubSpineSanitizer(standaloneBook);
+
+    const rendered = await standaloneSection.render();
+    const reparsed = new DOMParser().parseFromString(rendered, 'text/html');
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('zh-Hans-CN');
+
+    // Per-section hook forwarding and ReaderSession.harden fallback with live metadata
+    const perSectionHook = createMockSpineContentHook();
+    const perSectionDoc = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Section hook text</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const customSection: MockSpineSection & { hooks: { content: typeof perSectionHook } } = {
+      href: 'first.xhtml',
+      index: 0,
+      document: perSectionDoc,
+      contents: perSectionDoc.documentElement,
+      hooks: { content: perSectionHook },
+      async load() {
+        await perSectionHook.trigger(perSectionDoc, customSection);
+        return perSectionDoc.documentElement;
+      },
+      render: async () => '',
+    };
+    mockBook.spine.sections = [customSection];
+    Object.defineProperty(mockBook.spine, 'spineItems', {
+      value: [customSection],
+      configurable: true,
+    });
+    (mockBook.packaging as { metadata?: { language?: string } }).metadata = {
+      language: ' fr_CA ',
+    };
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+
+    try {
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const sectionOutput = await customSection.render!();
+      const reparsedSection = new DOMParser().parseFromString(sectionOutput, 'text/html');
+      expect(reparsedSection.documentElement.getAttribute('lang')).toBe('fr-CA');
+
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      const liveHtmlDoc = document.implementation.createHTMLDocument('bare-live');
+      liveHtmlDoc.body.innerHTML = '<p>Bonjour le monde</p>';
+      await prepareContents({
+        document: liveHtmlDoc,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ removeAllRanges: () => {} }),
+        },
+        sectionIndex: 0,
+        destroy: vi.fn(),
+        on: vi.fn(),
+      });
+      expect(liveHtmlDoc.documentElement.getAttribute('lang')).toBe('fr-CA');
+
+      // Undetermined OPF language must not stamp lang="und" onto bare chapters
+      (mockBook.packaging as { metadata?: { language?: string } }).metadata = {
+        language: 'und',
+      };
+      const undHtmlDoc = document.implementation.createHTMLDocument('und-live');
+      undHtmlDoc.body.innerHTML = '<p>Unknown language chapter</p>';
+      await prepareContents({
+        document: undHtmlDoc,
+        window: {
+          frameElement: frame,
+          getSelection: () => ({ removeAllRanges: () => {} }),
+        },
+        sectionIndex: 0,
+        destroy: vi.fn(),
+        on: vi.fn(),
+      });
+      expect(undHtmlDoc.documentElement.hasAttribute('lang')).toBe(false);
+    } finally {
+      session.destroy();
+      viewport.remove();
+      Reflect.deleteProperty(mockBook.spine, 'spineItems');
+    }
+  });
+
+  it('resolves effective language and direction separately for illustration descriptions and captions', async () => {
+    const onIllustration = vi.fn();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:turnleaf-lang-svg');
+    (mockBook.packaging as { metadata?: { language?: string } }).metadata = { language: 'fr' };
+
+    const session = new ReaderSession('book.epub');
+    const viewport = document.createElement('div');
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    try {
+      await session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+        undefined,
+        undefined,
+        onIllustration,
+      );
+
+      const click = getRenditionListener('click');
+      const doc = document.implementation.createHTMLDocument('multilingual-illustrations');
+      doc.documentElement.setAttribute('lang', 'fr');
+      doc.documentElement.setAttribute('dir', 'ltr');
+      Object.defineProperty(doc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+      doc.body.innerHTML = `
+        <figure id="mixed-figure">
+          <img
+            id="mixed-img"
+            src="images/astrolabe.png"
+            alt="Schematic of the brass rete"
+            lang="en_GB"
+            dir="ltr"
+            width="1200"
+            height="900"
+          />
+          <figcaption><p lang="ar" dir="rtl">شكل ١: شبكة الإسطرلاب النحاسية</p></figcaption>
+        </figure>
+        <figure id="svg-figure" lang="es" dir="ltr">
+          <svg id="localized-svg" viewBox="0 0 1000 700">
+            <title xml:lang="de_DE">Schnittansicht der Turbine</title>
+            <rect id="localized-svg-hit" width="1000" height="700" />
+          </svg>
+          <figcaption>Figura 3: Sección transversal.</figcaption>
+        </figure>
+        <img
+          id="bare-img"
+          src="images/ornament.png"
+          aria-label="Book illustration"
+          data-turnleaf-illustration=""
+          data-turnleaf-illustration-label="fallback"
+          width="400"
+          height="300"
+        />
+      `;
+
+      const contents = {
+        document: doc,
+        content: doc.body,
+        window: {
+          frameElement: frame,
+          innerWidth: 390,
+          location: { href: 'http://localhost/epub/OEBPS/chapter1.xhtml' },
+          getSelection: () => ({ isCollapsed: true }),
+        },
+      } as unknown as Contents;
+
+      click({ target: doc.getElementById('mixed-img'), clientX: 195, clientY: 200 }, contents);
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(1));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'http://localhost/epub/OEBPS/images/astrolabe.png',
+          alt: 'Schematic of the brass rete',
+          altLang: 'en-GB',
+          altDir: 'ltr',
+          caption: 'شكل ١: شبكة الإسطرلاب النحاسية',
+          captionLang: 'ar',
+          captionDir: 'rtl',
+          naturalWidth: 1200,
+          naturalHeight: 900,
+          revokeOnClose: false,
+        },
+        frame,
+      );
+
+      click(
+        { target: doc.getElementById('localized-svg-hit'), clientX: 195, clientY: 420 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(2));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'blob:turnleaf-lang-svg',
+          alt: 'Schnittansicht der Turbine',
+          altLang: 'de-DE',
+          altDir: 'ltr',
+          caption: 'Figura 3: Sección transversal.',
+          captionLang: 'es',
+          captionDir: 'ltr',
+          naturalWidth: 1000,
+          naturalHeight: 700,
+          revokeOnClose: true,
+        },
+        frame,
+      );
+
+      click({ target: doc.getElementById('bare-img'), clientX: 195, clientY: 640 }, contents);
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(3));
+      expect(onIllustration).toHaveBeenLastCalledWith(
+        {
+          src: 'http://localhost/epub/OEBPS/images/ornament.png',
+          alt: '',
+          caption: '',
+          naturalWidth: 400,
+          naturalHeight: 300,
+          revokeOnClose: false,
+        },
+        doc.getElementById('bare-img'),
+      );
+    } finally {
+      session.destroy();
+      viewport.remove();
+    }
+  });
 });
 
 describe('Reader return stack and excursion gating integration', () => {
@@ -8674,13 +9176,25 @@ describe('Reader return stack and excursion gating integration', () => {
   function mountReader(
     options: {
       initialCfi?: string | null;
+      initialXPath?: string | null;
       initialPercentage?: number | null;
+      initialRemoteAdoption?: {
+        fallback: {
+          cfi: string | null;
+          xpath: string | null;
+          percentage: number | null;
+        } | null;
+        accept: (resolvedCfi?: string) => Promise<boolean>;
+        abort?: () => void;
+      } | null;
+      onBack?: () => void;
       onSyncLatest?: (manual: boolean) => Promise<{
         xpath: string | null;
         percentage: number | null;
         accept?: (resolvedCfi?: string) => Promise<void>;
       } | null>;
       registerBackHandler?: (handler: () => boolean) => () => void;
+      registerBeforeFlush?: (handler: () => void) => () => void;
     } = {},
   ) {
     return mount(Reader, {
@@ -8690,14 +9204,19 @@ describe('Reader return stack and excursion gating integration', () => {
         bookId: testBook.id,
         title: testBook.title,
         initialCfi: options.initialCfi ?? null,
+        initialXPath: options.initialXPath ?? null,
         initialPercentage: options.initialPercentage ?? null,
-        onBack: vi.fn(),
+        initialRemoteAdoption: options.initialRemoteAdoption ?? null,
+        onBack: options.onBack ?? vi.fn(),
         onRelocated: (loc) => {
           void saveLocalProgress(testBook, loc.cfi, loc.xpath, loc.percentage, loc.spineIndex);
         },
         ...(options.onSyncLatest ? { onSyncLatest: options.onSyncLatest } : {}),
         ...(options.registerBackHandler
           ? { registerBackHandler: options.registerBackHandler }
+          : {}),
+        ...(options.registerBeforeFlush
+          ? { registerBeforeFlush: options.registerBeforeFlush }
           : {}),
       },
     });
@@ -8950,9 +9469,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe(chapterCfi);
     const pendingBeforeRestart = await getPendingSync('server');
     expect(pendingBeforeRestart).toHaveLength(1);
-    expect(JSON.parse(pendingBeforeRestart[0]!.payload).bookScrollId).toBe(
-      '//body/DocFragment[2]/body/p[1]',
-    );
+    expect(JSON.parse(pendingBeforeRestart[0]!.payload).bookScrollId).toBe('//body/p[1]');
 
     clickInternalLink('chapter-1.xhtml#ref');
     await mockRendition.display('epubcfi(/6/2!/4/2)');
@@ -8998,9 +9515,7 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(state.cfi).toBe(chapterCfi);
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     const pendingAfterRestart = await getPendingSync('server');
-    expect(JSON.parse(pendingAfterRestart[0]!.payload).bookScrollId).toBe(
-      '//body/DocFragment[2]/body/p[1]',
-    );
+    expect(JSON.parse(pendingAfterRestart[0]!.payload).bookScrollId).toBe('//body/p[1]');
 
     host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
     await settle();
@@ -9125,7 +9640,7 @@ describe('Reader return stack and excursion gating integration', () => {
     await unmount(reader);
   });
 
-  it('binds jump A followed by page turn B to their owning relocations so A gates progress on the return stack and B stays gated', async () => {
+  it('binds jump A and page turn B to their owning relocations before committing the first turn', async () => {
     const chapterCfi = 'epubcfi(/6/4!/4/2)';
     await saveLocalProgress(testBook, chapterCfi, '//body/DocFragment[2]/body/p[1]', 0.35, 1);
 
@@ -9167,6 +9682,11 @@ describe('Reader return stack and excursion gating integration', () => {
         displayed: { page: 1, total: 4 },
       },
     } as Location);
+    await settle();
+
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(await savedReturnStack()).toEqual([{ cfi: chapterCfi, href: 'chapter-2.xhtml' }]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(chapterCfi);
 
     Object.assign(state, {
       sectionIndex: 2,
@@ -9185,14 +9705,14 @@ describe('Reader return stack and excursion gating integration', () => {
     } as Location);
     await settle();
 
-    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
-    expect(await savedReturnStack()).toEqual([{ cfi: chapterCfi, href: 'chapter-2.xhtml' }]);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect(await savedReturnStack()).toEqual([]);
     const savedState = await getReadingState(testBook.id);
-    expect(savedState?.cfi).toBe(chapterCfi);
-    expect(savedState?.percentage).toBeCloseTo(0.35, 5);
+    expect(savedState?.cfi).toBe('epubcfi(/6/6!/4/6)');
+    expect(savedState?.percentage).toBeCloseTo((2 + 1 / 4) / 3, 5);
     const pending = await getPendingSync('server');
     expect(pending).toHaveLength(1);
-    expect(JSON.parse(pending[0]!.payload).bookScrollId).toBe('//body/DocFragment[2]/body/p[1]');
+    expect(JSON.parse(pending[0]!.payload).bookScrollId).toBeNull();
 
     await unmount(reader);
   });
@@ -9300,8 +9820,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(pendingAfterNext).toHaveLength(1);
     expect(JSON.parse(pendingAfterNext[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 2,
-        bookScrollId: '//body/DocFragment[2]/body/p[2]',
+        pageNum: 1,
+        bookScrollId: '//body/p[2]',
       }),
     );
 
@@ -9368,8 +9888,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(pendingAfterStay).toHaveLength(1);
     expect(JSON.parse(pendingAfterStay[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[2]',
+        pageNum: 2,
+        bookScrollId: '//body/p[2]',
       }),
     );
 
@@ -9428,8 +9948,8 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/8)');
     expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[3]',
+        pageNum: 2,
+        bookScrollId: '//body/p[3]',
       }),
     );
 
@@ -9469,11 +9989,10 @@ describe('Reader return stack and excursion gating integration', () => {
     expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/8)');
     expect(JSON.parse((await getPendingSync('server'))[0]!.payload)).toEqual(
       expect.objectContaining({
-        pageNum: 3,
-        bookScrollId: '//body/DocFragment[3]/body/p[3]',
+        pageNum: 2,
+        bookScrollId: '//body/p[3]',
       }),
     );
-
     mockRendition.getRange.mockReset();
     await unmount(reader);
   });
@@ -9681,5 +10200,339 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(await getPendingSync('server')).toEqual([]);
 
     await unmount(confirmExcursionReader);
+  });
+
+  it('aborts remote adoption on failing displayXPath at pageNum = 0 preserving local cfi, sync_queue, and returnStack, and saves resolved EPUB CFI on valid remote XPath open', async () => {
+    const savedLocalCfi = 'epubcfi(/6/6!/4/2)';
+    const savedLocalXPath = '//body/DocFragment[3]/body/p[1]';
+    await saveLocalProgress(testBook, savedLocalCfi, savedLocalXPath, 0.75, 2);
+    await setPreference(
+      returnStackPreferenceKey(testBook.id),
+      JSON.stringify([{ cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' }]),
+    );
+    const localBeforeAbort = await getReadingState(testBook.id);
+    expect(localBeforeAbort?.pendingSync).toBe(true);
+    expect(await getPendingSync('server')).toHaveLength(1);
+
+    const acceptSpy = vi.fn(async (resolvedCfi?: string) =>
+      acceptRemoteProgress(
+        testBook,
+        {
+          libraryId: testBook.libraryId,
+          seriesId: testBook.seriesId,
+          volumeId: testBook.volumeId,
+          chapterId: testBook.chapterId,
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/p[999]',
+          lastModifiedUtc: '2026-01-05T00:00:00.000Z',
+        },
+        localBeforeAbort!.syncRevision!,
+        localBeforeAbort!.localUpdatedAt,
+        resolvedCfi,
+      ),
+    );
+    const abortSpy = vi.fn();
+
+    // 1. Failing displayXPath at pageNum = 0 aborts remote adoption, preserves local cfi/sync_queue/returnStack, and restores local passage
+    const failedRemoteReader = mountReader({
+      initialCfi: null,
+      initialXPath: '//body/DocFragment[1]/body/p[999]',
+      initialPercentage: 0,
+      initialRemoteAdoption: {
+        fallback: {
+          cfi: savedLocalCfi,
+          xpath: savedLocalXPath,
+          percentage: 0.75,
+        },
+        accept: acceptSpy,
+        abort: abortSpy,
+      },
+    });
+    await settle();
+
+    expect(acceptSpy).not.toHaveBeenCalled();
+    expect(abortSpy).toHaveBeenCalledOnce();
+    expect(state.cfi).toBe(savedLocalCfi);
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: savedLocalCfi,
+      xpath: savedLocalXPath,
+      percentage: 0.75,
+      pendingSync: true,
+    });
+    expect(await getPendingSync('server')).toHaveLength(1);
+    expect(await savedReturnStack()).toEqual([
+      { cfi: 'epubcfi(/6/4!/4/2)', href: 'chapter-2.xhtml' },
+    ]);
+
+    await unmount(failedRemoteReader);
+
+    // 2. Restoring a valid remote XPath on open saves resolved EPUB CFI into reading_state and retains it on close without turning pages
+    const validRemote = {
+      libraryId: testBook.libraryId,
+      seriesId: testBook.seriesId,
+      volumeId: testBook.volumeId,
+      chapterId: testBook.chapterId,
+      pageNum: 60,
+      bookScrollId: '//body/DocFragment[2]/body/p[1]',
+      lastModifiedUtc: '2026-01-06T00:00:00.000Z',
+    };
+    const localSnapshotForAccept = await getReadingState(testBook.id);
+    const validRemoteReader = mountReader({
+      initialCfi: null,
+      initialXPath: validRemote.bookScrollId,
+      initialPercentage: validRemote.pageNum / testBook.pages,
+      initialRemoteAdoption: {
+        fallback: {
+          cfi: savedLocalCfi,
+          xpath: savedLocalXPath,
+          percentage: 0.75,
+        },
+        accept: async (resolvedCfi) =>
+          acceptRemoteProgress(
+            testBook,
+            validRemote,
+            localSnapshotForAccept!.syncRevision!,
+            localSnapshotForAccept!.localUpdatedAt,
+            resolvedCfi,
+          ),
+      },
+    });
+    await settle();
+
+    const expectedResolvedRemoteCfi = 'epubcfi(/6/4!/4/2)';
+    expect(state.cfi).toBe(expectedResolvedRemoteCfi);
+    expect(await savedReturnStack()).toEqual([]);
+    expect(await getPendingSync('server')).toEqual([]);
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: expectedResolvedRemoteCfi,
+      xpath: validRemote.bookScrollId,
+      percentage: validRemote.pageNum / testBook.pages,
+      pendingSync: false,
+      serverPageNum: 60,
+    });
+
+    // Close without turning pages: exact resolved CFI remains persisted in reading_state
+    await unmount(validRemoteReader);
+    await settle();
+    expect(await getReadingState(testBook.id)).toMatchObject({
+      cfi: expectedResolvedRemoteCfi,
+      xpath: validRemote.bookScrollId,
+      pendingSync: false,
+    });
+  });
+
+  it('commits jumps on 1st turn or flush/exit/sync, commits links after 3 turns, and saves on Sync Stay here', async () => {
+    const startCfi = 'epubcfi(/6/2!/4/2)';
+    await saveLocalProgress(testBook, startCfi, '//body/DocFragment[1]/body/p[1]', 0.05, 0);
+    const savedBookmarks = toggleBookmark(
+      [],
+      { cfi: 'epubcfi(/6/6!/4/2)', href: 'endnotes.xhtml', percentage: 2 / 3 },
+      '2026-01-01T00:00:00.000Z',
+    );
+    const savedAnnotations = addAnnotation(
+      [],
+      'epubcfi(/6/4!/4/2)',
+      'Search match in chapter 2',
+      'Chapter 2 note',
+      '2026-01-01T00:00:00.000Z',
+    );
+    await setPreference(`readerBookmarks:${testBook.id}`, JSON.stringify(savedBookmarks));
+    await setPreference(`readerAnnotations:${testBook.id}`, JSON.stringify(savedAnnotations));
+
+    let flushBeforeSync = null as (() => void) | null;
+    const onBack = vi.fn();
+    let remoteProgressResponse: {
+      xpath: string | null;
+      percentage: number | null;
+      accept?: (resolvedCfi?: string) => Promise<void>;
+    } | null = null;
+    const seenSyncReadingStates: Array<string | null> = [];
+    const onSyncLatest = vi.fn(async () => {
+      flushBeforeSync?.();
+      await settle();
+      seenSyncReadingStates.push((await getReadingState(testBook.id))?.cfi ?? null);
+      return remoteProgressResponse;
+    });
+
+    const reader = mountReader({
+      initialCfi: startCfi,
+      initialPercentage: 0.05,
+      onBack,
+      onSyncLatest,
+      registerBeforeFlush: (handler) => {
+        flushBeforeSync = handler;
+        return () => {
+          flushBeforeSync = null;
+        };
+      },
+    });
+    await settle();
+
+    // 1. Bookmark jump -> 1st page turn commits reading_state, books.pagesRead, and sync_queue
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Marks, bookmarks and history"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[data-reader-focus="bookmark-location"]')?.click();
+    await settle();
+    expect(await savedReturnStack()).toEqual([{ cfi: startCfi, href: 'chapter-1.xhtml' }]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(startCfi);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterBookmarkTurnCfi = state.cfi;
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterBookmarkTurnCfi);
+    expect((await getBookById(testBook.id))?.pagesRead).toBe(2);
+    expect((await getPendingSync('server')).length).toBe(1);
+
+    // 2. Scrubber jump & page-form jump -> 1st page turn commits
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    const scrubber = host.querySelector<HTMLInputElement>('.reader-scrubber-range')!;
+    scrubber.value = '0';
+    scrubber.dispatchEvent(new Event('input', { bubbles: true }));
+    scrubber.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterBookmarkTurnCfi);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterScrubTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterScrubTurnCfi);
+    expect((await getBookById(testBook.id))?.pagesRead).toBe(0);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-controls="reader-jump"]')?.click();
+    await settle();
+    const percentInput = host.querySelector<HTMLInputElement>('#reader-jump-percent-input')!;
+    percentInput.value = '67';
+    percentInput.dispatchEvent(new Event('input', { bubbles: true }));
+    percentInput
+      .closest('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/6!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterScrubTurnCfi);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterPageFormTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterPageFormTurnCfi);
+
+    // 3. Annotation/note jump -> 1st page turn commits
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host
+      .querySelector<HTMLButtonElement>('[aria-label="Notes: highlights and annotations"]')
+      ?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('#reader-annotations article button')?.click();
+    await settle();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterNoteTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterNoteTurnCfi);
+
+    // 3. Link excursion stays gated for 2 turns in same spine, then commits on 3rd turn
+    clickInternalLink('endnotes.xhtml#fn1');
+    await mockRendition.display('epubcfi(/6/6!/4/2)');
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterNoteTurnCfi);
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Next page"]')?.click();
+    await settle();
+    const afterThirdLinkTurnCfi = state.cfi;
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterThirdLinkTurnCfi);
+
+    // 4. appStateChange/registerBeforeFlush flushes an active Contents jump landing page
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 1')
+      ?.click();
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/2!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe(afterThirdLinkTurnCfi);
+    flushBeforeSync?.();
+    await settle();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    // 5. Manual Sync flushes an active jump landing BEFORE querying remote progress
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 2')
+      ?.click();
+    await settle();
+    expect(state.cfi).toBe('epubcfi(/6/4!/4/2)');
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')?.click();
+    await settle();
+    expect(seenSyncReadingStates).toEqual(['epubcfi(/6/4!/4/2)']);
+    expect(await savedReturnStack()).toEqual([]);
+
+    // 6. Manual Sync -> Stay here during a link excursion saves the excursion page and clears returnStack
+    clickInternalLink('endnotes.xhtml#fn2');
+    await mockRendition.display('epubcfi(/6/6!/4/2)');
+    await settle();
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/4!/4/2)');
+    remoteProgressResponse = {
+      xpath: '//body/DocFragment[2]/body/p[1]',
+      percentage: 0.35,
+      accept: vi.fn(async () => undefined),
+    };
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Sync latest reading position"]')?.click();
+    await settle();
+    [...host.querySelectorAll('button')]
+      .find((btn) => btn.textContent?.trim() === 'Stay here')
+      ?.click();
+    await settle();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/2)');
+
+    // 7. Back to library after an explicit jump flushes the landing CFI
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Contents"]')?.click();
+    await settle();
+    [...host.querySelectorAll<HTMLButtonElement>('#reader-contents button')]
+      .find((btn) => btn.textContent?.trim() === 'Chapter 1')
+      ?.click();
+    await settle();
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/6!/4/2)');
+    host.querySelector<HTMLButtonElement>('[aria-label="Show reading controls"]')?.click();
+    await settle();
+    host.querySelector<HTMLButtonElement>('[aria-label="Back to library"]')?.click();
+    await settle();
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(await savedReturnStack()).toEqual([]);
+    expect((await getReadingState(testBook.id))?.cfi).toBe('epubcfi(/6/2!/4/2)');
+
+    await unmount(reader);
   });
 });

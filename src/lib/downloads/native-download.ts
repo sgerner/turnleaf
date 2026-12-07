@@ -318,6 +318,7 @@ export interface DownloadedBookFile {
   size: number;
   transferredSize?: number;
   spineCount?: number | null;
+  linearSpineCount?: number | null;
 }
 
 export interface EpubDownloadOptions {
@@ -821,7 +822,7 @@ export async function downloadEpub(
               { includeMetadata: true },
             );
             throwIfAborted(signal);
-            let { spineCount } = prepared;
+            let { spineCount, linearSpineCount } = prepared;
             if (prepared.bytes) {
               await writePreparedEpub(path, prepared.bytes, signal);
               throwIfAborted(signal);
@@ -833,6 +834,7 @@ export async function downloadEpub(
                 includeMetadata: true,
               });
               spineCount = verified.spineCount ?? spineCount;
+              linearSpineCount = verified.linearSpineCount ?? linearSpineCount;
             }
             const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
             return {
@@ -842,6 +844,7 @@ export async function downloadEpub(
               size: prepared.bytes?.length ?? stat.size,
               transferredSize: prepared.transferredSize,
               spineCount,
+              linearSpineCount,
             };
           },
           publish: async (path, verified) => {
@@ -895,6 +898,7 @@ export async function verifyDownloadedEpub(
       webViewUrl,
       size: stat.size,
       spineCount: validated.spineCount,
+      linearSpineCount: validated.linearSpineCount,
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
@@ -1041,10 +1045,294 @@ interface CoverSlotState {
   tail: Promise<void>;
 }
 
+interface IndexedCoverFile {
+  name: string;
+  size: number;
+  mtime: number;
+  uri?: string | undefined;
+}
+
+interface CoverDirectoryIndexState {
+  files: Map<string, IndexedCoverFile>;
+  bySlot: Map<string, Set<string>>;
+}
+
+interface PendingCoverDirectoryLoad {
+  invalidated: boolean;
+  upserts: Map<string, IndexedCoverFile>;
+  deletes: Set<string>;
+  promise: Promise<CoverDirectoryIndexState | null>;
+}
+
+interface VerifiedCoverHeaderEntry {
+  size: number;
+  mtime: number | null;
+}
+
+interface VerifiedCoverMiss {
+  clearEpoch: number;
+  pathVersion: number;
+  slotKey: string | null;
+  slotRevision: number;
+  authoritativeFileName: string;
+  authoritativeRevision: number;
+  publishedFileName: string | null;
+  publishedRevision: number;
+}
+
 const coverTransfers = new Map<string, CoverTransferEntry>();
 const pendingCoverTransfers: CoverTransferEntry[] = [];
 const activeCoverTransfers = new Set<Promise<void>>();
 const coverSlots = new Map<string, CoverSlotState>();
+const coverDirectoryIndexes = new Map<string, CoverDirectoryIndexState>();
+const pendingCoverDirectoryLoads = new Map<string, PendingCoverDirectoryLoad>();
+const verifiedCoverHeaders = new Map<string, VerifiedCoverHeaderEntry>();
+const coverPathVersions = new Map<string, number>();
+let verifiedCoverMissesBySignal = new WeakMap<AbortSignal, Map<string, VerifiedCoverMiss>>();
+let coverCacheClearEpoch = 0;
+
+function normalizeCoverMtime(mtime: number | undefined): number | null {
+  return typeof mtime === 'number' && Number.isFinite(mtime) ? mtime : null;
+}
+
+function isVerifiedCoverHeader(path: string, size: number, mtime: number | undefined): boolean {
+  if (!Number.isSafeInteger(size) || size < 3) return false;
+  const cached = verifiedCoverHeaders.get(path);
+  if (!cached) return false;
+  return cached.size === size && cached.mtime === normalizeCoverMtime(mtime);
+}
+
+function recordVerifiedCoverHeader(path: string, size: number, mtime: number | undefined): void {
+  if (!Number.isSafeInteger(size) || size < 3) return;
+  verifiedCoverHeaders.set(path, { size, mtime: normalizeCoverMtime(mtime) });
+}
+
+function getCoverPathVersion(path: string): number {
+  return coverPathVersions.get(path) ?? 0;
+}
+
+function bumpCoverPathVersion(path: string): void {
+  coverPathVersions.set(path, (coverPathVersions.get(path) ?? 0) + 1);
+}
+
+function isIndexableCoverFileName(entryName: string): boolean {
+  return entryName.endsWith('.img') && !entryName.endsWith(`.img${PARTIAL_SUFFIX}`);
+}
+
+function coverSlotPrefixesForFileName(entryName: string): string[] {
+  if (!isIndexableCoverFileName(entryName)) {
+    return [];
+  }
+  const stem = entryName.slice(0, -4);
+  if (!stem) return [];
+  const prefixes = [stem];
+  let searchFrom = 0;
+  while (searchFrom < stem.length) {
+    const dashIndex = stem.indexOf('--', searchFrom);
+    if (dashIndex === -1) break;
+    if (dashIndex > 0) {
+      prefixes.push(stem.slice(0, dashIndex));
+    }
+    searchFrom = dashIndex + 2;
+  }
+  return prefixes;
+}
+
+function applyCoverIndexUpsert(index: CoverDirectoryIndexState, entry: IndexedCoverFile): void {
+  if (!isIndexableCoverFileName(entry.name)) return;
+  index.files.set(entry.name, entry);
+  for (const prefix of coverSlotPrefixesForFileName(entry.name)) {
+    let slotSet = index.bySlot.get(prefix);
+    if (!slotSet) {
+      slotSet = new Set<string>();
+      index.bySlot.set(prefix, slotSet);
+    }
+    slotSet.add(entry.name);
+  }
+}
+
+function applyCoverIndexDelete(index: CoverDirectoryIndexState, fileName: string): void {
+  if (!index.files.delete(fileName)) return;
+  for (const prefix of coverSlotPrefixesForFileName(fileName)) {
+    const slotSet = index.bySlot.get(prefix);
+    if (!slotSet) continue;
+    slotSet.delete(fileName);
+    if (slotSet.size === 0) index.bySlot.delete(prefix);
+  }
+}
+
+function upsertIndexedCoverFile(directory: string, entry: IndexedCoverFile): void {
+  if (!isIndexableCoverFileName(entry.name)) return;
+  const existingIndex = coverDirectoryIndexes.get(directory);
+  if (existingIndex) {
+    applyCoverIndexUpsert(existingIndex, entry);
+  }
+  const pending = pendingCoverDirectoryLoads.get(directory);
+  if (pending && !pending.invalidated) {
+    pending.deletes.delete(entry.name);
+    pending.upserts.set(entry.name, entry);
+  }
+}
+
+function removeIndexedCoverFile(directory: string, fileName: string): void {
+  const existingIndex = coverDirectoryIndexes.get(directory);
+  if (existingIndex) {
+    applyCoverIndexDelete(existingIndex, fileName);
+  }
+  const pending = pendingCoverDirectoryLoads.get(directory);
+  if (pending && !pending.invalidated) {
+    pending.upserts.delete(fileName);
+    pending.deletes.add(fileName);
+  }
+}
+
+function getCoverDirectoryIndex(directory: string): Promise<CoverDirectoryIndexState | null> {
+  const cached = coverDirectoryIndexes.get(directory);
+  if (cached) return Promise.resolve(cached);
+  const existingPending = pendingCoverDirectoryLoads.get(directory);
+  if (existingPending && !existingPending.invalidated) {
+    return existingPending.promise;
+  }
+  if (typeof Filesystem.readdir !== 'function') return Promise.resolve(null);
+  const loadState: PendingCoverDirectoryLoad = {
+    invalidated: false,
+    upserts: new Map(),
+    deletes: new Set(),
+    promise: Promise.resolve(null),
+  };
+  loadState.promise = (async () => {
+    let files: ReaddirResult['files'];
+    try {
+      const listing = await readdirDataDirectory(directory);
+      if (!listing?.files) return null;
+      files = listing.files;
+    } catch (error) {
+      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+        files = [];
+      } else {
+        return null;
+      }
+    }
+    const built: CoverDirectoryIndexState = {
+      files: new Map(),
+      bySlot: new Map(),
+    };
+    for (const file of files) {
+      if (file.type !== 'file' || !isIndexableCoverFileName(file.name)) continue;
+      applyCoverIndexUpsert(built, {
+        name: file.name,
+        size: Number.isFinite(file.size) ? file.size : 0,
+        mtime: typeof file.mtime === 'number' && Number.isFinite(file.mtime) ? file.mtime : 0,
+        uri: file.uri,
+      });
+    }
+    for (const deletedName of loadState.deletes) {
+      applyCoverIndexDelete(built, deletedName);
+    }
+    for (const upsertedEntry of loadState.upserts.values()) {
+      applyCoverIndexUpsert(built, upsertedEntry);
+    }
+    if (!loadState.invalidated) {
+      coverDirectoryIndexes.set(directory, built);
+    }
+    return built;
+  })().finally(() => {
+    if (pendingCoverDirectoryLoads.get(directory) === loadState) {
+      pendingCoverDirectoryLoads.delete(directory);
+    }
+  });
+  pendingCoverDirectoryLoads.set(directory, loadState);
+  return loadState.promise;
+}
+
+async function deleteCoverFileQuietly(directory: string, fileName: string): Promise<void> {
+  const path = `${directory}/${fileName}`;
+  verifiedCoverHeaders.delete(path);
+  bumpCoverPathVersion(path);
+  try {
+    await deleteDataFile(path);
+    removeIndexedCoverFile(directory, fileName);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+      removeIndexedCoverFile(directory, fileName);
+    }
+  }
+}
+
+function deleteCoverPathQuietly(path: string): Promise<void> {
+  const slashIndex = path.lastIndexOf('/');
+  if (slashIndex <= 0) {
+    verifiedCoverHeaders.delete(path);
+    bumpCoverPathVersion(path);
+    return deleteDataFileQuietly(path);
+  }
+  return deleteCoverFileQuietly(path.slice(0, slashIndex), path.slice(slashIndex + 1));
+}
+
+function recordVerifiedCoverMiss(
+  signal: AbortSignal | undefined,
+  path: string,
+  slotKey: string | null,
+  slotRevision: number,
+  fileName: string,
+): void {
+  if (!signal || signal.aborted) return;
+  const currentSlot = slotKey ? coverSlots.get(slotKey) : undefined;
+  if (currentSlot && currentSlot.pendingCommits > 0) return;
+  let byPath = verifiedCoverMissesBySignal.get(signal);
+  if (!byPath) {
+    byPath = new Map();
+    verifiedCoverMissesBySignal.set(signal, byPath);
+  }
+  byPath.set(path, {
+    clearEpoch: coverCacheClearEpoch,
+    pathVersion: getCoverPathVersion(path),
+    slotKey,
+    slotRevision,
+    authoritativeFileName: currentSlot?.authoritativeFileName ?? fileName,
+    authoritativeRevision: currentSlot?.authoritativeRevision ?? slotRevision,
+    publishedFileName: currentSlot?.publishedFileName ?? null,
+    publishedRevision: currentSlot?.publishedRevision ?? 0,
+  });
+}
+
+function consumeVerifiedCoverMiss(
+  signal: AbortSignal | undefined,
+  path: string,
+  slotKey: string | null,
+  slotRevision: number,
+  fileName: string,
+): boolean {
+  if (!signal || signal.aborted) return false;
+  const byPath = verifiedCoverMissesBySignal.get(signal);
+  const miss = byPath?.get(path);
+  if (!miss) return false;
+  byPath?.delete(path);
+  if (
+    miss.clearEpoch !== coverCacheClearEpoch ||
+    miss.pathVersion !== getCoverPathVersion(path) ||
+    miss.slotKey !== slotKey ||
+    miss.slotRevision !== slotRevision ||
+    coverTransfers.has(path)
+  ) {
+    return false;
+  }
+  if (slotKey) {
+    const currentSlot = coverSlots.get(slotKey);
+    if (
+      !currentSlot ||
+      currentSlot.pendingCommits > 0 ||
+      currentSlot.authoritativeFileName !== fileName ||
+      currentSlot.authoritativeFileName !== miss.authoritativeFileName ||
+      currentSlot.authoritativeRevision !== miss.authoritativeRevision ||
+      currentSlot.publishedFileName !== miss.publishedFileName ||
+      currentSlot.publishedRevision !== miss.publishedRevision
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function getOrCreateCoverSlot(slotKey: string, fileName: string): CoverSlotState {
   let slot = coverSlots.get(slotKey);
@@ -1150,21 +1438,52 @@ async function deleteSupersededCovers(
   getProtectedFileNames?: () => ReadonlySet<string>,
 ): Promise<void> {
   if (typeof Filesystem.readdir !== 'function') return;
-  const listing = await readdirDataDirectory(directory).catch(() => null);
-  if (!listing?.files) return;
-  for (const file of listing.files) {
-    if (
-      file.type !== 'file' ||
-      file.name === activeFileName ||
-      !isSameCoverSlotFile(file.name, slotPrefix)
-    ) {
+  const index = await getCoverDirectoryIndex(directory);
+  if (!index) return;
+  const slotFileNames = index.bySlot.get(slotPrefix);
+  if (!slotFileNames || slotFileNames.size === 0) return;
+  for (const candidateName of [...slotFileNames]) {
+    if (candidateName === activeFileName || !isSameCoverSlotFile(candidateName, slotPrefix)) {
       continue;
     }
-    if (getProtectedFileNames?.().has(file.name)) {
+    if (getProtectedFileNames?.().has(candidateName)) {
       continue;
     }
-    await deleteDataFileQuietly(`${directory}/${file.name}`);
+    await deleteCoverFileQuietly(directory, candidateName);
   }
+}
+
+async function resolveIndexedOfflineCover(
+  directory: string,
+  entry: IndexedCoverFile,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (entry.size <= 0) return null;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  const candidatePath = `${directory}/${entry.name}`;
+  if (!isVerifiedCoverHeader(candidatePath, entry.size, entry.mtime)) {
+    let headerOk: boolean;
+    try {
+      headerOk = await hasValidCoverHeader(candidatePath, entry.size);
+    } catch {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      return null;
+    }
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!headerOk) {
+      await deleteCoverFileQuietly(directory, entry.name);
+      return null;
+    }
+    recordVerifiedCoverHeader(candidatePath, entry.size, entry.mtime);
+  }
+  if (entry.uri) return Capacitor.convertFileSrc(entry.uri);
+  const fallbackUri = await getDataUri(candidatePath).catch(() => null);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  if (fallbackUri?.uri) {
+    entry.uri = fallbackUri.uri;
+    return Capacitor.convertFileSrc(fallbackUri.uri);
+  }
+  return null;
 }
 
 async function findOfflineCachedCover(
@@ -1174,45 +1493,57 @@ async function findOfflineCachedCover(
   seriesId: number | null,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  if (slotPrefix && typeof Filesystem.readdir === 'function') {
-    const listing = await readdirDataDirectory(directory).catch(() => null);
-    if (listing?.files) {
-      const matches = listing.files
-        .filter(
-          (file) =>
-            file.type === 'file' &&
-            file.size > 0 &&
-            file.name !== requestedFileName &&
-            isSameCoverSlotFile(file.name, slotPrefix),
-        )
-        .sort((a, b) => (b.mtime ?? 0) - (a.mtime ?? 0) || b.name.localeCompare(a.name));
-      for (const candidate of matches) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const candidatePath = `${directory}/${candidate.name}`;
-        const headerOk = await hasValidCoverHeader(candidatePath, candidate.size).catch(
-          () => false,
-        );
-        if (!headerOk) continue;
-        if (candidate.uri) return Capacitor.convertFileSrc(candidate.uri);
-        const fallbackUri = await getDataUri(candidatePath).catch(() => null);
-        if (fallbackUri?.uri) return Capacitor.convertFileSrc(fallbackUri.uri);
-      }
-    }
-  }
-  if (seriesId !== null) {
-    const legacyName = `${seriesId}.img`;
-    if (legacyName !== requestedFileName) {
-      const legacyPath = `${directory}/${legacyName}`;
-      const legacy = await statDataPath(legacyPath).catch(() => null);
-      if (legacy?.type === 'file' && legacy.size > 0) {
-        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-        const headerOk = await hasValidCoverHeader(legacyPath, legacy.size).catch(() => false);
-        if (headerOk) {
-          if (legacy.uri) return Capacitor.convertFileSrc(legacy.uri);
-          const legacyUri = await getDataUri(legacyPath).catch(() => null);
-          if (legacyUri?.uri) return Capacitor.convertFileSrc(legacyUri.uri);
+  const legacyName =
+    seriesId !== null && `${seriesId}.img` !== requestedFileName ? `${seriesId}.img` : null;
+  if (!slotPrefix && legacyName === null) return null;
+
+  const index =
+    typeof Filesystem.readdir === 'function' ? await getCoverDirectoryIndex(directory) : null;
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  if (index) {
+    if (slotPrefix) {
+      const slotNames = index.bySlot.get(slotPrefix);
+      if (slotNames && slotNames.size > 0) {
+        const matches: IndexedCoverFile[] = [];
+        for (const name of slotNames) {
+          if (name === requestedFileName || !isSameCoverSlotFile(name, slotPrefix)) continue;
+          const file = index.files.get(name);
+          if (file && file.size > 0) matches.push(file);
+        }
+        matches.sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name));
+        for (const candidate of matches) {
+          const resolved = await resolveIndexedOfflineCover(directory, candidate, signal);
+          if (resolved) return resolved;
         }
       }
+    }
+    if (legacyName !== null) {
+      const legacy = index.files.get(legacyName);
+      if (legacy && legacy.size > 0) {
+        const resolved = await resolveIndexedOfflineCover(directory, legacy, signal);
+        if (resolved) return resolved;
+      }
+    }
+    return null;
+  }
+
+  if (legacyName !== null) {
+    const legacyPath = `${directory}/${legacyName}`;
+    const legacy = await statDataPath(legacyPath).catch(() => null);
+    if (legacy?.type === 'file' && legacy.size > 0) {
+      const resolved = await resolveIndexedOfflineCover(
+        directory,
+        {
+          name: legacyName,
+          size: legacy.size,
+          mtime:
+            typeof legacy.mtime === 'number' && Number.isFinite(legacy.mtime) ? legacy.mtime : 0,
+          uri: legacy.uri,
+        },
+        signal,
+      );
+      if (resolved) return resolved;
     }
   }
   return null;
@@ -1283,26 +1614,38 @@ async function readCachedCoverFile(
   const valid = await statDataPath(path).catch(() => null);
   if (!valid || valid.type !== 'file' || valid.size === 0) return null;
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  let headerValid: boolean;
-  try {
-    headerValid = await hasValidCoverHeader(path, valid.size);
-  } catch (error) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!resolveCanDownload) return null;
-    const canDownload = await resolveCanDownload();
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    if (!canDownload) {
-      if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
-        return null;
+  if (!isVerifiedCoverHeader(path, valid.size, valid.mtime)) {
+    let headerValid: boolean;
+    try {
+      headerValid = await hasValidCoverHeader(path, valid.size);
+    } catch (error) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (!resolveCanDownload) return null;
+      const canDownload = await resolveCanDownload();
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (!canDownload) {
+        if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') {
+          return null;
+        }
+        throw error;
       }
-      throw error;
+      headerValid = false;
     }
-    headerValid = false;
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!headerValid) {
+      await deleteCoverPathQuietly(path);
+      return null;
+    }
+    recordVerifiedCoverHeader(path, valid.size, valid.mtime);
   }
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  if (!headerValid) {
-    await deleteDataFileQuietly(path);
-    return null;
+  const slashIndex = path.lastIndexOf('/');
+  if (slashIndex > 0) {
+    upsertIndexedCoverFile(path.slice(0, slashIndex), {
+      name: path.slice(slashIndex + 1),
+      size: valid.size,
+      mtime: typeof valid.mtime === 'number' && Number.isFinite(valid.mtime) ? valid.mtime : 0,
+      uri: valid.uri,
+    });
   }
   if (valid.uri) return Capacitor.convertFileSrc(valid.uri);
   const { webViewUrl } = await resolveDataFileUrls(path);
@@ -1425,58 +1768,67 @@ export async function cacheCover(
         existingSlot?.publishedFileName &&
         existingSlot.publishedFileName !== fileName),
     );
+  const reusedVerifiedMiss =
+    allowDownload !== false &&
+    consumeVerifiedCoverMiss(signal, path, slotKey, slotRevision, fileName);
 
-  if (!needsSerializedCacheCheck) {
-    const cached = await readCachedCoverFile(path, signal, resolveCanDownload);
-    if (cached !== null) {
-      if (slotKey && slotPrefix) {
-        const postStatSlot = getOrCreateCoverSlot(slotKey, fileName);
-        if (postStatSlot.pendingCommits > 0) {
-          const verifiedCached = await verifySerializedSlotCacheHit({
-            slotKey,
-            slotPrefix,
-            directory,
-            fileName,
-            path,
-            slotRevision,
-            signal,
-            cleanupSuperseded: allowDownload !== false,
-            resolveCurrentCoverKey,
-            resolveCanDownload,
-          });
-          if (verifiedCached !== null) return verifiedCached;
-        } else {
-          const authoritativeFileName = syncCoverSlotAuthority(
-            postStatSlot,
-            slotPrefix,
-            resolveCurrentCoverKey,
-          );
-          if (
-            slotRevision >= postStatSlot.authoritativeRevision &&
-            authoritativeFileName === fileName
-          ) {
-            markCoverSlotPublished(slotKey, fileName, slotRevision);
+  if (!reusedVerifiedMiss) {
+    if (!needsSerializedCacheCheck) {
+      const cached = await readCachedCoverFile(path, signal, resolveCanDownload);
+      if (cached !== null) {
+        if (slotKey && slotPrefix) {
+          const postStatSlot = getOrCreateCoverSlot(slotKey, fileName);
+          if (postStatSlot.pendingCommits > 0) {
+            const verifiedCached = await verifySerializedSlotCacheHit({
+              slotKey,
+              slotPrefix,
+              directory,
+              fileName,
+              path,
+              slotRevision,
+              signal,
+              cleanupSuperseded: allowDownload !== false,
+              resolveCurrentCoverKey,
+              resolveCanDownload,
+            });
+            if (verifiedCached !== null) return verifiedCached;
+          } else {
+            const authoritativeFileName = syncCoverSlotAuthority(
+              postStatSlot,
+              slotPrefix,
+              resolveCurrentCoverKey,
+            );
+            if (
+              slotRevision >= postStatSlot.authoritativeRevision &&
+              authoritativeFileName === fileName
+            ) {
+              markCoverSlotPublished(slotKey, fileName, slotRevision);
+            }
+            return cached;
           }
+        } else {
           return cached;
         }
-      } else {
-        return cached;
       }
+    } else if (slotKey && slotPrefix) {
+      const verifiedCached = await verifySerializedSlotCacheHit({
+        slotKey,
+        slotPrefix,
+        directory,
+        fileName,
+        path,
+        slotRevision,
+        signal,
+        cleanupSuperseded: allowDownload !== false,
+        resolveCurrentCoverKey,
+        resolveCanDownload,
+      });
+      if (verifiedCached !== null) return verifiedCached;
     }
-  } else if (slotKey && slotPrefix) {
-    const verifiedCached = await verifySerializedSlotCacheHit({
-      slotKey,
-      slotPrefix,
-      directory,
-      fileName,
-      path,
-      slotRevision,
-      signal,
-      cleanupSuperseded: allowDownload !== false,
-      resolveCurrentCoverKey,
-      resolveCanDownload,
-    });
-    if (verifiedCached !== null) return verifiedCached;
+
+    if (allowDownload === false) {
+      recordVerifiedCoverMiss(signal, path, slotKey, slotRevision, fileName);
+    }
   }
 
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -1549,7 +1901,7 @@ export async function cacheCover(
           throw new CoverTransferError(undefined, true, true);
         }
         try {
-          return await stagePartialFile<string>({
+          return (await stagePartialFile<StatResult | string>({
             directory,
             finalPath: path,
             clearExistingPartial: true,
@@ -1607,13 +1959,31 @@ export async function cacheCover(
                 throw new Error('Kavita did not return a supported cover image.');
               }
               if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-              return '';
+              return downloaded;
             },
-            publish: async (temporaryPath) => {
+            publish: async (temporaryPath, verifiedStat) => {
               if (isAborted()) throw new DOMException('Aborted', 'AbortError');
+              const downloadedStat = typeof verifiedStat === 'object' ? verifiedStat : null;
+              const recordPublishedCover = (nativeUri?: string) => {
+                if (downloadedStat) {
+                  recordVerifiedCoverHeader(path, downloadedStat.size, downloadedStat.mtime);
+                  upsertIndexedCoverFile(directory, {
+                    name: fileName,
+                    size: downloadedStat.size,
+                    mtime:
+                      typeof downloadedStat.mtime === 'number' &&
+                      Number.isFinite(downloadedStat.mtime)
+                        ? downloadedStat.mtime
+                        : 0,
+                    ...(nativeUri !== undefined ? { uri: nativeUri } : {}),
+                  });
+                }
+                bumpCoverPathVersion(path);
+              };
               if (!slotKey || !slotPrefix) {
                 await renameDataPath(temporaryPath, path);
-                const { webViewUrl } = await resolveDataFileUrls(path);
+                const { nativeUri, webViewUrl } = await resolveDataFileUrls(path);
+                recordPublishedCover(nativeUri);
                 return webViewUrl;
               }
               return withCoverSlotLock(slotKey, fileName, async (slot) => {
@@ -1660,6 +2030,7 @@ export async function cacheCover(
                   }
                 }
                 await renameDataPath(temporaryPath, path);
+                recordPublishedCover();
                 markCoverSlotPublished(slotKey, fileName, effectiveRevision);
                 await deleteSupersededCovers(directory, fileName, slotPrefix, () => {
                   const latestAuthoritative = syncCoverSlotAuthority(
@@ -1694,11 +2065,13 @@ export async function cacheCover(
                     return existingAuthoritative;
                   }
                 }
-                const { webViewUrl } = await resolveDataFileUrls(path);
+                const { nativeUri, webViewUrl } = await resolveDataFileUrls(path);
+                const indexedEntry = coverDirectoryIndexes.get(directory)?.files.get(fileName);
+                if (indexedEntry) indexedEntry.uri = nativeUri;
                 return webViewUrl;
               });
             },
-          });
+          })) as string;
         } finally {
           created.closing = true;
         }
@@ -1794,6 +2167,44 @@ export async function clearDownloadedBooks(options?: ClearDownloadedBooksOptions
   if (firstError !== null) throw firstError;
 }
 
+function resetCoverMemoryCaches(
+  namespace: string | null,
+  isTarget: (path: string) => boolean,
+  isSlotTarget: (key: string) => boolean,
+): void {
+  coverCacheClearEpoch += 1;
+  if (!namespace) {
+    coverSlots.clear();
+    coverDirectoryIndexes.clear();
+    for (const pending of pendingCoverDirectoryLoads.values()) {
+      pending.invalidated = true;
+    }
+    pendingCoverDirectoryLoads.clear();
+    verifiedCoverHeaders.clear();
+    coverPathVersions.clear();
+    verifiedCoverMissesBySignal = new WeakMap();
+    return;
+  }
+  for (const key of coverSlots.keys()) {
+    if (isSlotTarget(key)) coverSlots.delete(key);
+  }
+  for (const key of coverDirectoryIndexes.keys()) {
+    if (isTarget(key)) coverDirectoryIndexes.delete(key);
+  }
+  for (const [key, pending] of pendingCoverDirectoryLoads) {
+    if (isTarget(key)) {
+      pending.invalidated = true;
+      pendingCoverDirectoryLoads.delete(key);
+    }
+  }
+  for (const path of verifiedCoverHeaders.keys()) {
+    if (isTarget(path)) verifiedCoverHeaders.delete(path);
+  }
+  for (const path of coverPathVersions.keys()) {
+    if (isTarget(path)) coverPathVersions.delete(path);
+  }
+}
+
 export async function clearCoverCache(serverId?: string): Promise<void> {
   const namespace = serverId === undefined ? null : safeCoverNamespace(serverId);
   const directory = namespace ? `covers/${namespace}` : 'covers';
@@ -1802,10 +2213,14 @@ export async function clearCoverCache(serverId?: string): Promise<void> {
   const isSlotTarget = (key: string): boolean => key.startsWith(`${directory}/`);
 
   if (!Capacitor.isNativePlatform()) {
-    for (const key of coverSlots.keys()) {
-      if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
-    }
+    resetCoverMemoryCaches(namespace, isTarget, isSlotTarget);
     return;
+  }
+
+  for (const [key, pending] of pendingCoverDirectoryLoads) {
+    if (!namespace || isTarget(key)) {
+      pending.invalidated = true;
+    }
   }
 
   for (const queued of [...pendingCoverTransfers]) {
@@ -1837,9 +2252,7 @@ export async function clearCoverCache(serverId?: string): Promise<void> {
     await Promise.allSettled([...work, ...slots]);
   }
 
-  for (const key of coverSlots.keys()) {
-    if (!namespace || isSlotTarget(key)) coverSlots.delete(key);
-  }
+  resetCoverMemoryCaches(namespace, isTarget, isSlotTarget);
   try {
     await rmdirDataDirectory(directory);
   } catch (error) {

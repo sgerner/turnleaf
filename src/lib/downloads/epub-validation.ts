@@ -45,6 +45,8 @@ export interface EpubArchiveTarget {
   multiEpub?: boolean | undefined;
   /** True when sibling EPUBs in the same chapter share indistinguishable matching metadata. */
   ambiguous?: boolean | undefined;
+  /** True when sibling EPUBs share a case-insensitive basename with distinct casing. */
+  caseVariantBasename?: boolean | undefined;
 }
 
 export interface ArchiveTargetBookLike {
@@ -661,12 +663,27 @@ function resolvePackageHref(packagePath: string, href: string, names: Set<string
   }
 }
 
+interface PackageSpineCounts {
+  spineCount: number;
+  linearSpineCount: number;
+}
+
+function isLinearItemrefAttrs(attrs: string): boolean {
+  const linearMatch = /\blinear\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const raw = (linearMatch?.[1] ?? linearMatch?.[2] ?? '').trim().toLowerCase();
+  return raw !== 'no';
+}
+
+function isLinearItemrefElement(element: Element): boolean {
+  return (element.getAttribute('linear') ?? '').trim().toLowerCase() !== 'no';
+}
+
 function parseValidPackageSpineCount(
   bytes: Uint8Array,
   packagePath: string,
   entries: EpubArchiveEntry[],
   requireAllManifestEntries: boolean,
-): number | null {
+): PackageSpineCounts | null {
   let xml: string;
   try {
     xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -700,14 +717,22 @@ function parseValidPackageSpineCount(
     }
     const spineRefs = [...xml.matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b([^>]*)>/gi)];
     if (spineRefs.length === 0) return null;
+    let linearCount = 0;
     const valid = spineRefs.every((match) => {
       const attrs = match[1] ?? '';
       const idrefMatch = /\bidref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
       const idref = idrefMatch?.[1] ?? idrefMatch?.[2];
       const href = idref ? items.get(idref) : undefined;
-      return Boolean(href && resolvePackageHref(packagePath, href, names));
+      if (!href || !resolvePackageHref(packagePath, href, names)) return false;
+      if (isLinearItemrefAttrs(attrs)) linearCount += 1;
+      return true;
     });
-    return valid ? spineRefs.length : null;
+    if (!valid) return null;
+    const spineCount = spineRefs.length;
+    return {
+      spineCount,
+      linearSpineCount: linearCount > 0 ? linearCount : spineCount,
+    };
   }
 
   const document = new DOMParser().parseFromString(xml, 'application/xml');
@@ -732,16 +757,24 @@ function parseValidPackageSpineCount(
   }
 
   const chapters = Array.from(spine.children).filter((child) => child.localName === 'itemref');
+  let linearCount = 0;
   const valid =
     chapters.length > 0 &&
     chapters.every((chapter) => {
       const href = manifestHrefs.get(chapter.getAttribute('idref') ?? '');
-      return Boolean(href && resolvePackageHref(packagePath, href, names));
+      if (!href || !resolvePackageHref(packagePath, href, names)) return false;
+      if (isLinearItemrefElement(chapter)) linearCount += 1;
+      return true;
     });
-  return valid ? chapters.length : null;
+  if (!valid) return null;
+  const spineCount = chapters.length;
+  return {
+    spineCount,
+    linearSpineCount: linearCount > 0 ? linearCount : spineCount,
+  };
 }
 
-function parseLoosePackageSpineCount(bytes: Uint8Array): number | null {
+function parseLoosePackageSpineCount(bytes: Uint8Array): PackageSpineCounts | null {
   let xml: string;
   try {
     xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -755,9 +788,16 @@ function parseLoosePackageSpineCount(bytes: Uint8Array): number | null {
     const spineMatch =
       /<(?:[A-Za-z0-9_.-]+:)?spine(?:\s[^>]*)?>([\s\S]*?)<\/(?:[A-Za-z0-9_.-]+:)?spine>/i.exec(xml);
     if (!spineMatch) return null;
-    const count = [...(spineMatch[1] ?? '').matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b[^>]*>/gi)]
-      .length;
-    return count > 0 ? count : null;
+    const itemrefs = [
+      ...(spineMatch[1] ?? '').matchAll(/<(?:[A-Za-z0-9_.-]+:)?itemref\b([^>]*)>/gi),
+    ];
+    const spineCount = itemrefs.length;
+    if (spineCount <= 0) return null;
+    const linearCount = itemrefs.filter((match) => isLinearItemrefAttrs(match[1] ?? '')).length;
+    return {
+      spineCount,
+      linearSpineCount: linearCount > 0 ? linearCount : spineCount,
+    };
   }
 
   const document = new DOMParser().parseFromString(xml, 'application/xml');
@@ -766,8 +806,14 @@ function parseLoosePackageSpineCount(bytes: Uint8Array): number | null {
   if (root.localName !== 'package') return null;
   const spine = Array.from(root.children).find((child) => child.localName === 'spine');
   if (!spine) return null;
-  const count = Array.from(spine.children).filter((child) => child.localName === 'itemref').length;
-  return count > 0 ? count : null;
+  const itemrefs = Array.from(spine.children).filter((child) => child.localName === 'itemref');
+  const spineCount = itemrefs.length;
+  if (spineCount <= 0) return null;
+  const linearCount = itemrefs.filter(isLinearItemrefElement).length;
+  return {
+    spineCount,
+    linearSpineCount: linearCount > 0 ? linearCount : spineCount,
+  };
 }
 
 function findRootfileEntry(
@@ -792,7 +838,7 @@ async function validateRootfilePackage(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<number> {
+): Promise<PackageSpineCounts> {
   if (rootfile.mediaType && rootfile.mediaType !== OPF_MEDIA_TYPE) {
     throw new EpubValidationError('The downloaded file is not an EPUB container.', 'not-epub');
   }
@@ -812,11 +858,11 @@ async function validateRootfilePackage(
   }
 
   const bytes = await readXmlEntry(packageEntry, archiveOffset, fileSize, readRange);
-  const spineCount = parseValidPackageSpineCount(bytes, packageEntry.name, entries, false);
-  if (spineCount === null) {
+  const counts = parseValidPackageSpineCount(bytes, packageEntry.name, entries, false);
+  if (counts === null) {
     throw new EpubValidationError('The downloaded file is not an EPUB container.', 'not-epub');
   }
-  return spineCount;
+  return counts;
 }
 
 async function inspectRootfileSpineCount(
@@ -825,7 +871,7 @@ async function inspectRootfileSpineCount(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<number | null> {
+): Promise<PackageSpineCounts | null> {
   if (rootfile.mediaType && rootfile.mediaType !== OPF_MEDIA_TYPE) return null;
   const { fullPath } = rootfile;
   if (!fullPath || fullPath.startsWith('/') || fullPath.includes('\\') || fullPath.endsWith('/')) {
@@ -1302,7 +1348,7 @@ async function findRecoveryPackage(
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<{ packagePath: string; spineCount: number } | undefined> {
+): Promise<{ packagePath: string; spineCount: number; linearSpineCount: number } | undefined> {
   const candidates = entries.filter((entry) => /\.opf$/i.test(entry.name));
   const entry = candidates[0];
   if (
@@ -1317,9 +1363,13 @@ async function findRecoveryPackage(
   }
 
   const bytes = await readXmlEntry(entry, archiveOffset, fileSize, readRange);
-  const spineCount = parseValidPackageSpineCount(bytes, entry.name, entries, true);
-  if (spineCount !== null) {
-    return { packagePath: entry.name, spineCount };
+  const counts = parseValidPackageSpineCount(bytes, entry.name, entries, true);
+  if (counts !== null) {
+    return {
+      packagePath: entry.name,
+      spineCount: counts.spineCount,
+      linearSpineCount: counts.linearSpineCount,
+    };
   }
 }
 
@@ -1553,6 +1603,7 @@ async function inspectZipArchive(
 export interface ValidatedEpubArchive {
   repaired?: Uint8Array;
   spineCount: number | null;
+  linearSpineCount: number | null;
 }
 
 export interface ValidateEpubArchiveOptions {
@@ -1564,6 +1615,7 @@ export interface PreparedDownloadedEpub {
   bytes?: Uint8Array;
   transferredSize: number;
   spineCount: number | null;
+  linearSpineCount: number | null;
 }
 
 async function validateTopLevelEpub(
@@ -1613,7 +1665,11 @@ async function validateTopLevelEpub(
     requireRange(prefix, centralDirectoryOffset, 'The downloaded EPUB is truncated.', 'truncated');
     repaired.set(prefix);
     repaired.set(records, centralDirectoryOffset);
-    return { repaired, spineCount: recovery.spineCount };
+    return {
+      repaired,
+      spineCount: recovery.spineCount,
+      linearSpineCount: recovery.linearSpineCount,
+    };
   }
 
   if (
@@ -1630,23 +1686,26 @@ async function validateTopLevelEpub(
   const xml = await readXmlEntry(container, centralDirectoryOffset, fileSize, readBufferedRange);
   const rootfile = validateContainerXml(xml);
   if (!mimetype) {
-    const spineCount = await validateRootfilePackage(
+    const counts = await validateRootfilePackage(
       rootfile,
       archiveEntries,
       centralDirectoryOffset,
       fileSize,
       readBufferedRange,
     );
-    return { spineCount };
+    return { spineCount: counts.spineCount, linearSpineCount: counts.linearSpineCount };
   }
-  const spineCount = await inspectRootfileSpineCount(
+  const counts = await inspectRootfileSpineCount(
     rootfile,
     archiveEntries,
     centralDirectoryOffset,
     fileSize,
     readBufferedRange,
   );
-  return { spineCount };
+  return {
+    spineCount: counts?.spineCount ?? null,
+    linearSpineCount: counts?.linearSpineCount ?? null,
+  };
 }
 
 function sanitizeTargetFileName(fileName: string | null | undefined): string | null {
@@ -1695,20 +1754,28 @@ export function buildBookArchiveTarget(
   const multiEpub =
     chapterSiblings.length > 0 ||
     book.id !== singleChapterBookId ||
-    book.syncProgress === false ||
     hasNonPrimaryEpubIndex({ epubIndex: book.chapterEpubIndex });
-  const normalizedBookName = sanitizeTargetFileName(book.fileName)?.toLowerCase() ?? null;
+  const exactBookName = sanitizeTargetFileName(book.fileName);
+  const normalizedBookName = exactBookName?.toLowerCase() ?? null;
   const expectedByteSize = normalizePositiveByteSize(book.remoteFileSize ?? book.fileSize);
+  let caseVariantBasename = false;
   const ambiguous = chapterSiblings.some((sibling) => {
-    const siblingName = sanitizeTargetFileName(sibling.fileName)?.toLowerCase() ?? null;
+    const exactSiblingName = sanitizeTargetFileName(sibling.fileName);
+    const siblingName = exactSiblingName?.toLowerCase() ?? null;
     const siblingByteSize = normalizePositiveByteSize(sibling.remoteFileSize ?? sibling.fileSize);
     if (normalizedBookName !== null) {
-      return (
-        siblingName === normalizedBookName &&
-        (expectedByteSize === null ||
+      if (exactSiblingName === exactBookName) {
+        return true;
+      }
+      if (siblingName === normalizedBookName) {
+        caseVariantBasename = true;
+        return (
+          expectedByteSize === null ||
           siblingByteSize === null ||
-          expectedByteSize === siblingByteSize)
-      );
+          expectedByteSize === siblingByteSize
+        );
+      }
+      return false;
     }
     return (
       expectedByteSize === null || siblingByteSize === null || expectedByteSize === siblingByteSize
@@ -1720,6 +1787,7 @@ export function buildBookArchiveTarget(
     epubIndex: book.chapterEpubIndex ?? 0,
     ...(multiEpub ? { multiEpub: true } : {}),
     ...(ambiguous ? { ambiguous: true } : {}),
+    ...(caseVariantBasename ? { caseVariantBasename: true } : {}),
   };
 }
 
@@ -1732,29 +1800,29 @@ function selectBasenameMatches(
   expectedSize: number | null,
   requireKnownSizeMatch: boolean,
 ): EpubArchiveEntry {
-  if (requireKnownSizeMatch || expectedSize !== null) {
-    if (expectedSize === null) {
-      throw new EpubValidationError(
-        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
-        'not-epub',
-      );
-    }
-    const narrowed = candidates.filter((entry) => entry.uncompressedSize === expectedSize);
-    if (narrowed.length === 1) return narrowed[0]!;
-    if (narrowed.length > 1) {
-      throw new EpubValidationError(
-        'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
-        'not-epub',
-      );
-    }
+  if (!requireKnownSizeMatch) {
+    if (candidates.length === 1) return candidates[0]!;
     throw new EpubValidationError(
-      'The downloaded chapter archive did not include the requested EPUB file.',
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
       'not-epub',
     );
   }
-  if (candidates.length === 1) return candidates[0]!;
+  if (expectedSize === null) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  const narrowed = candidates.filter((entry) => entry.uncompressedSize === expectedSize);
+  if (narrowed.length === 1) return narrowed[0]!;
+  if (narrowed.length > 1) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
   throw new EpubValidationError(
-    'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+    'The downloaded chapter archive did not include the requested EPUB file.',
     'not-epub',
   );
 }
@@ -1772,11 +1840,12 @@ function selectTargetEpubEntry(
   const wantedName = sanitizeTargetFileName(target?.fileName);
   const expectedSize = normalizePositiveByteSize(target?.expectedByteSize);
   const requiresDisambiguation = isKnownMultiEpubTarget(target) || epubEntries.length > 1;
+  const requireBasenameSizeMatch = Boolean(target?.caseVariantBasename);
 
   if (wantedName !== null) {
     const exactMatches = epubEntries.filter((entry) => entryBasename(entry.name) === wantedName);
     if (exactMatches.length > 0) {
-      return selectBasenameMatches(exactMatches, expectedSize, requiresDisambiguation);
+      return selectBasenameMatches(exactMatches, expectedSize, requireBasenameSizeMatch);
     }
 
     const lowerWanted = wantedName.toLowerCase();
@@ -1784,7 +1853,7 @@ function selectTargetEpubEntry(
       (entry) => entryBasename(entry.name).toLowerCase() === lowerWanted,
     );
     if (caseMatches.length > 0) {
-      return selectBasenameMatches(caseMatches, expectedSize, requiresDisambiguation);
+      return selectBasenameMatches(caseMatches, expectedSize, requireBasenameSizeMatch);
     }
 
     throw new EpubValidationError(
@@ -2103,6 +2172,7 @@ export async function prepareDownloadedEpub(
         ...(validated.repaired ? { bytes: validated.repaired } : {}),
         transferredSize: fileSize,
         spineCount: validated.spineCount,
+        linearSpineCount: validated.linearSpineCount,
       };
     }
     return validated.repaired;
@@ -2141,6 +2211,7 @@ export async function prepareDownloadedEpub(
         bytes: repairedBytes,
         transferredSize: extracted.length,
         spineCount: verified.spineCount ?? validated.spineCount,
+        linearSpineCount: verified.linearSpineCount ?? validated.linearSpineCount,
       };
     }
     return repairedBytes;
@@ -2150,6 +2221,7 @@ export async function prepareDownloadedEpub(
       bytes: extracted,
       transferredSize: extracted.length,
       spineCount: validated.spineCount,
+      linearSpineCount: validated.linearSpineCount,
     };
   }
   return extracted;
