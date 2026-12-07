@@ -1607,4 +1607,157 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       session.destroy();
     }
   });
+
+  it('lets the browser cascade resolve @layer precedence and ignore false @supports blocks on excluded subtrees while overriding publisher #id !important prose rules', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(`<!doctype html><html><head><style>
+      @layer fallback, theme;
+      @layer theme {
+        .layered-prose {
+          font-family: 'Gill Sans', sans-serif;
+        }
+      }
+      @layer fallback {
+        section.layered-prose {
+          font-family: 'Courier New', monospace;
+        }
+      }
+      @supports (not-a-supported-turnleaf-prop: 1px) {
+        section.layered-prose {
+          font-family: 'InactiveSupportsFont', fantasy !important;
+        }
+      }
+      @supports not (display: block) {
+        section.layered-prose {
+          font-family: 'NegatedSupportsFont', fantasy;
+        }
+      }
+      #loud-prose {
+        font-family: 'Impact', fantasy !important;
+      }
+      #chapter-root #callout-box #nested-loud-prose {
+        font-family: 'Trebuchet MS', sans-serif !important;
+      }
+    </style></head><body>
+      <div id="chapter-root">
+        <section class="layered-prose">
+          <p id="layered-body">
+            Layered prose with <var id="layered-var">k</var>, <code id="layered-code">fn()</code>, and
+            <svg id="layered-svg" viewBox="0 0 80 20"><text id="layered-svg-text"><tspan id="layered-svg-tspan">Axis</tspan></text></svg>
+          </p>
+          <div class="heading-wrap">
+            <hgroup id="layered-hgroup">
+              <h2 id="layered-h2">Layered Heading</h2>
+              <p id="layered-subtitle">Layered Subtitle</p>
+            </hgroup>
+          </div>
+        </section>
+        <p id="loud-prose">
+          ID important prose with
+          <svg id="loud-svg" viewBox="0 0 80 20"><text id="loud-svg-text">Loud Axis</text></svg>
+        </p>
+        <aside id="callout-box">
+          <p id="nested-loud-prose">Chained ID important prose</p>
+        </aside>
+      </div>
+    </body></html>`);
+    doc.close();
+
+    const contents = {
+      document: doc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    const session = new ReaderSession('cascade.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(contents);
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+      for (const preset of bundledPresets) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: preset,
+        });
+        const expectedFamily = getReaderFontFamilyName(preset)!;
+
+        // Selected reader font overrides layered prose AND publisher #id !important prose rules.
+        expect(styleOf('layered-body').fontFamily).toContain(expectedFamily);
+        expect(styleOf('loud-prose').fontFamily).toContain(expectedFamily);
+        expect(styleOf('loud-prose').fontFamily).not.toContain('Impact');
+        expect(styleOf('nested-loud-prose').fontFamily).toContain(expectedFamily);
+        expect(styleOf('nested-loud-prose').fontFamily).not.toContain('Trebuchet MS');
+
+        // Excluded subtrees nested under .layered-prose inherit the winning @layer theme font ('Gill Sans')
+        // and ignore higher-specificity @layer fallback ('Courier New') and false @supports blocks.
+        for (const excludedId of [
+          'layered-svg-text',
+          'layered-svg-tspan',
+          'layered-h2',
+          'layered-subtitle',
+          'layered-var',
+        ]) {
+          expect(styleOf(excludedId).fontFamily).toContain('Gill Sans');
+          expect(styleOf(excludedId).fontFamily).not.toContain('Courier New');
+          expect(styleOf(excludedId).fontFamily).not.toContain('InactiveSupportsFont');
+          expect(styleOf(excludedId).fontFamily).not.toContain('NegatedSupportsFont');
+          expect(styleOf(excludedId).fontFamily).not.toContain(expectedFamily);
+        }
+
+        // Excluded SVG nested inside #loud-prose inherits #loud-prose's publisher font ('Impact').
+        expect(styleOf('loud-svg-text').fontFamily).toContain('Impact');
+        expect(styleOf('loud-svg-text').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('layered-code').fontFamily).toContain('monospace');
+      }
+
+      // publisher preset restores native fonts on prose, including #id !important rules.
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: true,
+        fontFamily: 'publisher',
+      });
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(styleOf('layered-body').fontFamily).toContain('Gill Sans');
+      expect(styleOf('loud-prose').fontFamily).toContain('Impact');
+      expect(styleOf('nested-loud-prose').fontFamily).toContain('Trebuchet MS');
+
+      // publisherStyles: false overrides prose, headings, and unstyled SVG text.
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: false,
+        fontFamily: 'sans',
+      });
+      expect(styleOf('layered-body').fontFamily).toContain('Inter Variable');
+      expect(styleOf('loud-prose').fontFamily).toContain('Inter Variable');
+      expect(styleOf('nested-loud-prose').fontFamily).toContain('Inter Variable');
+      expect(styleOf('layered-h2').fontFamily).toContain('Inter Variable');
+      expect(styleOf('layered-svg-tspan').fontFamily).toContain('Inter Variable');
+      expect(styleOf('loud-svg-text').fontFamily).toContain('Inter Variable');
+    } finally {
+      session.destroy();
+    }
+  });
 });
