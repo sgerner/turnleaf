@@ -22,29 +22,18 @@ development.
 
 ## Recent release notes
 
-### 0.5.0
+### 0.8.0
 
-- Add swipe page turns, chapter scrubbing, inline image viewer, automatic spreads, and RTL/vertical book controls.
-- Bundle reading and accessible fonts (Inter, Literata, Atkinson Hyperlegible, OpenDyslexic) with paragraph, letter, and word spacing controls plus iOS Dynamic Type support.
-- Add offline Kavita shelves, searchable author/series filters, incremental catalog refreshes, and multi-file EPUB downloads with cancel/retry.
-- Add sortable chapter notes, structured Markdown export, and library note/bookmark backup and restore.
-- Improve EPUB search streaming, active chapter tracking, link jump history, offline recovery, and progress sync reliability.
+- Add continuous vertical scroll reading mode (`Pages` / `Continuous scroll` in Reader Appearance) while preserving reading position when switching modes.
+- Add a **Show reading shortcuts** setting in Reader Appearance to hide the corner bookmark button and floating progress pill while reading.
+- Fix an issue where turning forward could skip the final page of a chapter on subpixel scroll boundaries.
 
-### 0.4.1
+### 0.7.0
 
-- Gate Android update notifications to online SemVer checks with persistent dismissals.
-- Harden download ownership, offline sync retries, local EPUB reconciliation, and dark-mode highlight rendering.
-
-### 0.4.0
-
-- Add localization for Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
-- Block authenticated Kavita requests when offline and improve startup, diagnostics, and release verification.
-
-### 0.3.3
-
-- Improve mobile library filtering, view controls, and large-library performance.
-- Add reader appearance panels, bookmarks, highlights, notes, and in-book search.
-- Make native metadata refreshes transactional and cover loading cancellable.
+- Add portable v3 reading notes backup with native file export and automatic staging of unmatched notes during backup restore.
+- Add automatic completion for linear EPUBs on final linear pages, excursion commits on page turns, and a continuity recovery banner with reset guardrails.
+- Focus chapter illustrations inline with a compact viewer layout, toggleable paper matte for dark-mode diagrams, and improved viewer zoom.
+- Improve Kavita sync, multi-file chapter local progress, docked search match bar (including vertical/RTL alignment), progressive sync performance, and catalog revalidation on refresh and download errors.
 
 ## Screenshots
 

@@ -34,6 +34,10 @@ export const hi: PartialMessages = {
     '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
   'notesBackup.restoredWithSkippedOther':
     '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
+  'notesBackup.confirmMismatchTitle': 'किसी दूसरे सर्वर या खाते का बैकअप पुनर्स्थापित करें?',
+  'notesBackup.confirmMismatchBody':
+    'यह बैकअप किसी दूसरे Kavita खाते या सर्वर पते से निर्यात किया गया था। आपकी वर्तमान लाइब्रेरी में मेल खाने वाली पुस्तकें फिर भी पुनर्स्थापित की जा सकती हैं।',
+  'notesBackup.confirmMismatchAction': 'मेल खाने वाली पुस्तकें पुनर्स्थापित करें',
   'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
   'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
   'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
