@@ -495,6 +495,7 @@ import App from '../../App.svelte';
 import Reader from './Reader.svelte';
 
 async function flushAll(): Promise<void> {
+  await vi.dynamicImportSettled();
   await tick();
   await new Promise((resolve) => setTimeout(resolve, 0));
   await tick();

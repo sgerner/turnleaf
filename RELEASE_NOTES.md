@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: defer inactive root views and download modules
 - feat: force full manual refresh and fetch series metadata fallback
 - feat(a11y): make overflowing modal scroll regions keyboard focusable
 - feat: confirm cross-server reading notes backup restores for matching books

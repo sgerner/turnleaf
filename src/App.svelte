@@ -1,3 +1,28 @@
+<script module lang="ts">
+  import type ConfirmDialogComponentType from './lib/components/ConfirmDialog.svelte';
+  import type DiagnosticsPanelComponentType from './lib/components/DiagnosticsPanel.svelte';
+  import type LibraryComponentType from './lib/components/Library.svelte';
+  import type OnboardingComponentType from './lib/components/Onboarding.svelte';
+  import type * as DocumentExportModule from './lib/native/document-export';
+  import type * as NotesBackupModule from './lib/reader/notes-backup';
+
+  type ConfirmDialogModule = { default: typeof ConfirmDialogComponentType };
+  type OnboardingModule = { default: typeof OnboardingComponentType };
+  type LibraryModule = { default: typeof LibraryComponentType };
+  type DiagnosticsPanelModule = { default: typeof DiagnosticsPanelComponentType };
+
+  let cachedConfirmDialog: typeof ConfirmDialogComponentType | null = null;
+  let cachedOnboarding: typeof OnboardingComponentType | null = null;
+  let cachedLibrary: typeof LibraryComponentType | null = null;
+  let cachedDiagnosticsPanel: typeof DiagnosticsPanelComponentType | null = null;
+  let confirmDialogPromise: Promise<ConfirmDialogModule> | null = null;
+  let onboardingPromise: Promise<OnboardingModule> | null = null;
+  let libraryPromise: Promise<LibraryModule> | null = null;
+  let diagnosticsPanelPromise: Promise<DiagnosticsPanelModule> | null = null;
+  let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
+  let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
+</script>
+
 <script lang="ts">
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
@@ -5,10 +30,6 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
   import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
-  import ConfirmDialog from './lib/components/ConfirmDialog.svelte';
-  import Onboarding from './lib/components/Onboarding.svelte';
-  import Library from './lib/components/Library.svelte';
-  import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
   import {
@@ -70,16 +91,8 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
-  import { exportTextDocument } from './lib/native/document-export';
-  import {
-    collectLibraryReadingNotes,
-    copyTextWithExecFallback,
-    createNotesExportFileName,
-    createReadingNotesServerBinding,
-    READING_NOTE_PREFERENCE_PREFIXES,
-    serializeReadingNotesBackup,
-    type ReadingNotesBookBackup,
-  } from './lib/reader/notes-backup';
+  import { READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
+  import type { ReadingNotesBookBackup } from './lib/reader/notes-backup';
   import {
     createStartupNetworkHandoff,
     hasActiveTransport,
@@ -173,8 +186,170 @@
     networkHandoff: StartupNetworkHandoff;
   };
 
+  let ConfirmDialogComponent = $state.raw<typeof ConfirmDialogComponentType | null>(
+    cachedConfirmDialog,
+  );
+  let OnboardingComponent = $state.raw<typeof OnboardingComponentType | null>(cachedOnboarding);
+  let LibraryComponent = $state.raw<typeof LibraryComponentType | null>(cachedLibrary);
+  let DiagnosticsPanelComponent = $state.raw<typeof DiagnosticsPanelComponentType | null>(
+    cachedDiagnosticsPanel,
+  );
+  let viewLoadFailed = $state(false);
+  let viewSwitchSequence = 0;
+
+  function preloadConfirmDialog(): Promise<ConfirmDialogModule> {
+    if (!confirmDialogPromise) {
+      const loading = import('./lib/components/ConfirmDialog.svelte')
+        .then((module) => {
+          cachedConfirmDialog = module.default;
+          ConfirmDialogComponent = module.default;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (confirmDialogPromise === loading) confirmDialogPromise = null;
+          throw error;
+        });
+      confirmDialogPromise = loading;
+    } else if (cachedConfirmDialog) {
+      ConfirmDialogComponent = cachedConfirmDialog;
+    } else {
+      void confirmDialogPromise
+        .then((module) => {
+          ConfirmDialogComponent = module.default;
+        })
+        .catch(() => {});
+    }
+    return confirmDialogPromise;
+  }
+
+  function preloadOnboarding(): Promise<OnboardingModule> {
+    if (!onboardingPromise) {
+      const loading = import('./lib/components/Onboarding.svelte')
+        .then((module) => {
+          cachedOnboarding = module.default;
+          OnboardingComponent = module.default;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (onboardingPromise === loading) onboardingPromise = null;
+          throw error;
+        });
+      onboardingPromise = loading;
+    } else if (cachedOnboarding) {
+      OnboardingComponent = cachedOnboarding;
+    } else {
+      void onboardingPromise
+        .then((module) => {
+          OnboardingComponent = module.default;
+        })
+        .catch(() => {});
+    }
+    return onboardingPromise;
+  }
+
+  function preloadLibrary(): Promise<LibraryModule> {
+    if (!libraryPromise) {
+      const loading = import('./lib/components/Library.svelte')
+        .then((module) => {
+          cachedLibrary = module.default;
+          LibraryComponent = module.default;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (libraryPromise === loading) libraryPromise = null;
+          throw error;
+        });
+      libraryPromise = loading;
+    } else if (cachedLibrary) {
+      LibraryComponent = cachedLibrary;
+    } else {
+      void libraryPromise
+        .then((module) => {
+          LibraryComponent = module.default;
+        })
+        .catch(() => {});
+    }
+    return libraryPromise;
+  }
+
+  function preloadDiagnosticsPanel(): Promise<DiagnosticsPanelModule> {
+    if (!diagnosticsPanelPromise) {
+      const loading = import('./lib/components/DiagnosticsPanel.svelte')
+        .then((module) => {
+          cachedDiagnosticsPanel = module.default;
+          DiagnosticsPanelComponent = module.default;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (diagnosticsPanelPromise === loading) diagnosticsPanelPromise = null;
+          throw error;
+        });
+      diagnosticsPanelPromise = loading;
+    } else if (cachedDiagnosticsPanel) {
+      DiagnosticsPanelComponent = cachedDiagnosticsPanel;
+    } else {
+      void diagnosticsPanelPromise
+        .then((module) => {
+          DiagnosticsPanelComponent = module.default;
+        })
+        .catch(() => {});
+    }
+    return diagnosticsPanelPromise;
+  }
+
+  function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
+    if (!notesBackupPromise) {
+      const loading = import('./lib/reader/notes-backup').catch((error: unknown) => {
+        if (notesBackupPromise === loading) notesBackupPromise = null;
+        throw error;
+      });
+      notesBackupPromise = loading;
+    }
+    return notesBackupPromise;
+  }
+
+  function preloadDocumentExport(): Promise<typeof DocumentExportModule> {
+    if (!documentExportPromise) {
+      const loading = import('./lib/native/document-export').catch((error: unknown) => {
+        if (documentExportPromise === loading) documentExportPromise = null;
+        throw error;
+      });
+      documentExportPromise = loading;
+    }
+    return documentExportPromise;
+  }
+
+  async function runAfterPreload(
+    ready: boolean,
+    preload: () => Promise<unknown>,
+    apply: () => void,
+  ): Promise<void> {
+    if (ready) {
+      if (!destroyed && mounted) {
+        viewLoadFailed = false;
+        apply();
+      }
+      return;
+    }
+    const seq = ++viewSwitchSequence;
+    const generation = loadGeneration;
+    try {
+      await preload();
+    } catch {
+      if (!destroyed && mounted && seq === viewSwitchSequence && generation === loadGeneration) {
+        viewLoadFailed = true;
+      }
+      return;
+    }
+    if (destroyed || !mounted || seq !== viewSwitchSequence || generation !== loadGeneration) {
+      return;
+    }
+    viewLoadFailed = false;
+    apply();
+  }
+
   let server = $state<ServerConfig | null>(null);
-  let booting = $state(Capacitor.isNativePlatform());
+  let booting = $state(true);
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let recoverableStartupNotes = $state<ReadingNotesBookBackup[] | null>(null);
@@ -221,7 +396,9 @@
   const backStack = createBackButtonStack({
     exitApp: () => {
       if (editingSavedCredential) {
-        editingSavedCredential = false;
+        void runAfterPreload(LibraryComponent !== null, preloadLibrary, () => {
+          editingSavedCredential = false;
+        });
         return;
       }
       void Promise.resolve()
@@ -238,8 +415,10 @@
 
   async function loadLocalData(): Promise<void> {
     const generation = ++loadGeneration;
+    viewSwitchSequence += 1;
     disposeActiveNetworkHandoff();
     booting = true;
+    viewLoadFailed = false;
     startupError = null;
     recoverableStartupNotes = null;
     closeResetConfirmDialog();
@@ -268,6 +447,13 @@
     try {
       const [saved, preferences] = await Promise.all([getServer(), preferencesPromise]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
+
+      const activeViewPromise = (
+        saved && !editingSavedCredential ? preloadLibrary() : preloadOnboarding()
+      ).then(
+        () => true,
+        () => false,
+      );
 
       const savedDismissedRelease = preferences.get(dismissedReleasePreferenceKey);
       if (
@@ -377,23 +563,25 @@
           : preferences;
 
       let credentialFailed = false;
-      const [themeLoaded, loadedKey, savedBooks, savedShelves, networkStatus] = await Promise.all([
-        themePromise,
-        saved
-          ? credentialsReady
-              .then(() => getApiKey(saved.credentialRef))
-              .catch(() => {
-                credentialFailed = true;
-                return null;
-              })
-          : Promise.resolve(null),
-        saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
-        saved
-          ? getServerShelves(saved.id).catch(() => emptyServerShelves())
-          : Promise.resolve(emptyServerShelves()),
-        saved ? initialStatusPromise : Promise.resolve(null),
-        localePromise,
-      ]);
+      const [themeLoaded, loadedKey, savedBooks, savedShelves, networkStatus, , viewLoaded] =
+        await Promise.all([
+          themePromise,
+          saved
+            ? credentialsReady
+                .then(() => getApiKey(saved.credentialRef))
+                .catch(() => {
+                  credentialFailed = true;
+                  return null;
+                })
+            : Promise.resolve(null),
+          saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
+          saved
+            ? getServerShelves(saved.id).catch(() => emptyServerShelves())
+            : Promise.resolve(emptyServerShelves()),
+          saved ? initialStatusPromise : Promise.resolve(null),
+          localePromise,
+          activeViewPromise,
+        ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
@@ -411,7 +599,9 @@
       pendingCleanupJournal = nextJournal;
       credentialCleanupWarning = nextWarning;
 
-      if (saved) {
+      if (!viewLoaded) {
+        viewLoadFailed = true;
+      } else if (saved) {
         server = saved;
         verifyServerIdentity = hasPendingServerIdentityGate(
           hydratedPreferences.get(PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY),
@@ -445,8 +635,12 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
+      await Promise.all([
+        preloadDiagnosticsPanel().catch(() => null),
+        probeRecoverableStartupNotes(generation),
+      ]);
+      if (destroyed || !mounted || generation !== loadGeneration) return;
       startupError = 'app.error.databaseOpenFailed';
-      void probeRecoverableStartupNotes(generation);
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
@@ -532,6 +726,13 @@
       const notePreferences = await database.getPreferencesByPrefix(
         READING_NOTE_PREFERENCE_PREFIXES,
       );
+      if (destroyed || !mounted || generation !== loadGeneration || notePreferences.size === 0) {
+        return;
+      }
+      const [{ collectLibraryReadingNotes }] = await Promise.all([
+        preloadNotesBackup(),
+        preloadConfirmDialog(),
+      ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
       const items = collectLibraryReadingNotes(notePreferences, []);
       recoverableStartupNotes = items.length > 0 ? items : null;
@@ -548,6 +749,16 @@
       backupMessage: undefined,
     };
     try {
+      const [
+        {
+          collectLibraryReadingNotes,
+          copyTextWithExecFallback,
+          createNotesExportFileName,
+          createReadingNotesServerBinding,
+          serializeReadingNotesBackup,
+        },
+        { exportTextDocument },
+      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
       const saved = await getServer().catch(() => null);
       const [notePreferences, bindingPreferences, savedBooks] = await Promise.all([
         'getPreferencesByPrefix' in database &&
@@ -679,6 +890,8 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
+      await preloadDiagnosticsPanel().catch(() => null);
+      if (destroyed || !mounted) return;
       startupError = 'app.error.databaseResetFailed';
       return;
     } finally {
@@ -965,70 +1178,111 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
+    {:else if viewLoadFailed}
+      <main
+        class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
+      >
+        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+          <h1
+            class="break-words font-serif text-xl"
+            tabindex="-1"
+            data-view-focus
+            use:focusViewEntry
+          >
+            {t('app.startupErrorTitle')}
+          </h1>
+          <p class="break-words" role="alert">{t('confirm.errorFailed')}</p>
+          <div class="flex flex-wrap gap-2">
+            <button
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
+              type="button"
+              onclick={() => void loadLocalData()}
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        </div>
+      </main>
     {:else if server && !startupError && !editingSavedCredential}
+      {@const activeServer = server}
       {@const preloaded =
-        startupLibrary?.serverId === server.id &&
-        startupLibrary.credentialRef === server.credentialRef
+        startupLibrary?.serverId === activeServer.id &&
+        startupLibrary.credentialRef === activeServer.credentialRef
           ? startupLibrary
           : undefined}
-      <Library
-        {server}
-        apiKey={apiKey ?? ''}
-        {savedCredentialUnreadable}
-        onRetrySavedCredential={() => void loadLocalData()}
-        onEnterSavedCredential={() => {
-          disposeActiveNetworkHandoff();
-          startupLibrary = null;
-          autoFocusOnboarding = true;
-          editingSavedCredential = true;
-        }}
-        theme={uiTheme}
-        mode={uiMode}
-        initialBooks={preloaded?.books}
-        initialPreferences={preloaded?.preferences}
-        initialShelves={preloaded?.shelves}
-        initialNetworkStatus={preloaded?.networkStatus}
-        initialNetworkHandoff={preloaded?.networkHandoff}
-        onThemeChange={(value) => {
-          uiTheme = value;
-          if (isNonEinkSkeletonTheme(value)) {
-            lastColorTheme = value;
-            writeLastColorThemeCache(value);
-          }
-        }}
-        onModeChange={(value) => (uiMode = value)}
-        onApiKeyChange={(value) => (apiKey = value)}
-        onServerChange={(updatedServer, nextKey) => {
-          startupLibrary = null;
-          server = updatedServer;
-          apiKey = nextKey;
-        }}
-        onReaderOpenChange={(open) => {
-          mountedReaderCount = open ? mountedReaderCount + 1 : Math.max(0, mountedReaderCount - 1);
-        }}
-        onServerDeleted={() => {
-          mountedReaderCount = 0;
-          disposeActiveNetworkHandoff();
-          startupLibrary = null;
-          autoFocusOnboarding = true;
-          staleCredentialRefs = [];
-          pendingCleanupJournal = createEmptyPendingCleanupJournal();
-          credentialCleanupWarning = null;
-          verifyServerIdentity = false;
-          server = null;
-          apiKey = null;
-        }}
-        initialStaleCredentialRefs={staleCredentialRefs}
-        initialPendingCleanupJournal={pendingCleanupJournal}
-        initialCleanupWarning={credentialCleanupWarning}
-        initialVerifyServerIdentity={verifyServerIdentity}
-        onServerIdentityVerified={() => (verifyServerIdentity = false)}
-        onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
-        onPendingCleanupJournalChange={(journal) => (pendingCleanupJournal = journal)}
-        {registerBackHandler}
-        onOverlayActiveChange={(active) => (stageOverlayActive = active)}
-        onCheckForUpdates={checkForReleaseManual}
-      />
+      {#snippet renderLibraryView(LibraryView: typeof LibraryComponentType)}
+        <LibraryView
+          server={activeServer}
+          apiKey={apiKey ?? ''}
+          {savedCredentialUnreadable}
+          onRetrySavedCredential={() => void loadLocalData()}
+          onEnterSavedCredential={() => {
+            void runAfterPreload(OnboardingComponent !== null, preloadOnboarding, () => {
+              disposeActiveNetworkHandoff();
+              startupLibrary = null;
+              autoFocusOnboarding = true;
+              editingSavedCredential = true;
+            });
+          }}
+          theme={uiTheme}
+          mode={uiMode}
+          initialBooks={preloaded?.books}
+          initialPreferences={preloaded?.preferences}
+          initialShelves={preloaded?.shelves}
+          initialNetworkStatus={preloaded?.networkStatus}
+          initialNetworkHandoff={preloaded?.networkHandoff}
+          onThemeChange={(value) => {
+            uiTheme = value;
+            if (isNonEinkSkeletonTheme(value)) {
+              lastColorTheme = value;
+              writeLastColorThemeCache(value);
+            }
+          }}
+          onModeChange={(value) => (uiMode = value)}
+          onApiKeyChange={(value) => (apiKey = value)}
+          onServerChange={(updatedServer, nextKey) => {
+            startupLibrary = null;
+            server = updatedServer;
+            apiKey = nextKey;
+          }}
+          onReaderOpenChange={(open) => {
+            mountedReaderCount = open
+              ? mountedReaderCount + 1
+              : Math.max(0, mountedReaderCount - 1);
+          }}
+          onServerDeleted={() => {
+            void runAfterPreload(OnboardingComponent !== null, preloadOnboarding, () => {
+              mountedReaderCount = 0;
+              disposeActiveNetworkHandoff();
+              startupLibrary = null;
+              autoFocusOnboarding = true;
+              staleCredentialRefs = [];
+              pendingCleanupJournal = createEmptyPendingCleanupJournal();
+              credentialCleanupWarning = null;
+              verifyServerIdentity = false;
+              server = null;
+              apiKey = null;
+            });
+          }}
+          initialStaleCredentialRefs={staleCredentialRefs}
+          initialPendingCleanupJournal={pendingCleanupJournal}
+          initialCleanupWarning={credentialCleanupWarning}
+          initialVerifyServerIdentity={verifyServerIdentity}
+          onServerIdentityVerified={() => (verifyServerIdentity = false)}
+          onStaleCredentialRefsChange={(refs) => (staleCredentialRefs = refs)}
+          onPendingCleanupJournalChange={(journal) => (pendingCleanupJournal = journal)}
+          {registerBackHandler}
+          onOverlayActiveChange={(active) => (stageOverlayActive = active)}
+          onCheckForUpdates={checkForReleaseManual}
+        />
+      {/snippet}
+      {#if LibraryComponent}
+        {@render renderLibraryView(LibraryComponent)}
+      {:else}
+        {#await preloadLibrary() then { default: LibraryView }}
+          {@render renderLibraryView(LibraryView)}
+        {/await}
+      {/if}
     {:else}
       <div class="flex min-h-full flex-col">
         <section
@@ -1142,7 +1396,17 @@
                   <button
                     class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
                     type="button"
-                    onclick={() => (startupError = null)}
+                    onclick={() => {
+                      void runAfterPreload(
+                        editingSavedCredential
+                          ? OnboardingComponent !== null
+                          : LibraryComponent !== null,
+                        editingSavedCredential ? preloadOnboarding : preloadLibrary,
+                        () => {
+                          startupError = null;
+                        },
+                      );
+                    }}
                   >
                     {t('app.enterAuthKey')}
                   </button>
@@ -1152,7 +1416,11 @@
                     type="button"
                     disabled={repairing}
                     onclick={(event) => {
-                      if (recoverableStartupNotes && recoverableStartupNotes.length > 0) {
+                      if (
+                        recoverableStartupNotes &&
+                        recoverableStartupNotes.length > 0 &&
+                        ConfirmDialogComponent
+                      ) {
                         openResetConfirmDialog(
                           (event.currentTarget as HTMLElement | null) ?? activeElement(),
                         );
@@ -1167,7 +1435,13 @@
                   </button>
                 {/if}
               </div>
-              <DiagnosticsPanel compact kavitaVersion={server?.kavitaVersion} />
+              {#if DiagnosticsPanelComponent}
+                <DiagnosticsPanelComponent compact kavitaVersion={server?.kavitaVersion} />
+              {:else}
+                {#await preloadDiagnosticsPanel() then { default: DiagnosticsPanelView }}
+                  <DiagnosticsPanelView compact kavitaVersion={server?.kavitaVersion} />
+                {/await}
+              {/if}
             </div>
           </main>
         {:else}
@@ -1177,46 +1451,61 @@
               class="btn btn-sm min-h-11 self-start {uiTheme === 'eink'
                 ? 'preset-tonal-surface'
                 : 'preset-tonal-primary'}"
-              onclick={() => (editingSavedCredential = false)}
+              onclick={() => {
+                void runAfterPreload(LibraryComponent !== null, preloadLibrary, () => {
+                  editingSavedCredential = false;
+                });
+              }}
             >
               {t('common.back')}
             </button>
           {/if}
-          <Onboarding
-            savedServer={server}
-            autoFocus={autoFocusOnboarding}
-            eink={uiTheme === 'eink'}
-            showLanguageSelect={false}
-            previousStaleCredentialRefs={staleCredentialRefs}
-            previousCleanupJournal={pendingCleanupJournal}
-            {registerBackHandler}
-            onConnected={(
-              connected,
-              key,
-              nextStaleRefs = [],
-              nextCleanupWarning = null,
-              nextVerifyIdentity = false,
-              nextCleanupJournal = createEmptyPendingCleanupJournal(),
-            ) => {
-              disposeActiveNetworkHandoff();
-              startupLibrary = null;
-              autoFocusOnboarding = false;
-              editingSavedCredential = false;
-              staleCredentialRefs = [...nextStaleRefs];
-              pendingCleanupJournal = nextCleanupJournal;
-              credentialCleanupWarning = nextCleanupWarning;
-              verifyServerIdentity = nextVerifyIdentity;
-              apiKey = key;
-              server = connected;
-            }}
-          />
+          {#snippet renderOnboardingView(OnboardingView: typeof OnboardingComponentType)}
+            <OnboardingView
+              savedServer={server}
+              autoFocus={autoFocusOnboarding}
+              eink={uiTheme === 'eink'}
+              showLanguageSelect={false}
+              previousStaleCredentialRefs={staleCredentialRefs}
+              previousCleanupJournal={pendingCleanupJournal}
+              {registerBackHandler}
+              onConnected={(
+                connected,
+                key,
+                nextStaleRefs = [],
+                nextCleanupWarning = null,
+                nextVerifyIdentity = false,
+                nextCleanupJournal = createEmptyPendingCleanupJournal(),
+              ) =>
+                runAfterPreload(LibraryComponent !== null, preloadLibrary, () => {
+                  disposeActiveNetworkHandoff();
+                  startupLibrary = null;
+                  autoFocusOnboarding = false;
+                  editingSavedCredential = false;
+                  staleCredentialRefs = [...nextStaleRefs];
+                  pendingCleanupJournal = nextCleanupJournal;
+                  credentialCleanupWarning = nextCleanupWarning;
+                  verifyServerIdentity = nextVerifyIdentity;
+                  apiKey = key;
+                  server = connected;
+                })}
+            />
+          {/snippet}
+          {#if OnboardingComponent}
+            {@render renderOnboardingView(OnboardingComponent)}
+          {:else}
+            {#await preloadOnboarding() then { default: OnboardingView }}
+              {@render renderOnboardingView(OnboardingView)}
+            {/await}
+          {/if}
         {/if}
       </div>
     {/if}
   </div>
-  {#if resetConfirmState}
+  {#if resetConfirmState && ConfirmDialogComponent}
     {@const activeResetConfirm = resetConfirmState}
-    <ConfirmDialog
+    {@const ResetConfirmDialog = ConfirmDialogComponent}
+    <ResetConfirmDialog
       bind:this={resetConfirmRef}
       title={t('app.resetLocalDataConfirmTitle')}
       description={t('app.resetLocalDataConfirm')}
@@ -1240,7 +1529,7 @@
           {activeResetConfirm.backupMessage}
         </p>
       {/if}
-    </ConfirmDialog>
+    </ResetConfirmDialog>
   {/if}
 </div>
 
