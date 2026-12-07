@@ -1941,11 +1941,32 @@ async function run() {
       'series-detail fetch for chapter deletion and title edit',
       () => fixture.seriesDetailRequests > detailBeforeDeleteRefresh,
     );
-    await waitFor('deleted unretained chapter evicted and downloaded chapter title updated', () =>
-      web.evaluate(
-        `!document.querySelector('[aria-label^="Open Field Notes Appendix"]') &&
-         Boolean(document.querySelector('[aria-label="Open ${revisedTitle}, ${title}, downloaded for offline reading, 50% complete"]'))`,
-      ),
+    await waitFor(
+      'deleted unretained chapter evicted and downloaded chapter title updated',
+      async () => {
+        const [hasExtraChapterCard, books] = await Promise.all([
+          web.evaluate(
+            `Boolean(document.querySelector('[aria-label^="Open Field Notes Appendix"]'))`,
+          ),
+          web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT series_id, chapter_id, title, pages_read, download_path FROM books WHERE series_id = 1 ORDER BY chapter_id',
+          values: [],
+        })`),
+        ]);
+        const rows = Array.isArray(books?.values) ? books.values : [];
+        return (
+          !hasExtraChapterCard &&
+          !rows.some((book) => Number(book.chapter_id) === 3) &&
+          rows.some(
+            (book) =>
+              Number(book.chapter_id) === 1 &&
+              book.title === revisedTitle &&
+              Number(book.pages_read) === 2 &&
+              Boolean(book.download_path),
+          )
+        );
+      },
     );
     const finalFingerprints = await readSqliteSeriesFingerprints(web);
     if (
