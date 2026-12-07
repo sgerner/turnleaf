@@ -63,6 +63,7 @@ vi.mock('@capacitor/filesystem', () => ({
     getUri: vi.fn(),
     readFile: vi.fn(),
     writeFile: vi.fn(),
+    appendFile: vi.fn(),
     readdir: vi.fn(),
     rename: vi.fn(),
     deleteFile: vi.fn(),
@@ -107,9 +108,20 @@ beforeEach(() => {
   native.renamed = false;
   native.connected = true;
   native.platform = 'ios';
-  native.privateDownloadFile.mockReset().mockResolvedValue({});
+  native.privateDownloadFile.mockReset().mockImplementation((options) => {
+    // Existing iOS transfer tests exercise the FileTransfer-shaped fake through the new native boundary.
+    if (native.platform === 'ios') {
+      return vi.mocked(FileTransfer.downloadFile)(options as never);
+    }
+    return Promise.resolve({});
+  });
   native.privateCancelTransfer.mockReset().mockResolvedValue(undefined);
-  native.privateAddListener.mockReset().mockResolvedValue({ remove: vi.fn(async () => {}) });
+  native.privateAddListener.mockReset().mockImplementation((event, listener) => {
+    if (native.platform === 'ios') {
+      return vi.mocked(FileTransfer.addListener)(event as never, listener as never);
+    }
+    return Promise.resolve({ remove: vi.fn(async () => {}) });
+  });
   vi.mocked(Network.getStatus)
     .mockReset()
     .mockImplementation(async () => ({
@@ -123,6 +135,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ remove: vi.fn(async () => {}) });
   vi.mocked(Filesystem.mkdir).mockReset().mockResolvedValue(undefined);
+  vi.mocked(Filesystem.appendFile).mockReset().mockResolvedValue(undefined);
   vi.mocked(Filesystem.readdir).mockReset().mockResolvedValue({ files: [] });
   vi.mocked(Filesystem.rmdir).mockReset().mockResolvedValue(undefined);
   vi.mocked(Filesystem.rename)
@@ -250,7 +263,7 @@ describe('native EPUB download boundary', () => {
 
     expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(2);
     for (const [request] of vi.mocked(FileTransfer.downloadFile).mock.calls) {
-      expect(request).toMatchObject({ connectTimeout: 10_000, readTimeout: 10_000 });
+      expect(request).toMatchObject({ connectTimeout: 10_000, readTimeout: 60_000 });
     }
     expect(native.renamed).toBe(true);
     const log = exportDiagnostics({ appVersion: 'test', platform: 'android' });
@@ -2554,7 +2567,8 @@ describe('Android private transfer boundary and manifest permissions', () => {
       headers: { 'x-api-key': 'secret' },
       disableRedirects: true,
       connectTimeout: 10_000,
-      readTimeout: 10_000,
+      readTimeout: 60_000,
+      maxDownloadBytes: 2 * 1024 * 1024 * 1024,
       progress: true,
       serverOrigin: 'https://books.example.com',
     });
@@ -3012,6 +3026,71 @@ describe('Android private transfer boundary and manifest permissions', () => {
   });
 });
 
+describe('iOS bounded EPUB transfer', () => {
+  it('uses the bounded private transfer plugin and checks each response chunk before writing it', async () => {
+    let progressHandler:
+      | ((event: {
+          type: 'download' | 'upload';
+          url: string;
+          bytes: number;
+          contentLength: number;
+          lengthComputable: boolean;
+        }) => void)
+      | undefined;
+    native.privateAddListener.mockImplementationOnce(async (_event, callback) => {
+      progressHandler = callback;
+      return { remove: vi.fn(async () => {}) };
+    });
+    native.privateDownloadFile.mockImplementationOnce(async ({ url }) => {
+      native.body = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+      progressHandler?.({
+        type: 'download',
+        url,
+        bytes: 75,
+        contentLength: 100,
+        lengthComputable: true,
+      });
+      return {};
+    });
+
+    const progressUpdates: number[] = [];
+    await expect(
+      downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=9',
+        'secret',
+        'ios-bounded-book',
+        (percent) => progressUpdates.push(percent),
+        'https://books.example.com',
+      ),
+    ).resolves.toMatchObject({ relativePath: 'books/ios-bounded-book.epub' });
+
+    expect(FileTransfer.downloadFile).not.toHaveBeenCalled();
+    expect(native.privateDownloadFile).toHaveBeenCalledOnce();
+    expect(native.privateDownloadFile.mock.calls[0]?.[0]).toMatchObject({
+      headers: { 'x-api-key': 'secret' },
+      disableRedirects: true,
+      maxDownloadBytes: 2 * 1024 * 1024 * 1024,
+      serverOrigin: 'https://books.example.com',
+    });
+    expect(progressUpdates).toEqual([75]);
+
+    const pluginSource = readFileSync('ios/App/App/AppPrivateTransferPlugin.swift', 'utf8');
+    const sizeGuard = pluginSource.indexOf('chunkLength <= maxBytes - bytesWritten');
+    const writeCall = pluginSource.indexOf('try file?.write(contentsOf: data)');
+    expect(pluginSource).toContain('URLSessionDataDelegate');
+    expect(pluginSource).toContain('O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW');
+    expect(pluginSource).toContain('if createdTarget {');
+    expect(pluginSource).toContain('documentRoot.resolvingSymlinksInPath()');
+    expect(pluginSource).toContain(
+      'standardizedTarget.resolvingSymlinksInPath().standardizedFileURL',
+    );
+    expect(sizeGuard).toBeGreaterThanOrEqual(0);
+    expect(writeCall).toBeGreaterThan(sizeGuard);
+    const bridgeSource = readFileSync('ios/App/App/TurnleafBridgeViewController.swift', 'utf8');
+    expect(bridgeSource).toContain('registerPluginInstance(AppPrivateTransferPlugin())');
+  });
+});
+
 describe('local EPUB directory listing and bulk cleanup', () => {
   it('derives sanitized book download paths matching downloadEpub naming', () => {
     expect(bookDownloadPath('server-1:2:42')).toBe('books/server-1-2-42.epub');
@@ -3305,5 +3384,314 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     expect(session.targetPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
     expect(sessionFile.relativePath).toBe(session.targetPath);
     expect(sessionFile.relativePath).not.toBe(downloaded.relativePath);
+  });
+
+  it('completes chapter downloads when Kavita pre-header synchronous zipping takes 45 seconds', async () => {
+    vi.useFakeTimers();
+    native.platform = 'android';
+    const sampleEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+    const outerCbz = makeDeflatedArchive([{ name: 'chapter/Vol-1.epub', data: sampleEpub }]);
+
+    native.privateDownloadFile.mockImplementationOnce(
+      ({ connectTimeout, readTimeout, maxDownloadBytes }) => {
+        expect(connectTimeout).toBe(10_000);
+        expect(readTimeout).toBe(60_000);
+        expect(maxDownloadBytes).toBe(2 * 1024 * 1024 * 1024);
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            native.body = outerCbz;
+            resolve({ path: 'file://books/zipping-book.epub.partial' });
+          }, 45_000);
+        });
+      },
+    );
+    vi.mocked(Filesystem.writeFile).mockImplementationOnce(async ({ data }) => {
+      native.body = new Uint8Array(Buffer.from(data as string, 'base64'));
+      return { uri: 'file://prepared.epub' };
+    });
+
+    const pending = downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=88',
+      'secret',
+      'primary-8-88.file-101',
+      undefined,
+      'https://books.example.com',
+      undefined,
+      undefined,
+      {
+        tokenizePath: true,
+        archiveTarget: { fileName: 'Vol-1.epub', expectedByteSize: sampleEpub.length },
+      },
+    );
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    const result = await pending;
+    expect(result.relativePath).toMatch(/^books\/primary-8-88\.file-101\.dl-[a-z0-9-]+\.epub$/i);
+    expect(result.size).toBe(sampleEpub.length);
+  });
+
+  it('streams >3 MiB inner EPUBs in 3 MiB chunks, saves unambiguous siblings before deleting the outer CBZ, and cleans up staged siblings on abort', async () => {
+    const baseEpub = new Uint8Array(readFileSync('dev/kavita/data/Books/lorem-ipsum.epub'));
+    const buildValidEpubWithComment = (commentBytes: Uint8Array): Uint8Array => {
+      // ZIP comment max length is 65535; to make a >3.2 MiB valid EPUB, add a stored padding entry before central directory or use <64KB comment.
+      const out = new Uint8Array(baseEpub.length + commentBytes.length);
+      out.set(baseEpub);
+      out[baseEpub.length - 2] = commentBytes.length & 0xff;
+      out[baseEpub.length - 1] = (commentBytes.length >>> 8) & 0xff;
+      out.set(commentBytes, baseEpub.length);
+      return out;
+    };
+    const buildLargeValidEpub = (extraPayloadBytes: number): Uint8Array => {
+      // Append an extra stored entry into baseEpub right before its central directory so total EPUB > 3 MiB
+      const view = new DataView(baseEpub.buffer, baseEpub.byteOffset, baseEpub.byteLength);
+      const eocdOffset = baseEpub.length - 22;
+      const entryCount = view.getUint16(eocdOffset + 10, true);
+      const cdSize = view.getUint32(eocdOffset + 12, true);
+      const cdOffset = view.getUint32(eocdOffset + 16, true);
+      const extraName = new TextEncoder().encode('OEBPS/assets/illustration.bin');
+      const extraData = new Uint8Array(extraPayloadBytes);
+      for (let i = 0; i < extraData.length; i += 4093) {
+        extraData[i] = (i * 17 + 3) & 0xff;
+      }
+      const extraCrc = crc32(extraData);
+      const localRecordLen = 30 + extraName.length + extraData.length;
+      const cdRecordLen = 46 + extraName.length;
+      const out = new Uint8Array(cdOffset + localRecordLen + cdSize + cdRecordLen + 22);
+      const outView = new DataView(out.buffer);
+      out.set(baseEpub.subarray(0, cdOffset), 0);
+
+      let pos = cdOffset;
+      outView.setUint32(pos, 0x04034b50, true);
+      outView.setUint16(pos + 4, 20, true);
+      outView.setUint16(pos + 6, 0x800, true);
+      outView.setUint16(pos + 8, 0, true);
+      outView.setUint32(pos + 14, extraCrc, true);
+      outView.setUint32(pos + 18, extraData.length, true);
+      outView.setUint32(pos + 22, extraData.length, true);
+      outView.setUint16(pos + 26, extraName.length, true);
+      out.set(extraName, pos + 30);
+      out.set(extraData, pos + 30 + extraName.length);
+      pos += localRecordLen;
+
+      out.set(baseEpub.subarray(cdOffset, cdOffset + cdSize), pos);
+      pos += cdSize;
+
+      outView.setUint32(pos, 0x02014b50, true);
+      outView.setUint16(pos + 4, 20, true);
+      outView.setUint16(pos + 6, 20, true);
+      outView.setUint16(pos + 8, 0x800, true);
+      outView.setUint16(pos + 10, 0, true);
+      outView.setUint32(pos + 16, extraCrc, true);
+      outView.setUint32(pos + 20, extraData.length, true);
+      outView.setUint32(pos + 24, extraData.length, true);
+      outView.setUint16(pos + 28, extraName.length, true);
+      outView.setUint32(pos + 42, cdOffset, true);
+      out.set(extraName, pos + 46);
+      pos += cdRecordLen;
+
+      outView.setUint32(pos, 0x06054b50, true);
+      outView.setUint16(pos + 8, entryCount + 1, true);
+      outView.setUint16(pos + 10, entryCount + 1, true);
+      outView.setUint32(pos + 12, cdSize + cdRecordLen, true);
+      outView.setUint32(pos + 16, cdOffset + localRecordLen, true);
+      return out;
+    };
+
+    const largePrimaryEpub = buildLargeValidEpub(3 * 1024 * 1024 + 256 * 1024);
+    const siblingVol2Epub = buildValidEpubWithComment(new TextEncoder().encode('sibling-volume-2'));
+    const corruptNotEpub = new TextEncoder().encode('not-a-valid-epub-container-payload-at-all');
+
+    const outerCbz = makeDeflatedArchive([
+      { name: 'vol1/Volume-01.epub', data: largePrimaryEpub },
+      { name: 'vol2/Volume-02.epub', data: siblingVol2Epub },
+      { name: 'corrupt/Broken.epub', data: corruptNotEpub },
+      { name: 'dup1/Ambiguous.epub', data: siblingVol2Epub },
+      { name: 'dup2/Ambiguous.epub', data: siblingVol2Epub },
+    ]);
+
+    // Virtual multi-file disk map to verify exact staging, chunked writes, rename order, and outer CBZ deletion
+    const disk = new Map<string, Uint8Array>();
+    const events: string[] = [];
+    vi.mocked(Filesystem.getUri).mockImplementation(async ({ path }) => ({
+      uri: `file://${path}`,
+    }));
+    vi.mocked(Filesystem.stat).mockImplementation(async ({ path }) => {
+      if (path === 'books') {
+        return { type: 'directory', size: 0, name: 'books', mtime: 0, uri: 'file://books' };
+      }
+      const bytes = disk.get(path);
+      if (!bytes) {
+        const err = Object.assign(new Error(`Missing ${path}`), { code: 'OS-PLUG-FILE-0008' });
+        throw err;
+      }
+      return { type: 'file', size: bytes.byteLength, name: path, mtime: 0, uri: `file://${path}` };
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ path, offset = 0, length = -1 }) => {
+      const bytes = disk.get(path);
+      if (!bytes) throw new Error(`Missing ${path}`);
+      const slice = bytes.subarray(offset, length > 0 ? offset + length : undefined);
+      return { data: Buffer.from(slice).toString('base64') };
+    });
+    vi.mocked(Filesystem.writeFile).mockImplementation(async ({ path, data }) => {
+      const chunk = new Uint8Array(Buffer.from(data as string, 'base64'));
+      disk.set(path, chunk);
+      events.push(`write:${path}:${chunk.byteLength}`);
+      return { uri: `file://${path}` };
+    });
+    vi.mocked(Filesystem.appendFile).mockImplementation(async ({ path, data }) => {
+      const existing = disk.get(path) ?? new Uint8Array(0);
+      const chunk = new Uint8Array(Buffer.from(data as string, 'base64'));
+      const merged = new Uint8Array(existing.byteLength + chunk.byteLength);
+      merged.set(existing, 0);
+      merged.set(chunk, existing.byteLength);
+      disk.set(path, merged);
+      events.push(`append:${path}:${chunk.byteLength}`);
+    });
+    vi.mocked(Filesystem.rename).mockImplementation(async ({ from, to }) => {
+      const bytes = disk.get(from);
+      if (!bytes) throw new Error(`Missing rename source ${from}`);
+      // Outer CBZ must still exist when primary and siblings are extracted and renamed!
+      events.push(`rename:${from}->${to}`);
+      disk.set(to, bytes);
+      disk.delete(from);
+    });
+    vi.mocked(Filesystem.deleteFile).mockImplementation(async ({ path }) => {
+      disk.delete(path);
+      events.push(`delete:${path}`);
+    });
+
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      const rel = path.replace(/^file:\/\//, '');
+      disk.set(rel, outerCbz);
+      return {} as never;
+    });
+
+    const primaryTokenId = createTokenizedBookFileId('primary:10:500:1001');
+    const siblingVol2TokenId = createTokenizedBookFileId('primary:10:500:1002');
+    const siblingBrokenTokenId = createTokenizedBookFileId('primary:10:500:1003');
+    const siblingAmbigTokenId = createTokenizedBookFileId('primary:10:500:1004');
+
+    const session = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/api/Download/chapter?chapterId=500',
+      apiKey: 'secret',
+      bookId: primaryTokenId,
+      serverOrigin: 'https://books.example.com',
+      archiveTarget: {
+        fileName: 'Volume-01.epub',
+        expectedByteSize: largePrimaryEpub.byteLength,
+        multiEpub: true,
+      },
+      siblingTargets: [
+        {
+          key: 'primary:10:500:1002',
+          bookId: siblingVol2TokenId,
+          archiveTarget: {
+            fileName: 'Volume-02.epub',
+            expectedByteSize: siblingVol2Epub.byteLength,
+            multiEpub: true,
+          },
+        },
+        {
+          key: 'primary:10:500:1003',
+          bookId: siblingBrokenTokenId,
+          archiveTarget: {
+            fileName: 'Broken.epub',
+            expectedByteSize: corruptNotEpub.byteLength,
+            multiEpub: true,
+          },
+        },
+        {
+          key: 'primary:10:500:1004',
+          bookId: siblingAmbigTokenId,
+          archiveTarget: {
+            fileName: 'Ambiguous.epub',
+            ambiguous: true,
+            multiEpub: true,
+          },
+        },
+      ],
+    });
+
+    const downloaded = await session.result;
+    expect(downloaded.relativePath).toBe(`books/${primaryTokenId}.epub`);
+    expect(downloaded.size).toBe(largePrimaryEpub.byteLength);
+    expect(downloaded.siblings).toHaveLength(1);
+    expect(downloaded.siblings?.[0]).toMatchObject({
+      key: 'primary:10:500:1002',
+      relativePath: `books/${siblingVol2TokenId}.epub`,
+      size: siblingVol2Epub.byteLength,
+      transferredSize: siblingVol2Epub.byteLength,
+      spineCount: 2,
+    });
+
+    // Primary >3 MiB EPUB streamed as a 3 MiB writeFile chunk followed by an appendFile tail chunk
+    expect(Filesystem.writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: expect.stringContaining(`${primaryTokenId}.`),
+      }),
+    );
+    expect(Filesystem.appendFile).toHaveBeenCalledOnce();
+
+    // Only the two valid final .epub files remain on disk; outer CBZ and broken/ambiguous partials are gone
+    expect([...disk.keys()].sort()).toEqual(
+      [`books/${primaryTokenId}.epub`, `books/${siblingVol2TokenId}.epub`].sort(),
+    );
+    expect(disk.get(`books/${primaryTokenId}.epub`)).toEqual(largePrimaryEpub);
+    expect(disk.get(`books/${siblingVol2TokenId}.epub`)).toEqual(siblingVol2Epub);
+
+    // Outer CBZ was deleted AFTER both primary and sibling renames completed
+    const outerDeleteIndex = events.findIndex((e) => e === `delete:${session.temporaryPath}`);
+    const siblingRenameIndex = events.findIndex((e) =>
+      e.endsWith(`->books/${siblingVol2TokenId}.epub`),
+    );
+    expect(siblingRenameIndex).toBeGreaterThan(0);
+    expect(outerDeleteIndex).toBeGreaterThan(siblingRenameIndex);
+
+    // Mid-extraction cancellation deletes outer CBZ and all staged primary/sibling partials
+    disk.clear();
+    const cancelPrimaryId = createTokenizedBookFileId('primary:10:501:2001');
+    const cancelSiblingId = createTokenizedBookFileId('primary:10:501:2002');
+    let abortDuringSiblingWrite: (() => void) | null = null;
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      disk.set(path.replace(/^file:\/\//, ''), outerCbz);
+      return {} as never;
+    });
+    const origWriteImpl = vi.mocked(Filesystem.writeFile).getMockImplementation()!;
+    vi.mocked(Filesystem.writeFile).mockImplementation(async (req) => {
+      const res = await origWriteImpl(req);
+      if (req.path.includes(cancelSiblingId)) {
+        abortDuringSiblingWrite?.();
+      }
+      return res;
+    });
+
+    const cancelSession = beginEpubDownloadSession({
+      downloadUrl: 'https://books.example.com/api/Download/chapter?chapterId=501',
+      apiKey: 'secret',
+      bookId: cancelPrimaryId,
+      serverOrigin: 'https://books.example.com',
+      archiveTarget: {
+        fileName: 'Volume-01.epub',
+        expectedByteSize: largePrimaryEpub.byteLength,
+        multiEpub: true,
+      },
+      siblingTargets: [
+        {
+          key: 'primary:10:501:2002',
+          bookId: cancelSiblingId,
+          archiveTarget: {
+            fileName: 'Volume-02.epub',
+            expectedByteSize: siblingVol2Epub.byteLength,
+            multiEpub: true,
+          },
+        },
+      ],
+    });
+    abortDuringSiblingWrite = () => cancelSession.abort();
+
+    await expect(cancelSession.result).rejects.toMatchObject({ name: 'AbortError' });
+    // Wait a tick for async onFailure partial cleanup to settle
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect([...disk.keys()]).toEqual([]);
   });
 });

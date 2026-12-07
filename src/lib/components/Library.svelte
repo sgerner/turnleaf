@@ -157,7 +157,9 @@
     resolveCoverCacheKey,
     verifyDownloadedEpub,
     type DownloadedBookFile,
+    type DownloadedSiblingBookFile,
     type LocalBookFile,
+    type SiblingEpubDownloadTarget,
   } from '../downloads/native-download';
   import type { EpubDownloadSession } from '../downloads/download-session';
   import {
@@ -6849,29 +6851,134 @@
       }
     };
     const previousPath = book.downloadPath;
+    interface PreviousBookDownloadState {
+      downloadPath: string;
+      downloadStatus: string;
+      fileSize: number | null;
+      remoteFileSize: number | null;
+      pages: number;
+      downloadedBytes: number | null;
+      downloadedPages: number | null;
+    }
+    const capturePreviousBookDownloadState = (
+      targetBook: Pick<
+        BookRecord,
+        | 'downloadPath'
+        | 'downloadStatus'
+        | 'fileSize'
+        | 'remoteFileSize'
+        | 'pages'
+        | 'downloadedBytes'
+        | 'downloadedPages'
+      >,
+    ): PreviousBookDownloadState | null => {
+      if (!targetBook.downloadPath) return null;
+      if (
+        localEpubFiles !== null &&
+        !localEpubFiles.some((entry) => entry.relativePath === targetBook.downloadPath)
+      ) {
+        return null;
+      }
+      return {
+        downloadPath: targetBook.downloadPath,
+        downloadStatus: targetBook.downloadStatus,
+        fileSize: targetBook.fileSize,
+        remoteFileSize: targetBook.remoteFileSize ?? null,
+        pages: targetBook.pages,
+        downloadedBytes: targetBook.downloadedBytes ?? null,
+        downloadedPages: targetBook.downloadedPages ?? null,
+      };
+    };
+    const previousDownload = capturePreviousBookDownloadState(book);
+    interface SiblingCandidateMeta {
+      bookId: string;
+      previousPath: string | null;
+      previousDownload: PreviousBookDownloadState | null;
+      pages: number;
+      target: SiblingEpubDownloadTarget;
+    }
+    const siblingCandidateMap = new SvelteMap<string, SiblingCandidateMeta>();
     const cleanupCancelledPersistedDownload = async (
       persistedPath: string,
       persistedBookId: string,
+      priorPath: string | null = previousPath,
+      priorDownload: PreviousBookDownloadState | null = previousDownload,
     ): Promise<void> => {
       const sameServerActive = activeServer.id === downloadServerId;
-      if (destroyed && previousPath) {
+      if (priorDownload) {
+        if (priorDownload.downloadPath === persistedPath) return;
+        if (sameServerActive) {
+          const restored = await markDownloaded(
+            persistedBookId,
+            priorDownload.downloadPath,
+            priorDownload.fileSize ?? 0,
+            {
+              fileSize: priorDownload.fileSize,
+              downloadStatus: priorDownload.downloadStatus,
+              remoteFileSize: priorDownload.remoteFileSize,
+              pages: priorDownload.pages,
+              downloadedBytes: priorDownload.downloadedBytes,
+              downloadedPages: priorDownload.downloadedPages,
+              preserveCatalogBaseline: true,
+            },
+          ).then(
+            () => true,
+            () => false,
+          );
+          if (!restored) return;
+          if (!destroyed && priorDownload.fileSize != null) {
+            upsertLocalEpubFile(priorDownload.downloadPath, priorDownload.fileSize);
+          }
+          if (!destroyed) {
+            const restoredBook = replaceBookById(persistedBookId, (current) =>
+              current.downloadPath !== persistedPath
+                ? current
+                : {
+                    ...current,
+                    downloadPath: priorDownload.downloadPath,
+                    downloadStatus: priorDownload.downloadStatus,
+                    fileSize: priorDownload.fileSize,
+                    pages: priorDownload.pages,
+                    remoteFileSize: priorDownload.remoteFileSize,
+                    downloadedBytes: priorDownload.downloadedBytes,
+                    downloadedPages: priorDownload.downloadedPages,
+                    downloadOutdated: isBookDownloadOutdated({
+                      downloadPath: priorDownload.downloadPath,
+                      downloadStatus: priorDownload.downloadStatus,
+                      pages: priorDownload.pages,
+                      remoteFileSize: priorDownload.remoteFileSize,
+                      downloadedBytes: priorDownload.downloadedBytes,
+                      downloadedPages: priorDownload.downloadedPages,
+                    }),
+                  },
+            );
+            if (restoredBook && actionMenuBook?.id === persistedBookId) {
+              actionMenuBook = restoredBook;
+            }
+            if (restoredBook && reading?.book.id === persistedBookId) {
+              reading = { ...reading, book: restoredBook };
+            }
+          }
+        }
         if (
-          previousPath !== persistedPath &&
-          isServerBookDownloadPath(previousPath, book.serverId) &&
+          isServerBookDownloadPath(persistedPath, book.serverId) &&
           !(await isDownloadPathClaimedByAnotherBook(
-            previousPath,
+            persistedPath,
             persistedBookId,
             downloadServerId,
           ))
         ) {
-          await deleteDownloadedEpub(previousPath).catch(() => {});
+          const deleted = await deleteDownloadedEpub(persistedPath).then(
+            () => true,
+            (err) => isMissingNativeFile(err),
+          );
+          if (deleted && !destroyed && sameServerActive) {
+            forgetLocalEpubFile(persistedPath);
+          }
         }
         return;
       }
-      if (
-        previousPath !== persistedPath &&
-        isServerBookDownloadPath(persistedPath, book.serverId)
-      ) {
+      if (priorPath !== persistedPath && isServerBookDownloadPath(persistedPath, book.serverId)) {
         const claimedByOther = await isDownloadPathClaimedByAnotherBook(
           persistedPath,
           persistedBookId,
@@ -6895,7 +7002,74 @@
         }
       }
     };
+    let pendingSiblingFiles: DownloadedSiblingBookFile[] = [];
+    const persistedSiblings: Array<{
+      bookId: string;
+      relativePath: string;
+      previousPath: string | null;
+      previousDownload: PreviousBookDownloadState | null;
+    }> = [];
+    const cleanupUnpersistedSiblingFile = async (
+      relativePath: string,
+      siblingBookId: string,
+      priorPath: string | null,
+    ): Promise<void> => {
+      if (
+        priorPath !== relativePath &&
+        isServerBookDownloadPath(relativePath, book.serverId) &&
+        !(await isDownloadPathClaimedByAnotherBook(relativePath, siblingBookId, downloadServerId))
+      ) {
+        const deleted = await deleteDownloadedEpub(relativePath).then(
+          () => true,
+          (err) => isMissingNativeFile(err),
+        );
+        if (deleted && !destroyed && activeServer.id === downloadServerId) {
+          forgetLocalEpubFile(relativePath);
+        }
+      }
+    };
+    const rollbackAllSiblings = async (): Promise<void> => {
+      const unpersisted = pendingSiblingFiles.splice(0, pendingSiblingFiles.length);
+      for (const siblingFile of unpersisted) {
+        const meta = siblingCandidateMap.get(siblingFile.key);
+        await cleanupUnpersistedSiblingFile(
+          siblingFile.relativePath,
+          meta?.bookId ?? siblingFile.key,
+          meta?.previousPath ?? null,
+        );
+      }
+      const persisted = persistedSiblings.splice(0, persistedSiblings.length);
+      for (const entry of persisted) {
+        await cleanupCancelledPersistedDownload(
+          entry.relativePath,
+          entry.bookId,
+          entry.previousPath,
+          entry.previousDownload,
+        );
+      }
+    };
+    const deleteSupersededDownloadFile = async (
+      oldPath: string | null,
+      newPath: string,
+      ownerBookId: string,
+    ): Promise<void> => {
+      if (
+        !oldPath ||
+        oldPath === newPath ||
+        (await isDownloadPathClaimedByAnotherBook(oldPath, ownerBookId, downloadServerId))
+      ) {
+        return;
+      }
+      const deletedPrevious = await deleteDownloadedEpub(oldPath).then(
+        () => true,
+        (err) => isMissingNativeFile(err),
+      );
+      if (deletedPrevious && !destroyed && activeServer.id === downloadServerId) {
+        forgetLocalEpubFile(oldPath);
+      }
+    };
     let downloadedFile: DownloadedBookFile | null = null;
+    let persistedPrimaryPath: string | null = null;
     const ensureDownloadTransport = async (signal?: AbortSignal): Promise<boolean> =>
       !isCancelled() && (await downloadTransportGuard(signal));
     const downloadClient = new KavitaClient(
@@ -6916,6 +7090,43 @@
       }
       const { beginEpubDownloadSession } = downloadSessionMod;
       const { buildBookArchiveTarget } = epubValidationMod;
+      const primaryArchiveTarget = buildBookArchiveTarget(book, books);
+      if (!primaryArchiveTarget.ambiguous) {
+        for (const candidate of books) {
+          if (
+            candidate.serverId !== downloadServerId ||
+            candidate.chapterId !== book.chapterId ||
+            candidate.id === book.id ||
+            candidate.remoteAvailable === false
+          ) {
+            continue;
+          }
+          const hasUpToDateLocalFile =
+            Boolean(candidate.downloadPath) &&
+            candidate.downloadStatus === 'available' &&
+            !candidate.downloadOutdated &&
+            (localEpubFiles === null ||
+              localEpubFiles.some((entry) => entry.relativePath === candidate.downloadPath));
+          if (hasUpToDateLocalFile) continue;
+          const candidateArchiveTarget = buildBookArchiveTarget(candidate, books);
+          if (candidateArchiveTarget.ambiguous) continue;
+          siblingCandidateMap.set(candidate.id, {
+            bookId: candidate.id,
+            previousPath: candidate.downloadPath,
+            previousDownload: capturePreviousBookDownloadState(candidate),
+            pages: candidate.pages,
+            target: {
+              key: candidate.id,
+              bookId: createTokenizedBookFileId(candidate.id),
+              archiveTarget: candidateArchiveTarget,
+            },
+          });
+        }
+      }
+      const siblingTargets =
+        siblingCandidateMap.size > 0
+          ? [...siblingCandidateMap.values()].map((entry) => entry.target)
+          : undefined;
       const session = beginEpubDownloadSession({
         downloadUrl: downloadClient.downloadUrl(book.chapterId),
         apiKey: downloadApiKey,
@@ -6924,7 +7135,8 @@
           if (!isCancelled() && downloadingBookId === book.id) downloadPercent = percent;
         },
         serverOrigin: downloadOrigin,
-        archiveTarget: buildBookArchiveTarget(book, books),
+        archiveTarget: primaryArchiveTarget,
+        ...(siblingTargets ? { siblingTargets } : {}),
         beforeTransfer: ensureDownloadTransport,
         signal: downloadController.signal,
         onCommit: () => {
@@ -6934,6 +7146,7 @@
       downloadSession = session;
       activeDownloadSession = session;
       const file = await session.result;
+      pendingSiblingFiles = [...(file.siblings ?? [])];
       if (isCancelled()) {
         clearCancelledMessage();
         if (
@@ -6949,6 +7162,7 @@
             forgetLocalEpubFile(file.relativePath);
           }
         }
+        await rollbackAllSiblings();
         return null;
       }
       const downloadedBytes = file.transferredSize ?? file.size;
@@ -6965,30 +7179,98 @@
         downloadedPages,
       });
       downloadedFile = null;
+      persistedPrimaryPath = file.relativePath;
       if (isCancelled()) {
         clearCancelledMessage();
+        persistedPrimaryPath = null;
         await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
+        await rollbackAllSiblings();
         return null;
       }
-      if (disconnectRevision === downloadDisconnectRevision) {
-        markKavitaReachable();
-      }
-      if (
-        previousPath &&
-        previousPath !== file.relativePath &&
-        !(await isDownloadPathClaimedByAnotherBook(previousPath, book.id, downloadServerId))
-      ) {
-        const deletedPrevious = await deleteDownloadedEpub(previousPath).then(
-          () => true,
-          (err) => isMissingNativeFile(err),
-        );
-        if (deletedPrevious && !destroyed && activeServer.id === downloadServerId) {
-          forgetLocalEpubFile(previousPath);
+      const finalizedSiblings: Array<{
+        bookId: string;
+        previousPath: string | null;
+        file: DownloadedSiblingBookFile;
+        downloadedBytes: number;
+        downloadedPages: number | null;
+      }> = [];
+      const cleanupSupersededBatchDownloads = async (
+        committedPrimaryBookId: string,
+      ): Promise<void> => {
+        await deleteSupersededDownloadFile(previousPath, file.relativePath, committedPrimaryBookId);
+        for (const sibling of finalizedSiblings) {
+          await deleteSupersededDownloadFile(
+            sibling.previousPath,
+            sibling.file.relativePath,
+            sibling.bookId,
+          );
+        }
+      };
+      while (pendingSiblingFiles.length > 0) {
+        const siblingFile = pendingSiblingFiles.shift()!;
+        const meta = siblingCandidateMap.get(siblingFile.key);
+        if (!meta) {
+          await cleanupUnpersistedSiblingFile(siblingFile.relativePath, siblingFile.key, null);
+          continue;
+        }
+        if (isCancelled()) {
+          await cleanupUnpersistedSiblingFile(
+            siblingFile.relativePath,
+            meta.bookId,
+            meta.previousPath,
+          );
+          clearCancelledMessage();
+          persistedPrimaryPath = null;
+          await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
+          await rollbackAllSiblings();
+          return null;
+        }
+        const liveSibling = books.find((item) => item.id === meta.bookId);
+        const siblingPriorPath = liveSibling ? liveSibling.downloadPath : meta.previousPath;
+        const siblingPriorDownload = liveSibling
+          ? capturePreviousBookDownloadState(liveSibling)
+          : meta.previousDownload;
+        const fallbackPages = liveSibling?.pages ?? meta.pages;
+        const siblingDownloadedBytes = siblingFile.transferredSize ?? siblingFile.size;
+        const siblingDownloadedPages =
+          siblingFile.spineCount != null && siblingFile.spineCount > 0
+            ? siblingFile.spineCount
+            : fallbackPages > 0
+              ? fallbackPages
+              : null;
+        try {
+          await markDownloaded(meta.bookId, siblingFile.relativePath, siblingFile.size, {
+            downloadedBytes: siblingDownloadedBytes,
+            downloadedPages: siblingDownloadedPages,
+          });
+          upsertLocalEpubFile(siblingFile.relativePath, siblingFile.size);
+          persistedSiblings.push({
+            bookId: meta.bookId,
+            relativePath: siblingFile.relativePath,
+            previousPath: siblingPriorPath,
+            previousDownload: siblingPriorDownload,
+          });
+          finalizedSiblings.push({
+            bookId: meta.bookId,
+            previousPath: siblingPriorPath,
+            file: siblingFile,
+            downloadedBytes: siblingDownloadedBytes,
+            downloadedPages: siblingDownloadedPages,
+          });
+        } catch {
+          await cleanupCancelledPersistedDownload(
+            siblingFile.relativePath,
+            meta.bookId,
+            siblingPriorPath,
+            siblingPriorDownload,
+          );
         }
       }
       if (isCancelled()) {
         clearCancelledMessage();
+        persistedPrimaryPath = null;
         await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
+        await rollbackAllSiblings();
         return null;
       }
       if (!books.some((item) => item.id === book.id)) {
@@ -6997,6 +7279,7 @@
         );
         if (isCancelled()) {
           clearCancelledMessage();
+          persistedPrimaryPath = null;
           const remappedPersisted = Array.isArray(savedBooks)
             ? (savedBooks.find((item) => item.downloadPath === file.relativePath) ?? null)
             : null;
@@ -7004,6 +7287,7 @@
             file.relativePath,
             remappedPersisted?.id ?? openingBookId ?? book.id,
           );
+          await rollbackAllSiblings();
           return null;
         }
         if (Array.isArray(savedBooks)) {
@@ -7011,8 +7295,24 @@
           const persisted =
             savedBooks.find((item) => item.downloadPath === file.relativePath) ?? null;
           if (persisted) {
+            persistedPrimaryPath = null;
+            persistedSiblings.length = 0;
+            if (disconnectRevision === downloadDisconnectRevision) {
+              markKavitaReachable();
+            }
             if (openingBookId === book.id) {
               openingBookId = persisted.id;
+            }
+            for (const sibling of finalizedSiblings) {
+              const refreshedSibling =
+                savedBooks.find((item) => item.downloadPath === sibling.file.relativePath) ?? null;
+              if (
+                refreshedSibling &&
+                (actionMenuBook?.id === sibling.bookId ||
+                  actionMenuBook?.id === refreshedSibling.id)
+              ) {
+                actionMenuBook = refreshedSibling;
+              }
             }
             if (actionMenuBook?.id === book.id || actionMenuBook?.id === persisted.id) {
               actionMenuBook = persisted;
@@ -7020,6 +7320,7 @@
             if (reading?.book.id === book.id || reading?.book.id === persisted.id) {
               reading = { ...reading, book: persisted };
             }
+            await cleanupSupersededBatchDownloads(persisted.id);
             message = t('library.msg.bookReadyOffline', { title: persisted.title });
             return { book: persisted, file };
           }
@@ -7027,8 +7328,32 @@
       }
       if (isCancelled()) {
         clearCancelledMessage();
+        persistedPrimaryPath = null;
         await cleanupCancelledPersistedDownload(file.relativePath, openingBookId ?? book.id);
+        await rollbackAllSiblings();
         return null;
+      }
+      persistedPrimaryPath = null;
+      persistedSiblings.length = 0;
+      if (disconnectRevision === downloadDisconnectRevision) {
+        markKavitaReachable();
+      }
+      for (const sibling of finalizedSiblings) {
+        const refreshedSibling = replaceBookById(sibling.bookId, (savedSibling) => ({
+          ...savedSibling,
+          downloadPath: sibling.file.relativePath,
+          downloadStatus: 'available',
+          fileSize: sibling.file.size,
+          pages: sibling.downloadedPages ?? savedSibling.pages,
+          remoteFileSize: sibling.downloadedBytes,
+          downloadedBytes: sibling.downloadedBytes,
+          downloadedPages: sibling.downloadedPages,
+          downloadOutdated: false,
+          hasLocalData: true,
+        }));
+        if (refreshedSibling && actionMenuBook?.id === sibling.bookId) {
+          actionMenuBook = refreshedSibling;
+        }
       }
       const refreshed: BookRecord = replaceBookById(book.id, (savedBook) => ({
         ...savedBook,
@@ -7055,9 +7380,16 @@
       };
       if (actionMenuBook?.id === book.id) actionMenuBook = refreshed;
       if (reading?.book.id === book.id) reading = { ...reading, book: refreshed };
+      await cleanupSupersededBatchDownloads(book.id);
       message = t('library.msg.bookReadyOffline', { title: book.title });
       return { book: refreshed, file };
     } catch (error) {
+      if (persistedPrimaryPath) {
+        await cleanupCancelledPersistedDownload(persistedPrimaryPath, openingBookId ?? book.id);
+      }
+      if (pendingSiblingFiles.length > 0 || persistedSiblings.length > 0) {
+        await rollbackAllSiblings();
+      }
       if (
         !destroyed &&
         (serverTransferBlocked ||
@@ -7124,28 +7456,12 @@
           return null;
         }
         if (persistedBook) {
-          if (
-            previousPath &&
-            previousPath !== downloadedPath &&
-            !(await isDownloadPathClaimedByAnotherBook(
-              previousPath,
-              persistedBook.id,
-              downloadServerId,
-            ))
-          ) {
-            const deletedPrevious = await deleteDownloadedEpub(previousPath).then(
-              () => true,
-              (err) => isMissingNativeFile(err),
-            );
-            if (deletedPrevious && !destroyed && activeServer.id === downloadServerId) {
-              forgetLocalEpubFile(previousPath);
-            }
-          }
           if (isCancelled()) {
             clearCancelledMessage();
             await cleanupCancelledPersistedDownload(downloadedPath, persistedBook.id);
             return null;
           }
+          await deleteSupersededDownloadFile(previousPath, downloadedPath, persistedBook.id);
           if (disconnectRevision === downloadDisconnectRevision) {
             markKavitaReachable();
           }

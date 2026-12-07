@@ -12,6 +12,7 @@ export interface PrivateTransferDownloadOptions {
   disableRedirects?: boolean;
   serverOrigin?: string;
   transferId?: string;
+  maxDownloadBytes?: number;
 }
 
 export interface PrivateTransferExportResult {

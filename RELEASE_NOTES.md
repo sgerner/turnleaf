@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix(downloads): enforce archive size cap during iOS transfers
+- fix(downloads): allow RFC 1951 HDIST 31-32 and defer cached sibling deletion
+- fix(downloads): stream raw deflate fallback with bounded windows
+- feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
