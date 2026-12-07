@@ -72,6 +72,7 @@ public class AppPrivateTransferPlugin extends Plugin {
     static final int STREAM_BUFFER_BYTES = 16 * 1024;
     static final int MAX_REDIRECTS = 5;
     static final long MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L;
+    static final long MAX_CHAPTER_ARCHIVE_BYTES = 2L * 1024L * 1024L * 1024L;
     static final int MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
     static final int MARKDOWN_WRITE_CHUNK_BYTES = 8 * 1024;
     static final int MAX_MARKDOWN_FILENAME_CODE_POINTS = 120;
@@ -502,6 +503,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         Integer readTimeoutOpt = call.getInt("readTimeout", DEFAULT_TIMEOUT_MS);
         int readTimeout =
             readTimeoutOpt != null && readTimeoutOpt > 0 ? readTimeoutOpt : DEFAULT_TIMEOUT_MS;
+        long maxDownloadBytes = resolveMaxDownloadBytes(call.getData());
         Map<String, String> requestHeaders = extractHeaders(call.getObject("headers"));
 
         ProgressListener progressListener = emitProgress
@@ -531,7 +533,7 @@ public class AppPrivateTransferPlugin extends Plugin {
             connectTimeout,
             readTimeout,
             disableRedirects,
-            MAX_DOWNLOAD_BYTES,
+            maxDownloadBytes,
             ANDROID_POSIX_OPS,
             progressListener,
             new TransferResultSink() {
@@ -548,6 +550,34 @@ public class AppPrivateTransferPlugin extends Plugin {
                 }
             }
         );
+    }
+
+    static long resolveMaxDownloadBytes(JSObject data) {
+        if (data == null || !data.has("maxDownloadBytes") || data.isNull("maxDownloadBytes")) {
+            return MAX_DOWNLOAD_BYTES;
+        }
+        return parseMaxDownloadBytes(data.opt("maxDownloadBytes"));
+    }
+
+    static long parseMaxDownloadBytes(Object raw) {
+        if (!(raw instanceof Number)) {
+            return MAX_DOWNLOAD_BYTES;
+        }
+        if (raw instanceof Double || raw instanceof Float) {
+            double value = ((Number) raw).doubleValue();
+            if (Double.isNaN(value) || Double.isInfinite(value) || value < 1.0d) {
+                return MAX_DOWNLOAD_BYTES;
+            }
+            if (value >= (double) MAX_CHAPTER_ARCHIVE_BYTES) {
+                return MAX_CHAPTER_ARCHIVE_BYTES;
+            }
+            return (long) Math.floor(value);
+        }
+        long requested = ((Number) raw).longValue();
+        if (requested <= 0L) {
+            return MAX_DOWNLOAD_BYTES;
+        }
+        return Math.min(requested, MAX_CHAPTER_ARCHIVE_BYTES);
     }
 
     static boolean hasLiveNetworkTransport(Context context) {

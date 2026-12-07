@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
+
 ## 0.8.0
 
 - feat(reader): add continuous vertical scroll mode

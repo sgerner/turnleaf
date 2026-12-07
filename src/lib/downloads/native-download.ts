@@ -22,9 +22,11 @@ import { ServerUrlError } from '../kavita/url';
 import { AppPrivateTransfer } from '../native/private-transfer';
 import {
   EpubValidationError,
-  prepareDownloadedEpub,
+  inspectDownloadedChapterResponse,
+  MAX_CHAPTER_ARCHIVE_FILE_SIZE,
   validateEpubArchive,
   type EpubArchiveTarget,
+  type EpubExtractedChunkConsumer,
 } from './epub-validation';
 import {
   assertSafeBookDownloadToken,
@@ -52,7 +54,8 @@ const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 const COVER_HEADER_BYTES = 16;
 const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
-const EPUB_TRANSFER_TIMEOUT_MS = 10_000;
+const EPUB_CONNECT_TIMEOUT_MS = 10_000;
+const EPUB_READ_TIMEOUT_MS = 60_000;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
 const RETRYABLE_HTTP_STATUSES = new Set([408, 500, 502, 503, 504]);
 const AVIF_HEIF_BRANDS = new Set([
@@ -218,6 +221,14 @@ function decodeNativeBytes(data: string | Blob): Uint8Array {
   return bytes;
 }
 
+function encodeChunkBase64(chunk: Uint8Array): string {
+  let binary = '';
+  for (let start = 0; start < chunk.length; start += 8192) {
+    binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+  }
+  return btoa(binary);
+}
+
 async function writePreparedEpub(
   path: string,
   bytes: Uint8Array,
@@ -226,14 +237,70 @@ async function writePreparedEpub(
   for (let offset = 0; offset < bytes.length; offset += EPUB_WRITE_CHUNK_BYTES) {
     throwIfAborted(signal);
     const chunk = bytes.subarray(offset, offset + EPUB_WRITE_CHUNK_BYTES);
-    let binary = '';
-    for (let start = 0; start < chunk.length; start += 8192) {
-      binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
-    }
-    const data = btoa(binary);
+    const data = encodeChunkBase64(chunk);
     if (offset === 0) await writeDataFile(path, data);
     else await Filesystem.appendFile({ path, directory: Directory.Data, data });
   }
+}
+
+interface ChunkedEpubFileWriter {
+  onChunk: EpubExtractedChunkConsumer;
+  finish: () => Promise<number>;
+  hasWrittenToDisk: () => boolean;
+}
+
+function createChunkedEpubFileWriter(path: string, signal?: AbortSignal): ChunkedEpubFileWriter {
+  let buffer: Uint8Array | null = null;
+  let bufferedLength = 0;
+  let wroteFirstChunk = false;
+  let totalWritten = 0;
+
+  const flushSlice = async (slice: Uint8Array): Promise<void> => {
+    throwIfAborted(signal);
+    const data = encodeChunkBase64(slice);
+    if (!wroteFirstChunk) {
+      await writeDataFile(path, data);
+      wroteFirstChunk = true;
+    } else {
+      await Filesystem.appendFile({ path, directory: Directory.Data, data });
+    }
+    totalWritten += slice.byteLength;
+  };
+
+  return {
+    onChunk: async (chunk: Uint8Array) => {
+      throwIfAborted(signal);
+      if (chunk.byteLength === 0) return;
+      let cursor = 0;
+      while (cursor < chunk.byteLength) {
+        if (bufferedLength === 0 && chunk.byteLength - cursor >= EPUB_WRITE_CHUNK_BYTES) {
+          await flushSlice(chunk.subarray(cursor, cursor + EPUB_WRITE_CHUNK_BYTES));
+          cursor += EPUB_WRITE_CHUNK_BYTES;
+          continue;
+        }
+        buffer ??= new Uint8Array(EPUB_WRITE_CHUNK_BYTES);
+        const space = EPUB_WRITE_CHUNK_BYTES - bufferedLength;
+        const take = Math.min(space, chunk.byteLength - cursor);
+        buffer.set(chunk.subarray(cursor, cursor + take), bufferedLength);
+        bufferedLength += take;
+        cursor += take;
+        if (bufferedLength === EPUB_WRITE_CHUNK_BYTES) {
+          await flushSlice(buffer);
+          bufferedLength = 0;
+        }
+      }
+    },
+    finish: async () => {
+      throwIfAborted(signal);
+      if (bufferedLength > 0 && buffer !== null) {
+        await flushSlice(buffer.subarray(0, bufferedLength));
+        bufferedLength = 0;
+      }
+      buffer = null;
+      return totalWritten;
+    },
+    hasWrittenToDisk: () => wroteFirstChunk,
+  };
 }
 
 async function readNativeRange(path: string, offset: number, length: number): Promise<Uint8Array> {
@@ -311,6 +378,16 @@ function safeCoverNamespace(value: string): string {
   return normalized.slice(0, 80) || 'default';
 }
 
+export interface SiblingEpubDownloadTarget {
+  key: string;
+  bookId: string;
+  archiveTarget: EpubArchiveTarget;
+}
+
+export interface DownloadedSiblingBookFile extends DownloadedBookFile {
+  key: string;
+}
+
 export interface DownloadedBookFile {
   relativePath: string;
   nativeUri: string;
@@ -319,10 +396,12 @@ export interface DownloadedBookFile {
   transferredSize?: number;
   spineCount?: number | null;
   linearSpineCount?: number | null;
+  siblings?: DownloadedSiblingBookFile[];
 }
 
 export interface EpubDownloadOptions {
   archiveTarget?: EpubArchiveTarget | undefined;
+  siblingTargets?: readonly SiblingEpubDownloadTarget[] | undefined;
   runId?: string | undefined;
   downloadToken?: string | undefined;
   tokenizePath?: boolean | undefined;
@@ -388,6 +467,17 @@ function createEpubPartialPath(
   if (attempt === 0 && !isolatedRun) return `${BOOK_DIRECTORY}/${bookId}.epub${PARTIAL_SUFFIX}`;
   const attemptSuffix = attempt === 0 ? '' : `-attempt-${attempt}`;
   return `${BOOK_DIRECTORY}/${bookId}.${runId}${attemptSuffix}.epub${PARTIAL_SUFFIX}`;
+}
+
+function createExtractedEpubPartialPath(
+  bookId: string,
+  runId: string,
+  attempt: number,
+  role: 'extracted' | 'sibling',
+): string {
+  const safeRunSegment = runId.replaceAll('_', '-');
+  const attemptSuffix = attempt === 0 ? '' : `-attempt-${attempt}`;
+  return `${BOOK_DIRECTORY}/${bookId}.${safeRunSegment}${attemptSuffix}-${role}.epub${PARTIAL_SUFFIX}`;
 }
 
 async function releaseFailedAttemptPartial(
@@ -618,6 +708,7 @@ async function downloadFileWithRedirects(options: {
   progress?: boolean;
   connectTimeout?: number;
   readTimeout?: number;
+  maxDownloadBytes?: number | undefined;
   signal?: AbortSignal | undefined;
   isAborted?: (() => boolean) | undefined;
   onHop?: ((url: string) => void) | undefined;
@@ -649,6 +740,10 @@ async function downloadFileWithRedirects(options: {
         ...(options.readTimeout !== undefined ? { readTimeout: options.readTimeout } : {}),
       };
       if (isAndroidNative()) {
+        const androidSizeOption =
+          options.maxDownloadBytes !== undefined
+            ? { maxDownloadBytes: options.maxDownloadBytes }
+            : {};
         const signal = options.signal;
         if (signal) {
           nextTransferSequence += 1;
@@ -662,6 +757,7 @@ async function downloadFileWithRedirects(options: {
             const transfer = trackNativeTransfer(
               AppPrivateTransfer.downloadFile({
                 ...transferRequest,
+                ...androidSizeOption,
                 serverOrigin: options.serverOrigin,
                 transferId,
               }),
@@ -675,6 +771,7 @@ async function downloadFileWithRedirects(options: {
           const transfer = trackNativeTransfer(
             AppPrivateTransfer.downloadFile({
               ...transferRequest,
+              ...androidSizeOption,
               serverOrigin: options.serverOrigin,
             }),
           );
@@ -699,6 +796,63 @@ async function downloadFileWithRedirects(options: {
       throw error;
     }
   }
+}
+
+interface StagedExtractedEpub {
+  partialPath: string;
+  finalPath: string;
+  file: DownloadedBookFile;
+}
+
+async function verifyStagedExtractedEpub(
+  partialPath: string,
+  finalPath: string,
+  expectedExtractedSize: number,
+  signal?: AbortSignal,
+): Promise<StagedExtractedEpub> {
+  throwIfAborted(signal);
+  const readPartialRange = (offset: number, length: number) =>
+    readNativeRange(partialPath, offset, length);
+  const written = await statDataPath(partialPath);
+  if (written.type !== 'file' || written.size !== expectedExtractedSize) {
+    throw new Error('The extracted EPUB could not be saved.');
+  }
+  const validated = await validateEpubArchive(written.size, readPartialRange, {
+    allowContainerRecovery: true,
+    includeMetadata: true,
+  });
+  throwIfAborted(signal);
+  let finalSize = written.size;
+  let { spineCount, linearSpineCount } = validated;
+  if (validated.repaired) {
+    await writePreparedEpub(partialPath, validated.repaired, signal);
+    throwIfAborted(signal);
+    const repairedStat = await statDataPath(partialPath);
+    if (repairedStat.type !== 'file' || repairedStat.size !== validated.repaired.length) {
+      throw new Error('The extracted EPUB could not be saved.');
+    }
+    const verified = await validateEpubArchive(repairedStat.size, readPartialRange, {
+      includeMetadata: true,
+    });
+    finalSize = repairedStat.size;
+    spineCount = verified.spineCount ?? spineCount;
+    linearSpineCount = verified.linearSpineCount ?? linearSpineCount;
+  }
+  throwIfAborted(signal);
+  const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
+  return {
+    partialPath,
+    finalPath,
+    file: {
+      relativePath: finalPath,
+      nativeUri,
+      webViewUrl,
+      size: finalSize,
+      transferredSize: expectedExtractedSize,
+      spineCount,
+      linearSpineCount,
+    },
+  };
 }
 
 export async function downloadEpub(
@@ -726,6 +880,29 @@ export async function downloadEpub(
         ? createTokenizedBookFileId(bookId)
         : bookId;
   assertSafeBookId(resolvedBookId);
+  const normalizedSiblings: Array<{
+    key: string;
+    bookId: string;
+    finalPath: string;
+    archiveTarget: EpubArchiveTarget;
+  }> = [];
+  if (options?.siblingTargets) {
+    const seenBookIds = new Set<string>([resolvedBookId]);
+    for (const sibling of options.siblingTargets) {
+      if (sibling.archiveTarget.ambiguous) continue;
+      assertSafeBookId(sibling.bookId);
+      if (seenBookIds.has(sibling.bookId)) continue;
+      seenBookIds.add(sibling.bookId);
+      const siblingFinalPath = `${BOOK_DIRECTORY}/${sibling.bookId}.epub`;
+      assertSafeBookPath(siblingFinalPath);
+      normalizedSiblings.push({
+        key: sibling.key,
+        bookId: sibling.bookId,
+        finalPath: siblingFinalPath,
+        archiveTarget: sibling.archiveTarget,
+      });
+    }
+  }
 
   await cleanupInterruptedEpubDownloads();
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -767,8 +944,22 @@ export async function downloadEpub(
         options?.runId !== undefined,
       );
       const transfers: SpawnedTransferHandle[] = [];
+      const stagedExtractedPartials = new Set<string>();
+      const cleanupStagedExtractedPartials = async (): Promise<void> => {
+        const paths = [...stagedExtractedPartials];
+        stagedExtractedPartials.clear();
+        await Promise.all(paths.map((partialPath) => deleteDataFileQuietly(partialPath)));
+      };
+      type VerifiedDownloadAttempt =
+        | { kind: 'direct'; file: DownloadedBookFile }
+        | {
+            kind: 'extracted';
+            file: DownloadedBookFile;
+            primary: StagedExtractedEpub;
+            siblings: Array<StagedExtractedEpub & { key: string }>;
+          };
       try {
-        return await stagePartialFile({
+        const published = await stagePartialFile<VerifiedDownloadAttempt>({
           directory: BOOK_DIRECTORY,
           finalPath,
           temporaryPath,
@@ -783,8 +974,9 @@ export async function downloadEpub(
                 path: temporaryUri,
                 apiKey,
                 progress: Boolean(listener),
-                connectTimeout: EPUB_TRANSFER_TIMEOUT_MS,
-                readTimeout: EPUB_TRANSFER_TIMEOUT_MS,
+                connectTimeout: EPUB_CONNECT_TIMEOUT_MS,
+                readTimeout: EPUB_READ_TIMEOUT_MS,
+                maxDownloadBytes: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
                 signal,
                 onHop: (url) => {
                   activeHopUrl = url;
@@ -815,46 +1007,152 @@ export async function downloadEpub(
             }
             const readRange = (offset: number, length: number) =>
               readNativeRange(path, offset, length);
-            const prepared = await prepareDownloadedEpub(
+            const chapter = await inspectDownloadedChapterResponse(
               stat.size,
               readRange,
               options?.archiveTarget,
-              { includeMetadata: true },
             );
             throwIfAborted(signal);
-            let { spineCount, linearSpineCount } = prepared;
-            if (prepared.bytes) {
-              await writePreparedEpub(path, prepared.bytes, signal);
-              throwIfAborted(signal);
-              const written = await statDataPath(path);
-              if (written.type !== 'file' || written.size !== prepared.bytes.length) {
-                throw new Error('The extracted EPUB could not be saved.');
+            if (chapter.kind === 'direct-epub') {
+              let { spineCount, linearSpineCount } = chapter;
+              if (chapter.repaired) {
+                await writePreparedEpub(path, chapter.repaired, signal);
+                throwIfAborted(signal);
+                const written = await statDataPath(path);
+                if (written.type !== 'file' || written.size !== chapter.repaired.length) {
+                  throw new Error('The extracted EPUB could not be saved.');
+                }
+                const verified = await validateEpubArchive(written.size, readRange, {
+                  includeMetadata: true,
+                });
+                spineCount = verified.spineCount ?? spineCount;
+                linearSpineCount = verified.linearSpineCount ?? linearSpineCount;
               }
-              const verified = await validateEpubArchive(written.size, readRange, {
-                includeMetadata: true,
-              });
-              spineCount = verified.spineCount ?? spineCount;
-              linearSpineCount = verified.linearSpineCount ?? linearSpineCount;
+              const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
+              return {
+                kind: 'direct',
+                file: {
+                  relativePath: finalPath,
+                  nativeUri,
+                  webViewUrl,
+                  size: chapter.repaired?.length ?? stat.size,
+                  transferredSize: chapter.transferredSize,
+                  spineCount,
+                  linearSpineCount,
+                },
+              };
             }
-            const { nativeUri, webViewUrl } = await resolveDataFileUrls(finalPath);
+
+            const primaryPartialPath = createExtractedEpubPartialPath(
+              resolvedBookId,
+              runId,
+              attempt,
+              'extracted',
+            );
+            stagedExtractedPartials.add(primaryPartialPath);
+            const primaryWriter = createChunkedEpubFileWriter(primaryPartialPath, signal);
+            const primaryExtractedSize = await chapter.extractPrimary(primaryWriter.onChunk);
+            await primaryWriter.finish();
+            const stagedPrimary = await verifyStagedExtractedEpub(
+              primaryPartialPath,
+              finalPath,
+              primaryExtractedSize,
+              signal,
+            );
+
+            const stagedSiblings: Array<StagedExtractedEpub & { key: string }> = [];
+            for (const sibling of normalizedSiblings) {
+              throwIfAborted(signal);
+              const siblingPartialPath = createExtractedEpubPartialPath(
+                sibling.bookId,
+                runId,
+                attempt,
+                'sibling',
+              );
+              const siblingWriter = createChunkedEpubFileWriter(siblingPartialPath, signal);
+              try {
+                stagedExtractedPartials.add(siblingPartialPath);
+                const extractedSize = await chapter.matchAndExtractSibling(
+                  sibling.archiveTarget,
+                  siblingWriter.onChunk,
+                );
+                if (extractedSize === null) {
+                  stagedExtractedPartials.delete(siblingPartialPath);
+                  if (siblingWriter.hasWrittenToDisk()) {
+                    await deleteDataFileQuietly(siblingPartialPath);
+                  }
+                  continue;
+                }
+                await siblingWriter.finish();
+                const stagedSibling = await verifyStagedExtractedEpub(
+                  siblingPartialPath,
+                  sibling.finalPath,
+                  extractedSize,
+                  signal,
+                );
+                stagedSiblings.push({ ...stagedSibling, key: sibling.key });
+              } catch (siblingError) {
+                stagedExtractedPartials.delete(siblingPartialPath);
+                if (siblingWriter.hasWrittenToDisk()) {
+                  await deleteDataFileQuietly(siblingPartialPath);
+                }
+                throwIfAborted(signal);
+                if (siblingError instanceof DOMException && siblingError.name === 'AbortError') {
+                  throw siblingError;
+                }
+                if (siblingError instanceof EpubValidationError) {
+                  continue;
+                }
+                throw siblingError;
+              }
+            }
+
             return {
-              relativePath: finalPath,
-              nativeUri,
-              webViewUrl,
-              size: prepared.bytes?.length ?? stat.size,
-              transferredSize: prepared.transferredSize,
-              spineCount,
-              linearSpineCount,
+              kind: 'extracted',
+              file: stagedPrimary.file,
+              primary: stagedPrimary,
+              siblings: stagedSiblings,
             };
           },
           publish: async (path, verified) => {
             throwIfAborted(signal);
             options?.onIrreversibleCommit?.();
-            await renameDataPath(path, finalPath);
-            return verified;
+            if (verified.kind === 'direct') {
+              await renameDataPath(path, finalPath);
+              return verified;
+            }
+            await renameDataPath(verified.primary.partialPath, finalPath);
+            stagedExtractedPartials.delete(verified.primary.partialPath);
+            const publishedSiblings: DownloadedSiblingBookFile[] = [];
+            try {
+              for (const sibling of verified.siblings) {
+                await renameDataPath(sibling.partialPath, sibling.finalPath);
+                stagedExtractedPartials.delete(sibling.partialPath);
+                publishedSiblings.push({ ...sibling.file, key: sibling.key });
+              }
+            } catch (publishError) {
+              await Promise.all([
+                deleteDataFileQuietly(finalPath),
+                ...publishedSiblings.map((sibling) => deleteDataFileQuietly(sibling.relativePath)),
+                cleanupStagedExtractedPartials(),
+              ]);
+              throw publishError;
+            }
+            await deleteDataFileQuietly(path);
+            return {
+              kind: 'direct',
+              file: {
+                ...verified.primary.file,
+                ...(publishedSiblings.length > 0 ? { siblings: publishedSiblings } : {}),
+              },
+            };
           },
-          onFailure: (path) => releaseFailedAttemptPartial(path, transfers),
+          onFailure: async (path) => {
+            await cleanupStagedExtractedPartials();
+            await releaseFailedAttemptPartial(path, transfers);
+          },
         });
+        return published.file;
       } catch (error) {
         if (!(error instanceof RetryableEpubTransferError)) throw error;
         throwIfAborted(signal);

@@ -1838,6 +1838,176 @@ public class AppPrivateTransferPluginTest {
         }
     }
 
+    @Test
+    public void resolves64BitMaxDownloadBytesUpTo2GiBAndToleratesPreHeaderZippingDelay()
+        throws Exception {
+        long twoGiB = 2L * 1024L * 1024L * 1024L;
+        assertEquals(twoGiB, AppPrivateTransferPlugin.MAX_CHAPTER_ARCHIVE_BYTES);
+        assertEquals(60_000, AppPrivateTransferPlugin.DEFAULT_TIMEOUT_MS);
+
+        // 1. resolveMaxDownloadBytes / parseMaxDownloadBytes defaults, bounds, and 64-bit values above Integer.MAX_VALUE
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.resolveMaxDownloadBytes(null)
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(null)
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(-1L)
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(0)
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes("not-a-number")
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(Double.NaN)
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(Double.POSITIVE_INFINITY)
+        );
+        assertEquals(twoGiB, AppPrivateTransferPlugin.parseMaxDownloadBytes(twoGiB));
+        assertEquals(twoGiB, AppPrivateTransferPlugin.parseMaxDownloadBytes((double) twoGiB));
+        assertEquals(
+            twoGiB,
+            AppPrivateTransferPlugin.parseMaxDownloadBytes(4L * 1024L * 1024L * 1024L)
+        );
+
+        // 2. Content-Length cap enforcement (512 MiB default vs 2 GiB chapter archive cap)
+        byte[] zipSample = "PK\u0003\u0004chapter-bundle".getBytes(StandardCharsets.US_ASCII);
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/over-512m",
+            (target, headers) -> new HttpReply(
+                200,
+                Collections.singletonMap(
+                    "Content-Length",
+                    Long.toString(AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES + 1L)
+                ),
+                new byte[0],
+                true
+            )
+        );
+        primaryServer.on(
+            "/over-2g",
+            (target, headers) -> new HttpReply(
+                200,
+                Collections.singletonMap("Content-Length", Long.toString(twoGiB + 1L)),
+                new byte[0],
+                true
+            )
+        );
+        primaryServer.on(
+            "/delayed-cbz",
+            (target, headers) -> {
+                try {
+                    Thread.sleep(220L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return new HttpReply(
+                    200,
+                    Collections.singletonMap("Content-Type", "application/vnd.comicbook+zip"),
+                    zipSample,
+                    false
+                );
+            }
+        );
+
+        String origin = primaryServer.origin();
+        File over512Target = new File(filesDir, "books/over512.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/over-512m",
+                over512Target.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                AppPrivateTransferPlugin.DEFAULT_TIMEOUT_MS,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                null
+            );
+            fail("Expected DOWNLOAD_TOO_LARGE above 512 MiB under default cap");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.DOWNLOAD_TOO_LARGE,
+                error.failure
+            );
+            assertFalse(over512Target.exists());
+        }
+
+        File over2gTarget = new File(filesDir, "books/over2g.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/over-2g",
+                over2gTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                AppPrivateTransferPlugin.DEFAULT_TIMEOUT_MS,
+                true,
+                AppPrivateTransferPlugin.MAX_CHAPTER_ARCHIVE_BYTES,
+                null
+            );
+            fail("Expected DOWNLOAD_TOO_LARGE above 2 GiB chapter archive cap");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(
+                AppPrivateTransferPlugin.TransferFailure.DOWNLOAD_TOO_LARGE,
+                error.failure
+            );
+            assertFalse(over2gTarget.exists());
+        }
+
+        // 3. Pre-header synchronous zipping delay times out when readTimeout is too short,
+        // and succeeds when readTimeout matches DEFAULT_TIMEOUT_MS (60,000 ms).
+        File shortReadTarget = new File(filesDir, "books/short-read.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/delayed-cbz",
+                shortReadTarget.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                10_000,
+                80,
+                true,
+                AppPrivateTransferPlugin.MAX_CHAPTER_ARCHIVE_BYTES,
+                null
+            );
+            fail("Expected pre-header read timeout when readTimeoutMs is shorter than zipping delay");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_CONNECTION_ERROR, error.code);
+            assertFalse(shortReadTarget.exists());
+        }
+
+        File fullReadTarget = new File(filesDir, "books/full-read.epub.partial");
+        File savedDelayed = AppPrivateTransferPlugin.downloadToPrivateFile(
+            filesDir,
+            origin + "/delayed-cbz",
+            fullReadTarget.toURI().toString(),
+            origin,
+            Collections.singletonMap("x-api-key", "secret"),
+            10_000,
+            AppPrivateTransferPlugin.DEFAULT_TIMEOUT_MS,
+            true,
+            AppPrivateTransferPlugin.MAX_CHAPTER_ARCHIVE_BYTES,
+            null
+        );
+        assertTrue(savedDelayed.isFile());
+        assertArrayEquals(zipSample, readBytes(savedDelayed));
+    }
+
     private static File locateAndroidManifest() {
         File[] candidates = new File[] {
             new File("src/main/AndroidManifest.xml"),

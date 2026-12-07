@@ -15,6 +15,10 @@ const ZIP_MAX_COMMENT_LENGTH = 0xffff;
 export const MAX_EPUB_FILE_SIZE = 512 * 1024 * 1024;
 /** Maximum uncompressed size represented by an EPUB's central directory. */
 export const MAX_EPUB_EXPANDED_SIZE = 1024 * 1024 * 1024;
+/** Maximum native file size accepted for an outer Kavita multi-file `.cbz` chapter archive. */
+export const MAX_CHAPTER_ARCHIVE_FILE_SIZE = 2 * 1024 * 1024 * 1024;
+/** Maximum combined uncompressed size represented by an outer `.cbz` chapter archive. */
+export const MAX_CHAPTER_ARCHIVE_EXPANDED_SIZE = 4 * 1024 * 1024 * 1024;
 /** Keep central-directory inspection bounded even for a hostile entry count. */
 export const MAX_EPUB_ENTRIES = 10_000;
 const MAX_EPUB_CENTRAL_DIRECTORY_SIZE = 16 * 1024 * 1024;
@@ -64,6 +68,8 @@ export interface ArchiveTargetBookLike {
 export interface EpubRangeReader {
   (offset: number, length: number): Promise<Uint8Array>;
 }
+
+export type EpubExtractedChunkConsumer = (chunk: Uint8Array) => Promise<void> | void;
 
 export type EpubValidationErrorCode =
   | 'empty-or-too-small'
@@ -136,12 +142,22 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
-function computeCrc32(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
+const CRC32_INITIAL = 0xffffffff;
+
+function updateCrc32(crc: number, bytes: Uint8Array): number {
+  let current = crc;
   for (let index = 0; index < bytes.length; index += 1) {
-    crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ bytes[index]!) & 0xff]!;
+    current = (current >>> 8) ^ CRC32_TABLE[(current ^ bytes[index]!) & 0xff]!;
   }
+  return current;
+}
+
+function finalizeCrc32(crc: number): number {
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+function computeCrc32(bytes: Uint8Array): number {
+  return finalizeCrc32(updateCrc32(CRC32_INITIAL, bytes));
 }
 
 function decodeName(bytes: Uint8Array, utf8: boolean): string {
@@ -340,16 +356,24 @@ function parseCentralExtraFields(
   return { uncompressedSize, compressedSize, localHeaderOffset, diskNumber, unicodePath };
 }
 
+interface ParsedCentralDirectory {
+  entries: EpubArchiveEntry[];
+  totalExpandedSize: number;
+  maxEntryUncompressedSize: number;
+}
+
 function parseCentralDirectory(
   bytes: Uint8Array,
   expectedEntries: number,
   archiveOffset: number,
-): EpubArchiveEntry[] {
+  maxExpandedSize = MAX_EPUB_EXPANDED_SIZE,
+): ParsedCentralDirectory {
   const entries: EpubArchiveEntry[] = [];
   const names = new Set<string>();
   const localOffsets = new Set<number>();
   const localSpans: Array<{ start: number; minEnd: number }> = [];
   let totalExpandedSize = 0;
+  let maxEntryUncompressedSize = 0;
   let offset = 0;
 
   for (let index = 0; index < expectedEntries; index += 1) {
@@ -408,14 +432,17 @@ function parseCentralDirectory(
         'unsupported-or-encrypted',
       );
     }
-    if (uncompressedSize > MAX_EPUB_EXPANDED_SIZE) {
+    if (uncompressedSize > maxExpandedSize) {
       throw new EpubValidationError(
         'The EPUB expands beyond the supported size.',
         'expanded-too-large',
       );
     }
+    if (uncompressedSize > maxEntryUncompressedSize) {
+      maxEntryUncompressedSize = uncompressedSize;
+    }
     totalExpandedSize += uncompressedSize;
-    if (totalExpandedSize > MAX_EPUB_EXPANDED_SIZE) {
+    if (totalExpandedSize > maxExpandedSize) {
       throw new EpubValidationError(
         'The EPUB expands beyond the supported size.',
         'expanded-too-large',
@@ -511,7 +538,7 @@ function parseCentralDirectory(
       );
     }
   }
-  return entries;
+  return { entries, totalExpandedSize, maxEntryUncompressedSize };
 }
 
 async function validateMimetypeEntry(
@@ -1373,17 +1400,35 @@ async function findRecoveryPackage(
   }
 }
 
+interface ZipArchiveSizeLimits {
+  maxFileSize: number;
+  maxExpandedSize: number;
+}
+
+const SINGLE_EPUB_SIZE_LIMITS: ZipArchiveSizeLimits = {
+  maxFileSize: MAX_EPUB_FILE_SIZE,
+  maxExpandedSize: MAX_EPUB_EXPANDED_SIZE,
+};
+
+const CHAPTER_ARCHIVE_SIZE_LIMITS: ZipArchiveSizeLimits = {
+  maxFileSize: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
+  maxExpandedSize: MAX_CHAPTER_ARCHIVE_EXPANDED_SIZE,
+};
+
 interface InspectedZipArchive {
   centralDirectory: Uint8Array;
   centralDirectoryOffset: number;
   entryCount: number;
   archiveEntries: EpubArchiveEntry[];
+  totalExpandedSize: number;
+  maxEntryUncompressedSize: number;
   readBufferedRange: EpubRangeReader;
 }
 
 async function inspectZipArchive(
   fileSize: number,
   readRange: EpubRangeReader,
+  limits: ZipArchiveSizeLimits = SINGLE_EPUB_SIZE_LIMITS,
 ): Promise<InspectedZipArchive> {
   if (!Number.isSafeInteger(fileSize) || fileSize < ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH) {
     throw new EpubValidationError(
@@ -1391,7 +1436,7 @@ async function inspectZipArchive(
       'empty-or-too-small',
     );
   }
-  if (fileSize > MAX_EPUB_FILE_SIZE) {
+  if (fileSize > limits.maxFileSize) {
     throw new EpubValidationError('The downloaded EPUB is too large.', 'too-large');
   }
 
@@ -1589,13 +1634,20 @@ async function inspectZipArchive(
     'The EPUB central directory is truncated.',
     'truncated',
   );
-  const archiveEntries = parseCentralDirectory(centralDirectory, entries, centralDirectoryOffset);
+  const parsedDirectory = parseCentralDirectory(
+    centralDirectory,
+    entries,
+    centralDirectoryOffset,
+    limits.maxExpandedSize,
+  );
 
   return {
     centralDirectory,
     centralDirectoryOffset,
     entryCount: entries,
-    archiveEntries,
+    archiveEntries: parsedDirectory.entries,
+    totalExpandedSize: parsedDirectory.totalExpandedSize,
+    maxEntryUncompressedSize: parsedDirectory.maxEntryUncompressedSize,
     readBufferedRange,
   };
 }
@@ -1887,12 +1939,13 @@ function selectTargetEpubEntry(
   );
 }
 
-async function inflateBoundedEntry(
+export async function inflateBoundedEntry(
   dataOffset: number,
   compressedSize: number,
   expectedUncompressedSize: number,
   readRange: EpubRangeReader,
-): Promise<Uint8Array> {
+  onChunk: EpubExtractedChunkConsumer,
+): Promise<void> {
   let decompressor: DecompressionStream | undefined;
   if (typeof DecompressionStream !== 'undefined') {
     try {
@@ -1922,7 +1975,11 @@ async function inflateBoundedEntry(
         'corrupted-archive',
       );
     }
-    return inflated.byteLength === inflated.buffer.byteLength ? inflated : new Uint8Array(inflated);
+    for (let offset = 0; offset < inflated.length; offset += ARCHIVE_READ_CHUNK_SIZE) {
+      const length = Math.min(ARCHIVE_READ_CHUNK_SIZE, inflated.length - offset);
+      await onChunk(inflated.subarray(offset, offset + length));
+    }
+    return;
   }
 
   let readPosition = 0;
@@ -1944,13 +2001,23 @@ async function inflateBoundedEntry(
     decompressor as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
   );
   const reader = decompressedStream.getReader();
-  const chunks: Uint8Array[] = [];
   let total = 0;
   try {
     for (;;) {
-      const result = await reader.read();
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        if (error instanceof EpubValidationError) throw error;
+        throw new EpubValidationError(
+          'The chapter archive entry could not be extracted.',
+          'corrupted-archive',
+        );
+      }
       if (result.done) break;
-      total += result.value.byteLength;
+      const chunk = result.value;
+      if (chunk.byteLength === 0) continue;
+      total += chunk.byteLength;
       if (total > expectedUncompressedSize || total > MAX_EPUB_FILE_SIZE) {
         await reader.cancel().catch(() => {});
         throw new EpubValidationError(
@@ -1958,14 +2025,13 @@ async function inflateBoundedEntry(
           'expanded-too-large',
         );
       }
-      chunks.push(result.value);
+      try {
+        await onChunk(chunk);
+      } catch (sinkError) {
+        await reader.cancel().catch(() => {});
+        throw sinkError;
+      }
     }
-  } catch (error) {
-    if (error instanceof EpubValidationError) throw error;
-    throw new EpubValidationError(
-      'The chapter archive entry could not be extracted.',
-      'corrupted-archive',
-    );
   } finally {
     reader.releaseLock();
   }
@@ -1976,21 +2042,15 @@ async function inflateBoundedEntry(
       'corrupted-archive',
     );
   }
-  const output = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    output.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return output;
 }
 
-async function extractArchiveEntry(
+async function streamExtractArchiveEntry(
   entry: EpubArchiveEntry,
   archiveOffset: number,
   fileSize: number,
   readRange: EpubRangeReader,
-): Promise<Uint8Array> {
+  onChunk: EpubExtractedChunkConsumer,
+): Promise<number> {
   if (entry.uncompressedSize < ZIP_END_OF_CENTRAL_DIRECTORY_LENGTH) {
     throw new EpubValidationError(
       'The extracted EPUB is empty or too small.',
@@ -2059,7 +2119,15 @@ async function extractArchiveEntry(
   const localName = decodeName(localNameBytes, Boolean(localFlags & 0x800));
   validatePath(localName);
 
-  let extracted: Uint8Array;
+  let rollingCrc = CRC32_INITIAL;
+  let totalBytes = 0;
+  const handleChunk: EpubExtractedChunkConsumer = async (chunk) => {
+    if (chunk.byteLength === 0) return;
+    rollingCrc = updateCrc32(rollingCrc, chunk);
+    totalBytes += chunk.byteLength;
+    await onChunk(chunk);
+  };
+
   if (entry.compressionMethod === 0) {
     if (entry.compressedSize !== entry.uncompressedSize) {
       throw new EpubValidationError(
@@ -2067,29 +2135,141 @@ async function extractArchiveEntry(
         'corrupted-archive',
       );
     }
-    extracted = new Uint8Array(entry.uncompressedSize);
     for (let offset = 0; offset < entry.compressedSize; offset += ARCHIVE_READ_CHUNK_SIZE) {
       const length = Math.min(ARCHIVE_READ_CHUNK_SIZE, entry.compressedSize - offset);
       const chunk = await readRange(dataOffset + offset, length);
       requireRange(chunk, length, 'The downloaded chapter archive is truncated.', 'truncated');
-      extracted.set(chunk, offset);
+      await handleChunk(chunk);
     }
   } else {
-    extracted = await inflateBoundedEntry(
+    await inflateBoundedEntry(
       dataOffset,
       entry.compressedSize,
       entry.uncompressedSize,
       readRange,
+      handleChunk,
     );
   }
 
-  if (computeCrc32(extracted) !== entry.crc32) {
+  if (totalBytes !== entry.uncompressedSize || finalizeCrc32(rollingCrc) !== entry.crc32) {
     throw new EpubValidationError(
       'The extracted EPUB failed integrity verification.',
       'corrupted-archive',
     );
   }
-  return extracted;
+  return totalBytes;
+}
+
+function enforceSingleEpubArchiveLimits(inspected: InspectedZipArchive, fileSize: number): void {
+  if (fileSize > MAX_EPUB_FILE_SIZE) {
+    throw new EpubValidationError('The downloaded EPUB is too large.', 'too-large');
+  }
+  if (
+    inspected.maxEntryUncompressedSize > MAX_EPUB_EXPANDED_SIZE ||
+    inspected.totalExpandedSize > MAX_EPUB_EXPANDED_SIZE
+  ) {
+    throw new EpubValidationError(
+      'The EPUB expands beyond the supported size.',
+      'expanded-too-large',
+    );
+  }
+}
+
+export type InspectedChapterDownload =
+  | {
+      kind: 'direct-epub';
+      repaired?: Uint8Array;
+      transferredSize: number;
+      spineCount: number | null;
+      linearSpineCount: number | null;
+    }
+  | {
+      kind: 'chapter-archive';
+      primaryEntrySize: number;
+      extractPrimary: (onChunk: EpubExtractedChunkConsumer) => Promise<number>;
+      matchAndExtractSibling: (
+        siblingTarget: EpubArchiveTarget,
+        onChunk: EpubExtractedChunkConsumer,
+      ) => Promise<number | null>;
+    };
+
+export async function inspectDownloadedChapterResponse(
+  fileSize: number,
+  readRange: EpubRangeReader,
+  target?: EpubArchiveTarget,
+): Promise<InspectedChapterDownload> {
+  if (target?.ambiguous) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive could not be matched unambiguously to the requested EPUB file.',
+      'not-epub',
+    );
+  }
+  const inspected = await inspectZipArchive(fileSize, readRange, CHAPTER_ARCHIVE_SIZE_LIMITS);
+  const isTopLevelEpubCandidate = inspected.archiveEntries.some(
+    (entry) => entry.name === 'mimetype' || entry.name === CONTAINER_PATH,
+  );
+  if (isTopLevelEpubCandidate) {
+    enforceSingleEpubArchiveLimits(inspected, fileSize);
+    if (isKnownMultiEpubTarget(target)) {
+      throw new EpubValidationError(
+        'The downloaded EPUB could not be matched unambiguously to the requested chapter file.',
+        'not-epub',
+      );
+    }
+    const validated = await validateTopLevelEpub(inspected, fileSize, true);
+    return {
+      kind: 'direct-epub',
+      ...(validated.repaired ? { repaired: validated.repaired } : {}),
+      transferredSize: fileSize,
+      spineCount: validated.spineCount,
+      linearSpineCount: validated.linearSpineCount,
+    };
+  }
+
+  const epubEntries = inspected.archiveEntries.filter(
+    (entry) => !entry.name.endsWith('/') && /\.epub$/i.test(entry.name),
+  );
+  if (!epubEntries.length) {
+    throw new EpubValidationError(
+      'The downloaded chapter archive does not contain an EPUB file.',
+      'not-epub',
+    );
+  }
+  const selected = selectTargetEpubEntry(epubEntries, target);
+  const claimedOffsets = new Set<number>([selected.localHeaderOffset]);
+  return {
+    kind: 'chapter-archive',
+    primaryEntrySize: selected.uncompressedSize,
+    extractPrimary: (onChunk) =>
+      streamExtractArchiveEntry(
+        selected,
+        inspected.centralDirectoryOffset,
+        fileSize,
+        inspected.readBufferedRange,
+        onChunk,
+      ),
+    matchAndExtractSibling: async (siblingTarget, onChunk) => {
+      if (siblingTarget.ambiguous) return null;
+      let siblingEntry: EpubArchiveEntry;
+      try {
+        siblingEntry = selectTargetEpubEntry(epubEntries, siblingTarget);
+      } catch (error) {
+        if (error instanceof EpubValidationError) return null;
+        throw error;
+      }
+      if (claimedOffsets.has(siblingEntry.localHeaderOffset)) {
+        return null;
+      }
+      claimedOffsets.add(siblingEntry.localHeaderOffset);
+      return streamExtractArchiveEntry(
+        siblingEntry,
+        inspected.centralDirectoryOffset,
+        fileSize,
+        inspected.readBufferedRange,
+        onChunk,
+      );
+    },
+  };
 }
 
 /**
@@ -2155,48 +2335,30 @@ export async function prepareDownloadedEpub(
     );
   }
   const includeMetadata = Boolean(options?.includeMetadata);
-  const inspected = await inspectZipArchive(fileSize, readRange);
-  const isTopLevelEpubCandidate = inspected.archiveEntries.some(
-    (entry) => entry.name === 'mimetype' || entry.name === CONTAINER_PATH,
-  );
-  if (isTopLevelEpubCandidate) {
-    if (isKnownMultiEpubTarget(target)) {
-      throw new EpubValidationError(
-        'The downloaded EPUB could not be matched unambiguously to the requested chapter file.',
-        'not-epub',
-      );
-    }
-    const validated = await validateTopLevelEpub(inspected, fileSize, true);
+  const chapter = await inspectDownloadedChapterResponse(fileSize, readRange, target);
+  if (chapter.kind === 'direct-epub') {
     if (includeMetadata) {
       return {
-        ...(validated.repaired ? { bytes: validated.repaired } : {}),
-        transferredSize: fileSize,
-        spineCount: validated.spineCount,
-        linearSpineCount: validated.linearSpineCount,
+        ...(chapter.repaired ? { bytes: chapter.repaired } : {}),
+        transferredSize: chapter.transferredSize,
+        spineCount: chapter.spineCount,
+        linearSpineCount: chapter.linearSpineCount,
       };
     }
-    return validated.repaired;
+    return chapter.repaired;
   }
 
-  const epubEntries = inspected.archiveEntries.filter(
-    (entry) => !entry.name.endsWith('/') && /\.epub$/i.test(entry.name),
-  );
-  if (!epubEntries.length) {
-    throw new EpubValidationError(
-      'The downloaded chapter archive does not contain an EPUB file.',
-      'not-epub',
-    );
-  }
-  const selected = selectTargetEpubEntry(epubEntries, target);
-  const extracted = await extractArchiveEntry(
-    selected,
-    inspected.centralDirectoryOffset,
-    fileSize,
-    inspected.readBufferedRange,
-  );
+  let extracted: Uint8Array | undefined;
+  let writeOffset = 0;
+  await chapter.extractPrimary((chunk) => {
+    extracted ??= new Uint8Array(chapter.primaryEntrySize);
+    extracted.set(chunk, writeOffset);
+    writeOffset += chunk.byteLength;
+  });
+  const extractedBytes = extracted ?? new Uint8Array(0);
   const validated = await validateEpubArchive(
-    extracted.length,
-    async (offset, length) => extracted.subarray(offset, offset + length),
+    extractedBytes.length,
+    async (offset, length) => extractedBytes.subarray(offset, offset + length),
     { allowContainerRecovery: true, includeMetadata: true },
   );
   if (validated.repaired) {
@@ -2209,7 +2371,7 @@ export async function prepareDownloadedEpub(
     if (includeMetadata) {
       return {
         bytes: repairedBytes,
-        transferredSize: extracted.length,
+        transferredSize: extractedBytes.length,
         spineCount: verified.spineCount ?? validated.spineCount,
         linearSpineCount: verified.linearSpineCount ?? validated.linearSpineCount,
       };
@@ -2218,11 +2380,11 @@ export async function prepareDownloadedEpub(
   }
   if (includeMetadata) {
     return {
-      bytes: extracted,
-      transferredSize: extracted.length,
+      bytes: extractedBytes,
+      transferredSize: extractedBytes.length,
       spineCount: validated.spineCount,
       linearSpineCount: validated.linearSpineCount,
     };
   }
-  return extracted;
+  return extractedBytes;
 }

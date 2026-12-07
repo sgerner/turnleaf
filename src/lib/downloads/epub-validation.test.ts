@@ -9,6 +9,10 @@ import {
   buildBookArchiveTarget,
   EpubValidationError,
   type EpubValidationErrorCode,
+  inflateBoundedEntry,
+  inspectDownloadedChapterResponse,
+  MAX_CHAPTER_ARCHIVE_EXPANDED_SIZE,
+  MAX_CHAPTER_ARCHIVE_FILE_SIZE,
   MAX_EPUB_ENTRIES,
   MAX_EPUB_EXPANDED_SIZE,
   MAX_EPUB_FILE_SIZE,
@@ -2104,5 +2108,450 @@ describe('EPUB container validation', () => {
         buildBookArchiveTarget(sibling2114StaleSize, duplicateCatalogSiblings),
       ),
     ).rejects.toBeInstanceOf(EpubValidationError);
+  });
+
+  it('allows outer .cbz bundles up to 2 GiB wire and 4 GiB expanded while keeping 512 MiB / 1 GiB limits on each EPUB', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const sampleEpub = new Uint8Array(
+      await readFile(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+    );
+    const compressedEpub = new Uint8Array(deflateRawSync(sampleEpub));
+    const epubCrc = crc32(sampleEpub);
+
+    const buildVirtualOuterCbz = (options: {
+      totalWireSize: number;
+      totalExpandedSize: number;
+      innerEpubDeclaredSize?: number;
+      innerEpubCompressed?: Uint8Array;
+    }) => {
+      const innerPayload = options.innerEpubCompressed ?? compressedEpub;
+      const innerUncompressed = options.innerEpubDeclaredSize ?? sampleEpub.length;
+      const name0 = new TextEncoder().encode('supplement/part-1.pdf');
+      const name1 = new TextEncoder().encode('supplement/part-2.pdf');
+      const name2 = new TextEncoder().encode('volumes/Target.epub');
+
+      const makeLocalHeader = (
+        nameBytes: Uint8Array,
+        entryCrc: number,
+        compSize: number,
+        uncompSize: number,
+      ) => {
+        const header = new Uint8Array(30 + nameBytes.length);
+        write32(header, 0, 0x04034b50);
+        write16(header, 4, 20);
+        write16(header, 6, 0x800);
+        write16(header, 8, 8);
+        write32(header, 14, entryCrc);
+        write32(header, 18, compSize);
+        write32(header, 22, uncompSize);
+        write16(header, 26, nameBytes.length);
+        header.set(nameBytes, 30);
+        return header;
+      };
+
+      const centralLength = 46 * 3 + name0.length + name1.length + name2.length;
+      const eocdLength = 22;
+      const entry2RecordLength = 30 + name2.length + innerPayload.length;
+      const centralOffset = options.totalWireSize - eocdLength - centralLength;
+      const entry2Offset = centralOffset - entry2RecordLength;
+
+      const remainingWire = entry2Offset - (30 + name0.length) - (30 + name1.length);
+      const comp0 = Math.floor(remainingWire / 2);
+      const comp1 = remainingWire - comp0;
+      const entry0Offset = 0;
+      const entry1Offset = 30 + name0.length + comp0;
+
+      const remainingExpanded = options.totalExpandedSize - innerUncompressed;
+      const uncomp0 = Math.min(2_500_000_000, Math.floor(remainingExpanded / 2));
+      const uncomp1 = remainingExpanded - uncomp0;
+
+      const header0 = makeLocalHeader(name0, 0, comp0, uncomp0);
+      // If uncomp1 exceeds 32-bit 0xffffffff, encode ZIP64 extra field in central directory
+      const needsZip64For1 = uncomp1 >= 0xffffffff;
+      const zip64Extra1 = new Uint8Array(12);
+      if (needsZip64For1) {
+        write16(zip64Extra1, 0, 0x0001);
+        write16(zip64Extra1, 2, 8);
+        write64(zip64Extra1, 4, uncomp1);
+      }
+      const actualCentralLength = centralLength + (needsZip64For1 ? zip64Extra1.length : 0);
+      const actualCentralOffset = options.totalWireSize - eocdLength - actualCentralLength;
+      const actualEntry2Offset = actualCentralOffset - entry2RecordLength;
+      const actualComp1 = comp1 - (needsZip64For1 ? zip64Extra1.length : 0);
+
+      const header1 = makeLocalHeader(name1, 0, actualComp1, needsZip64For1 ? 0xffffffff : uncomp1);
+      const header2 = makeLocalHeader(
+        name2,
+        epubCrc,
+        innerPayload.length,
+        innerUncompressed >= 0xffffffff ? 0xffffffff : innerUncompressed,
+      );
+
+      const tailSegment = new Uint8Array(entry2RecordLength + actualCentralLength + eocdLength);
+      tailSegment.set(header2, 0);
+      tailSegment.set(innerPayload, header2.length);
+
+      let cursor = entry2RecordLength;
+      const writeCentral = (
+        nameBytes: Uint8Array,
+        entryCrc: number,
+        compSize: number,
+        uncompSize: number,
+        localOffset: number,
+        extra?: Uint8Array,
+      ) => {
+        const extraBytes = extra ?? new Uint8Array(0);
+        write32(tailSegment, cursor, 0x02014b50);
+        write16(tailSegment, cursor + 4, 45);
+        write16(tailSegment, cursor + 6, 45);
+        write16(tailSegment, cursor + 8, 0x800);
+        write16(tailSegment, cursor + 10, 8);
+        write32(tailSegment, cursor + 16, entryCrc);
+        write32(tailSegment, cursor + 20, compSize);
+        write32(tailSegment, cursor + 24, uncompSize);
+        write16(tailSegment, cursor + 28, nameBytes.length);
+        write16(tailSegment, cursor + 30, extraBytes.length);
+        write32(tailSegment, cursor + 42, localOffset);
+        tailSegment.set(nameBytes, cursor + 46);
+        tailSegment.set(extraBytes, cursor + 46 + nameBytes.length);
+        cursor += 46 + nameBytes.length + extraBytes.length;
+      };
+
+      writeCentral(name0, 0, comp0, uncomp0, entry0Offset);
+      writeCentral(
+        name1,
+        0,
+        actualComp1,
+        needsZip64For1 ? 0xffffffff : uncomp1,
+        entry1Offset,
+        needsZip64For1 ? zip64Extra1 : undefined,
+      );
+      writeCentral(name2, epubCrc, innerPayload.length, innerUncompressed, actualEntry2Offset);
+
+      write32(tailSegment, cursor, 0x06054b50);
+      write16(tailSegment, cursor + 8, 3);
+      write16(tailSegment, cursor + 10, 3);
+      write32(tailSegment, cursor + 12, actualCentralLength);
+      write32(tailSegment, cursor + 16, actualCentralOffset);
+
+      const segments = [
+        { start: entry0Offset, bytes: header0 },
+        { start: entry1Offset, bytes: header1 },
+        { start: actualEntry2Offset, bytes: tailSegment },
+      ];
+
+      const readRange = async (offset: number, length: number): Promise<Uint8Array> => {
+        const end = Math.min(options.totalWireSize, offset + length);
+        if (offset < 0 || end <= offset) return new Uint8Array(0);
+        const out = new Uint8Array(end - offset);
+        for (const seg of segments) {
+          const segEnd = seg.start + seg.bytes.length;
+          const overlapStart = Math.max(offset, seg.start);
+          const overlapEnd = Math.min(end, segEnd);
+          if (overlapStart < overlapEnd) {
+            out.set(
+              seg.bytes.subarray(overlapStart - seg.start, overlapEnd - seg.start),
+              overlapStart - offset,
+            );
+          }
+        }
+        return out;
+      };
+
+      return { fileSize: options.totalWireSize, readRange };
+    };
+
+    // 1. Exact 2 GiB wire and 4 GiB expanded outer .cbz succeeds for a valid < 512 MiB inner EPUB
+    const maxValidBundle = buildVirtualOuterCbz({
+      totalWireSize: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
+      totalExpandedSize: MAX_CHAPTER_ARCHIVE_EXPANDED_SIZE,
+    });
+    const extracted = await prepareDownloadedEpub(
+      maxValidBundle.fileSize,
+      maxValidBundle.readRange,
+      { fileName: 'Target.epub', expectedByteSize: sampleEpub.length },
+    );
+    expect(extracted).toEqual(sampleEpub);
+
+    // 2. Outer .cbz above 2 GiB wire is rejected with too-large
+    const overWireBundle = buildVirtualOuterCbz({
+      totalWireSize: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
+      totalExpandedSize: MAX_EPUB_EXPANDED_SIZE,
+    });
+    await expect(
+      prepareDownloadedEpub(MAX_CHAPTER_ARCHIVE_FILE_SIZE + 1, overWireBundle.readRange, {
+        fileName: 'Target.epub',
+      }),
+    ).rejects.toMatchObject({ code: 'too-large' });
+
+    // 3. Outer .cbz above 4 GiB expanded is rejected with expanded-too-large
+    const overExpandedBundle = buildVirtualOuterCbz({
+      totalWireSize: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
+      totalExpandedSize: MAX_CHAPTER_ARCHIVE_EXPANDED_SIZE + 1,
+    });
+    await expect(
+      prepareDownloadedEpub(overExpandedBundle.fileSize, overExpandedBundle.readRange, {
+        fileName: 'Target.epub',
+      }),
+    ).rejects.toMatchObject({ code: 'expanded-too-large' });
+
+    // 4. Inner EPUB > 512 MiB inside an otherwise valid outer .cbz is rejected with too-large
+    const oversizedInnerEpubBundle = buildVirtualOuterCbz({
+      totalWireSize: 700 * 1024 * 1024,
+      totalExpandedSize: 900 * 1024 * 1024,
+      innerEpubDeclaredSize: MAX_EPUB_FILE_SIZE + 1,
+    });
+    await expect(
+      prepareDownloadedEpub(oversizedInnerEpubBundle.fileSize, oversizedInnerEpubBundle.readRange, {
+        fileName: 'Target.epub',
+      }),
+    ).rejects.toMatchObject({ code: 'too-large' });
+
+    // 5. Direct top-level EPUB > 512 MiB passed to prepareDownloadedEpub is still rejected with too-large
+    const buildVirtualOversizedTopLevelEpub = (totalWireSize: number) => {
+      const mimeName = new TextEncoder().encode('mimetype');
+      const mimeData = new TextEncoder().encode('application/epub+zip');
+      const padName = new TextEncoder().encode('OEBPS/huge.bin');
+      const centralLength = 46 * 2 + mimeName.length + padName.length;
+      const centralOffset = totalWireSize - 22 - centralLength;
+      const mimeRecordLen = 30 + mimeName.length + mimeData.length;
+      const padOffset = mimeRecordLen;
+      const padCompSize = centralOffset - padOffset - (30 + padName.length);
+
+      const headBytes = new Uint8Array(mimeRecordLen + 30 + padName.length);
+      write32(headBytes, 0, 0x04034b50);
+      write16(headBytes, 4, 20);
+      write32(headBytes, 14, crc32(mimeData));
+      write32(headBytes, 18, mimeData.length);
+      write32(headBytes, 22, mimeData.length);
+      write16(headBytes, 26, mimeName.length);
+      headBytes.set(mimeName, 30);
+      headBytes.set(mimeData, 30 + mimeName.length);
+
+      write32(headBytes, padOffset, 0x04034b50);
+      write16(headBytes, padOffset + 4, 20);
+      write16(headBytes, padOffset + 8, 8);
+      write32(headBytes, padOffset + 18, padCompSize);
+      write32(headBytes, padOffset + 22, padCompSize);
+      write16(headBytes, padOffset + 26, padName.length);
+      headBytes.set(padName, padOffset + 30);
+
+      const tailBytes = new Uint8Array(centralLength + 22);
+      let c = 0;
+      write32(tailBytes, c, 0x02014b50);
+      write16(tailBytes, c + 4, 20);
+      write16(tailBytes, c + 6, 20);
+      write32(tailBytes, c + 16, crc32(mimeData));
+      write32(tailBytes, c + 20, mimeData.length);
+      write32(tailBytes, c + 24, mimeData.length);
+      write16(tailBytes, c + 28, mimeName.length);
+      write32(tailBytes, c + 42, 0);
+      tailBytes.set(mimeName, c + 46);
+      c += 46 + mimeName.length;
+
+      write32(tailBytes, c, 0x02014b50);
+      write16(tailBytes, c + 4, 20);
+      write16(tailBytes, c + 6, 20);
+      write16(tailBytes, c + 10, 8);
+      write32(tailBytes, c + 20, padCompSize);
+      write32(tailBytes, c + 24, padCompSize);
+      write16(tailBytes, c + 28, padName.length);
+      write32(tailBytes, c + 42, padOffset);
+      tailBytes.set(padName, c + 46);
+      c += 46 + padName.length;
+
+      write32(tailBytes, c, 0x06054b50);
+      write16(tailBytes, c + 8, 2);
+      write16(tailBytes, c + 10, 2);
+      write32(tailBytes, c + 12, centralLength);
+      write32(tailBytes, c + 16, centralOffset);
+
+      return async (offset: number, length: number): Promise<Uint8Array> => {
+        const end = Math.min(totalWireSize, offset + length);
+        const out = new Uint8Array(Math.max(0, end - offset));
+        for (const seg of [
+          { start: 0, bytes: headBytes },
+          { start: centralOffset, bytes: tailBytes },
+        ]) {
+          const s = Math.max(offset, seg.start);
+          const e = Math.min(end, seg.start + seg.bytes.length);
+          if (s < e) {
+            out.set(seg.bytes.subarray(s - seg.start, e - seg.start), s - offset);
+          }
+        }
+        return out;
+      };
+    };
+
+    const oversizedDirectSize = MAX_EPUB_FILE_SIZE + 1024;
+    const oversizedDirectRead = buildVirtualOversizedTopLevelEpub(oversizedDirectSize);
+    await expect(
+      prepareDownloadedEpub(oversizedDirectSize, oversizedDirectRead),
+    ).rejects.toMatchObject({ code: 'too-large' });
+    await expect(
+      validateEpubArchive(oversizedDirectSize, oversizedDirectRead),
+    ).rejects.toMatchObject({ code: 'too-large' });
+  });
+
+  it('streams chunks through inflateBoundedEntry and rolling CRC-32 without holding full uncompressed copies and extracts unambiguous siblings', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const payload = new Uint8Array(2 * 1024 * 1024 + 321);
+    for (let index = 0; index < payload.length; index += 1) {
+      payload[index] = (index * 31 + (index >>> 10)) & 0xff;
+    }
+    const deflated = new Uint8Array(deflateRawSync(payload));
+
+    let chunkCalls = 0;
+    let maxSingleChunkBytes = 0;
+    let rollingTotal = 0;
+    let runningCrc = 0;
+    await inflateBoundedEntry(
+      0,
+      deflated.length,
+      payload.length,
+      async (offset, length) => deflated.subarray(offset, offset + length),
+      (chunk) => {
+        chunkCalls += 1;
+        maxSingleChunkBytes = Math.max(maxSingleChunkBytes, chunk.byteLength);
+        rollingTotal += chunk.byteLength;
+        runningCrc = crc32(chunk, runningCrc);
+      },
+    );
+    expect(chunkCalls).toBeGreaterThan(1);
+    expect(maxSingleChunkBytes).toBeLessThan(payload.length);
+    expect(rollingTotal).toBe(payload.length);
+    expect(runningCrc >>> 0).toBe(crc32(payload) >>> 0);
+
+    // Rethrows sink AbortError untouched instead of masking as corrupted-archive
+    const abortError = new DOMException('Aborted', 'AbortError');
+    await expect(
+      inflateBoundedEntry(
+        0,
+        deflated.length,
+        payload.length,
+        async (offset, length) => deflated.subarray(offset, offset + length),
+        () => {
+          throw abortError;
+        },
+      ),
+    ).rejects.toBe(abortError);
+
+    // Multi-sibling inspection extracts primary + unambiguous sibling and skips ambiguous or corrupt CRC entries
+    const primaryEpub = new Uint8Array(
+      await readFile(resolve(process.cwd(), 'dev/kavita/data/Books/lorem-ipsum.epub')),
+    );
+    const comment = new TextEncoder().encode('vol-2');
+    const siblingEpub = new Uint8Array(primaryEpub.length + comment.length);
+    siblingEpub.set(primaryEpub);
+    siblingEpub[primaryEpub.length - 2] = comment.length;
+    siblingEpub[primaryEpub.length - 1] = 0;
+    siblingEpub.set(comment, primaryEpub.length);
+
+    const makeMixedArchiveWithCrc = (
+      items: Array<{ name: string; data: Uint8Array; compressionMethod: 0 | 8 }>,
+    ) => {
+      const encoded = items.map((item) => ({
+        name: new TextEncoder().encode(item.name),
+        rawSize: item.data.length,
+        compressed:
+          item.compressionMethod === 8 ? new Uint8Array(deflateRawSync(item.data)) : item.data,
+        compressionMethod: item.compressionMethod,
+        crc: crc32(item.data) >>> 0,
+      }));
+      const localBytes = encoded.reduce(
+        (sum, item) => sum + 30 + item.name.length + item.compressed.length,
+        0,
+      );
+      const centralBytes = encoded.reduce((sum, item) => sum + 46 + item.name.length, 0);
+      const zip = new Uint8Array(localBytes + centralBytes + 22);
+      let pos = 0;
+      const offsets: number[] = [];
+      for (const item of encoded) {
+        offsets.push(pos);
+        write32(zip, pos, 0x04034b50);
+        write16(zip, pos + 4, 20);
+        write16(zip, pos + 8, item.compressionMethod);
+        write32(zip, pos + 14, item.crc);
+        write32(zip, pos + 18, item.compressed.length);
+        write32(zip, pos + 22, item.rawSize);
+        write16(zip, pos + 26, item.name.length);
+        pos += 30;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+        zip.set(item.compressed, pos);
+        pos += item.compressed.length;
+      }
+      const centralPos = pos;
+      encoded.forEach((item, idx) => {
+        write32(zip, pos, 0x02014b50);
+        write16(zip, pos + 4, 20);
+        write16(zip, pos + 6, 20);
+        write16(zip, pos + 10, item.compressionMethod);
+        write32(zip, pos + 16, item.crc);
+        write32(zip, pos + 20, item.compressed.length);
+        write32(zip, pos + 24, item.rawSize);
+        write16(zip, pos + 28, item.name.length);
+        write32(zip, pos + 42, offsets[idx]!);
+        pos += 46;
+        zip.set(item.name, pos);
+        pos += item.name.length;
+      });
+      write32(zip, pos, 0x06054b50);
+      write16(zip, pos + 8, encoded.length);
+      write16(zip, pos + 10, encoded.length);
+      write32(zip, pos + 12, centralBytes);
+      write32(zip, pos + 16, centralPos);
+      return zip;
+    };
+
+    const outer = makeMixedArchiveWithCrc([
+      { name: 'vol1/Vol-01.epub', data: primaryEpub, compressionMethod: 8 },
+      { name: 'vol2/Vol-02.epub', data: siblingEpub, compressionMethod: 0 },
+      { name: 'dup-a/Bonus.epub', data: primaryEpub, compressionMethod: 8 },
+      { name: 'dup-b/Bonus.epub', data: siblingEpub, compressionMethod: 8 },
+    ]);
+
+    const inspected = await inspectDownloadedChapterResponse(
+      outer.length,
+      async (offset, length) => outer.subarray(offset, offset + length),
+      { fileName: 'Vol-01.epub', expectedByteSize: primaryEpub.length, multiEpub: true },
+    );
+    expect(inspected.kind).toBe('chapter-archive');
+    if (inspected.kind !== 'chapter-archive') return;
+
+    const primaryOut = new Uint8Array(primaryEpub.length);
+    let pOff = 0;
+    await inspected.extractPrimary((chunk) => {
+      primaryOut.set(chunk, pOff);
+      pOff += chunk.byteLength;
+    });
+    expect(primaryOut).toEqual(primaryEpub);
+
+    const siblingOut = new Uint8Array(siblingEpub.length);
+    let sOff = 0;
+    const extractedSiblingLen = await inspected.matchAndExtractSibling(
+      { fileName: 'Vol-02.epub', expectedByteSize: siblingEpub.length, multiEpub: true },
+      (chunk) => {
+        siblingOut.set(chunk, sOff);
+        sOff += chunk.byteLength;
+      },
+    );
+    expect(extractedSiblingLen).toBe(siblingEpub.length);
+    expect(siblingOut).toEqual(siblingEpub);
+
+    // Ambiguous target or duplicate basename inside archive returns null without throwing
+    await expect(
+      inspected.matchAndExtractSibling(
+        { fileName: 'Bonus.epub', ambiguous: true, multiEpub: true },
+        () => {},
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      inspected.matchAndExtractSibling({ fileName: 'Bonus.epub', multiEpub: true }, () => {}),
+    ).resolves.toBeNull();
+    // Re-claiming already-claimed Vol-01 entry returns null
+    await expect(
+      inspected.matchAndExtractSibling({ fileName: 'Vol-01.epub', multiEpub: true }, () => {}),
+    ).resolves.toBeNull();
   });
 });
