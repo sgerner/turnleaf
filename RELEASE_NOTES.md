@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(downloads): stream raw deflate fallback with bounded windows
 - feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
 - feat: confirm cross-server reading notes backup restores for matching books
 - docs: update README release notes for 0.7.0 and 0.8.0

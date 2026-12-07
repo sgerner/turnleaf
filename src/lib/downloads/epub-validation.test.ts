@@ -7,6 +7,8 @@ import { crc32, deflateRawSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildBookArchiveTarget,
+  DEFLATE_FALLBACK_INPUT_WINDOW_BYTES,
+  DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES,
   EpubValidationError,
   type EpubValidationErrorCode,
   inflateBoundedEntry,
@@ -2553,5 +2555,277 @@ describe('EPUB container validation', () => {
     await expect(
       inspected.matchAndExtractSibling({ fileName: 'Vol-01.epub', multiEpub: true }, () => {}),
     ).resolves.toBeNull();
+  });
+
+  it('streams raw DEFLATE fallback with bounded input and output windows on WebViews without deflate-raw support', async () => {
+    // Build a ~3.3 MiB payload whose compressed representation exceeds 2 MiB (> 2x input window)
+    // while exercising full 32 KiB LZ77 backward distances across 256 KiB output flush boundaries.
+    const payloadLength = 3 * 1024 * 1024 + 345_678;
+    const payload = new Uint8Array(payloadLength);
+    let prng = 0x9e3779b9;
+    let cursor = 0;
+    while (cursor < payloadLength) {
+      // 96 KiB high-entropy run (keeps compressed stream > 2 MiB)
+      const highEntropyEnd = Math.min(payloadLength, cursor + 96 * 1024);
+      while (cursor < highEntropyEnd) {
+        prng ^= prng << 13;
+        prng ^= prng >>> 17;
+        prng ^= prng << 5;
+        payload[cursor] = prng & 0xff;
+        cursor += 1;
+      }
+      // 32 KiB back-reference copy at exact max RFC 1951 distance (32,768 bytes)
+      const backRefEnd = Math.min(payloadLength, cursor + 32 * 1024);
+      while (cursor < backRefEnd) {
+        payload[cursor] = payload[cursor - 32 * 1024]!;
+        cursor += 1;
+      }
+    }
+    const expectedCrc = crc32(payload) >>> 0;
+
+    const deflatedDynamic = new Uint8Array(deflateRawSync(payload));
+    expect(deflatedDynamic.byteLength).toBeGreaterThan(2 * DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+
+    const forceFallbackModes: Array<() => void> = [
+      () => {
+        vi.stubGlobal(
+          'DecompressionStream',
+          class {
+            constructor(format: string) {
+              throw new TypeError(`Unsupported compression format: ${format}`);
+            }
+          },
+        );
+      },
+      () => {
+        vi.stubGlobal('DecompressionStream', undefined);
+      },
+    ];
+
+    for (const stubFallback of forceFallbackModes) {
+      stubFallback();
+
+      const events: Array<'read' | 'chunk'> = [];
+      let maxReadLength = 0;
+      let readCalls = 0;
+      let maxChunkLength = 0;
+      let chunkCalls = 0;
+      let producedTotal = 0;
+      let runningCrc = 0;
+
+      await inflateBoundedEntry(
+        64,
+        deflatedDynamic.byteLength,
+        payload.byteLength,
+        async (offset, length) => {
+          events.push('read');
+          readCalls += 1;
+          maxReadLength = Math.max(maxReadLength, length);
+          const rel = offset - 64;
+          return deflatedDynamic.subarray(rel, rel + length);
+        },
+        (chunk) => {
+          events.push('chunk');
+          chunkCalls += 1;
+          maxChunkLength = Math.max(maxChunkLength, chunk.byteLength);
+          producedTotal += chunk.byteLength;
+          runningCrc = crc32(chunk, runningCrc);
+        },
+      );
+
+      expect(readCalls).toBeGreaterThanOrEqual(3);
+      expect(maxReadLength).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+      expect(chunkCalls).toBeGreaterThanOrEqual(
+        Math.ceil(payload.byteLength / DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES),
+      );
+      expect(maxChunkLength).toBeLessThanOrEqual(DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES);
+      expect(producedTotal).toBe(payload.byteLength);
+      expect(runningCrc >>> 0).toBe(expectedCrc);
+
+      // Output chunks must be emitted incrementally BEFORE later input windows are read.
+      const firstChunkIdx = events.indexOf('chunk');
+      const lastReadIdx = events.lastIndexOf('read');
+      expect(firstChunkIdx).toBeGreaterThan(0);
+      expect(firstChunkIdx).toBeLessThan(lastReadIdx);
+    }
+
+    // Stored (level 0) and fixed-Huffman (strategy 4) multi-window streams also honor both bounds.
+    vi.stubGlobal(
+      'DecompressionStream',
+      class {
+        constructor() {
+          throw new TypeError('deflate-raw unsupported');
+        }
+      },
+    );
+    const mediumPayload = payload.subarray(0, 600 * 1024 + 19);
+    const mediumCrc = crc32(mediumPayload) >>> 0;
+    for (const zlibOptions of [{ level: 0 }, { strategy: 4 }]) {
+      const compressed = new Uint8Array(deflateRawSync(mediumPayload, zlibOptions));
+      let maxOut = 0;
+      let totalOut = 0;
+      let running = 0;
+      await inflateBoundedEntry(
+        0,
+        compressed.byteLength,
+        mediumPayload.byteLength,
+        async (offset, length) => {
+          expect(length).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+          return compressed.subarray(offset, offset + length);
+        },
+        (chunk) => {
+          maxOut = Math.max(maxOut, chunk.byteLength);
+          totalOut += chunk.byteLength;
+          running = crc32(chunk, running);
+        },
+      );
+      expect(maxOut).toBeLessThanOrEqual(DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES);
+      expect(totalOut).toBe(mediumPayload.byteLength);
+      expect(running >>> 0).toBe(mediumCrc);
+    }
+
+    // Virtual 400 MiB compressed / 450 MiB declared entry stops reading after the first bounded
+    // window on early abort or declared-size overrun without reading or allocating 400+ MiB.
+    const hugeCompressedSize = 400 * 1024 * 1024;
+    let abortBytesRead = 0;
+    const abortError = new DOMException('Aborted', 'AbortError');
+    await expect(
+      inflateBoundedEntry(
+        0,
+        hugeCompressedSize,
+        450 * 1024 * 1024,
+        async (offset, length) => {
+          expect(length).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+          abortBytesRead += length;
+          return deflatedDynamic.subarray(
+            offset % 1024,
+            Math.min(deflatedDynamic.byteLength, (offset % 1024) + length),
+          );
+        },
+        () => {
+          throw abortError;
+        },
+      ),
+    ).rejects.toBe(abortError);
+    expect(abortBytesRead).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+
+    const overCapPayload = new Uint8Array(DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES + 4096).fill(0x5a);
+    const overCapDeflated = new Uint8Array(deflateRawSync(overCapPayload));
+    let bombBytesRead = 0;
+    await expect(
+      inflateBoundedEntry(
+        0,
+        hugeCompressedSize,
+        DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES + 128,
+        async (offset, length) => {
+          expect(length).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+          bombBytesRead += length;
+          const out = new Uint8Array(length);
+          if (offset < overCapDeflated.byteLength) {
+            const slice = overCapDeflated.subarray(
+              offset,
+              Math.min(overCapDeflated.byteLength, offset + length),
+            );
+            out.set(slice, 0);
+          }
+          return out;
+        },
+        () => {},
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'expanded-too-large',
+    });
+    expect(bombBytesRead).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+
+    // Trailing unconsumed compressed bytes after BFINAL=1 fail closed without reading the full tail.
+    const smallValidDeflated = new Uint8Array(deflateRawSync(new Uint8Array(512).fill(0x42)));
+    let trailingBytesRead = 0;
+    await expect(
+      inflateBoundedEntry(
+        0,
+        hugeCompressedSize,
+        512,
+        async (offset, length) => {
+          trailingBytesRead += length;
+          const out = new Uint8Array(length);
+          if (offset < smallValidDeflated.byteLength) {
+            out.set(
+              smallValidDeflated.subarray(
+                offset,
+                Math.min(smallValidDeflated.byteLength, offset + length),
+              ),
+              0,
+            );
+          }
+          return out;
+        },
+        () => {},
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'corrupted-archive',
+    });
+    expect(trailingBytesRead).toBeLessThanOrEqual(DEFLATE_FALLBACK_INPUT_WINDOW_BYTES);
+
+    // Outer .cbz entry whose compressedSize exceeds MAX_EPUB_FILE_SIZE + input window is rejected
+    // upfront with 'too-large' before reading entry payload bytes.
+    const bloatedName = new TextEncoder().encode('Target.epub');
+    const bloatedCompSize = MAX_EPUB_FILE_SIZE + DEFLATE_FALLBACK_INPUT_WINDOW_BYTES + 1;
+    const bloatedCentralOffset = 30 + bloatedName.length + bloatedCompSize;
+    const bloatedCentralLen = 46 + bloatedName.length;
+    const bloatedTotalSize = bloatedCentralOffset + bloatedCentralLen + 22;
+    const bloatedHead = new Uint8Array(30 + bloatedName.length);
+    write32(bloatedHead, 0, 0x04034b50);
+    write16(bloatedHead, 4, 20);
+    write16(bloatedHead, 8, 8);
+    write32(bloatedHead, 18, bloatedCompSize);
+    write32(bloatedHead, 22, 4096);
+    write16(bloatedHead, 26, bloatedName.length);
+    bloatedHead.set(bloatedName, 30);
+    const bloatedTail = new Uint8Array(bloatedCentralLen + 22);
+    write32(bloatedTail, 0, 0x02014b50);
+    write16(bloatedTail, 4, 20);
+    write16(bloatedTail, 6, 20);
+    write16(bloatedTail, 10, 8);
+    write32(bloatedTail, 20, bloatedCompSize);
+    write32(bloatedTail, 24, 4096);
+    write16(bloatedTail, 28, bloatedName.length);
+    write32(bloatedTail, 42, 0);
+    bloatedTail.set(bloatedName, 46);
+    write32(bloatedTail, bloatedCentralLen, 0x06054b50);
+    write16(bloatedTail, bloatedCentralLen + 8, 1);
+    write16(bloatedTail, bloatedCentralLen + 10, 1);
+    write32(bloatedTail, bloatedCentralLen + 12, bloatedCentralLen);
+    write32(bloatedTail, bloatedCentralLen + 16, bloatedCentralOffset);
+
+    let readCalls = 0;
+    await expect(
+      prepareDownloadedEpub(
+        bloatedTotalSize,
+        async (offset, length) => {
+          readCalls += 1;
+          const end = Math.min(bloatedTotalSize, offset + length);
+          const out = new Uint8Array(Math.max(0, end - offset));
+          for (const seg of [
+            { start: 0, bytes: bloatedHead },
+            { start: bloatedCentralOffset, bytes: bloatedTail },
+          ]) {
+            const s = Math.max(offset, seg.start);
+            const e = Math.min(end, seg.start + seg.bytes.length);
+            if (s < e) {
+              out.set(seg.bytes.subarray(s - seg.start, e - seg.start), s - offset);
+            }
+          }
+          return out;
+        },
+        { fileName: 'Target.epub' },
+      ),
+    ).rejects.toMatchObject({
+      name: 'EpubValidationError',
+      code: 'too-large',
+    });
+    // Only inspectZipArchive's 4 KiB head and 64 KiB EOCD tail reads run; zero entry reads occur.
+    expect(readCalls).toBe(2);
   });
 });
