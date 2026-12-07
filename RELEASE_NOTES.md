@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): match chapter-scoped sync upload paths
 - fix(reader): dock search match bar and align vertical/RTL direction
 - test(android): keep offline force-stop journey in reader
 - test: diagnose offline progress journey state

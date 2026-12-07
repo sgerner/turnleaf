@@ -1022,7 +1022,8 @@ export async function waitForStablePassageUpload(
 ) {
   let previousPayload = null;
   let consecutiveSamples = 0;
-  return waitFor('stable upload of the restored passage', () => {
+  const expectsDocFragment = expectedPath.includes('/DocFragment[');
+  return waitFor('stable upload of the expected passage', () => {
     const progress = uploads.slice(startIndex).at(-1);
     if (
       !progress ||
@@ -1030,7 +1031,7 @@ export async function waitForStablePassageUpload(
       progress.pageNum !== expectedPageNum ||
       typeof progress.bookScrollId !== 'string' ||
       !progress.bookScrollId.includes(expectedPath) ||
-      progress.bookScrollId.includes('/DocFragment[')
+      progress.bookScrollId.includes('/DocFragment[') !== expectsDocFragment
     ) {
       previousPayload = null;
       consecutiveSamples = 0;
