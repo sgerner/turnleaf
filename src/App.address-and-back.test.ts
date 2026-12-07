@@ -2546,8 +2546,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(dialog.textContent).toContain('https://reader.example.com');
     expect(dialog.textContent).toContain('alice');
     expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
+    const setupToolbar = target.querySelector<HTMLElement>('[data-setup-toolbar]');
+    expect(setupToolbar?.inert || setupToolbar?.hasAttribute('inert')).toBe(true);
 
-    // Cancel reverts uncommitted URL change cleanly
+    // Cancel reverts uncommitted URL change cleanly and restores setup toolbar interactivity
     Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
       .find((btn) => btn.textContent?.trim() === 'Cancel')!
       .click();
@@ -2555,6 +2557,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(target.querySelector('input[type="url"]')).toBeNull();
     expect(target.textContent).toContain('http://192.168.1.25:5000');
     expect(mocks.saveServer).not.toHaveBeenCalled();
+    expect(setupToolbar?.inert || setupToolbar?.hasAttribute('inert')).toBe(false);
 
     // Re-open Change server address, submit again, and verify two-step Reset local data confirmation
     Array.from(target.querySelectorAll<HTMLButtonElement>('button'))
@@ -2573,7 +2576,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       .click();
     await settle();
 
-    const stepTwoDialog = target.querySelector('[role="alertdialog"]')!;
+    let stepTwoDialog = target.querySelector('[role="alertdialog"]')!;
     expect(stepTwoDialog.textContent).toContain('Confirm local data reset?');
     expect(stepTwoDialog.textContent).toContain(
       'local books, downloads, bookmarks, highlights, notes, and unsynced progress',
@@ -2581,6 +2584,27 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
     expect(mocks.saveServer).not.toHaveBeenCalled();
 
+    // Canceling step two unwinds back to step one without clearing the verified server address edit
+    Array.from(stepTwoDialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Cancel')!
+      .click();
+    await settle();
+    const unwoundDialog = target.querySelector('[role="alertdialog"]')!;
+    expect(unwoundDialog).not.toBeNull();
+    expect(unwoundDialog.textContent).toContain('https://reader.example.com');
+    expect(target.querySelector<HTMLInputElement>('input[type="url"]')?.value).toBe(
+      'https://reader.example.com',
+    );
+    expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
+
+    // Re-enter step two and confirm reset
+    Array.from(unwoundDialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
+
+    stepTwoDialog = target.querySelector('[role="alertdialog"]')!;
+    expect(stepTwoDialog.textContent).toContain('Confirm local data reset?');
     Array.from(stepTwoDialog.querySelectorAll<HTMLButtonElement>('button'))
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
@@ -2868,6 +2892,17 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(mocks.reconcileBooks).not.toHaveBeenCalled();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
 
+    // Gate mismatch prompt is deferred while Settings remains open
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+
+    // Closing Settings reveals the deferred gate mismatch dialog
+    const closeSettingsBtn = Array.from(target.querySelectorAll('button')).find(
+      (btn) =>
+        btn.getAttribute('aria-label') === 'Close settings' || btn.textContent?.trim() === 'Close',
+    );
+    closeSettingsBtn?.click();
+    await settle();
+
     const gateMismatchDialog = target.querySelector('[role="alertdialog"]')!;
     expect(gateMismatchDialog).not.toBeNull();
     expect(gateMismatchDialog.textContent).toContain('Reset local library for this server?');
@@ -2883,14 +2918,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(mocks.reconcileBooks).not.toHaveBeenCalled();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
 
-    // Close Settings, refresh library -> gate mismatch reappears -> confirm Reset local data (two-step)
-    const closeSettingsBtn = Array.from(target.querySelectorAll('button')).find(
-      (btn) =>
-        btn.getAttribute('aria-label') === 'Close settings' || btn.textContent?.trim() === 'Close',
-    );
-    closeSettingsBtn?.click();
-    await settle();
-
+    // Refresh library -> gate mismatch reappears -> step two Cancel unwinds to step one -> confirm Reset local data (two-step)
     target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
     await settle();
 
@@ -2898,6 +2926,22 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
     ).find((btn) => btn.textContent?.trim() === 'Reset local data')!;
     resetBtn.click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Cancel')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Reset local library for this server?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
     await settle();
 
     expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(

@@ -97,6 +97,7 @@
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
     registerBackHandler,
+    onOverlayActiveChange,
     onConnected,
   }: {
     savedServer?: ServerConfig | null;
@@ -106,6 +107,7 @@
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
     registerBackHandler?: RegisterBackHandler | undefined;
+    onOverlayActiveChange?: ((active: boolean) => void) | undefined;
     onConnected: (
       server: ServerConfig,
       key: string,
@@ -239,11 +241,25 @@
     }),
   );
 
+  $effect(() => {
+    onOverlayActiveChange?.(Boolean(pendingContinuityConfirm));
+    return () => onOverlayActiveChange?.(false);
+  });
+
   function cancelContinuityConfirm(): void {
     if (confirmSubmitting) return;
     const cancelled = pendingContinuityConfirm;
+    if (!cancelled) return;
+    if (cancelled.step === 'confirm-reset') {
+      pendingContinuityConfirm = {
+        ...cancelled,
+        step: 'initial',
+        error: undefined,
+      };
+      return;
+    }
     pendingContinuityConfirm = null;
-    if (cancelled?.changingServerAddress) {
+    if (cancelled.changingServerAddress) {
       changeServerAddress = false;
       serverUrl = '';
       allowHttp = false;

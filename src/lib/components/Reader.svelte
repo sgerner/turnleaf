@@ -107,13 +107,14 @@
     focusModal,
     focusViewEntry,
     isFocusableElement,
+    observeScrollableRegion,
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
     type FocusableTarget,
   } from '../a11y/modal-focus';
   import { distinctBookSeries } from '../a11y/book-labels';
-  import { scrollElementByPage } from '../a11y/stage-scroll';
+  import { forwardDialogScrollKey, scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     ItemHeightCache,
@@ -273,8 +274,10 @@
   let searchListElement = $state<HTMLOListElement | null>(null);
   let jumpPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
+  let syncConfirmationBody = $state<HTMLDivElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
   let errorPanel = $state<HTMLElement | null>(null);
+  let errorPanelBody = $state<HTMLDivElement | null>(null);
   let activeIllustration = $state<ReaderIllustration | null>(null);
   let imageViewerDialog = $state<HTMLElement | null>(null);
   let settingsOpener: HTMLElement | null = null;
@@ -1346,7 +1349,14 @@
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
-        void tick().then(() => focusFirstElement(errorPanel));
+        focusModal(
+          () => errorPanel,
+          (panel) => {
+            if (errorPanelBody) errorPanelBody.scrollTop = 0;
+            return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+          },
+          { preventScroll: true },
+        );
       }
     }
   }
@@ -1736,7 +1746,14 @@
     errorOpener = opener;
     errorRestoreReturnControl = restoreReturnControl;
     error = message;
-    focusModal(() => errorPanel);
+    focusModal(
+      () => errorPanel,
+      (panel) => {
+        if (errorPanelBody) errorPanelBody.scrollTop = 0;
+        return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+      },
+      { preventScroll: true },
+    );
   }
 
   function dismissError(): void {
@@ -2254,7 +2271,16 @@
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
-    if (!error) focusModal(() => syncConfirmationPanel);
+    if (!error) {
+      focusModal(
+        () => syncConfirmationPanel,
+        (panel) => {
+          if (syncConfirmationBody) syncConfirmationBody.scrollTop = 0;
+          return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+        },
+        { preventScroll: true },
+      );
+    }
   }
 
   function closeSyncConfirmation(restore = true): void {
@@ -9454,43 +9480,60 @@
     >
       <div
         bind:this={syncConfirmationPanel}
-        class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
+        class="reader-alert-card card preset-filled-surface-50-950 preset-outlined-surface-300-700 flex max-h-full min-w-0 w-full max-w-sm flex-col overflow-hidden shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-sync-confirm-title"
         aria-describedby="reader-sync-confirm-description"
         tabindex="-1"
-        onkeydown={(event) =>
-          trapModalKeydown(event, syncConfirmationPanel!, () => closeSyncConfirmation())}
+        onkeydown={(event) => {
+          trapModalKeydown(event, syncConfirmationPanel!, () => closeSyncConfirmation());
+          forwardDialogScrollKey(event, syncConfirmationBody);
+        }}
         transition:fly={{ y: 12, duration: 150 }}
       >
-        <h2 id="reader-sync-confirm-title" class="break-words font-serif text-xl">
-          {t('reader.sync.confirmTitle')}
-        </h2>
-        <p
-          id="reader-sync-confirm-description"
-          class="mt-3 break-words text-sm text-surface-700-300"
+        <div class="reader-alert-header shrink-0">
+          <h2
+            id="reader-sync-confirm-title"
+            class="min-w-0 font-serif text-xl [overflow-wrap:anywhere]"
+          >
+            {t('reader.sync.confirmTitle')}
+          </h2>
+        </div>
+        <div
+          bind:this={syncConfirmationBody}
+          class="reader-alert-body relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          use:observeScrollableRegion={{ labelledBy: 'reader-sync-confirm-title' }}
         >
-          {t('reader.sync.confirmDescription')}
-        </p>
-        <div class="mt-5 flex flex-wrap justify-end gap-2">
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            onclick={() => {
-              if (returnStack.length > 0) stayAtCurrentLocation();
-              closeSyncConfirmation();
-            }}
+          <div class="reader-alert-content min-w-0">
+            <p
+              id="reader-sync-confirm-description"
+              class="min-w-0 text-sm text-surface-700-300 [overflow-wrap:anywhere]"
+            >
+              {t('reader.sync.confirmDescription')}
+            </p>
+          </div>
+          <div
+            class="reader-alert-footer preset-filled-surface-50-950 flex flex-wrap justify-end gap-2"
           >
-            {t('reader.sync.stayHere')}
-          </button>
-          <button
-            class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-            type="button"
-            onclick={() => void confirmSyncLocation()}
-          >
-            {t('reader.sync.goToLatest')}
-          </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-tonal-surface"
+              type="button"
+              onclick={() => {
+                if (returnStack.length > 0) stayAtCurrentLocation();
+                closeSyncConfirmation();
+              }}
+            >
+              {t('reader.sync.stayHere')}
+            </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              type="button"
+              onclick={() => void confirmSyncLocation()}
+            >
+              {t('reader.sync.goToLatest')}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -9564,55 +9607,68 @@
     >
       <div
         bind:this={errorPanel}
-        class="card preset-tonal-error max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 text-center shadow-xl"
+        class="reader-alert-card card preset-tonal-error flex max-h-full min-w-0 w-full max-w-sm flex-col overflow-hidden text-center shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-error-title"
         aria-describedby="reader-error-description"
         tabindex="-1"
-        onkeydown={(event) => trapModalKeydown(event, errorPanel!, handleErrorDialogClose)}
+        onkeydown={(event) => {
+          trapModalKeydown(event, errorPanel!, handleErrorDialogClose);
+          forwardDialogScrollKey(event, errorPanelBody);
+        }}
         transition:fly={{ y: 12, duration: 150 }}
       >
-        <h2 id="reader-error-title" class="break-words font-serif text-xl">
-          {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
-        </h2>
-        <p
-          id="reader-error-description"
-          class="mt-3 break-words text-sm"
-          aria-live="polite"
-          aria-atomic="true"
+        <div class="reader-alert-header shrink-0">
+          <h2 id="reader-error-title" class="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">
+            {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
+          </h2>
+        </div>
+        <div
+          bind:this={errorPanelBody}
+          class="reader-alert-body relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          use:observeScrollableRegion={{ labelledBy: 'reader-error-title' }}
         >
-          {error}
-        </p>
-        <div class="mt-5 flex flex-wrap justify-center gap-3">
-          {#if canDismissError()}
-            <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-              type="button"
-              onclick={dismissError}
+          <div class="reader-alert-content min-w-0">
+            <p
+              id="reader-error-description"
+              class="min-w-0 text-sm [overflow-wrap:anywhere]"
+              aria-live="polite"
+              aria-atomic="true"
             >
-              {t('common.dismiss')}
-            </button>
-          {/if}
-          {#if startupOpenFailed && onRetryDownload}
+              {error}
+            </p>
+          </div>
+          <div class="reader-alert-footer preset-tonal-error flex flex-wrap justify-center gap-3">
+            {#if canDismissError()}
+              <button
+                class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+                type="button"
+                onclick={dismissError}
+              >
+                {t('common.dismiss')}
+              </button>
+            {/if}
+            {#if startupOpenFailed && onRetryDownload}
+              <button
+                class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+                type="button"
+                disabled={retryingReader}
+                onclick={() => void retryReaderOpen()}
+              >
+                {retryingReader
+                  ? t('reader.error.retryingDownload')
+                  : t('reader.error.retryDownload')}
+              </button>
+            {/if}
             <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              class="btn btn-multiline min-h-11 preset-filled-error-500"
               type="button"
-              disabled={retryingReader}
-              onclick={() => void retryReaderOpen()}
+              onclick={requestBack}
             >
-              {retryingReader
-                ? t('reader.error.retryingDownload')
-                : t('reader.error.retryDownload')}
+              {t('common.back')}
             </button>
-          {/if}
-          <button
-            class="btn btn-multiline min-h-11 preset-filled-error-500"
-            type="button"
-            onclick={requestBack}
-          >
-            {t('common.back')}
-          </button>
+          </div>
         </div>
       </div>
     </div>
@@ -10273,8 +10329,114 @@
   }
 
   .reader-alert-backdrop {
-    padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
-      var(--reader-safe-left);
+    grid-template-rows: minmax(0, 1fr);
+    padding: max(16px, var(--reader-inset-top)) max(16px, var(--reader-inset-right))
+      max(16px, var(--reader-inset-bottom)) max(16px, var(--reader-inset-left));
+  }
+
+  .reader-alert-card {
+    max-height: 88vh;
+    max-height: 88dvh;
+  }
+
+  .reader-alert-header {
+    padding: 20px 20px 12px;
+  }
+
+  .reader-alert-body {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-block: 8px;
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
+  }
+
+  .reader-alert-content {
+    padding: 0 20px 12px;
+  }
+
+  .reader-alert-footer {
+    position: sticky;
+    bottom: 0;
+    padding: 12px 20px 20px;
+  }
+
+  .reader-alert-body:global([data-scroll-fade-bottom='true']) .reader-alert-footer {
+    box-shadow: 0 -10px 10px -8px var(--scrollable-region-fade-color);
+  }
+
+  @media (max-width: 25rem) {
+    .reader-alert-backdrop {
+      padding-inline-start: max(12px, var(--reader-inset-left));
+      padding-inline-end: max(12px, var(--reader-inset-right));
+    }
+
+    .reader-alert-header {
+      padding: 16px 16px 10px;
+    }
+
+    .reader-alert-content {
+      padding: 0 16px 10px;
+    }
+
+    .reader-alert-footer {
+      position: static;
+      padding: 10px 16px 16px;
+      box-shadow: none;
+    }
+  }
+
+  @media (max-height: 30rem) {
+    .reader-alert-backdrop {
+      padding: max(6px, var(--reader-inset-top)) max(12px, var(--reader-inset-right))
+        max(6px, var(--reader-inset-bottom)) max(12px, var(--reader-inset-left));
+    }
+
+    .reader-alert-card {
+      max-height: 100%;
+    }
+
+    .reader-alert-header {
+      padding: 8px 16px;
+    }
+
+    .reader-alert-header :global(h2) {
+      font-size: 1.25rem;
+      line-height: 1.25;
+    }
+
+    .reader-alert-content {
+      padding: 0 16px 8px;
+    }
+
+    .reader-alert-footer {
+      padding: 8px 16px 12px;
+    }
+  }
+
+  @media (max-height: 24rem) {
+    .reader-alert-backdrop {
+      padding: max(4px, var(--reader-inset-top)) max(8px, var(--reader-inset-right))
+        max(4px, var(--reader-inset-bottom)) max(8px, var(--reader-inset-left));
+    }
+
+    .reader-alert-card {
+      max-height: 100%;
+    }
+
+    .reader-alert-header {
+      padding: 6px 12px;
+    }
+
+    .reader-alert-content {
+      padding: 0 12px 8px;
+    }
+
+    .reader-alert-footer {
+      position: static;
+      padding: 8px 12px 12px;
+      box-shadow: none;
+    }
   }
 
   .reader-progress {

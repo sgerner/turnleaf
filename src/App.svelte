@@ -386,6 +386,8 @@
   let releaseBannerManual = $state(false);
   let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
+  const resetConfirmActive = $derived(Boolean(resetConfirmState && ConfirmDialogComponent));
+  const appOverlayActive = $derived(stageOverlayActive || resetConfirmActive);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let mounted = true;
@@ -1076,7 +1078,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (!stageOverlayActive) forwardStageScrollKey(event, appStage);
+    if (!appOverlayActive) forwardStageScrollKey(event, appStage);
   }}
 />
 
@@ -1102,7 +1104,7 @@
       .filter((part): part is string => Boolean(part))
       .join(' · ')}
     {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
-    <div class="release-banner" inert={stageOverlayActive} transition:fade>
+    <div class="release-banner" inert={appOverlayActive} transition:fade>
       <div
         class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
       >
@@ -1164,7 +1166,7 @@
     </div>
   {/if}
 
-  <div class="app-stage" bind:this={appStage}>
+  <div class="app-stage" bind:this={appStage} inert={resetConfirmActive}>
     {#if booting}
       <main
         class="grid min-h-full place-items-center"
@@ -1288,6 +1290,7 @@
         <section
           data-setup-toolbar
           aria-label={t('app.setupToolbarAriaLabel')}
+          inert={stageOverlayActive}
           class="mx-auto w-full max-w-5xl shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-8"
         >
           <div
@@ -1448,6 +1451,7 @@
           {#if editingSavedCredential}
             <button
               type="button"
+              inert={stageOverlayActive}
               class="btn btn-sm min-h-11 self-start {uiTheme === 'eink'
                 ? 'preset-tonal-surface'
                 : 'preset-tonal-primary'}"
@@ -1469,6 +1473,7 @@
               previousStaleCredentialRefs={staleCredentialRefs}
               previousCleanupJournal={pendingCleanupJournal}
               {registerBackHandler}
+              onOverlayActiveChange={(active) => (stageOverlayActive = active)}
               onConnected={(
                 connected,
                 key,

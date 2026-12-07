@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: pin alert dialog headers and modalize backup confirmations
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
