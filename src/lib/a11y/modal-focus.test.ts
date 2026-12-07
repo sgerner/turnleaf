@@ -8,6 +8,7 @@ import {
   focusModal,
   focusViewEntry,
   isFocusableElement,
+  observeScrollableRegion,
   restoreFocus,
   restoreModalFocus,
   trapModalKeydown,
@@ -394,4 +395,117 @@ it('restores focus across connected iframes for HTML and SVG controls and falls 
   restoreModalFocus(iframeImg, () => fallback);
   await tick();
   expect(document.activeElement).toBe(fallback);
+});
+
+it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edge fades, and observer cleanup around the 1px overflow threshold', async () => {
+  const resizeCallbacks: Array<() => void> = [];
+  const disconnectResize = vi.fn();
+  const unobserveResize = vi.fn();
+  class ResizeObserverStub {
+    constructor(callback: ResizeObserverCallback) {
+      resizeCallbacks.push(() => callback([], this as unknown as ResizeObserver));
+    }
+    observe = vi.fn();
+    unobserve = unobserveResize;
+    disconnect = disconnectResize;
+  }
+  vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+  const region = document.createElement('div');
+  const child = document.createElement('p');
+  child.textContent = 'Short modal body';
+  region.append(child);
+  dialog.insertBefore(region, last);
+
+  const clientHeight = 200;
+  let scrollHeight = 201; // <= clientHeight + 1: non-overflowing
+  Object.defineProperty(region, 'clientHeight', {
+    get: () => clientHeight,
+    configurable: true,
+  });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => scrollHeight,
+    configurable: true,
+  });
+
+  const handle = observeScrollableRegion(region, { labelledBy: 'modal-heading' });
+  await Promise.resolve();
+
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.hasAttribute('role')).toBe(false);
+  expect(region.hasAttribute('aria-labelledby')).toBe(false);
+  expect(region.hasAttribute('data-scroll-fade-top')).toBe(false);
+  expect(region.hasAttribute('data-scroll-fade-bottom')).toBe(false);
+
+  // Exceeding clientHeight by > 1px activates tabindex="0", role="region", aria-labelledby, and bottom fade
+  scrollHeight = 202;
+  resizeCallbacks.forEach((cb) => cb());
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-labelledby')).toBe('modal-heading');
+  expect(region.hasAttribute('data-scroll-fade-top')).toBe(false);
+  expect(region.getAttribute('data-scroll-fade-bottom')).toBe('true');
+
+  // Greater overflow tracks top and bottom edge fades across scroll positions
+  scrollHeight = 500;
+  window.dispatchEvent(new Event('resize'));
+  region.scrollTop = 120;
+  region.dispatchEvent(new Event('scroll'));
+  expect(region.getAttribute('data-scroll-fade-top')).toBe('true');
+  expect(region.getAttribute('data-scroll-fade-bottom')).toBe('true');
+
+  region.scrollTop = 300;
+  region.dispatchEvent(new Event('scroll'));
+  expect(region.getAttribute('data-scroll-fade-top')).toBe('true');
+  expect(region.hasAttribute('data-scroll-fade-bottom')).toBe(false);
+
+  // MutationObserver updates observed child set and re-evaluates overflow when content shrinks
+  const extraChild = document.createElement('p');
+  region.append(extraChild);
+  await Promise.resolve();
+  extraChild.remove();
+  scrollHeight = 180;
+  await Promise.resolve();
+  expect(unobserveResize).toHaveBeenCalledWith(extraChild);
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.hasAttribute('role')).toBe(false);
+  expect(region.hasAttribute('aria-labelledby')).toBe(false);
+
+  // Switching to localized ariaLabel and disabling via update()
+  scrollHeight = 420;
+  handle.update({ ariaLabel: 'Illustration caption' });
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Illustration caption');
+  expect(region.hasAttribute('aria-labelledby')).toBe(false);
+
+  handle.update({ enabled: false, ariaLabel: 'Illustration caption' });
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.hasAttribute('role')).toBe(false);
+  expect(region.hasAttribute('aria-label')).toBe(false);
+
+  // Re-enable, verify synchronous Tab trap pickup when dimensions change before keydown, then destroy
+  scrollHeight = 200;
+  handle.update({ enabled: true, labelledBy: 'modal-heading' });
+  expect(region.hasAttribute('tabindex')).toBe(false);
+
+  last.remove();
+  scrollHeight = 360;
+  first.focus();
+  const wrapTab = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(wrapTab, dialog, vi.fn());
+  expect(wrapTab.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(region);
+
+  handle.destroy();
+  expect(disconnectResize).toHaveBeenCalledTimes(1);
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.hasAttribute('role')).toBe(false);
+  expect(region.hasAttribute('aria-labelledby')).toBe(false);
+  expect(region.hasAttribute('data-scrollable-region')).toBe(false);
 });

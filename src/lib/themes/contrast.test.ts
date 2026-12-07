@@ -602,6 +602,10 @@ describe('theme contrast and control boundary normalization', () => {
     expect(appCss).toContain('inset 0 0 0 2px currentColor');
     expect(appCss).toContain('--focus-ring-inner');
     expect(appCss).toContain('--focus-ring-outer');
+    expect(appCss).toContain("[data-scrollable-region][tabindex='0']:focus-visible");
+    expect(appCss).toContain('outline-offset: -3px;');
+    expect(appCss).toContain("data-scroll-fade-top='true'");
+    expect(appCss).toContain("data-scroll-fade-bottom='true'");
     expect(librarySvelte).toContain('progress-track');
     expect(librarySvelte).toContain('progress-fill');
     expect(readerSvelte).toContain('color: var(--reader-bar-text);');

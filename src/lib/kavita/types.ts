@@ -107,6 +107,11 @@ export interface KavitaSeriesDetail {
   storylineChapters: KavitaChapter[];
 }
 
+export interface KavitaSeriesMetadata {
+  summary: string;
+  writers: KavitaPerson[];
+}
+
 export interface KavitaReadingList {
   id: number;
   title: string;

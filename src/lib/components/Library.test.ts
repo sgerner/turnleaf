@@ -805,6 +805,9 @@ describe('Library card snippets', () => {
     );
 
     // Determinate state (downloadPercent = 64)
+    await vi.waitFor(() => {
+      expect(reportProgress).toBeDefined();
+    });
     flushSync(() => {
       reportProgress?.(64);
     });

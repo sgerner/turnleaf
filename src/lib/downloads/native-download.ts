@@ -20,14 +20,9 @@ import {
 } from '../kavita/redirects';
 import { ServerUrlError } from '../kavita/url';
 import { AppPrivateTransfer } from '../native/private-transfer';
-import {
-  EpubValidationError,
-  inspectDownloadedChapterResponse,
-  MAX_CHAPTER_ARCHIVE_FILE_SIZE,
-  validateEpubArchive,
-  type EpubArchiveTarget,
-  type EpubExtractedChunkConsumer,
-} from './epub-validation';
+import type * as EpubValidationModule from './epub-validation';
+import type { EpubArchiveTarget, EpubExtractedChunkConsumer } from './epub-validation';
+import { CoverTransferError, EpubTransferError } from './transfer-errors';
 import {
   assertSafeBookDownloadToken,
   assertSafeBookFileId,
@@ -40,11 +35,30 @@ import {
 
 export {
   assertSafeBookDownloadToken,
+  CoverTransferError,
   createBookDownloadToken,
   createTokenizedBookFileId,
+  EpubTransferError,
   isServerBookDownloadPath,
   isServerBookFileName,
 };
+
+let epubValidationPromise: Promise<typeof EpubValidationModule> | null = null;
+
+function loadEpubValidation(): Promise<typeof EpubValidationModule> {
+  if (!epubValidationPromise) {
+    const loading = import('./epub-validation').catch((error: unknown) => {
+      if (epubValidationPromise === loading) epubValidationPromise = null;
+      throw error;
+    });
+    epubValidationPromise = loading;
+  }
+  return epubValidationPromise;
+}
+
+function isEpubValidationError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'EpubValidationError';
+}
 
 function isAndroidNative(): boolean {
   return Capacitor.getPlatform?.() === 'android';
@@ -54,6 +68,7 @@ const BOOK_DIRECTORY = 'books';
 const PARTIAL_SUFFIX = '.partial';
 const COVER_HEADER_BYTES = 16;
 const EPUB_WRITE_CHUNK_BYTES = 3 * 1024 * 1024;
+const EPUB_MAX_CHAPTER_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const EPUB_CONNECT_TIMEOUT_MS = 10_000;
 const EPUB_READ_TIMEOUT_MS = 60_000;
 export const EPUB_DOWNLOAD_ENDPOINT = '/api/Download/chapter';
@@ -132,34 +147,7 @@ function waitForRetryDelay(delayMs: number, signal?: AbortSignal): Promise<void>
   });
 }
 
-export class EpubTransferError extends Error {
-  constructor(
-    readonly status: number | undefined,
-    readonly connectionFailed: boolean,
-    readonly transportDenied = false,
-    readonly invalidUrl = false,
-  ) {
-    super('The EPUB transfer failed.');
-  }
-}
-
 class RetryableEpubTransferError extends EpubTransferError {}
-
-export class CoverTransferError extends Error {
-  constructor(
-    readonly status: number | undefined,
-    readonly connectionFailed = false,
-    readonly transportDenied = false,
-    readonly invalidUrl = false,
-  ) {
-    super(
-      status === undefined
-        ? 'The cover transfer failed.'
-        : `The cover transfer failed (${status}).`,
-    );
-    this.name = 'CoverTransferError';
-  }
-}
 
 function statDataPath(path: string): Promise<StatResult> {
   return Filesystem.stat({ path, directory: Directory.Data });
@@ -808,6 +796,7 @@ async function verifyStagedExtractedEpub(
   partialPath: string,
   finalPath: string,
   expectedExtractedSize: number,
+  validateEpubArchive: typeof EpubValidationModule.validateEpubArchive,
   signal?: AbortSignal,
 ): Promise<StagedExtractedEpub> {
   throwIfAborted(signal);
@@ -976,7 +965,7 @@ export async function downloadEpub(
                 progress: Boolean(listener),
                 connectTimeout: EPUB_CONNECT_TIMEOUT_MS,
                 readTimeout: EPUB_READ_TIMEOUT_MS,
-                maxDownloadBytes: MAX_CHAPTER_ARCHIVE_FILE_SIZE,
+                maxDownloadBytes: EPUB_MAX_CHAPTER_ARCHIVE_BYTES,
                 signal,
                 onHop: (url) => {
                   activeHopUrl = url;
@@ -1002,6 +991,9 @@ export async function downloadEpub(
             }
           },
           verify: async (stat, path) => {
+            const { EpubValidationError, inspectDownloadedChapterResponse, validateEpubArchive } =
+              await loadEpubValidation();
+            throwIfAborted(signal);
             if (stat.type !== 'file') {
               throw new EpubValidationError('Kavita did not return an EPUB file.');
             }
@@ -1057,6 +1049,7 @@ export async function downloadEpub(
               primaryPartialPath,
               finalPath,
               primaryExtractedSize,
+              validateEpubArchive,
               signal,
             );
 
@@ -1088,6 +1081,7 @@ export async function downloadEpub(
                   siblingPartialPath,
                   sibling.finalPath,
                   extractedSize,
+                  validateEpubArchive,
                   signal,
                 );
                 stagedSiblings.push({ ...stagedSibling, key: sibling.key });
@@ -1100,7 +1094,10 @@ export async function downloadEpub(
                 if (siblingError instanceof DOMException && siblingError.name === 'AbortError') {
                   throw siblingError;
                 }
-                if (siblingError instanceof EpubValidationError) {
+                if (
+                  siblingError instanceof EpubValidationError ||
+                  isEpubValidationError(siblingError)
+                ) {
                   continue;
                 }
                 throw siblingError;
@@ -1184,6 +1181,7 @@ export async function verifyDownloadedEpub(
   try {
     const stat = await statDataPath(relativePath);
     if (stat.type !== 'file') return null;
+    const { validateEpubArchive } = await loadEpubValidation();
     const validated = await validateEpubArchive(
       stat.size,
       (offset, length) => readNativeRange(relativePath, offset, length),
@@ -1200,7 +1198,7 @@ export async function verifyDownloadedEpub(
     };
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === 'OS-PLUG-FILE-0008') return null;
-    if (!(error instanceof EpubValidationError)) throw error;
+    if (!isEpubValidationError(error)) throw error;
     await deleteDataFileQuietly(relativePath);
     return null;
   }

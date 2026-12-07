@@ -3766,3 +3766,42 @@ it('reads Kavita version from the authenticated account when health reports Ok',
     bookLibraries: [{ id: 1, name: 'Books', type: 2 }],
   });
 });
+
+it('fetches and normalizes /api/Series/metadata and records scoped diagnostics on invalid payloads', async () => {
+  clearDiagnostics();
+  const controller = new AbortController();
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementationOnce(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin + url.pathname + url.search).toBe(
+        'https://books.example.com/api/Series/metadata?seriesId=82',
+      );
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('abc123');
+      expect(init?.signal).toBeDefined();
+      return Response.json({
+        id: 5,
+        seriesId: 82,
+        summary: '<p>Series-level curated summary.</p>',
+        writers: [{ name: 'Ursula K. Le Guin' }],
+      });
+    })
+    .mockImplementationOnce(async () => Response.json(['unexpected-array']));
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getSeriesMetadata(82, controller.signal)).resolves.toEqual({
+    summary: '<p>Series-level curated summary.</p>',
+    writers: [{ name: 'Ursula K. Le Guin' }],
+  });
+  expect(getDiagnosticCount()).toBe(0);
+
+  await expect(client.getSeriesMetadata(82)).rejects.toMatchObject({
+    kind: 'invalid-response',
+    message:
+      'Kavita response at /api/Series/metadata (series[82]) could not be read: $: expected object, received array.',
+  });
+  const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
+  expect(exported).toContain('endpoint=/api/Series/metadata');
+  expect(exported).toContain('path=series[82]');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});

@@ -861,6 +861,7 @@ export const ja: PartialMessages = {
   'reader.imageViewer.panDown': '下へ移動',
   'reader.imageViewer.panRight': '右へ移動',
   'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
+  'reader.imageViewer.captionAriaLabel': '挿絵のキャプション',
   'reader.imageViewer.keyboardHelp':
     'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
   'reader.imageViewer.illustrationAlt': '書籍の挿絵',
