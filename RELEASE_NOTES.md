@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0
+
 - feat(reader): add continuous vertical scroll mode
 - feat(reader): add setting to hide floating reading shortcuts
 - fix(reader): prevent skipping final chapter page on subpixel scroll
