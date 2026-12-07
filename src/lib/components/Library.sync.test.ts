@@ -7203,4 +7203,406 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
     expect(detailCalls).toBe(1);
   });
+
+  async function seedPrimaryServer(): Promise<ServerConfig> {
+    window.localStorage.clear();
+    const primaryServer: ServerConfig = {
+      ...server,
+      id: 'primary',
+    };
+    const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(primaryServer, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: primaryServer.id,
+        accountKey: '1:reader',
+        libraryFingerprint: createLibraryFingerprint(initialLibraries),
+        libraries: initialLibraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    return primaryServer;
+  }
+
+  it('revalidates Issue #51 chapter deletions and edits on manual refresh while preserving offline retained chapters', async () => {
+    const primaryServer = await seedPrimaryServer();
+
+    let currentDetail: KavitaSeriesDetail = structuredClone(issue51VolumeDetail);
+    let detailCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([{ ...issue51SeriesSummary }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        return jsonResponse(currentDetail);
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() => detailCalls === 1);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    const initialBooks = await getBooks('primary');
+    expect(initialBooks.map((b) => b.id).sort()).toEqual([
+      'primary:82:1406:2114',
+      'primary:82:1406:2115',
+      'primary:82:1407',
+      'primary:82:1408',
+      'primary:82:1409',
+    ]);
+
+    // Mark 1408 as downloaded locally, then delete BOTH 1407 (unretained) and 1408 (downloaded) on Kavita and edit 1409,
+    // while keeping SeriesDto summary fields identical (upstream Kavita omits lastModifiedUtc).
+    await markDownloaded('primary:82:1408', 'books/primary-82-1408.epub', 4096);
+    const mutated = createIssue51MutatedDetail();
+    currentDetail = {
+      ...mutated,
+      volumes: mutated.volumes.filter((vol) => !vol.chapters.some((ch) => ch.id === 1408)),
+    };
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => detailCalls === 2);
+    await waitForCondition(() =>
+      Boolean(
+        target.textContent?.includes(
+          'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+        ),
+      ),
+    );
+
+    const refreshedBooks = await getBooks('primary');
+    expect(refreshedBooks.find((b) => b.id === 'primary:82:1407')).toBeUndefined();
+    expect(refreshedBooks.find((b) => b.id === 'primary:82:1409')).toMatchObject({
+      title: 'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+      remoteAvailable: true,
+    });
+    expect(refreshedBooks.find((b) => b.id === 'primary:82:1408')).toMatchObject({
+      remoteAvailable: false,
+      downloadStatus: 'available',
+      hasLocalData: true,
+    });
+  });
+
+  it('chains a full bypass refresh behind an active automatic delta refresh', async () => {
+    const primaryServer = await seedPrimaryServer();
+
+    // Pre-seed local catalog + matching fingerprint so startup delta refresh sees 0 changed series
+    const initialMapped = (await import('../kavita/mapper')).mapSeriesToBooks(
+      'primary',
+      issue51SeriesSummary,
+      issue51VolumeDetail,
+    );
+    const initialFp = (await import('../kavita/mapper')).toSeriesFingerprint(issue51SeriesSummary);
+    await reconcileBooks('primary', initialMapped, {
+      seriesFingerprints: [initialFp],
+    });
+
+    const releaseStartupSeriesList = deferred<void>();
+    let seriesListCalls = 0;
+    let detailCalls = 0;
+    const mutatedDetail = createIssue51MutatedDetail();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        seriesListCalls += 1;
+        if (seriesListCalls === 1) {
+          await releaseStartupSeriesList.promise;
+        }
+        return jsonResponse([{ ...issue51SeriesSummary }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        return jsonResponse(mutatedDetail);
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() => seriesListCalls === 1);
+
+    // Trigger manual refresh via empty/alert or component while startup delta refresh is still in flight:
+    // the Refresh library button is disabled while refreshing, so verify alert/programmatic refresh() or
+    // trigger a reconnect delta refresh and queue manual refresh before reconnect starts/finishes.
+    // Wait for startup delta refresh to complete with 0 detailCalls first, then start a slow reconnect delta refresh!
+    releaseStartupSeriesList.resolve();
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+    expect(detailCalls).toBe(0);
+
+    // Now block a reconnect delta refresh BEFORE its /api/Series/v2 resolves, and click "Refresh library" right as reconnect starts!
+    const releaseReconnectSeriesList = deferred<void>();
+    const enteredReconnectSeriesList = deferred<void>();
+    seriesListCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        seriesListCalls += 1;
+        if (seriesListCalls === 1) {
+          enteredReconnectSeriesList.resolve();
+          await releaseReconnectSeriesList.promise;
+        }
+        return jsonResponse([{ ...issue51SeriesSummary }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        return jsonResponse(mutatedDetail);
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    window.dispatchEvent(new Event('offline'));
+    flushSync();
+
+    // Grab the enabled manual Refresh button before reconnect disables it, or invoke click right after online event before flush:
+    const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!;
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    await enteredReconnectSeriesList.promise;
+    // Remove disabled attribute in DOM to simulate an overlapping manual refresh() call while delta refreshWork is active
+    refreshBtn.disabled = false;
+    refreshBtn.click();
+    flushSync();
+
+    releaseReconnectSeriesList.resolve();
+    await waitForCondition(() => seriesListCalls >= 2 && detailCalls === 1);
+    await waitForCondition(async () => {
+      const saved = await getBooks('primary');
+      return !saved.some((b) => b.id === 'primary:82:1407');
+    });
+
+    const savedAfterChain = await getBooks('primary');
+    expect(savedAfterChain.find((b) => b.id === 'primary:82:1407')).toBeUndefined();
+    expect(savedAfterChain.find((b) => b.id === 'primary:82:1409')?.title).toBe(
+      'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+    );
+  });
+
+  it.each([
+    [400, 'EpubTransferError'],
+    [404, 'EpubTransferError'],
+    [400, 'KavitaError'],
+    [404, 'KavitaError'],
+  ] as const)(
+    'revalidates series on HTTP %i (%s) download error, evicts unretained ghost chapters, preserves retained chapters, and updates Continue Reading',
+    async (downloadErrorStatus, errorKind) => {
+      const primaryServer = await seedPrimaryServer();
+
+      // Both parts of multi-file Vol 3 (1406:2114 and local-only 1406:2115) are completed, so Continue Reading initially selects Vol 5 (1407)
+      const initialDetail = structuredClone(issue51VolumeDetail);
+      initialDetail.volumes[0]!.chapters[0]!.pagesRead = 5;
+      initialDetail.volumes[0]!.chapters[0]!.lastReadingProgressUtc = '2026-09-10T10:00:00Z';
+      const seededBooks = mapSeriesToBooks('primary', issue51SeriesSummary, initialDetail);
+      await reconcileBooks('primary', seededBooks, { preserveMissing: false });
+      const secondPart = seededBooks.find((b) => b.id === 'primary:82:1406:2115')!;
+      await markBookCompleted(secondPart);
+
+      let currentDetail: KavitaSeriesDetail = initialDetail;
+      let seriesListCalls = 0;
+      let detailCalls = 0;
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          seriesListCalls += 1;
+          return jsonResponse([{ ...issue51SeriesSummary }]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          detailCalls += 1;
+          return jsonResponse(currentDetail);
+        }
+        if (url.pathname === '/api/Reader/get-progress') {
+          return jsonResponse({
+            libraryId: 1,
+            seriesId: 82,
+            volumeId: 189,
+            chapterId: 1407,
+            pageNum: 0,
+            bookScrollId: null,
+          });
+        }
+        if (url.pathname.startsWith('/api/Image/')) {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+        return jsonResponse({});
+      });
+
+      const { target } = await mountLibrary({ server: primaryServer });
+      await waitForCondition(() => detailCalls === 1);
+      await waitForCondition(() =>
+        Boolean(target.querySelector('[data-book-id="primary:82:1407"]')),
+      );
+
+      // Retain Vol 7 (1408) with a local bookmark and delete BOTH Vol 5 (1407, unretained) and Vol 7 (1408, retained) on Kavita,
+      // while editing Vol 6 (1409) so Continue Reading advances from deleted Vol 5 (1407) -> Vol 6 (Revised Edition) (1409)!
+      await setPreference(
+        'readerBookmarks:primary:82:1408',
+        '[{"id":"bm-keep","cfi":"epubcfi(/6/2)"}]',
+      );
+      const mutated = createIssue51MutatedDetail();
+      mutated.volumes[0]!.chapters[0]!.pagesRead = 5;
+      mutated.volumes[0]!.chapters[0]!.lastReadingProgressUtc = '2026-09-10T10:00:00Z';
+      currentDetail = {
+        ...mutated,
+        volumes: mutated.volumes.filter((vol) => !vol.chapters.some((ch) => ch.id === 1408)),
+      };
+
+      vi.mocked(downloadEpub).mockRejectedValueOnce(
+        errorKind === 'EpubTransferError'
+          ? new EpubTransferError(downloadErrorStatus, false)
+          : new KavitaError('Missing chapter', 'server', downloadErrorStatus),
+      );
+
+      // Confirm Continue Reading hero card currently offers Vol 5 (primary:82:1407)
+      const getContinueCard = () =>
+        Array.from(target.querySelectorAll<HTMLButtonElement>('button.card')).find((btn) =>
+          btn.querySelector('h2'),
+        ) ?? null;
+      expect(getContinueCard()?.querySelector('h2')?.textContent?.trim()).toBe(
+        'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
+      );
+
+      const priorSeriesListCalls = seriesListCalls;
+      getContinueCard()!.click();
+      flushSync();
+
+      // Single-series recovery calls getSeriesDetail(82) WITHOUT paginating /api/Series/v2
+      await waitForCondition(() => detailCalls === 2);
+      await waitForCondition(async () => {
+        const saved = await getBooks('primary');
+        return !saved.some((b) => b.id === 'primary:82:1407');
+      });
+
+      expect(seriesListCalls).toBe(priorSeriesListCalls);
+
+      // Series 82 fingerprint was deleted so next delta refresh will also re-verify SeriesDto
+      const syncStateAfterError = await getSeriesSyncState('primary');
+      expect(syncStateAfterError.fingerprints.has(82)).toBe(false);
+
+      // Retained Vol 7 (1408) stays available offline with remoteAvailable: false
+      const savedBooks = await getBooks('primary');
+      expect(savedBooks.find((b) => b.id === 'primary:82:1408')).toMatchObject({
+        remoteAvailable: false,
+        hasLocalData: true,
+      });
+
+      // Ghost chapter 1407 is gone, 1409 is updated, and Continue Reading now offers Vol 6 (Revised Edition) (1409)
+      await waitForCondition(
+        () =>
+          target.querySelector('[data-book-id="primary:82:1407"]') === null &&
+          getContinueCard()?.querySelector('h2')?.textContent?.trim() ===
+            'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+      );
+      const alertBanner = target.querySelector('[data-banner="download-failure"]');
+      expect(alertBanner).not.toBeNull();
+      const retryBtn = Array.from(alertBanner!.querySelectorAll('button')).find((btn) =>
+        btn.textContent?.includes('Retry download'),
+      );
+      expect(retryBtn?.disabled).toBe(true);
+    },
+  );
+
+  it('cleans up missingSeriesIds while keeping offline retained chapters when series-detail returns 404 after download 404', async () => {
+    const primaryServer = await seedPrimaryServer();
+
+    let seriesDeleted = false;
+    let detailCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([{ ...issue51SeriesSummary }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailCalls += 1;
+        if (seriesDeleted) {
+          return new Response('Series not found', { status: 404 });
+        }
+        return jsonResponse(issue51VolumeDetail);
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() => detailCalls === 1);
+    await waitForCondition(() =>
+      Boolean(target.querySelector('[data-book-id="primary:82:1407"] [data-book-open]')),
+    );
+
+    // Retain 1408 with a local bookmark; delete the entire series on Kavita
+    await setPreference(
+      'readerBookmarks:primary:82:1408',
+      '[{"id":"bm-82-1408","cfi":"epubcfi(/6/4)"}]',
+    );
+    seriesDeleted = true;
+    vi.mocked(downloadEpub).mockRejectedValueOnce(new EpubTransferError(404, false));
+
+    target
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:82:1407"] [data-book-open]')!
+      .click();
+    flushSync();
+
+    await waitForCondition(() => detailCalls === 2);
+    await waitForCondition(async () => {
+      const saved = await getBooks('primary');
+      return saved.length === 1 && saved[0]?.id === 'primary:82:1408';
+    });
+
+    const remaining = await getBooks('primary');
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]).toMatchObject({
+      id: 'primary:82:1408',
+      remoteAvailable: false,
+      hasLocalData: true,
+    });
+    expect((await getSeriesSyncState('primary')).fingerprints.has(82)).toBe(false);
+  });
 });

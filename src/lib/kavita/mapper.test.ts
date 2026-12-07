@@ -2021,3 +2021,37 @@ it('resolves 48 active cover slots in under 1ms across a 10,000-book catalog', (
   expect(resolved).toHaveLength(48);
   expect(elapsedMs).toBeLessThan(1);
 });
+
+it('maps Issue #51 multi-book catalog mutations while SeriesDto summary fingerprint stays unchanged', () => {
+  const initialBooks = mapSeriesToBooks('primary', issue51SeriesSummary, issue51VolumeDetail);
+  expect(initialBooks.map((book) => book.id)).toEqual([
+    'primary:82:1406:2114',
+    'primary:82:1406:2115',
+    'primary:82:1407',
+    'primary:82:1409',
+    'primary:82:1408',
+  ]);
+
+  const savedFingerprint = toSeriesFingerprint(issue51SeriesSummary);
+  expect(hasCompleteSeriesSummary(issue51SeriesSummary)).toBe(true);
+  // Upstream Kavita SeriesDto has no lastModifiedUtc and keeps summary fields unchanged on chapter edits/deletes.
+  expect(
+    matchesSeriesFingerprint(savedFingerprint, toSeriesFingerprint({ ...issue51SeriesSummary })),
+  ).toBe(true);
+
+  const mutatedDetail = createIssue51MutatedDetail();
+  const remappedBooks = mapSeriesToBooks('primary', issue51SeriesSummary, mutatedDetail);
+  expect(remappedBooks.map((book) => book.id)).toEqual([
+    'primary:82:1406:2114',
+    'primary:82:1406:2115',
+    'primary:82:1409',
+    'primary:82:1408',
+  ]);
+  const initial1409 = initialBooks.find((book) => book.id === 'primary:82:1409')!;
+  const updated1409 = remappedBooks.find((book) => book.id === 'primary:82:1409')!;
+  expect(updated1409.title).toBe(
+    'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+  );
+  expect(updated1409.descriptionHtml).toBe('Revised sixth volume metadata.');
+  expect(bookCoverKey(updated1409)).not.toBe(bookCoverKey(initial1409));
+});

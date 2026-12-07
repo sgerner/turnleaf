@@ -4756,16 +4756,16 @@
       const summaryDelta = gateActiveAtStart ? null : partitionSeriesDelta(remoteSeries, syncState);
       const shelfCatalogUnchanged = Boolean(
         summaryDelta &&
-          summaryDelta.allLocalSeriesUnchanged &&
-          summaryDelta.unchangedSeriesIds.size > 0,
+        summaryDelta.allLocalSeriesUnchanged &&
+        summaryDelta.unchangedSeriesIds.size > 0,
       );
       const { unchangedSeriesIds, seriesToFetch, allLocalSeriesUnchanged } =
         skipDeltaCache || !summaryDelta
           ? {
-            unchangedSeriesIds: new Set<number>(),
-            seriesToFetch: [...remoteSeries],
-            allLocalSeriesUnchanged: false,
-          }
+              unchangedSeriesIds: new Set<number>(),
+              seriesToFetch: [...remoteSeries],
+              allLocalSeriesUnchanged: false,
+            }
           : summaryDelta;
       if (!gateActiveAtStart && !pendingServerIdentityVerification) {
         startOptionalShelfFetch(shelfCatalogUnchanged);

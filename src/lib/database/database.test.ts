@@ -4217,3 +4217,153 @@ it('reconciles complete progressive batches atomically in browser storage, guard
   ]);
   await expect(getSyncStatus('primary')).resolves.toMatchObject({ pendingCount: 2 });
 });
+
+it('deletes a single series fingerprint and reconciles scoped series books without disturbing other series or retained chapters', async () => {
+  const storage = new MemoryStorage();
+  vi.stubGlobal('localStorage', storage);
+  await saveServer({ ...testServer, id: 'primary' });
+
+  const fp82: SeriesFingerprint = {
+    seriesId: 82,
+    libraryId: 1,
+    name: 'Monarchies',
+    format: 3,
+    pages: 44,
+    pagesRead: 0,
+    created: '2026-09-05T18:30:00Z',
+    latestReadDate: '0001-01-01T00:00:00',
+    lastChapterAddedUtc: '2026-09-05T18:30:00Z',
+    coverToken: 'series82.webp',
+  };
+  const fp99: SeriesFingerprint = {
+    seriesId: 99,
+    libraryId: 1,
+    name: 'Other Series',
+    format: 3,
+    pages: 100,
+    pagesRead: 10,
+    created: '2026-09-01T00:00:00Z',
+    latestReadDate: '2026-09-02T00:00:00Z',
+    lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+  };
+
+  const ch1407Ghost = createTestBook({
+    id: 'primary:82:1407',
+    serverId: 'primary',
+    seriesId: 82,
+    volumeId: 189,
+    chapterId: 1407,
+    title: 'Vol 4 (Deleted Unretained)',
+    downloadPath: null,
+    downloadStatus: 'none',
+  });
+  const ch1408Downloaded = createTestBook({
+    id: 'primary:82:1408',
+    serverId: 'primary',
+    seriesId: 82,
+    volumeId: 190,
+    chapterId: 1408,
+    title: 'Vol 5 (Deleted Downloaded)',
+    downloadPath: 'books/primary-82-1408.epub',
+    downloadStatus: 'available',
+    fileSize: 2048,
+  });
+  const ch1410Noted = createTestBook({
+    id: 'primary:82:1410',
+    serverId: 'primary',
+    seriesId: 82,
+    volumeId: 192,
+    chapterId: 1410,
+    title: 'Vol 7 (Deleted With Bookmark)',
+    downloadPath: null,
+    downloadStatus: 'none',
+  });
+  const ch1409Active = createTestBook({
+    id: 'primary:82:1409',
+    serverId: 'primary',
+    seriesId: 82,
+    volumeId: 191,
+    chapterId: 1409,
+    title: 'Vol 6 (Original)',
+    downloadPath: null,
+    downloadStatus: 'none',
+  });
+  const otherSeriesBook = createTestBook({
+    id: 'primary:99:2001',
+    serverId: 'primary',
+    seriesId: 99,
+    volumeId: 1,
+    chapterId: 2001,
+    title: 'Untouched Series Book',
+    downloadPath: null,
+    downloadStatus: 'none',
+  });
+
+  await reconcileBooks(
+    'primary',
+    [ch1407Ghost, ch1408Downloaded, ch1410Noted, ch1409Active, otherSeriesBook],
+    { seriesFingerprints: [fp82, fp99] },
+  );
+  await setPreferences(
+    new Map([
+      ['readerHistory:primary:82:1407', ''],
+      ['readerReturnStack:primary:82:1407', '[]'],
+      ['readerBookmarks:primary:82:1410', '[{"id":"bm-1","cfi":"epubcfi(/6/2)"}]'],
+    ]),
+  );
+
+  await deleteSeriesFingerprint('primary', 82);
+  const afterDeleteSync = await getSeriesSyncState('primary');
+  expect(afterDeleteSync.fingerprints.has(82)).toBe(false);
+  expect(afterDeleteSync.fingerprints.get(99)).toEqual(fp99);
+
+  // Scoped reconciliation of series 82 updates 1409, evicts unretained 1407, retains 1408 & 1410 offline, and leaves series 99 untouched.
+  await reconcileSeriesBooks('primary', 82, [{ ...ch1409Active, title: 'Vol 6 (Revised)' }], {
+    seriesFingerprints: [{ ...fp82, pages: 30 }],
+  });
+
+  const books = await getBooks('primary');
+  expect(books.find((b) => b.id === 'primary:82:1407')).toBeUndefined();
+  expect(books.find((b) => b.id === 'primary:82:1408')).toMatchObject({
+    remoteAvailable: false,
+    downloadStatus: 'available',
+    hasLocalData: true,
+  });
+  expect(books.find((b) => b.id === 'primary:82:1410')).toMatchObject({
+    remoteAvailable: false,
+    hasLocalData: true,
+  });
+  expect(books.find((b) => b.id === 'primary:82:1409')).toMatchObject({
+    title: 'Vol 6 (Revised)',
+    remoteAvailable: true,
+  });
+  expect(books.find((b) => b.id === 'primary:99:2001')).toMatchObject({
+    title: 'Untouched Series Book',
+    remoteAvailable: true,
+  });
+
+  const prefsAfter = await getPreferences([
+    'readerHistory:primary:82:1407',
+    'readerReturnStack:primary:82:1407',
+    'readerBookmarks:primary:82:1410',
+  ]);
+  expect(prefsAfter.has('readerHistory:primary:82:1407')).toBe(false);
+  expect(prefsAfter.has('readerReturnStack:primary:82:1407')).toBe(false);
+  expect(prefsAfter.get('readerBookmarks:primary:82:1410')).toBe(
+    '[{"id":"bm-1","cfi":"epubcfi(/6/2)"}]',
+  );
+
+  const afterScopedSync = await getSeriesSyncState('primary');
+  expect(afterScopedSync.fingerprints.get(82)?.pages).toBe(30);
+  expect(afterScopedSync.fingerprints.get(99)).toEqual(fp99);
+
+  // Scoped reconciliation with 0 EPUB books clears fingerprint 82 and evicts unretained 1409 while keeping series 99 intact.
+  await reconcileSeriesBooks('primary', 82, []);
+  const afterEmptyBooks = await getBooks('primary');
+  expect(afterEmptyBooks.find((b) => b.id === 'primary:82:1409')).toBeUndefined();
+  expect(afterEmptyBooks.find((b) => b.id === 'primary:82:1408')?.remoteAvailable).toBe(false);
+  expect(afterEmptyBooks.find((b) => b.id === 'primary:99:2001')?.remoteAvailable).toBe(true);
+  const afterEmptySync = await getSeriesSyncState('primary');
+  expect(afterEmptySync.fingerprints.has(82)).toBe(false);
+  expect(afterEmptySync.fingerprints.get(99)).toEqual(fp99);
+});
