@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

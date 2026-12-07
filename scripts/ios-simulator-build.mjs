@@ -3,8 +3,10 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { syncIosProject } from './ios-sync.mjs';
+import { resolveSimulatorArchs, syncIosProject } from './ios-sync.mjs';
 import { runPipedCommand } from './run-command.mjs';
+
+export { resolveSimulatorArchs };
 
 export const XCODE_SIMULATOR_BUILD_TIMEOUT_MS = 2_100_000;
 export const PLUTIL_TIMEOUT_MS = 15_000;
@@ -22,22 +24,6 @@ export function shouldCleanXcodeBuild(environment = process.env) {
 
 export function shouldSkipIosSync(environment = process.env) {
   return environment.TURNLEAF_SKIP_IOS_SYNC === 'true';
-}
-
-export function resolveSimulatorArchs({ env = process.env, arch = process.arch } = {}) {
-  const configured = env.TURNLEAF_IOS_SIMULATOR_ARCHS?.trim();
-  if (configured) {
-    return configured;
-  }
-  if (arch === 'arm64') {
-    return 'arm64';
-  }
-  if (arch === 'x64') {
-    return 'x86_64';
-  }
-  throw new Error(
-    `Unsupported host architecture "${arch}" for iOS Simulator build; set TURNLEAF_IOS_SIMULATOR_ARCHS explicitly.`,
-  );
 }
 
 export function buildXcodeSimulatorArgs({

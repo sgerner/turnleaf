@@ -1702,7 +1702,71 @@ export function computeIosSpmCacheKey({
   );
 }
 
-function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
+const IOS_APP_IGNORED_ROOT_ENTRIES = new Set(['public', 'capacitor.config.json', 'config.xml']);
+const BINARY_ASSET_EXTENSIONS = new Set([
+  '.car',
+  '.gif',
+  '.icns',
+  '.ico',
+  '.jpeg',
+  '.jpg',
+  '.mp3',
+  '.nib',
+  '.otf',
+  '.pdf',
+  '.png',
+  '.ttf',
+  '.wav',
+  '.webp',
+  '.woff',
+  '.woff2',
+  '.zip',
+]);
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+
+export function resolveSimulatorArchs({ env = process.env, arch = process.arch } = {}) {
+  const configured = env.TURNLEAF_IOS_SIMULATOR_ARCHS?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (arch === 'arm64') {
+    return 'arm64';
+  }
+  if (arch === 'x64') {
+    return 'x86_64';
+  }
+  throw new Error(
+    `Unsupported host architecture "${arch}" for iOS Simulator build; set TURNLEAF_IOS_SIMULATOR_ARCHS explicitly.`,
+  );
+}
+
+function readIosCacheInputFile(absolutePath, relativePath) {
+  const rawBytes = readFileSync(absolutePath);
+  const lowerName = basename(relativePath).toLowerCase();
+  const dotIndex = lowerName.lastIndexOf('.');
+  const extension = dotIndex === -1 ? '' : lowerName.slice(dotIndex);
+
+  if (BINARY_ASSET_EXTENSIONS.has(extension) || rawBytes.includes(0)) {
+    return {
+      path: relativePath,
+      content: rawBytes,
+    };
+  }
+
+  try {
+    return {
+      path: relativePath,
+      content: normalizeLineEndings(UTF8_DECODER.decode(rawBytes)),
+    };
+  } catch {
+    return {
+      path: relativePath,
+      content: rawBytes,
+    };
+  }
+}
+
+function readTrackedDirectoryFiles(directoryPath, repoPrefix, ignoredRootEntries = null) {
   const files = [];
 
   const visit = (currentDir, relativePrefix = '') => {
@@ -1710,26 +1774,77 @@ function readIosSwiftFiles(appDir = join(projectRoot, 'ios', 'App', 'App')) {
       left.name.localeCompare(right.name),
     );
     for (const entry of entries) {
-      if (relativePrefix === '' && entry.name === 'public') {
+      if (relativePrefix === '' && ignoredRootEntries?.has(entry.name)) {
         continue;
       }
       const absolutePath = join(currentDir, entry.name);
-      const relativePath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
+      const localPath = relativePrefix ? `${relativePrefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
-        visit(absolutePath, relativePath);
-      } else if (entry.isFile() && entry.name.endsWith('.swift')) {
-        files.push({
-          path: relativePath,
-          content: normalizeLineEndings(readFileSync(absolutePath, 'utf8')),
-        });
+        visit(absolutePath, localPath);
+      } else if (entry.isFile()) {
+        files.push(readIosCacheInputFile(absolutePath, `${repoPrefix}/${localPath}`));
       }
     }
   };
 
-  if (existsSync(appDir)) {
-    visit(appDir);
+  if (existsSync(directoryPath)) {
+    visit(directoryPath);
   }
   return files;
+}
+
+function readRootCapacitorConfigFiles(rootDir = projectRoot) {
+  if (!existsSync(rootDir)) {
+    return [];
+  }
+  return readdirSync(rootDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.startsWith('capacitor.config.'))
+    .sort((left, right) => left.name.localeCompare(right.name))
+    .map((entry) => readIosCacheInputFile(join(rootDir, entry.name), entry.name));
+}
+
+function readIosXcodeInputFiles(rootDir = projectRoot) {
+  return [
+    ...readTrackedDirectoryFiles(
+      join(rootDir, 'ios', 'App', 'App'),
+      'ios/App/App',
+      IOS_APP_IGNORED_ROOT_ENTRIES,
+    ),
+    ...readTrackedDirectoryFiles(
+      join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Sources'),
+      'ios/App/CapApp-SPM/Sources',
+    ),
+    ...readRootCapacitorConfigFiles(rootDir),
+  ];
+}
+
+function readIosAppVersion(rootDir, packageLockContent) {
+  const packageJsonPath = join(rootDir, 'package.json');
+  if (existsSync(packageJsonPath)) {
+    const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+    if (typeof packageJson?.version === 'string' && packageJson.version.trim()) {
+      return packageJson.version.trim();
+    }
+  }
+  const lockfile = JSON.parse(packageLockContent);
+  const fallbackVersion = lockfile?.version ?? lockfile?.packages?.['']?.version ?? '';
+  return typeof fallbackVersion === 'string' ? fallbackVersion.trim() : '';
+}
+
+function normalizeCacheInputFile(file) {
+  const normalizedPath = file.path.replaceAll('\\', '/');
+  if (Buffer.isBuffer(file.content) || file.content instanceof Uint8Array) {
+    return {
+      path: normalizedPath,
+      encoding: 'binary',
+      sha256: sha256Hex(file.content),
+    };
+  }
+  return {
+    path: normalizedPath,
+    encoding: 'utf8',
+    sha256: sha256Hex(normalizeLineEndings(file.content)),
+  };
 }
 
 function readXcodeVersion(execFileSyncImpl = execFileSync) {
@@ -1745,7 +1860,8 @@ export function computeIosIntermediatesCacheKeys({
   simulatorArchs = '',
   pbxprojContent,
   debugXcconfigContent,
-  swiftFiles,
+  appVersion = '',
+  inputFiles = [],
 }) {
   const normalizedXcodeVersion = normalizeLineEndings(xcodeVersion).trim();
   if (!normalizedXcodeVersion) {
@@ -1754,11 +1870,9 @@ export function computeIosIntermediatesCacheKeys({
     );
   }
   const normalizedArchs = String(simulatorArchs ?? '').trim();
-  const normalizedSwiftFiles = [...swiftFiles]
-    .map((file) => ({
-      path: file.path.replaceAll('\\', '/'),
-      content: normalizeLineEndings(file.content),
-    }))
+  const normalizedAppVersion = String(appVersion ?? '').trim();
+  const normalizedInputFiles = [...inputFiles]
+    .map(normalizeCacheInputFile)
     .sort((left, right) => left.path.localeCompare(right.path));
 
   const xcodeKey = sha256Hex(
@@ -1773,9 +1887,10 @@ export function computeIosIntermediatesCacheKeys({
       spmKey,
       xcodeVersion: normalizedXcodeVersion,
       simulatorArchs: normalizedArchs,
+      appVersion: normalizedAppVersion,
       pbxproj: normalizeLineEndings(pbxprojContent),
       debugXcconfig: normalizeLineEndings(debugXcconfigContent),
-      swiftFiles: normalizedSwiftFiles,
+      inputFiles: normalizedInputFiles,
     }),
   );
 
@@ -1789,6 +1904,7 @@ export function computeIosCacheKeys({
   rootDir = projectRoot,
   spmOnly = false,
   env = process.env,
+  arch = process.arch,
   xcodeVersion,
   execFileSyncImpl = execFileSync,
 } = {}) {
@@ -1813,19 +1929,22 @@ export function computeIosCacheKeys({
 
   const resolvedXcodeVersion =
     xcodeVersion ?? env.TURNLEAF_XCODE_VERSION?.trim() ?? readXcodeVersion(execFileSyncImpl);
+  const resolvedSimulatorArchs = resolveSimulatorArchs({ env, arch });
   const pbxprojContent = readFileSync(
     join(rootDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj'),
     'utf8',
   );
   const debugXcconfigContent = readFileSync(join(rootDir, 'ios', 'debug.xcconfig'), 'utf8');
-  const swiftFiles = readIosSwiftFiles(join(rootDir, 'ios', 'App', 'App'));
+  const appVersion = readIosAppVersion(rootDir, packageLockContent);
+  const inputFiles = readIosXcodeInputFiles(rootDir);
   const { xcodeKey, intermediatesKey } = computeIosIntermediatesCacheKeys({
     spmKey,
     xcodeVersion: resolvedXcodeVersion,
-    simulatorArchs: env.TURNLEAF_IOS_SIMULATOR_ARCHS ?? '',
+    simulatorArchs: resolvedSimulatorArchs,
     pbxprojContent,
     debugXcconfigContent,
-    swiftFiles,
+    appVersion,
+    inputFiles,
   });
 
   return {
