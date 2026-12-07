@@ -419,13 +419,19 @@ export async function startFixture({
   let foreignAuthHeaders = 0;
   let requestCount = 0;
   let inFlightRequests = 0;
+  let seriesListRequests = 0;
+  let seriesDetailRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   let redirectSameOrigin = sameOriginRedirects;
   let holdDownloads = gateDownloads;
   let secondaryBook = false;
+  let chapterTitle = title;
+  let includeExtraChapter = false;
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
+  const seriesCreatedUtc = '2026-09-01T00:00:00Z';
+  const extraChapterTitle = 'Field Notes Appendix';
   const offlineRequests = [];
   const hostileRequests = [];
   const notFoundPaths = [];
@@ -496,15 +502,50 @@ export async function startFixture({
       case '/api/ReadingList/lists':
         body = [];
         break;
-      case '/api/Series/v2':
-        body = [
-          { id: 1, libraryId: 1, name: seriesTitle, format: 3, pages: 4, pagesRead },
-          ...(secondaryBook
-            ? [{ id: 2, libraryId: 1, name: secondaryTitle, format: 3, pages: 2, pagesRead: 0 }]
-            : []),
-        ];
+      case '/api/Series/v2': {
+        const pageNumber = Number.parseInt(
+          requestUrl.searchParams.get('pageNumber') ??
+            requestUrl.searchParams.get('PageNumber') ??
+            '1',
+          10,
+        );
+        if (pageNumber <= 1) seriesListRequests += 1;
+        body =
+          pageNumber > 1
+            ? []
+            : [
+                {
+                  id: 1,
+                  libraryId: 1,
+                  name: seriesTitle,
+                  format: 3,
+                  pages: 4,
+                  pagesRead,
+                  created: seriesCreatedUtc,
+                  latestReadDate:
+                    uploads.length > 0 ? '2026-09-08T12:00:00Z' : '0001-01-01T00:00:00',
+                  lastChapterAddedUtc: seriesCreatedUtc,
+                },
+                ...(secondaryBook
+                  ? [
+                      {
+                        id: 2,
+                        libraryId: 1,
+                        name: secondaryTitle,
+                        format: 3,
+                        pages: 2,
+                        pagesRead: 0,
+                        created: seriesCreatedUtc,
+                        latestReadDate: '0001-01-01T00:00:00',
+                        lastChapterAddedUtc: seriesCreatedUtc,
+                      },
+                    ]
+                  : []),
+              ];
         break;
+      }
       case '/api/Series/series-detail': {
+        seriesDetailRequests += 1;
         const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
         const isSecondary = secondaryBook && seriesId === 2;
         body = isSecondary
@@ -531,8 +572,8 @@ export async function startFixture({
                 },
               ],
             }
-          : {
-              volumes: [
+          : (() => {
+              const volumes = [
                 {
                   id: 1,
                   number: 1,
@@ -543,8 +584,8 @@ export async function startFixture({
                       volumeId: 1,
                       minNumber: 1,
                       sortOrder: 1,
-                      title,
-                      titleName: title,
+                      title: chapterTitle,
+                      titleName: chapterTitle,
                       pages: 2,
                       pagesRead: volumeOnePagesRead,
                       format: 3,
@@ -571,8 +612,30 @@ export async function startFixture({
                     },
                   ],
                 },
-              ],
-            };
+              ];
+              if (includeExtraChapter) {
+                volumes.push({
+                  id: 3,
+                  number: 3,
+                  minNumber: 3,
+                  chapters: [
+                    {
+                      id: 3,
+                      volumeId: 3,
+                      minNumber: 3,
+                      sortOrder: 3,
+                      title: extraChapterTitle,
+                      titleName: extraChapterTitle,
+                      pages: 2,
+                      pagesRead: 0,
+                      format: 3,
+                      files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
+                    },
+                  ],
+                });
+              }
+              return { volumes };
+            })();
         break;
       }
       case '/api/Image/chapter-cover':
@@ -789,6 +852,12 @@ export async function startFixture({
     get inFlightRequests() {
       return inFlightRequests;
     },
+    get seriesListRequests() {
+      return seriesListRequests;
+    },
+    get seriesDetailRequests() {
+      return seriesDetailRequests;
+    },
     offlineRequests,
     hostileRequests,
     notFoundPaths,
@@ -810,6 +879,12 @@ export async function startFixture({
     },
     releaseDownloads() {
       for (const gate of [...pendingDownloadGates]) gate.release();
+    },
+    setChapterTitle(nextTitle) {
+      chapterTitle = nextTitle;
+    },
+    setExtraChapter(enabled) {
+      includeExtraChapter = Boolean(enabled);
     },
     close() {
       for (const gate of [...pendingDownloadGates]) gate.abort();
@@ -1311,6 +1386,17 @@ function assertRedirectIsolation(fixture) {
   }
 }
 
+export async function readSqliteSeriesFingerprints(web) {
+  const response = await web.evaluate(
+    `Capacitor.Plugins.CapacitorSQLite.query({
+      database: 'turnleaf',
+      statement: 'SELECT server_id, series_id, library_id, name, format, pages, pages_read, created, latest_read_date, last_chapter_added_utc, cover_token, updated_at FROM series_fingerprints ORDER BY series_id ASC',
+      values: [],
+    })`,
+  );
+  return Array.isArray(response?.values) ? response.values : [];
+}
+
 export async function assertLaunchMode(web) {
   const expectedLaunchMode = await web.evaluate(
     "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
@@ -1378,6 +1464,15 @@ async function run() {
     await waitFor('catalog book card', () =>
       web.evaluate("Boolean(document.querySelector('[data-book-open]'))"),
     );
+    await waitFor('persisted initial series_fingerprints row', async () => {
+      const fingerprints = await readSqliteSeriesFingerprints(web);
+      return (
+        fingerprints.length === 1 &&
+        Number(fingerprints[0]?.series_id) === 1 &&
+        Number(fingerprints[0]?.pages_read) === 0 &&
+        fingerprints[0]?.created === '2026-09-01T00:00:00Z'
+      );
+    });
     await waitFor('blocked cross-origin cover redirect', () => fixture.coverRedirects >= 1);
     await waitFor('attempt redirected EPUB download', () =>
       web.evaluate(click('[data-book-open]')),
@@ -1769,6 +1864,106 @@ async function run() {
       web.evaluate(continueReadingNextVolume(volumeTwoTitle, title)),
     );
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
+
+    // Reconnect syncAndRefresh runs progress upload and catalog refresh concurrently, so reload once
+    // after /api/Reader/progress settles to let automatic startup delta refresh observe pagesRead=1.
+    const listBeforeProgressedDelta = fixture.seriesListRequests;
+    await web.evaluate('window.__turnleafDeltaReloadMarker = true; window.location.reload(); true');
+    await waitFor('online delta reload navigation', () =>
+      web.evaluate('window.__turnleafDeltaReloadMarker !== true'),
+    );
+    await waitFor(
+      'series list fetch on progressed delta reload',
+      () => fixture.seriesListRequests > listBeforeProgressedDelta,
+    );
+    await waitFor('updated series_fingerprints row after automatic delta refresh', async () => {
+      const fingerprints = await readSqliteSeriesFingerprints(web);
+      return (
+        fingerprints.length === 2 &&
+        Number(fingerprints[0]?.series_id) === 1 &&
+        Number(fingerprints[0]?.pages_read) === 1 &&
+        Number(fingerprints[1]?.series_id) === 2 &&
+        Number(fingerprints[1]?.pages_read) === 0
+      );
+    });
+    await waitFor('settled library toolbar after progressed delta reload', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
+
+    // Mutate chapters in /api/Series/series-detail without changing SeriesDto summary fields on /api/Series/v2:
+    // verify automatic delta refresh skips series-detail, then verify manual "Refresh library" bypasses
+    // series_fingerprints to add, edit, and evict chapters.
+    fixture.setExtraChapter(true);
+    const listBeforeUnchangedDelta = fixture.seriesListRequests;
+    const detailBeforeUnchangedDelta = fixture.seriesDetailRequests;
+    await web.evaluate(
+      'window.__turnleafUnchangedDeltaReloadMarker = true; window.location.reload(); true',
+    );
+    await waitFor('unchanged delta reload navigation', () =>
+      web.evaluate('window.__turnleafUnchangedDeltaReloadMarker !== true'),
+    );
+    await waitFor(
+      'series list fetch on unchanged delta reload',
+      () => fixture.seriesListRequests > listBeforeUnchangedDelta,
+    );
+    await waitFor('settled library toolbar after unchanged delta reload', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
+    if (fixture.seriesDetailRequests !== detailBeforeUnchangedDelta) {
+      throw new Error(
+        `Expected automatic delta refresh to skip series-detail when SeriesDto is unchanged (before=${detailBeforeUnchangedDelta}, after=${fixture.seriesDetailRequests}).`,
+      );
+    }
+
+    const detailBeforeAddRefresh = fixture.seriesDetailRequests;
+    await waitFor('manual refresh for added chapter', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor(
+      'series-detail fetch on manual refresh',
+      () => fixture.seriesDetailRequests > detailBeforeAddRefresh,
+    );
+    await waitFor('added chapter card after manual refresh', () =>
+      web.evaluate(`Boolean(document.querySelector('[aria-label^="Open Field Notes Appendix"]'))`),
+    );
+
+    const revisedTitle = `${title} (Revised)`;
+    fixture.setExtraChapter(false);
+    fixture.setChapterTitle(revisedTitle);
+    const detailBeforeDeleteRefresh = fixture.seriesDetailRequests;
+    await waitFor('manual refresh after chapter deletion and title edit', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor(
+      'series-detail fetch for chapter deletion and title edit',
+      () => fixture.seriesDetailRequests > detailBeforeDeleteRefresh,
+    );
+    await waitFor('deleted unretained chapter evicted and downloaded chapter title updated', () =>
+      web.evaluate(
+        `!document.querySelector('[aria-label^="Open Field Notes Appendix"]') &&
+         Boolean(document.querySelector('[aria-label="Open ${revisedTitle}, ${title}, downloaded for offline reading, 50% complete"]'))`,
+      ),
+    );
+    const finalFingerprints = await readSqliteSeriesFingerprints(web);
+    if (
+      finalFingerprints.length !== 2 ||
+      Number(finalFingerprints[0]?.series_id) !== 1 ||
+      Number(finalFingerprints[0]?.pages_read) !== 1 ||
+      Number(finalFingerprints[1]?.series_id) !== 2 ||
+      Number(finalFingerprints[1]?.pages_read) !== 0
+    ) {
+      throw new Error(
+        `Expected persisted series_fingerprints rows for series 1 (pages_read=1) and series 2 (pages_read=0) after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
+      );
+    }
     assertNoHostileRequests(fixture, 'completing reconnect sync');
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {

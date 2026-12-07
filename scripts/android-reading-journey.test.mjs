@@ -7,6 +7,13 @@ import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
 import { mapSeriesToBooks } from '../src/lib/kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import {
+  hasCompleteSeriesSummary,
+  mapSeriesToBooks,
+  partitionSeriesDelta,
+  toSeriesFingerprint,
+} from '../src/lib/kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
+import {
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,

@@ -26,6 +26,7 @@ import {
   getReadingState,
   getSeriesSyncState,
   getSyncStatus,
+  markBookCompleted,
   markDownloaded,
   removeDownload,
   reconcileBooks,
@@ -47,7 +48,15 @@ import {
   saveWantToReadShelf,
 } from '../database/shelves';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
-import { cacheCover } from '../downloads/native-download';
+import { cacheCover, downloadEpub, EpubTransferError } from '../downloads/native-download';
+import {
+  createIssue51MutatedDetail,
+  issue51SeriesSummary,
+} from '../kavita/fixtures/issue-51-catalog';
+import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
+import { mapSeriesToBooks } from '../kavita/mapper';
+import { KavitaError } from '../kavita/redirects';
+import type { KavitaSeriesDetail } from '../kavita/types';
 import {
   NATIVE_NETWORK_SETTLE_DELAY_MS,
   getSettledNativeTransportGeneration,
@@ -611,6 +620,13 @@ beforeEach(async () => {
   verifyDownloadedEpubMock.mockClear();
   clearCoverCacheMock.mockClear();
   clearDownloadedBooksMock.mockClear();
+  vi.mocked(downloadEpub).mockReset();
+  vi.mocked(downloadEpub).mockImplementation(async () => ({
+    relativePath: 'books/book-1.epub',
+    nativeUri: 'file:///books/book-1.epub',
+    webViewUrl: 'blob:books/book-1.epub',
+    size: 1024,
+  }));
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: new MemoryStorage(),
@@ -1272,6 +1288,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
     let currentRemoteSeries = initialSeries.map((item) => ({ ...item }));
     const fetchedSeriesIds: number[] = [];
+    let seriesListCalls = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
@@ -1279,6 +1296,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
       }
       if (url.pathname === '/api/Series/v2') {
+        seriesListCalls += 1;
         return jsonResponse(currentRemoteSeries);
       }
       if (url.pathname === '/api/Series/series-detail') {
@@ -1319,10 +1337,29 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return Boolean(refreshBtn && !refreshBtn.disabled);
     });
 
-    // Unchanged manual refresh calls getSeriesDetail zero times
+    // Automatic reconnect refresh on unchanged catalog calls getSeriesDetail zero times
     fetchedSeriesIds.length = 0;
-    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    seriesListCalls = 0;
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    window.dispatchEvent(new Event('offline'));
+    flushSync();
+
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    flushSync();
+    await waitForCondition(() => seriesListCalls >= 1);
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
     expect(fetchedSeriesIds).toEqual([]);
 
     // Mutate pages (series 2), pagesRead (series 3), latestReadDate (series 4), and lastChapterAddedUtc (series 5); keep series 1 unchanged
@@ -1334,7 +1371,22 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       { ...initialSeries[4]!, lastChapterAddedUtc: '2026-03-12T00:00:00Z' },
     ];
 
-    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    seriesListCalls = 0;
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    window.dispatchEvent(new Event('offline'));
+    flushSync();
+
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    flushSync();
     await waitForCondition(() => fetchedSeriesIds.length === 4);
     await waitForCondition(() => Boolean(target.textContent?.includes('Delta Series 2 (140p)')));
 
@@ -1342,6 +1394,12 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const updatedBooks = await getBooks(server.id);
     expect(updatedBooks.find((b) => b.seriesId === 2)?.pages).toBe(140);
     expect(updatedBooks.find((b) => b.seriesId === 3)?.pagesRead).toBe(25);
+
+    // Explicit manual "Refresh library" bypasses delta cache and revalidates all 5 series
+    fetchedSeriesIds.length = 0;
+    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    await waitForCondition(() => fetchedSeriesIds.length === 5);
+    expect(fetchedSeriesIds.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
   });
 
   it('isolates HTTP 404 on a missing series while updating healthy series, retaining downloaded books, and redacting diagnostics', async () => {
@@ -4844,6 +4902,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       };
     });
 
+    let seriesListCalls = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Library/libraries') {
@@ -4853,6 +4912,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         const pageNumber = Number(
           url.searchParams.get('PageNumber') ?? url.searchParams.get('pageNumber') ?? '1',
         );
+        if (pageNumber === 1) seriesListCalls += 1;
         return jsonResponse(pageNumber === 1 ? seriesCatalog : []);
       }
       if (url.pathname === '/api/Series/series-detail') {
@@ -4957,10 +5017,25 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await saveLocalProgress(secondaryBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.5, 1);
     await expect(getPendingSync(server.id)).resolves.toEqual([]);
 
-    // Trigger manual refresh with identical series summaries: zero getSeriesDetail calls, secondary progress preserved.
+    // Trigger automatic reconnect refresh with identical series summaries: zero getSeriesDetail calls, secondary progress preserved.
     detailSeriesCalls.length = 0;
-    target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    seriesListCalls = 0;
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    window.dispatchEvent(new Event('offline'));
     flushSync();
+
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    for (const listener of [...networkListeners]) {
+      listener({ connected: true, connectionType: 'wifi' });
+    }
+    window.dispatchEvent(new Event('online'));
+    flushSync();
+    await waitForCondition(() => seriesListCalls >= 1);
     await waitForCondition(
       () => !target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')?.disabled,
     );
@@ -6930,7 +7005,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(savedBooks).toHaveLength(10_000);
   }, 20_000);
 
-  it('skips getBooks and getServerShelves during a refresh when the catalog and shelves are unchanged', async () => {
+  it('bypasses the delta cache but skips shelf fetches on manual refresh when shelves are unchanged', async () => {
     const remoteSeries = {
       id: 1,
       libraryId: 1,
@@ -7028,7 +7103,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return Boolean(refreshBtn && !refreshBtn.disabled);
     });
 
-    expect(nativeRuntime.getBooksCalls).toBe(0);
+    expect(nativeRuntime.getBooksCalls).toBe(1);
     expect(nativeRuntime.getServerShelvesCalls).toBe(0);
   });
 

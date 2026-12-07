@@ -3562,6 +3562,34 @@ export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncSt
   return { fingerprints, seriesIdsWithBooks };
 }
 
+export async function deleteSeriesFingerprint(serverId: string, seriesId: number): Promise<void> {
+  if (!Capacitor.isNativePlatform()) {
+    updateBrowserState((state) => {
+      const key = `${serverId}:${seriesId}`;
+      if (!state.seriesFingerprints || !(key in state.seriesFingerprints)) return false;
+      delete state.seriesFingerprints[key];
+    });
+    return;
+  }
+  await runNativeWriteStatement(
+    'DELETE FROM series_fingerprints WHERE server_id = ? AND series_id = ?',
+    [serverId, seriesId],
+  );
+}
+
+export async function reconcileSeriesBooks(
+  serverId: string,
+  seriesId: number,
+  books: BookRecord[],
+  options: Omit<ReconcileBooksOptions, 'preserveMissing' | 'reconciledSeriesIds'> = {},
+): Promise<Map<string, string>> {
+  return reconcileBooks(serverId, books, {
+    ...options,
+    preserveMissing: true,
+    reconciledSeriesIds: new Set([seriesId]),
+  });
+}
+
 /**
  * Reconcile a successful Kavita metadata snapshot. Complete snapshots remove
  * books that are gone remotely unless local state retains them; partial

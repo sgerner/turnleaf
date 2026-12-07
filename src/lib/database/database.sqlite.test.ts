@@ -3941,6 +3941,164 @@ describe('native metadata transactions against SQLite', () => {
     expect(activePending).toEqual([]);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
+
+  it('reconciles scopedSeriesIds atomically without disturbing other series or locally retained chapters', async () => {
+    const { db, adapter } = await setupPrimaryDatabase();
+    const fp82: SeriesFingerprint = {
+      seriesId: 82,
+      libraryId: 1,
+      name: 'Monarchies',
+      format: 3,
+      pages: 44,
+      pagesRead: 0,
+      created: '2026-09-05T18:30:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-09-05T18:30:00Z',
+      coverToken: 'series82.webp',
+    };
+    const fp99: SeriesFingerprint = {
+      seriesId: 99,
+      libraryId: 1,
+      name: 'Other Series',
+      format: 3,
+      pages: 100,
+      pagesRead: 10,
+      created: '2026-09-01T00:00:00Z',
+      latestReadDate: '2026-09-02T00:00:00Z',
+      lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+    };
+
+    const ch1407Ghost = createTestBook({
+      id: 'primary:82:1407',
+      serverId: 'primary',
+      seriesId: 82,
+      volumeId: 189,
+      chapterId: 1407,
+      title: 'Vol 4 (Deleted Unretained)',
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    const ch1408Downloaded = createTestBook({
+      id: 'primary:82:1408',
+      serverId: 'primary',
+      seriesId: 82,
+      volumeId: 190,
+      chapterId: 1408,
+      title: 'Vol 5 (Deleted Downloaded)',
+      downloadPath: 'books/primary-82-1408.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    });
+    const ch1410Noted = createTestBook({
+      id: 'primary:82:1410',
+      serverId: 'primary',
+      seriesId: 82,
+      volumeId: 192,
+      chapterId: 1410,
+      title: 'Vol 7 (Deleted With Annotation)',
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    const ch1409Active = createTestBook({
+      id: 'primary:82:1409',
+      serverId: 'primary',
+      seriesId: 82,
+      volumeId: 191,
+      chapterId: 1409,
+      title: 'Vol 6 (Original)',
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    const otherSeriesBook = createTestBook({
+      id: 'primary:99:2001',
+      serverId: 'primary',
+      seriesId: 99,
+      volumeId: 1,
+      chapterId: 2001,
+      title: 'Untouched Series Book',
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [ch1407Ghost, ch1408Downloaded, ch1410Noted, ch1409Active, otherSeriesBook],
+      '2026-09-10T00:00:00.000Z',
+      false,
+      null,
+      { seriesFingerprints: [fp82, fp99] },
+    );
+
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?), (?, ?, ?)').run(
+      'readerReturnStack:primary:82:1407',
+      '[]',
+      '2026-09-10T00:00:00Z',
+      'readerBookmarks:primary:82:1407',
+      '[]',
+      '2026-09-10T00:00:00Z',
+    );
+    db.prepare(
+      `INSERT INTO annotations (id, book_id, cfi, excerpt, created_at, updated_at, sync_state)
+       VALUES ('ann-1', 'primary:82:1410', 'epubcfi(/6/4)', 'Highlighted passage', '2026-09-10T00:00:00Z', '2026-09-10T00:00:00Z', 'local')`,
+    ).run();
+
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [{ ...ch1409Active, title: 'Vol 6 (Revised)' }],
+      '2026-09-11T00:00:00.000Z',
+      true,
+      null,
+      {
+        reconciledSeriesIds: new Set([82]),
+        seriesFingerprints: [{ ...fp82, pages: 30 }],
+      },
+    );
+
+    expect(readBook(db, 'primary:82:1407')).toBeUndefined();
+    expect(readBook(db, 'primary:82:1408')).toMatchObject({
+      remote_available: 0,
+      download_status: 'available',
+    });
+    expect(readBook(db, 'primary:82:1410')).toMatchObject({
+      remote_available: 0,
+    });
+    expect(readBook(db, 'primary:82:1409')).toMatchObject({
+      title: 'Vol 6 (Revised)',
+      remote_available: 1,
+    });
+    expect(readBook(db, 'primary:99:2001')).toMatchObject({
+      title: 'Untouched Series Book',
+      remote_available: 1,
+    });
+    expect(
+      db.prepare("SELECT key FROM preferences WHERE key LIKE '%primary:82:1407'").all(),
+    ).toEqual([]);
+    expect(
+      db.prepare('SELECT series_id, pages FROM series_fingerprints ORDER BY series_id').all(),
+    ).toEqual([
+      { series_id: 82, pages: 30 },
+      { series_id: 99, pages: 100 },
+    ]);
+
+    // Empty scoped reconciliation removes fingerprint 82 and unretained 1409 while leaving series 99 intact.
+    await reconcileBooksInTransaction(
+      adapter,
+      'primary',
+      [],
+      '2026-09-12T00:00:00.000Z',
+      true,
+      null,
+      { reconciledSeriesIds: new Set([82]) },
+    );
+    expect(readBook(db, 'primary:82:1409')).toBeUndefined();
+    expect(readBook(db, 'primary:82:1408')).toMatchObject({ remote_available: 0 });
+    expect(readBook(db, 'primary:99:2001')).toMatchObject({ remote_available: 1 });
+    expect(
+      db.prepare('SELECT series_id FROM series_fingerprints ORDER BY series_id').all(),
+    ).toEqual([{ series_id: 99 }]);
+  });
 });
 
 const EXPECTED_FINAL_V16_BOOK_COLUMNS = [

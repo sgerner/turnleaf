@@ -7,6 +7,7 @@ import {
   EpubValidationError,
   prepareDownloadedEpub,
 } from '../downloads/epub-validation';
+import { createIssue51MutatedDetail, issue51SeriesSummary } from './fixtures/issue-51-catalog';
 import { issue51VolumeDetail } from './fixtures/issue-51-volume-detail';
 import {
   bookCoverKey,
@@ -1025,7 +1026,7 @@ it('detects series summary changes across pages, pagesRead, latestReadDate, last
   expect(
     matchesSeriesFingerprint(
       saved,
-      toSeriesFingerprint({ ...baseline, lastModifiedUtc: '2026-02-12T00:00:00Z' }),
+      toSeriesFingerprint({ ...baseline, lastFolderScanned: '2026-02-12T00:00:00Z' }),
     ),
   ).toBe(false);
 

@@ -3586,6 +3586,15 @@ it('verifies checkpoint busy status, refused journal_mode transitions, missing n
   ]);
 });
 
+it('deletes a single series fingerprint on native SQLite via parameterized write', async () => {
+  const { deleteSeriesFingerprint } = await import('./database');
+  await deleteSeriesFingerprint('primary', 82);
+  expect(mocks.db.run).toHaveBeenCalledWith(
+    'DELETE FROM series_fingerprints WHERE server_id = ? AND series_id = ?',
+    ['primary', 82],
+  );
+});
+
 it('uses half-open key/book_id ranges and NOT EXISTS study filters in native getPreferencesByPrefix, restoreReadingNotesBackup, and getBookNoteMetadata', async () => {
   const {
     getBookNoteMetadata,

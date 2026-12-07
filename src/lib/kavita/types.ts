@@ -39,7 +39,6 @@ export interface KavitaSeries {
   coverImage?: string | null;
   hasCoverImage?: boolean | null;
   coverImageLocked?: boolean | null;
-  lastModifiedUtc?: string | null;
   lastFolderScanned?: string | null;
 }
 
