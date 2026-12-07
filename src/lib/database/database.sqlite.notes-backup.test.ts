@@ -647,4 +647,298 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       hasLocalData: true,
     });
   });
+
+  it('batches multi-row study upserts, chunks executeSet within 200 statements and 1 MiB, skips full FROM books scan when catalogBooks is provided, and guards against concurrently deleted books', async () => {
+    vi.resetModules();
+    const queries: string[] = [];
+    const executeSetBatches: Array<{ count: number; bytes: number; statements: string[] }> = [];
+    const baseCreateAdapter = native.createAdapter!;
+    native.createAdapter = () => {
+      const adapter = baseCreateAdapter() as ReturnType<typeof createSqliteTestAdapter>;
+      return {
+        ...adapter,
+        async query(statement: string, values?: unknown[]) {
+          queries.push(statement);
+          return adapter.query(statement, values);
+        },
+        async executeSet(
+          tasks: Array<{ statement: string; values: unknown[] }>,
+          transaction?: boolean,
+        ) {
+          executeSetBatches.push({
+            count: tasks.length,
+            bytes: Buffer.byteLength(JSON.stringify(tasks), 'utf8'),
+            statements: tasks.map((task) => task.statement),
+          });
+          return adapter.executeSet(tasks, transaction);
+        },
+      };
+    };
+
+    const database = await import('./database');
+
+    const serverId = testServer.id;
+    await database.saveServer(testServer);
+    const persistedBooks = Array.from({ length: 45 }, (_, index) =>
+      createTestBook({
+        id: `${serverId}:${index + 1}:${(index + 1) * 10}:${(index + 1) * 100}`,
+        serverId,
+        libraryId: 1,
+        seriesId: index + 1,
+        volumeId: index + 1,
+        chapterId: (index + 1) * 10,
+        fileId: (index + 1) * 100,
+        title: `Scale Book ${index + 1}`,
+        author: 'Author Name',
+        series: 'Scale Series',
+        chapterKey: `isbn:978000000${String(index + 1).padStart(4, '0')}`,
+      }),
+    );
+    await database.reconcileBooks(serverId, persistedBooks);
+
+    // Simulate a hydrated book that was concurrently deleted before restore runs.
+    const deletedHydratedBook = createTestBook({
+      id: `${serverId}:999:9990:99900`,
+      serverId,
+      libraryId: 1,
+      seriesId: 999,
+      volumeId: 999,
+      chapterId: 9990,
+      fileId: 99900,
+      title: 'Concurrently Deleted Book',
+      author: 'Author Name',
+      series: null,
+      chapterKey: null,
+    });
+
+    queries.length = 0;
+    executeSetBatches.length = 0;
+
+    // Create a backup with 45 persisted books (each with 6 annotations & 6 bookmarks -> 270 annotations + 270 bookmarks)
+    // plus the concurrently deleted hydrated book, with large notes to also exercise byte-size chunking.
+    const largeNote = 'N'.repeat(1_800);
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          ...persistedBooks.map((book, bookIndex) => ({
+            bookId: book.id,
+            title: book.title,
+            author: book.author,
+            series: book.series,
+            libraryId: book.libraryId,
+            seriesId: book.seriesId,
+            chapterId: book.chapterId,
+            fileId: book.fileId ?? null,
+            chapterKey: book.chapterKey ?? null,
+            bookmarks: Array.from({ length: 6 }, (_, bmIndex) => ({
+              id: `bm-${bookIndex}-${bmIndex}`,
+              cfi: `epubcfi(/6/4!/4/${bookIndex}/${bmIndex})`,
+              href: 'ch1.xhtml',
+              percentage: 0.1 * (bmIndex + 1),
+              label: `Bookmark ${bmIndex}`,
+              savedAt: '2026-10-01T00:00:00.000Z',
+            })),
+            annotations: Array.from({ length: 6 }, (_, annIndex) => ({
+              id: `ann-${bookIndex}-${annIndex}`,
+              cfi: `epubcfi(/6/6!/4/${bookIndex}/${annIndex})`,
+              excerpt: `Excerpt ${bookIndex}-${annIndex}`,
+              note: `${largeNote}-${bookIndex}-${annIndex}`,
+              createdAt: '2026-10-01T00:00:00.000Z',
+              href: 'ch1.xhtml',
+              chapter: 'Chapter 1',
+              percentage: 0.2,
+            })),
+          })),
+          {
+            bookId: deletedHydratedBook.id,
+            title: deletedHydratedBook.title,
+            author: deletedHydratedBook.author,
+            series: deletedHydratedBook.series,
+            bookmarks: [
+              {
+                id: 'bm-deleted',
+                cfi: 'epubcfi(/6/4!/4/999)',
+                href: 'ch1.xhtml',
+                percentage: 0.5,
+                label: 'Deleted book bookmark',
+                savedAt: '2026-10-01T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+        ],
+        'e'.repeat(64),
+      ),
+    );
+
+    const matchedIdsReported: string[] = [];
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      backup,
+      serverId,
+      () => true,
+      {
+        catalogBooks: [...persistedBooks, deletedHydratedBook],
+        onMatchedBookIds: (ids) => {
+          matchedIdsReported.push(...ids);
+        },
+      },
+    );
+
+    expect(outcome).toEqual({
+      matchedBookCount: 45,
+      stagedBookCount: 1,
+      skippedBookCount: 0,
+    });
+    expect(matchedIdsReported).toHaveLength(45);
+    expect(matchedIdsReported).not.toContain(deletedHydratedBook.id);
+
+    // Must skip 9-column full catalog scan and use chunked ID confirmation instead
+    expect(queries.some((sql) => sql.includes('SELECT id, library_id, series_id'))).toBe(false);
+    expect(
+      queries.some((sql) => sql.includes('SELECT id FROM books WHERE server_id = ? AND id IN (')),
+    ).toBe(true);
+
+    // Every executeSet batch must stay within 200 statements and 1 MiB serialized JSON
+    expect(executeSetBatches.length).toBeGreaterThanOrEqual(2);
+    for (const batch of executeSetBatches) {
+      expect(batch.count).toBeLessThanOrEqual(200);
+      expect(batch.bytes).toBeLessThanOrEqual(1024 * 1024);
+    }
+
+    // Study upserts must be multi-row (far fewer than 270 annotation + 270 bookmark statements)
+    const allStatements = executeSetBatches.flatMap((batch) => batch.statements);
+    const annotationInserts = allStatements.filter((sql) =>
+      sql.startsWith('INSERT INTO annotations'),
+    );
+    const bookmarkInserts = allStatements.filter((sql) => sql.startsWith('INSERT INTO bookmarks'));
+    expect(annotationInserts.length).toBeGreaterThan(0);
+    expect(annotationInserts.length).toBeLessThan(30);
+    expect(bookmarkInserts.length).toBeGreaterThan(0);
+    expect(bookmarkInserts.length).toBeLessThan(30);
+
+    // Foreign key integrity preserved and all 270 annotations + 270 bookmarks committed
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    const annotationCount = native
+      .database!.prepare('SELECT COUNT(*) AS count FROM annotations')
+      .get() as { count: number };
+    const bookmarkCount = native
+      .database!.prepare('SELECT COUNT(*) AS count FROM bookmarks')
+      .get() as { count: number };
+    expect(annotationCount.count).toBe(270);
+    expect(bookmarkCount.count).toBe(270);
+  });
+
+  it('batches removed study record deletes with IN (...) predicates and stops between executeSet chunks when shouldCommit turns false', async () => {
+    vi.resetModules();
+    const executedStatements: string[] = [];
+    let cancelAfterCalls: number | null = null;
+    let restoreExecuteSetCalls = 0;
+    let keepCommitting = true;
+    const baseCreateAdapter = native.createAdapter!;
+    native.createAdapter = () => {
+      const adapter = baseCreateAdapter() as ReturnType<typeof createSqliteTestAdapter>;
+      return {
+        ...adapter,
+        async executeSet(
+          tasks: Array<{ statement: string; values: unknown[] }>,
+          transaction?: boolean,
+        ) {
+          for (const task of tasks) executedStatements.push(task.statement);
+          const result = await adapter.executeSet(tasks, transaction);
+          if (cancelAfterCalls !== null) {
+            restoreExecuteSetCalls += 1;
+            if (restoreExecuteSetCalls >= cancelAfterCalls) {
+              keepCommitting = false;
+            }
+          }
+          return result;
+        },
+      };
+    };
+
+    const database = await import('./database');
+
+    const serverId = testServer.id;
+    await database.saveServer(testServer);
+    const books = Array.from({ length: 40 }, (_, index) =>
+      createTestBook({
+        id: `${serverId}:${index + 1}:${(index + 1) * 10}:${(index + 1) * 100}`,
+        serverId,
+        libraryId: 1,
+        seriesId: index + 1,
+        volumeId: index + 1,
+        chapterId: (index + 1) * 10,
+        fileId: (index + 1) * 100,
+        title: `Batch Book ${index + 1}`,
+        author: 'Author',
+        series: null,
+      }),
+    );
+    await database.reconcileBooks(serverId, books);
+
+    const firstBook = books[0]!;
+    const initialBookmarks = Array.from({ length: 10 }, (_, index) => ({
+      id: `bm-del-${index}`,
+      cfi: `epubcfi(/6/4!/4/${index})`,
+      href: 'ch1.xhtml',
+      percentage: 0.05 * (index + 1),
+      label: `BM ${index}`,
+      savedAt: '2026-10-01T00:00:00.000Z',
+    }));
+    await database.setPreference(
+      bookmarksPreferenceKey(firstBook.id),
+      JSON.stringify(initialBookmarks),
+    );
+    executedStatements.length = 0;
+
+    // 1. Remove 8 of the 10 bookmarks in one preference update -> should emit a single batched IN (...) delete statement
+    await database.setPreference(
+      bookmarksPreferenceKey(firstBook.id),
+      JSON.stringify(initialBookmarks.slice(0, 2)),
+    );
+    const deleteBookmarkStatements = executedStatements.filter((sql) =>
+      sql.startsWith('DELETE FROM bookmarks WHERE book_id=? AND id IN ('),
+    );
+    expect(deleteBookmarkStatements).toHaveLength(1);
+    const remainingCount = native
+      .database!.prepare('SELECT COUNT(*) AS count FROM bookmarks')
+      .get() as { count: number };
+    expect(remainingCount.count).toBe(2);
+
+    // 2. Multi-batch restore stops between executeSet chunks when shouldCommit() turns false
+    cancelAfterCalls = 1;
+    restoreExecuteSetCalls = 0;
+    const largeNote = 'X'.repeat(2_000);
+    const multiBatchBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        books.map((book, bookIndex) => ({
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [],
+          annotations: Array.from({ length: 6 }, (_, annIndex) => ({
+            id: `ann-cancel-${bookIndex}-${annIndex}`,
+            cfi: `epubcfi(/6/6!/4/${bookIndex}/${annIndex})`,
+            excerpt: `Excerpt ${bookIndex}-${annIndex}`,
+            note: `${largeNote}-${bookIndex}-${annIndex}`,
+            createdAt: '2026-10-01T00:00:00.000Z',
+          })),
+        })),
+        'f'.repeat(64),
+      ),
+    );
+    const cancelledOutcome = await database.restoreReadingNotesBackupForCatalog(
+      multiBatchBackup,
+      serverId,
+      () => keepCommitting,
+      { catalogBooks: books },
+    );
+    expect(cancelledOutcome).toEqual({
+      matchedBookCount: 0,
+      stagedBookCount: 0,
+      skippedBookCount: 0,
+    });
+    expect(restoreExecuteSetCalls).toBe(1);
+  });
 });

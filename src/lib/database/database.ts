@@ -1100,12 +1100,54 @@ function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
   }));
 }
 
+const NATIVE_RESTORE_STATEMENT_BATCH_LIMIT = 200;
+const NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES = 1024 * 1024;
+const utf8ByteEncoder = new TextEncoder();
+
+function estimateStatementSetEntryBytes(entry: capSQLiteSet): number {
+  return utf8ByteEncoder.encode(JSON.stringify(entry)).byteLength;
+}
+
 async function runNativeStatementSet(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
   tasks: readonly capTask[],
 ): Promise<number> {
   const result = await db.executeSet(toNativeStatementSet(tasks));
   return Number(result.changes?.changes ?? 0);
+}
+
+async function runChunkedNativeStatementSet(
+  db: Pick<SQLiteDBConnection, 'executeSet'>,
+  tasks: readonly capTask[],
+  isEpochActive: () => boolean,
+): Promise<boolean> {
+  if (tasks.length === 0) return isEpochActive();
+  const statementSet = toNativeStatementSet(tasks);
+  let batch: capSQLiteSet[] = [];
+  let batchBytes = 2;
+
+  for (const entry of statementSet) {
+    const entryBytes = estimateStatementSetEntryBytes(entry);
+    const separatorBytes = batch.length > 0 ? 1 : 0;
+    if (
+      batch.length > 0 &&
+      (batch.length >= NATIVE_RESTORE_STATEMENT_BATCH_LIMIT ||
+        batchBytes + separatorBytes + entryBytes > NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES)
+    ) {
+      if (!isEpochActive()) return false;
+      await db.executeSet(batch);
+      batch = [];
+      batchBytes = 2;
+    }
+    batch.push(entry);
+    batchBytes += (batch.length > 1 ? 1 : 0) + entryBytes;
+  }
+
+  if (batch.length > 0) {
+    if (!isEpochActive()) return false;
+    await db.executeSet(batch);
+  }
+  return isEpochActive();
 }
 
 async function executeNativeTransaction(
@@ -2701,6 +2743,99 @@ function buildBookSchemaReconciliationStatements(
   ].join('\n');
 }
 
+const LEGACY_ANNOTATION_COLUMN_COUNT = 23;
+const LEGACY_BOOKMARK_COLUMN_COUNT = 19;
+const LEGACY_HISTORY_COLUMN_COUNT = 7;
+
+function legacyAnnotationValues(record: LegacyAnnotationRecord): unknown[] {
+  return [
+    record.id,
+    record.bookId,
+    record.remoteId,
+    record.cfi,
+    record.xpath,
+    record.endingXPath,
+    record.pageNumber,
+    record.slotIndex,
+    record.containsSpoiler ? 1 : 0,
+    record.context,
+    record.chapterTitle,
+    record.href,
+    record.percentage,
+    record.excerpt,
+    record.note,
+    record.createdAt,
+    record.updatedAt,
+    record.remoteUpdatedAt,
+    record.syncState,
+    record.syncRevision,
+    record.attemptCount,
+    record.lastAttemptAt,
+    record.lastError,
+  ];
+}
+
+function legacyBookmarkValues(record: LegacyBookmarkRecord): unknown[] {
+  return [
+    record.id,
+    record.bookId,
+    record.remoteId,
+    record.cfi,
+    record.xpath,
+    record.href,
+    record.percentage,
+    record.pageNumber,
+    record.label,
+    record.excerpt,
+    record.remoteTitle,
+    record.remotePageNumber,
+    record.savedAt,
+    record.updatedAt,
+    record.syncState,
+    record.syncRevision,
+    record.attemptCount,
+    record.lastAttemptAt,
+    record.lastError,
+  ];
+}
+
+function legacyHistoryValues(record: LegacyHistoryRecord): unknown[] {
+  return [
+    record.bookId,
+    record.entry.id,
+    record.entry.cfi,
+    record.entry.href,
+    record.entry.percentage,
+    record.entry.label,
+    record.entry.savedAt,
+  ];
+}
+
+function chunkDistinctKeyRecords<T>(
+  records: readonly T[],
+  maxRowsPerStatement: number,
+  getConflictKey: (record: T) => string,
+): T[][] {
+  if (records.length === 0) return [];
+  const chunks: T[][] = [];
+  let current: T[] = [];
+  let seenKeys = new Set<string>();
+  for (const record of records) {
+    const key = getConflictKey(record);
+    if (current.length >= maxRowsPerStatement || seenKeys.has(key)) {
+      chunks.push(current);
+      current = [];
+      seenKeys = new Set<string>();
+    }
+    current.push(record);
+    seenKeys.add(key);
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
 function insertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
   return {
     statement: `INSERT INTO annotations
@@ -2709,31 +2844,7 @@ function insertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
        created_at, updated_at, remote_updated_at, sync_state, sync_revision,
        attempt_count, last_attempt_at, last_error)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    values: [
-      record.id,
-      record.bookId,
-      record.remoteId,
-      record.cfi,
-      record.xpath,
-      record.endingXPath,
-      record.pageNumber,
-      record.slotIndex,
-      record.containsSpoiler ? 1 : 0,
-      record.context,
-      record.chapterTitle,
-      record.href,
-      record.percentage,
-      record.excerpt,
-      record.note,
-      record.createdAt,
-      record.updatedAt,
-      record.remoteUpdatedAt,
-      record.syncState,
-      record.syncRevision,
-      record.attemptCount,
-      record.lastAttemptAt,
-      record.lastError,
-    ],
+    values: legacyAnnotationValues(record),
   };
 }
 
@@ -2744,27 +2855,7 @@ function insertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
        excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
        sync_revision, attempt_count, last_attempt_at, last_error)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    values: [
-      record.id,
-      record.bookId,
-      record.remoteId,
-      record.cfi,
-      record.xpath,
-      record.href,
-      record.percentage,
-      record.pageNumber,
-      record.label,
-      record.excerpt,
-      record.remoteTitle,
-      record.remotePageNumber,
-      record.savedAt,
-      record.updatedAt,
-      record.syncState,
-      record.syncRevision,
-      record.attemptCount,
-      record.lastAttemptAt,
-      record.lastError,
-    ],
+    values: legacyBookmarkValues(record),
   };
 }
 
@@ -2773,23 +2864,23 @@ function insertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
     statement: `INSERT INTO reading_history
       (book_id, id, cfi, href, percentage, label, saved_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    values: [
-      record.bookId,
-      record.entry.id,
-      record.entry.cfi,
-      record.entry.href,
-      record.entry.percentage,
-      record.entry.label,
-      record.entry.savedAt,
-    ],
+    values: legacyHistoryValues(record),
   };
 }
 
-function upsertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
-  const task = insertLegacyAnnotationTask(record);
-  return {
-    ...task,
-    statement: `${task.statement} ON CONFLICT(id) DO UPDATE SET
+function upsertLegacyAnnotationTasks(records: readonly LegacyAnnotationRecord[]): capTask[] {
+  const maxRows = Math.max(
+    1,
+    Math.floor(SQLITE_PARAMETER_CHUNK_SIZE / LEGACY_ANNOTATION_COLUMN_COUNT),
+  );
+  const rowPlaceholder = `(${placeholders(LEGACY_ANNOTATION_COLUMN_COUNT)})`;
+  return chunkDistinctKeyRecords(records, maxRows, (record) => record.id).map((chunk) => ({
+    statement: `INSERT INTO annotations
+      (id, book_id, remote_id, cfi, xpath, ending_xpath, page_number, slot_index,
+       contains_spoiler, context, chapter_title, href, percentage, excerpt, note,
+       created_at, updated_at, remote_updated_at, sync_state, sync_revision,
+       attempt_count, last_attempt_at, last_error)
+      VALUES ${chunk.map(() => rowPlaceholder).join(', ')} ON CONFLICT(id) DO UPDATE SET
       cfi=excluded.cfi, chapter_title=excluded.chapter_title,
       href=excluded.href, percentage=excluded.percentage,
       excerpt=excluded.excerpt, note=excluded.note, created_at=excluded.created_at,
@@ -2805,14 +2896,22 @@ function upsertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
          OR annotations.excerpt IS NOT excluded.excerpt
          OR annotations.note IS NOT excluded.note
          OR annotations.created_at IS NOT excluded.created_at`,
-  };
+    values: chunk.flatMap(legacyAnnotationValues),
+  }));
 }
 
-function upsertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
-  const task = insertLegacyBookmarkTask(record);
-  return {
-    ...task,
-    statement: `${task.statement} ON CONFLICT(id) DO UPDATE SET
+function upsertLegacyBookmarkTasks(records: readonly LegacyBookmarkRecord[]): capTask[] {
+  const maxRows = Math.max(
+    1,
+    Math.floor(SQLITE_PARAMETER_CHUNK_SIZE / LEGACY_BOOKMARK_COLUMN_COUNT),
+  );
+  const rowPlaceholder = `(${placeholders(LEGACY_BOOKMARK_COLUMN_COUNT)})`;
+  return chunkDistinctKeyRecords(records, maxRows, (record) => record.id).map((chunk) => ({
+    statement: `INSERT INTO bookmarks
+      (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+       excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
+       sync_revision, attempt_count, last_attempt_at, last_error)
+      VALUES ${chunk.map(() => rowPlaceholder).join(', ')} ON CONFLICT(id) DO UPDATE SET
       cfi=excluded.cfi, href=excluded.href,
       percentage=excluded.percentage, label=excluded.label, saved_at=excluded.saved_at,
       updated_at=excluded.updated_at,
@@ -2825,14 +2924,24 @@ function upsertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
          OR bookmarks.percentage IS NOT excluded.percentage
          OR bookmarks.label IS NOT excluded.label
          OR bookmarks.saved_at IS NOT excluded.saved_at`,
-  };
+    values: chunk.flatMap(legacyBookmarkValues),
+  }));
 }
 
-function upsertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
-  const task = insertLegacyHistoryTask(record);
-  return {
-    ...task,
-    statement: `${task.statement} ON CONFLICT(book_id, id) DO UPDATE SET
+function upsertLegacyHistoryTasks(records: readonly LegacyHistoryRecord[]): capTask[] {
+  const maxRows = Math.max(
+    1,
+    Math.floor(SQLITE_PARAMETER_CHUNK_SIZE / LEGACY_HISTORY_COLUMN_COUNT),
+  );
+  const rowPlaceholder = `(${placeholders(LEGACY_HISTORY_COLUMN_COUNT)})`;
+  return chunkDistinctKeyRecords(
+    records,
+    maxRows,
+    (record) => `${record.bookId}\0${record.entry.id}`,
+  ).map((chunk) => ({
+    statement: `INSERT INTO reading_history
+      (book_id, id, cfi, href, percentage, label, saved_at)
+      VALUES ${chunk.map(() => rowPlaceholder).join(', ')} ON CONFLICT(book_id, id) DO UPDATE SET
       cfi=excluded.cfi, href=excluded.href, percentage=excluded.percentage,
       label=excluded.label, saved_at=excluded.saved_at
       WHERE reading_history.cfi IS NOT excluded.cfi
@@ -2840,7 +2949,8 @@ function upsertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
          OR reading_history.percentage IS NOT excluded.percentage
          OR reading_history.label IS NOT excluded.label
          OR reading_history.saved_at IS NOT excluded.saved_at`,
-  };
+    values: chunk.flatMap(legacyHistoryValues),
+  }));
 }
 
 function legacyRecordId(bookId: string, id: string): string {
@@ -2980,32 +3090,32 @@ function deleteRemovedStudyRecordTasks(
   removedIds: readonly string[],
   now: string,
 ): capTask[] {
+  if (removedIds.length === 0) return [];
   const table =
     prefix === 'readerAnnotations:'
       ? 'annotations'
       : prefix === 'readerBookmarks:'
         ? 'bookmarks'
         : 'reading_history';
-  return removedIds.flatMap((id) => {
-    if (table === 'reading_history') {
-      return [
-        {
-          statement: 'DELETE FROM reading_history WHERE book_id = ? AND id = ?',
-          values: [bookId, id],
-        },
-      ];
-    }
+  if (table === 'reading_history') {
+    return chunkValues(removedIds, SQLITE_PARAMETER_CHUNK_SIZE - 1).map((chunk) => ({
+      statement: `DELETE FROM reading_history WHERE book_id = ? AND id IN (${placeholders(chunk.length)})`,
+      values: [bookId, ...chunk],
+    }));
+  }
+  return chunkValues(removedIds, SQLITE_PARAMETER_CHUNK_SIZE - 2).flatMap((chunk) => {
+    const inClause = placeholders(chunk.length);
     return [
       {
         statement: `UPDATE ${table} SET sync_state='pending_delete',
           sync_revision=sync_revision+1, updated_at=?, attempt_count=0,
           last_attempt_at=NULL, last_error=NULL
-          WHERE book_id=? AND id=? AND remote_id IS NOT NULL`,
-        values: [now, bookId, id],
+          WHERE book_id=? AND id IN (${inClause}) AND remote_id IS NOT NULL`,
+        values: [now, bookId, ...chunk],
       },
       {
-        statement: `DELETE FROM ${table} WHERE book_id=? AND id=? AND remote_id IS NULL`,
-        values: [bookId, id],
+        statement: `DELETE FROM ${table} WHERE book_id=? AND id IN (${inClause}) AND remote_id IS NULL`,
+        values: [bookId, ...chunk],
       },
     ];
   });
@@ -3054,7 +3164,10 @@ function buildReaderStudyPreferenceTasks(
   now: string,
   activeBookIds?: ReadonlySet<string>,
 ): capTask[] {
-  const tasks: capTask[] = [];
+  const deleteTasks: capTask[] = [];
+  const changedAnnotations: LegacyAnnotationRecord[] = [];
+  const changedBookmarks: LegacyBookmarkRecord[] = [];
+  const changedHistory: LegacyHistoryRecord[] = [];
   for (const [key, raw] of preferences) {
     const matched = matchStudyPreferenceKey(key);
     if (!matched) continue;
@@ -3071,39 +3184,43 @@ function buildReaderStudyPreferenceTasks(
     const removedIds = previous
       ? studyRecordIds(matched.prefix, previous).filter((id) => !nextIds.has(id))
       : [];
-    if (matched.prefix === 'readerAnnotations:') {
-      const previousById = new Map(previous?.annotations.map((record) => [record.id, record]));
-      const changed = migrated.annotations.filter((record) => {
-        const existing = previousById.get(record.id);
-        return !existing || !isSameLegacyAnnotation(existing, record);
-      });
-      tasks.push(
+    if (removedIds.length > 0) {
+      deleteTasks.push(
         ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...changed.map(upsertLegacyAnnotationTask),
-      );
-    } else if (matched.prefix === 'readerBookmarks:') {
-      const previousById = new Map(previous?.bookmarks.map((record) => [record.id, record]));
-      const changed = migrated.bookmarks.filter((record) => {
-        const existing = previousById.get(record.id);
-        return !existing || !isSameLegacyBookmark(existing, record);
-      });
-      tasks.push(
-        ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...changed.map(upsertLegacyBookmarkTask),
-      );
-    } else {
-      const previousById = new Map(previous?.history.map((record) => [record.entry.id, record]));
-      const changed = migrated.history.filter((record) => {
-        const existing = previousById.get(record.entry.id);
-        return !existing || !isSameLegacyHistory(existing, record);
-      });
-      tasks.push(
-        ...deleteRemovedStudyRecordTasks(matched.prefix, matched.bookId, removedIds, now),
-        ...changed.map(upsertLegacyHistoryTask),
       );
     }
+    if (matched.prefix === 'readerAnnotations:') {
+      const previousById = new Map(previous?.annotations.map((record) => [record.id, record]));
+      for (const record of migrated.annotations) {
+        const existing = previousById.get(record.id);
+        if (!existing || !isSameLegacyAnnotation(existing, record)) {
+          changedAnnotations.push(record);
+        }
+      }
+    } else if (matched.prefix === 'readerBookmarks:') {
+      const previousById = new Map(previous?.bookmarks.map((record) => [record.id, record]));
+      for (const record of migrated.bookmarks) {
+        const existing = previousById.get(record.id);
+        if (!existing || !isSameLegacyBookmark(existing, record)) {
+          changedBookmarks.push(record);
+        }
+      }
+    } else {
+      const previousById = new Map(previous?.history.map((record) => [record.entry.id, record]));
+      for (const record of migrated.history) {
+        const existing = previousById.get(record.entry.id);
+        if (!existing || !isSameLegacyHistory(existing, record)) {
+          changedHistory.push(record);
+        }
+      }
+    }
   }
-  return tasks;
+  return [
+    ...deleteTasks,
+    ...upsertLegacyAnnotationTasks(changedAnnotations),
+    ...upsertLegacyBookmarkTasks(changedBookmarks),
+    ...upsertLegacyHistoryTasks(changedHistory),
+  ];
 }
 
 function buildPromotedStudyTasksForBook(
@@ -3118,19 +3235,19 @@ function buildPromotedStudyTasksForBook(
   if (studyTables.has('annotations') && annotationsRaw !== undefined) {
     const parsed = parseStrictStudyPreference('readerAnnotations:', bookId, annotationsRaw);
     if (parsed) {
-      tasks.push(...parsed.annotations.map(upsertLegacyAnnotationTask));
+      tasks.push(...upsertLegacyAnnotationTasks(parsed.annotations));
     }
   }
   if (studyTables.has('bookmarks') && bookmarksRaw !== undefined) {
     const parsed = parseStrictStudyPreference('readerBookmarks:', bookId, bookmarksRaw);
     if (parsed) {
-      tasks.push(...parsed.bookmarks.map(upsertLegacyBookmarkTask));
+      tasks.push(...upsertLegacyBookmarkTasks(parsed.bookmarks));
     }
   }
   if (studyTables.has('reading_history') && historyRaw !== undefined) {
     const parsed = parseStrictStudyPreference('readerHistory:', bookId, historyRaw);
     if (parsed) {
-      tasks.push(...parsed.history.map(upsertLegacyHistoryTask));
+      tasks.push(...upsertLegacyHistoryTasks(parsed.history));
     }
   }
   return tasks;
@@ -9108,14 +9225,20 @@ function loadNotesBackupModule(): Promise<typeof NotesBackupModule> {
   return notesBackupModulePromise;
 }
 
+export interface RestoreReadingNotesBackupOptions extends RemapReadingNotesBackupOptions {
+  catalogBooks?: readonly CatalogNotesBook[] | undefined;
+  onMatchedBookIds?: ((bookIds: readonly string[]) => void) | undefined;
+}
+
 function partitionRestoredNotesBooks(
   remappedBackup: ReadingNotesBackup,
   existingPreferences: ReadonlyMap<string, string>,
   activeBookIds: ReadonlySet<string>,
   hasSavedNotes: typeof NotesBackupModule.hasSavedNotesInPreferences,
-): { matchedBookCount: number; stagedBookCount: number } {
+): { matchedBookCount: number; stagedBookCount: number; matchedBookIds: string[] } {
   let matchedBookCount = 0;
   let stagedBookCount = 0;
+  const matchedBookIds: string[] = [];
   for (const book of remappedBackup.books) {
     if (
       book.bookmarks.length === 0 &&
@@ -9126,11 +9249,12 @@ function partitionRestoredNotesBooks(
     }
     if (activeBookIds.has(book.bookId)) {
       matchedBookCount += 1;
+      matchedBookIds.push(book.bookId);
     } else {
       stagedBookCount += 1;
     }
   }
-  return { matchedBookCount, stagedBookCount };
+  return { matchedBookCount, stagedBookCount, matchedBookIds };
 }
 
 async function filterExistingBookStudyUpdates(
@@ -9258,8 +9382,11 @@ export async function restoreReadingNotesBackup(
       studyUpdates.size > 0
         ? buildReaderStudyPreferenceTasks(studyUpdates, previousStoredValues, now)
         : [];
-    await runNativeStatementSet(db, [...preferenceTasks, ...studyTasks]);
-    if (!isEpochActive()) return 0;
+    if (
+      !(await runChunkedNativeStatementSet(db, [...preferenceTasks, ...studyTasks], isEpochActive))
+    ) {
+      return 0;
+    }
 
     for (const [key, updatedValue] of updates) {
       const snapshotRevision = pendingSnapshot.get(key);
@@ -9280,7 +9407,7 @@ export async function restoreReadingNotesBackupForCatalog(
   backup: ReadingNotesBackup,
   serverId: string,
   shouldCommit: () => boolean = () => true,
-  options?: RemapReadingNotesBackupOptions,
+  options?: RestoreReadingNotesBackupOptions,
 ): Promise<RestoreReadingNotesBackupResult> {
   const emptyResult: RestoreReadingNotesBackupResult = {
     matchedBookCount: 0,
@@ -9295,15 +9422,25 @@ export async function restoreReadingNotesBackupForCatalog(
   } = await loadNotesBackupModule();
   if (!shouldCommit()) return emptyResult;
   const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
+  const bookIdPrefix = `${serverId}:`;
+  const providedCatalogBooks =
+    options?.catalogBooks && options.catalogBooks.length > 0 ? options.catalogBooks : null;
   if (!Capacitor.isNativePlatform()) {
     let outcome: RestoreReadingNotesBackupResult = emptyResult;
     let activeSession = false;
-    updateBrowserState((state) => {
-      if (!shouldCommit()) return false;
-      const activeBooks: CatalogNotesBook[] = state.books.filter(
-        (book) => book.serverId === serverId,
+    let matchedBookIds: string[] = [];
+    const hasSplitBooksStorage =
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY) !== null;
+    const applyBrowserRestore = (
+      preferences: Record<string, string>,
+      activeBooks: readonly CatalogNotesBook[],
+    ): boolean => {
+      const activeBookIds = new Set(
+        activeBooks
+          .filter((book) => !book.id.includes(':') || book.id.startsWith(bookIdPrefix))
+          .map((book) => book.id),
       );
-      const activeBookIds = new Set(activeBooks.map((book) => book.id));
       const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
       activeSession = true;
       outcome = {
@@ -9313,7 +9450,7 @@ export async function restoreReadingNotesBackupForCatalog(
       };
       if (remapped.backup.books.length === 0) return false;
       const existing = new Map<string, string>();
-      for (const [key, value] of Object.entries(state.preferences)) {
+      for (const [key, value] of Object.entries(preferences)) {
         if (typeof value === 'string' && serverPrefixes.some((prefix) => key.startsWith(prefix))) {
           existing.set(key, value);
         }
@@ -9325,15 +9462,38 @@ export async function restoreReadingNotesBackupForCatalog(
         activeBookIds,
         hasSavedNotesInPreferences,
       );
+      matchedBookIds = counts.matchedBookIds;
       outcome = {
         matchedBookCount: counts.matchedBookCount,
         stagedBookCount: counts.stagedBookCount,
         skippedBookCount: remapped.skippedBookCount,
       };
       if (result.updates.size === 0) return false;
-      for (const [key, value] of result.updates) state.preferences[key] = value;
-    });
-    return activeSession && shouldCommit() ? outcome : emptyResult;
+      for (const [key, value] of result.updates) preferences[key] = value;
+      return true;
+    };
+
+    if (hasSplitBooksStorage) {
+      const activeBooks: readonly CatalogNotesBook[] =
+        providedCatalogBooks ??
+        readBrowserBooksSlice(null).filter((book) => book.serverId === serverId);
+      updateBrowserReadingStateSlice((slice) => {
+        if (!shouldCommit()) return false;
+        return applyBrowserRestore(slice.preferences, activeBooks);
+      });
+    } else {
+      updateBrowserState((state) => {
+        if (!shouldCommit()) return false;
+        const activeBooks: readonly CatalogNotesBook[] =
+          providedCatalogBooks ?? state.books.filter((book) => book.serverId === serverId);
+        return applyBrowserRestore(state.preferences, activeBooks);
+      });
+    }
+    if (!activeSession || !shouldCommit()) return emptyResult;
+    if (matchedBookIds.length > 0) {
+      options?.onMatchedBookIds?.(matchedBookIds);
+    }
+    return outcome;
   }
 
   return withNativeWrite(emptyResult, async (db, targetEpoch) => {
@@ -9346,31 +9506,63 @@ export async function restoreReadingNotesBackupForCatalog(
       connectionGeneration === targetEpoch;
     if (!isEpochActive()) return emptyResult;
 
-    const bookRowsResult = await db.query(
-      `SELECT id, library_id, series_id, chapter_id, file_id, title, author, series, chapter_key
-       FROM books WHERE server_id = ?`,
-      [serverId],
-    );
-    if (!isEpochActive()) return emptyResult;
-    const activeBooks: CatalogNotesBook[] = (bookRowsResult.values ?? []).map((row) => ({
-      id: String(row.id),
-      libraryId: row.library_id == null ? null : Number(row.library_id),
-      seriesId: Number(row.series_id),
-      chapterId: Number(row.chapter_id),
-      fileId: row.file_id == null ? null : Number(row.file_id),
-      title: String(row.title ?? ''),
-      author: row.author == null ? null : String(row.author),
-      series: row.series == null ? null : String(row.series),
-      chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
-    }));
-    const activeBookIds = new Set(activeBooks.map((book) => book.id));
-    const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
-    if (remapped.backup.books.length === 0) {
-      return {
-        matchedBookCount: 0,
-        stagedBookCount: 0,
-        skippedBookCount: remapped.skippedBookCount,
-      };
+    let remapped: ReturnType<typeof remapReadingNotesBackupForCatalog>;
+    let activeBookIds: Set<string>;
+    if (providedCatalogBooks) {
+      const providedCatalogIds = new Set(
+        providedCatalogBooks
+          .filter((book) => !book.id.includes(':') || book.id.startsWith(bookIdPrefix))
+          .map((book) => book.id),
+      );
+      remapped = remapReadingNotesBackupForCatalog(backup, serverId, providedCatalogBooks, options);
+      if (remapped.backup.books.length === 0) {
+        return {
+          matchedBookCount: 0,
+          stagedBookCount: 0,
+          skippedBookCount: remapped.skippedBookCount,
+        };
+      }
+      const candidateMatchedIds = remapped.backup.books
+        .map((book) => book.bookId)
+        .filter((id) => providedCatalogIds.has(id));
+      activeBookIds = new Set<string>();
+      for (const chunk of chunkValues(candidateMatchedIds, SQLITE_PARAMETER_CHUNK_SIZE - 1)) {
+        const confirmedRows = await db.query(
+          `SELECT id FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
+          [serverId, ...chunk],
+        );
+        if (!isEpochActive()) return emptyResult;
+        for (const row of (confirmedRows.values ?? []) as Record<string, unknown>[]) {
+          activeBookIds.add(String(row.id));
+        }
+      }
+    } else {
+      const bookRowsResult = await db.query(
+        `SELECT id, library_id, series_id, chapter_id, file_id, title, author, series, chapter_key
+         FROM books WHERE server_id = ?`,
+        [serverId],
+      );
+      if (!isEpochActive()) return emptyResult;
+      const activeBooks: CatalogNotesBook[] = (bookRowsResult.values ?? []).map((row) => ({
+        id: String(row.id),
+        libraryId: row.library_id == null ? null : Number(row.library_id),
+        seriesId: Number(row.series_id),
+        chapterId: Number(row.chapter_id),
+        fileId: row.file_id == null ? null : Number(row.file_id),
+        title: String(row.title ?? ''),
+        author: row.author == null ? null : String(row.author),
+        series: row.series == null ? null : String(row.series),
+        chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
+      }));
+      activeBookIds = new Set(activeBooks.map((book) => book.id));
+      remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
+      if (remapped.backup.books.length === 0) {
+        return {
+          matchedBookCount: 0,
+          stagedBookCount: 0,
+          skippedBookCount: remapped.skippedBookCount,
+        };
+      }
     }
 
     const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
@@ -9400,6 +9592,9 @@ export async function restoreReadingNotesBackupForCatalog(
     );
     if (!isEpochActive()) return emptyResult;
     if (updates.size === 0) {
+      if (counts.matchedBookIds.length > 0) {
+        options?.onMatchedBookIds?.(counts.matchedBookIds);
+      }
       return {
         matchedBookCount: counts.matchedBookCount,
         stagedBookCount: counts.stagedBookCount,
@@ -9424,8 +9619,11 @@ export async function restoreReadingNotesBackupForCatalog(
     const studyTasks = studyStorageEnabled
       ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now, activeBookIds)
       : [];
-    await runNativeStatementSet(db, [...preferenceTasks, ...studyTasks]);
-    if (!isEpochActive()) return emptyResult;
+    if (
+      !(await runChunkedNativeStatementSet(db, [...preferenceTasks, ...studyTasks], isEpochActive))
+    ) {
+      return emptyResult;
+    }
 
     for (const [key, updatedValue] of updates) {
       const snapshotRevision = pendingSnapshot.get(key);
@@ -9437,6 +9635,9 @@ export async function restoreReadingNotesBackupForCatalog(
       ) {
         currentPending.value = updatedValue;
       }
+    }
+    if (counts.matchedBookIds.length > 0) {
+      options?.onMatchedBookIds?.(counts.matchedBookIds);
     }
     return {
       matchedBookCount: counts.matchedBookCount,

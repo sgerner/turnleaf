@@ -802,4 +802,149 @@ describe('reading notes backup', () => {
     expect(result.restoredBookCount).toBe(2);
     expect([...result.updates]).toEqual([]);
   });
+
+  it('normalizes catalog and backup identities linearly while preserving chapterKey conflict, ISBN precedence, dual-bucket deduplication, and duplicateBackupTitle rules', () => {
+    const serverId = 'primary';
+    const catalog = [
+      {
+        id: `${serverId}:1:10:100`,
+        libraryId: 1,
+        seriesId: 1,
+        chapterId: 10,
+        fileId: 100,
+        title: 'Conflicting Key Book',
+        author: 'Author A',
+        series: null,
+        chapterKey: 'isbn:9780000000001',
+      },
+      {
+        id: `${serverId}:2:20:200`,
+        libraryId: 1,
+        seriesId: 2,
+        chapterId: 20,
+        fileId: 200,
+        title: 'Localized Edition Title',
+        author: 'Different Translator',
+        series: null,
+        chapterKey: 'isbn:978-0-111-11111-2',
+      },
+      {
+        id: `${serverId}:3:30:300`,
+        libraryId: 1,
+        seriesId: 3,
+        chapterId: 30,
+        fileId: 300,
+        title: 'Dual Bucket Book',
+        author: 'Author C',
+        series: 'Series C',
+        chapterKey: 'isbn:9780222222223',
+      },
+      {
+        id: `${serverId}:4:40:400`,
+        libraryId: 1,
+        seriesId: 4,
+        chapterId: 40,
+        fileId: 400,
+        title: '',
+        author: 'Author D',
+        series: 'Untitled Omnibus',
+        chapterKey: null,
+      },
+      {
+        id: `${serverId}:5:50:500`,
+        libraryId: 1,
+        seriesId: 5,
+        chapterId: 50,
+        fileId: 500,
+        title: 'Duplicate Title Story',
+        author: 'Author E',
+        series: null,
+        chapterKey: null,
+      },
+    ];
+
+    const parsed = parseReadingNotesBackup(
+      backup([
+        // 1. Conflicting chapterKey must disqualify match even with identical bookId/title/author
+        {
+          bookId: `${serverId}:1:10:100`,
+          title: 'Conflicting Key Book',
+          author: 'Author A',
+          series: null,
+          chapterKey: 'isbn:9789999999999',
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        // 2. ISBN precedence matches even when title and author differ
+        {
+          bookId: 'other:99:990:9900',
+          title: 'Original Edition Title',
+          author: 'Original Author',
+          series: null,
+          chapterKey: 'isbn:9780111111112',
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        // 3. Entry with both matching ISBN and matching title deduplicates candidate to a single match
+        {
+          bookId: 'other:88:880:8800',
+          title: 'Dual Bucket Book',
+          author: 'Author C',
+          series: 'Series C',
+          chapterKey: 'isbn:9780222222223',
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        // 4. Entry with ISBN, empty real title (title === bookId), and matching series matches empty-title catalog book
+        {
+          bookId: 'other:77:770:7700',
+          title: 'other:77:770:7700',
+          author: 'Author D',
+          series: 'Untitled Omnibus',
+          chapterKey: 'isbn:9780333333334',
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        // 5 & 6. Duplicate unmatched titles without ISBN must not collapse onto a single catalog book
+        {
+          bookId: 'primary:901:9010:90100',
+          title: 'Duplicate Title Story',
+          author: 'Author E',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:902:9020:90200',
+          title: 'Duplicate Title Story',
+          author: 'Author E',
+          series: null,
+          bookmarks: [],
+          annotations: [annotation],
+        },
+      ]),
+    );
+
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+    try {
+      const remapped = remapReadingNotesBackupForCatalog(parsed, serverId, catalog);
+      expect(remapped.matchedBookCount).toBe(3);
+      expect(remapped.stagedBookCount).toBe(3);
+      expect(remapped.skippedBookCount).toBe(0);
+      expect(remapped.backup.books.map((item) => item.bookId)).toEqual([
+        `${serverId}:1:10:100:staged`,
+        `${serverId}:2:20:200`,
+        `${serverId}:3:30:300`,
+        `${serverId}:4:40:400`,
+        `${serverId}:901:9010:90100`,
+        `${serverId}:902:9020:90200`,
+      ]);
+      // Linear bound: at most 3 non-empty text fields (title, author, series) per catalog + backup book
+      expect(normalizeSpy.mock.calls.length).toBeLessThanOrEqual(
+        3 * (catalog.length + parsed.books.length),
+      );
+    } finally {
+      normalizeSpy.mockRestore();
+    }
+  });
 });
