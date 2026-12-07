@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf(a11y): coalesce and gate modal scroll observers
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

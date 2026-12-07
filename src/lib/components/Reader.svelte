@@ -8428,6 +8428,7 @@
             bind:dialogElement={searchPanel}
             bind:bodyElement={searchScrollContainer}
             labelledBy="reader-search-title"
+            scrollableBodyFocus={false}
             onClose={closeSearch}
             onBodyScroll={() => syncSearchVirtualMetrics(false)}
             onDialogFocusIn={handleSearchPanelFocusIn}
@@ -8593,6 +8594,7 @@
             bind:dialogElement={bookmarksPanel}
             bind:bodyElement={bookmarksScrollContainer}
             labelledBy="reader-bookmarks-title"
+            scrollableBodyFocus={bookmarks.length === 0}
             onClose={closeBookmarks}
             onBodyScroll={() => syncBookmarksVirtualMetrics(false)}
             onDialogFocusIn={handleBookmarksPanelFocusIn}
@@ -8802,6 +8804,7 @@
             bind:dialogElement={annotationsPanel}
             bind:bodyElement={annotationsScrollContainer}
             labelledBy="reader-annotations-title"
+            scrollableBodyFocus={annotations.length === 0}
             onClose={closeAnnotations}
             onBodyScroll={() => syncAnnotationsVirtualMetrics(false)}
             onDialogFocusIn={handleAnnotationsPanelFocusIn}

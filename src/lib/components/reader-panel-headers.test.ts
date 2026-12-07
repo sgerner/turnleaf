@@ -12,6 +12,7 @@ import type {
   ReaderSelection,
   TocItem,
 } from '../reader/session';
+import { annotationsPreferenceKey, bookmarksPreferenceKey } from '../reader/notes-backup';
 import librarySource from './Library.svelte?raw';
 import readerSource from './Reader.svelte?raw';
 
@@ -413,12 +414,18 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     expect(contentsShellSource).toContain('onBodyScroll={scheduleTocVirtualWindow}');
     expect(contentsShellSource).not.toContain('max-h-[55dvh]');
 
+    const searchShellSource = readerSource.slice(readerShells[3]!.start, readerShells[3]!.end);
+    expect(searchShellSource).toContain('bind:bodyElement={searchScrollContainer}');
+    expect(searchShellSource).toContain('scrollableBodyFocus={false}');
+
     const bookmarksShellSource = readerSource.slice(readerShells[4]!.start, readerShells[4]!.end);
     expect(bookmarksShellSource).toContain('bind:bodyElement={bookmarksScrollContainer}');
+    expect(bookmarksShellSource).toContain('scrollableBodyFocus={bookmarks.length === 0}');
     expect(bookmarksShellSource).toContain('onDialogFocusIn={handleBookmarksPanelFocusIn}');
 
     const annotationsShellSource = readerSource.slice(readerShells[5]!.start, readerShells[5]!.end);
     expect(annotationsShellSource).toContain('bind:bodyElement={annotationsScrollContainer}');
+    expect(annotationsShellSource).toContain('scrollableBodyFocus={annotations.length === 0}');
     expect(annotationsShellSource).toContain('onDialogFocusIn={handleAnnotationsPanelFocusIn}');
 
     expect(readerSource).not.toContain('.reader-settings');
@@ -1111,6 +1118,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     Object.defineProperty(tocBody, 'clientHeight', { value: 180, configurable: true });
     Object.defineProperty(tocBody, 'scrollHeight', { value: 960, configurable: true });
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     await settle();
     expect(tocBody.hasAttribute('tabindex')).toBe(false);
     expect(tocBody.hasAttribute('role')).toBe(false);
@@ -1135,6 +1143,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     Object.defineProperty(notesBody, 'scrollHeight', { value: 260, configurable: true });
     notesBody.scrollTop = 0;
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     await settle();
 
     expect(notesBody.getAttribute('tabindex')).toBe('0');
@@ -1260,6 +1269,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     Object.defineProperty(bookActionsBody, 'scrollHeight', { value: 780, configurable: true });
     bookActionsBody.scrollTop = 0;
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     await settle();
 
     expect(bookActionsBody.getAttribute('tabindex')).toBe('0');
@@ -1275,5 +1285,143 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     expect(focusables[0]).toBe(closeBookActionsBtn);
     expect(focusables[1]).toBe(bookActionsBody);
     expect(focusables[2]).toBe(openBookBtn);
+  });
+
+  it('omits .dialog-body tabindex on #reader-search and populated #reader-bookmarks / #reader-annotations while keeping empty #reader-bookmarks focusable', async () => {
+    const bookId = 'book-populated-sheets';
+    mocks.setVisiblePassages([]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          bookmarksPreferenceKey(bookId),
+          JSON.stringify([
+            {
+              id: 'bm-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.12,
+              label: 'Chapter 1 bookmark',
+              savedAt: '2026-11-20T00:00:00.000Z',
+            },
+          ]),
+        ],
+        [
+          annotationsPreferenceKey(bookId),
+          JSON.stringify([
+            {
+              id: 'note-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              excerpt: 'Archived highlight passage',
+              note: 'Saved note',
+              href: 'ch1.xhtml',
+              chapter: 'Chapter 1',
+              percentage: 0.12,
+              createdAt: '2026-11-20T00:00:00.000Z',
+              updatedAt: '2026-11-20T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-populated-sheets',
+        bookId,
+        title: 'Virtualized Sheets Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+
+    // #reader-search keeps scrollableBodyFocus={false}
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    const searchBody = target.querySelector<HTMLElement>('#reader-search .dialog-body')!;
+    Object.defineProperty(searchBody, 'clientHeight', { value: 160, configurable: true });
+    Object.defineProperty(searchBody, 'scrollHeight', { value: 640, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(searchBody.hasAttribute('tabindex')).toBe(false);
+    expect(searchBody.hasAttribute('role')).toBe(false);
+    expect(searchBody.hasAttribute('data-scrollable-region')).toBe(false);
+    target.querySelector<HTMLButtonElement>('[aria-label="Close book search"]')!.click();
+    await settle();
+
+    // Populated #reader-bookmarks omits .dialog-body tabindex
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    const bookmarksBody = target.querySelector<HTMLElement>('#reader-bookmarks .dialog-body')!;
+    Object.defineProperty(bookmarksBody, 'clientHeight', { value: 160, configurable: true });
+    Object.defineProperty(bookmarksBody, 'scrollHeight', { value: 640, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(bookmarksBody.hasAttribute('tabindex')).toBe(false);
+    expect(bookmarksBody.hasAttribute('role')).toBe(false);
+    expect(bookmarksBody.hasAttribute('data-scrollable-region')).toBe(false);
+    target.querySelector<HTMLButtonElement>('[aria-label="Close bookmarks and history"]')!.click();
+    await settle();
+
+    // Populated #reader-annotations omits .dialog-body tabindex even when filtered to zero visible matches
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const annotationsBody = target.querySelector<HTMLElement>('#reader-annotations .dialog-body')!;
+    Object.defineProperty(annotationsBody, 'clientHeight', { value: 160, configurable: true });
+    Object.defineProperty(annotationsBody, 'scrollHeight', { value: 640, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(annotationsBody.hasAttribute('tabindex')).toBe(false);
+    expect(annotationsBody.hasAttribute('role')).toBe(false);
+    expect(annotationsBody.hasAttribute('data-scrollable-region')).toBe(false);
+
+    const filterInput = target.querySelector<HTMLInputElement>('#reader-annotations-search')!;
+    expect(filterInput).not.toBeNull();
+    filterInput.value = 'unmatched-filter-query';
+    filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(annotationsBody.hasAttribute('tabindex')).toBe(false);
+    expect(annotationsBody.hasAttribute('data-scrollable-region')).toBe(false);
+
+    await unmount(mounted);
+    mounted = null;
+    target.replaceChildren();
+
+    // Empty overflowing #reader-bookmarks remains keyboard-focusable
+    mocks.getPreferencesMock.mockResolvedValue(new Map());
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-empty-bookmarks',
+        bookId: 'book-empty-bookmarks',
+        title: 'Empty Bookmarks Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    const emptyBookmarksBody = target.querySelector<HTMLElement>('#reader-bookmarks .dialog-body')!;
+    Object.defineProperty(emptyBookmarksBody, 'clientHeight', { value: 90, configurable: true });
+    Object.defineProperty(emptyBookmarksBody, 'scrollHeight', { value: 260, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await settle();
+    expect(emptyBookmarksBody.getAttribute('tabindex')).toBe('0');
+    expect(emptyBookmarksBody.getAttribute('role')).toBe('region');
+    expect(emptyBookmarksBody.getAttribute('aria-labelledby')).toBe('reader-bookmarks-title');
   });
 });

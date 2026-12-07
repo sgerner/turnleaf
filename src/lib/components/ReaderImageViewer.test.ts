@@ -1374,6 +1374,7 @@ describe('ReaderImageViewer', () => {
     // Overflowing caption sets tabindex="0", role="region", and localized aria-label across all 8 locales
     captionScrollH = 520;
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     await tick();
     flushSync();
 
