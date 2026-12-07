@@ -2,7 +2,9 @@
 
 import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defaultAppearance } from './appearance';
+import { setLocalePreference } from '../i18n/index.svelte';
+import { defaultAppearance, type ReaderFontFamily } from './appearance';
+import { getReaderFontFamilyName } from './fonts';
 
 function makeLocation(cfi: string, page = 3, total = 12): Location {
   return {
@@ -1091,6 +1093,323 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       expect(boxEl.getAttribute('style')).toBe('background-color: #7f1d1d; padding: 16px;');
     } finally {
       session.destroy();
+    }
+  });
+
+  it('applies all 4 bundled presets across Pandoc, Standard Ebooks, Calibre, and InDesign stylesheets while preserving publisher layout, technical subtrees, and native publisher preset', async () => {
+    const publisherFixtures: ReadonlyArray<{
+      name: string;
+      nativeFont: string;
+      html: string;
+    }> = [
+      {
+        name: 'Pandoc',
+        nativeFont: 'Georgia',
+        html: `<!doctype html><html><head><style>
+          html { font-family: Georgia, serif; }
+          code, pre, kbd, samp, tt, var { font-family: 'Fira Code', monospace; }
+          .scene-break { text-align: center; margin: 1.5em 0; }
+        </style></head><body>
+          <p id="prose">Pandoc body paragraph with <code id="inline-code"><span id="code-span">const x = 1;</span></code>, <kbd id="inline-kbd">Ctrl+F</kbd>, <samp id="inline-samp">OK</samp>, <tt id="inline-tt">tty0</tt>, and <var id="inline-var">n</var>.</p>
+          <p id="scene-break" class="scene-break">* * *</p>
+          <pre id="code-block"><code id="block-code"><span>let total = 0;</span></code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'Standard Ebooks',
+        nativeFont: 'League Spartan',
+        html: `<!doctype html><html><head><style>
+          body { font-family: 'League Spartan', Georgia, serif; }
+          blockquote.epigraph { text-align: right; margin: 1.5em 2em; }
+          .poem p { margin-left: 32px; }
+          code, pre, kbd, samp { font-family: 'Source Code Pro', monospace; }
+        </style></head><body>
+          <section><p id="prose">Standard Ebooks chapter prose <code id="inline-code"><span id="code-span">epub:type</span></code> <kbd id="inline-kbd">Esc</kbd> <samp id="inline-samp">200</samp>.</p></section>
+          <blockquote class="epigraph"><p id="epigraph">Right-aligned epigraph</p></blockquote>
+          <div class="poem"><p id="poem-line">Indented verse line</p></div>
+          <pre id="code-block"><code id="block-code">verse()</code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'Calibre',
+        nativeFont: 'Liberation Serif',
+        html: `<!doctype html><html><head><style>
+          .calibre { font-family: 'Liberation Serif', serif; }
+          .calibre1 { font-family: 'Liberation Serif', serif; }
+          .calibre2 { font-family: 'Liberation Serif', serif; }
+          .callout { border-left: 4px solid #1d4ed8; background-color: #111827; color: #f8fafc; padding: 12px; }
+          code, pre, kbd, samp { font-family: 'DejaVu Sans Mono', monospace; }
+        </style></head><body class="calibre">
+          <p id="prose" class="calibre1"><span id="prose-span" class="calibre2">Calibre span prose</span> <code id="inline-code"><span id="code-span" class="calibre-token">calibre-cli</span></code> <kbd id="inline-kbd">Tab</kbd> <samp id="inline-samp">done</samp></p>
+          <aside id="callout" class="callout"><p id="callout-prose" class="calibre1">Callout note</p></aside>
+          <pre id="code-block"><code id="block-code">ebook-convert</code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'InDesign',
+        nativeFont: 'Minion Pro',
+        html: `<!doctype html><html><head><style>
+          p.Basic-Paragraph { font-family: 'Minion Pro', serif; }
+          span.CharOverride-1 { font-family: 'Minion Pro', serif; }
+          svg text, svg tspan { font-family: Helvetica, sans-serif; }
+          math, math * { font-family: 'STIX Two Math', math; }
+          code, pre, kbd, samp { font-family: Consolas, monospace; }
+        </style></head><body>
+          <div class="_idGenObjectStyleOverride-1">
+            <p id="prose" class="Basic-Paragraph"><span id="prose-span" class="CharOverride-1">InDesign character style prose</span> <code id="inline-code"><span id="code-span">idml</span></code> <kbd id="inline-kbd">Cmd+D</kbd> <samp id="inline-samp">export</samp></p>
+            <svg id="diagram" viewBox="0 0 100 30"><text id="svg-text"><tspan id="svg-tspan">Figure 1</tspan></text></svg>
+            <math id="formula"><mi id="math-mi">x</mi></math>
+            <pre id="code-block"><code id="block-code">package()</code></pre>
+          </div>
+        </body></html>`,
+      },
+    ];
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    for (const fixture of publisherFixtures) {
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      mountedFrames.push(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(fixture.html);
+      doc.close();
+
+      const contents = {
+        document: doc,
+        window: frame.contentWindow!,
+      } as unknown as Contents;
+      mockRendition.setContents([contents]);
+
+      const session = new ReaderSession('book.epub');
+      try {
+        await session.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+          vi.fn(),
+          vi.fn(),
+        );
+        await mockRendition.runContentHooks(contents);
+
+        const styleOf = (id: string) =>
+          frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+        for (const preset of bundledPresets) {
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: true,
+            fontFamily: preset,
+          });
+          const expectedFamily = getReaderFontFamilyName(preset)!;
+          const themeStyle = doc.getElementById(
+            'epubjs-inserted-css-turnleaf',
+          ) as HTMLStyleElement | null;
+          expect(themeStyle?.sheet?.cssRules).toHaveLength(19);
+          expect(styleOf('prose').fontFamily).toContain(expectedFamily);
+          if (doc.getElementById('prose-span')) {
+            expect(styleOf('prose-span').fontFamily).toContain(expectedFamily);
+          }
+          if (doc.getElementById('callout-prose')) {
+            expect(styleOf('callout-prose').fontFamily).toContain(expectedFamily);
+          }
+
+          // Monospace, math, and SVG subtrees retain their technical fonts under every preset.
+          expect(styleOf('inline-code').fontFamily).not.toContain(expectedFamily);
+          expect(styleOf('inline-code').fontFamily).toContain('monospace');
+          expect(styleOf('code-span').fontFamily).not.toContain(expectedFamily);
+          expect(styleOf('code-span').fontFamily).toContain('monospace');
+          expect(styleOf('inline-kbd').fontFamily).toContain('monospace');
+          expect(styleOf('inline-samp').fontFamily).toContain('monospace');
+          expect(styleOf('code-block').fontFamily).toContain('monospace');
+          expect(styleOf('block-code').fontFamily).toContain('monospace');
+          if (doc.getElementById('inline-tt')) {
+            expect(styleOf('inline-tt').fontFamily).toContain('monospace');
+          }
+          if (doc.getElementById('inline-var')) {
+            expect(styleOf('inline-var').fontFamily).toContain('monospace');
+          }
+          if (doc.getElementById('svg-tspan')) {
+            expect(styleOf('svg-tspan').fontFamily).toContain('Helvetica');
+          }
+          if (doc.getElementById('math-mi')) {
+            expect(styleOf('math-mi').fontFamily).toContain('STIX Two Math');
+          }
+
+          // Publisher scene breaks, right-aligned epigraphs, poetry indentation, and callout layout stay intact.
+          if (doc.getElementById('scene-break')) {
+            expect(styleOf('scene-break').textAlign).toBe('center');
+          }
+          if (doc.getElementById('epigraph')) {
+            expect(styleOf('epigraph').textAlign).toBe('right');
+          }
+          if (doc.getElementById('poem-line')) {
+            expect(styleOf('poem-line').marginLeft).toBe('32px');
+          }
+          if (doc.getElementById('callout')) {
+            expect(styleOf('callout').borderLeftWidth).toBe('4px');
+            expect(doc.getElementById('callout')!.style.backgroundColor).toContain('rgba(');
+          }
+        }
+
+        // Selecting publisher omits reader font overrides (18 light / 23 dark rules) and restores native book fonts.
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: 'publisher',
+        });
+        const publisherThemeStyle = doc.getElementById(
+          'epubjs-inserted-css-turnleaf',
+        ) as HTMLStyleElement | null;
+        expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(18);
+        expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+        expect(styleOf('prose').fontFamily).toContain(fixture.nativeFont);
+        if (doc.getElementById('prose-span')) {
+          expect(styleOf('prose-span').fontFamily).toContain(fixture.nativeFont);
+        }
+
+        session.applyAppearance({
+          ...defaultAppearance,
+          mode: 'dark',
+          publisherStyles: true,
+          fontFamily: 'publisher',
+        });
+        expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(23);
+        expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+      } finally {
+        session.destroy();
+      }
+    }
+  });
+
+  it('resolves per-chapter font stacks from document lang, OPF metadata language, and getResolvedLocale while keeping palette reads cached', async () => {
+    const makeTaggedChapter = (langAttr: string) => {
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      mountedFrames.push(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(
+        `<!doctype html><html${langAttr}><head></head><body><p id="prose">Multilingual passage</p></body></html>`,
+      );
+      doc.close();
+      return {
+        doc,
+        contents: { document: doc, window: frame.contentWindow! } as unknown as Contents,
+      };
+    };
+
+    const zhChapter = makeTaggedChapter(' lang="zh-CN"');
+    const jaChapter = makeTaggedChapter(' lang="ja"');
+    const hiChapter = makeTaggedChapter(' lang="hi"');
+    const untaggedChapter = makeTaggedChapter('');
+
+    try {
+      await setLocalePreference('hi');
+      const computedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+
+      // 1. No OPF metadata language: untagged chapter falls back to getResolvedLocale() ('hi'),
+      // while tagged chapters override with their own document lang ('zh-CN', 'ja', 'hi').
+      mockRendition.setContents([
+        zhChapter.contents,
+        jaChapter.contents,
+        hiChapter.contents,
+        untaggedChapter.contents,
+      ]);
+
+      const sessionWithoutOpfLang = new ReaderSession('multilingual.epub');
+      try {
+        await sessionWithoutOpfLang.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontFamily: 'book', publisherStyles: true },
+          vi.fn(),
+          vi.fn(),
+        );
+        for (const entry of [zhChapter, jaChapter, hiChapter, untaggedChapter]) {
+          await mockRendition.runContentHooks(entry.contents);
+        }
+
+        const cssOf = (doc: Document) =>
+          doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+
+        const zhCss = cssOf(zhChapter.doc);
+        expect(zhCss.indexOf("'Noto Serif CJK SC'")).toBeLessThan(
+          zhCss.indexOf("'Noto Serif CJK JP'"),
+        );
+
+        const jaCss = cssOf(jaChapter.doc);
+        expect(jaCss.indexOf("'Noto Serif CJK JP'")).toBeLessThan(
+          jaCss.indexOf("'Noto Serif CJK SC'"),
+        );
+
+        const hiCss = cssOf(hiChapter.doc);
+        expect(hiCss.indexOf("'Noto Serif Devanagari'")).toBeLessThan(hiCss.indexOf('Georgia'));
+
+        const fallbackLocaleCss = cssOf(untaggedChapter.doc);
+        expect(fallbackLocaleCss.indexOf("'Noto Serif Devanagari'")).toBeLessThan(
+          fallbackLocaleCss.indexOf('Georgia'),
+        );
+
+        // Multi-chapter language resolution reuses the cached light palette with a single root getComputedStyle read.
+        expect(computedStyleSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        sessionWithoutOpfLang.destroy();
+      }
+
+      // 2. OPF metadata language ('ja') overrides getResolvedLocale() ('hi') for untagged chapters,
+      // while explicit chapter lang ('zh-Hans') still overrides OPF metadata.
+      const baseFactory = createBookMock.getMockImplementation()!;
+      createBookMock.mockImplementationOnce((...args: unknown[]) => {
+        const created = baseFactory(...args) as Record<string, unknown>;
+        created.packaging = { metadata: { language: 'ja' } };
+        return created;
+      });
+
+      const opfUntagged = makeTaggedChapter('');
+      const opfZhOverride = makeTaggedChapter(' lang="zh-Hans"');
+      mockRendition.setContents([opfUntagged.contents, opfZhOverride.contents]);
+
+      const sessionWithOpfLang = new ReaderSession('opf-ja.epub');
+      try {
+        await sessionWithOpfLang.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontFamily: 'sans', publisherStyles: true },
+          vi.fn(),
+          vi.fn(),
+        );
+        await mockRendition.runContentHooks(opfUntagged.contents);
+        await mockRendition.runContentHooks(opfZhOverride.contents);
+
+        const opfUntaggedCss =
+          opfUntagged.doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+        expect(opfUntaggedCss.indexOf("'Noto Sans CJK JP'")).toBeLessThan(
+          opfUntaggedCss.indexOf("'Noto Sans CJK SC'"),
+        );
+
+        const opfZhCss =
+          opfZhOverride.doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+        expect(opfZhCss.indexOf("'Noto Sans CJK SC'")).toBeLessThan(
+          opfZhCss.indexOf("'Noto Sans CJK JP'"),
+        );
+      } finally {
+        sessionWithOpfLang.destroy();
+      }
+    } finally {
+      await setLocalePreference('en');
     }
   });
 });

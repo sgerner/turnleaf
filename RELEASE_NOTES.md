@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): enforce selected prose fonts with language-aware stacks
+
 ## 0.8.0
 
 - feat(reader): add continuous vertical scroll mode

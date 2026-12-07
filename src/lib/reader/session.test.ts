@@ -1733,7 +1733,7 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
-  it('uses margin-block-end, bounds vertical media height, and preserves publisher CJK and Arabic fonts when publisherStyles is active', async () => {
+  it('uses margin-block-end, bounds vertical media height, applies bundled prose fonts, and preserves publisher CJK and Arabic fonts under publisher preset', async () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);
     const originalThemes = mockRendition.themes;
@@ -1791,9 +1791,18 @@ describe('ReaderSession publisher formatting cascade', () => {
       const styleOf = (id: string) =>
         frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
 
+      expect(styleOf('jp-body').fontFamily).toContain('Literata Variable');
+      expect(styleOf('ar-callout').fontFamily).toContain('Literata Variable');
+      expect(styleOf('plate-img').maxHeight).toBe('100%');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontFamily: 'publisher',
+        publisherStyles: true,
+      });
+
       expect(styleOf('jp-body').fontFamily).toContain('Shippori Mincho');
       expect(styleOf('ar-callout').fontFamily).toContain('Amiri');
-      expect(styleOf('plate-img').maxHeight).toBe('100%');
 
       session.applyAppearance({
         ...defaultAppearance,

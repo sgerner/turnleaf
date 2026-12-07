@@ -1,6 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
-import { t } from '../i18n/index.svelte';
+import { getResolvedLocale, t } from '../i18n/index.svelte';
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -717,6 +717,87 @@ const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
   buildProseOverrideSelector('li'),
   buildProseOverrideSelector('dd'),
 ].join(', ');
+
+const TECHNICAL_FONT_SUBTREE_TAGS = [
+  'code',
+  'pre',
+  'kbd',
+  'samp',
+  'tt',
+  'var',
+  'math',
+  'svg',
+] as const;
+
+const TECHNICAL_FONT_SUBTREE_EXCLUSIONS = TECHNICAL_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+const PROSE_FONT_TARGET_TAGS = [
+  'p',
+  'li',
+  'dd',
+  'dt',
+  'blockquote',
+  'aside',
+  'figcaption',
+  'figure',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'main',
+  'nav',
+  'address',
+  'ol',
+  'ul',
+  'dl',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'td',
+  'th',
+  'caption',
+  'span',
+  'a',
+  'em',
+  'strong',
+  'i',
+  'b',
+  'u',
+  's',
+  'small',
+  'sub',
+  'sup',
+  'cite',
+  'q',
+  'dfn',
+  'abbr',
+  'mark',
+  'time',
+  'ins',
+  'del',
+  'ruby',
+  'rb',
+  'rt',
+  'rp',
+  'bdi',
+  'bdo',
+  'summary',
+  'details',
+  'label',
+] as const;
+
+const PROSE_FONT_OVERRIDE_SELECTOR = `:root:root body :is(${PROSE_FONT_TARGET_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
 
 const AUTHOR_COLOR_PROPERTIES = new Set([
   'color',
@@ -7366,7 +7447,9 @@ export class ReaderSession {
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
         beforeSerialize: (document) => {
-          if (this.themeCss) this.applyThemeCssToDocument(document, this.themeCss);
+          if (this.themeCss) {
+            this.applyThemeCssToDocument(document, this.themeCssForDocument(document));
+          }
         },
         isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
@@ -16980,7 +17063,10 @@ export class ReaderSession {
         contents?.document &&
         !contents.document.getElementById(TURNLEAF_STYLE_ID)
       ) {
-        this.applyThemeCssToDocument(contents.document, this.themeCss);
+        this.applyThemeCssToDocument(
+          contents.document,
+          this.themeCssForDocument(contents.document),
+        );
       }
       this.wrapContentsColumns(contents);
       const formatted = originalFormat(contents, section, axis);
@@ -18198,6 +18284,18 @@ export class ReaderSession {
     return bySection;
   }
 
+  private resolveEffectiveLanguage(doc?: Document | null): string {
+    const docLanguage = doc
+      ? ((doc.documentElement ? readDirectElementLanguage(doc.documentElement) : null) ??
+        (doc.body ? readDirectElementLanguage(doc.body) : null))
+      : null;
+    return (
+      docLanguage ??
+      resolveBookPrimaryLanguage(this.book as unknown as EpubBookLike) ??
+      getResolvedLocale()
+    );
+  }
+
   private themeCssForDocument(
     doc: Document | null | undefined,
     fallbackCss = this.themeCss,
@@ -18208,17 +18306,28 @@ export class ReaderSession {
       : 'horizontal';
     const expectedTouchAction =
       docAxis === 'vertical' ? 'touch-action: pan-x;' : 'touch-action: pan-y;';
-    if (fallbackCss.includes(expectedTouchAction)) return fallbackCss;
     const appearance = this.appearance ?? defaultAppearance;
-    return this.buildThemeCss(appearance, this.resolvePalette(appearance.mode), docAxis);
+    const docLanguage = this.resolveEffectiveLanguage(doc);
+    const expectedFamily = getReaderFontStack(appearance.fontFamily, docLanguage);
+    const matchesFontStack = expectedFamily
+      ? fallbackCss.includes(`font-family: ${expectedFamily} !important;`)
+      : !fallbackCss.includes('font-family:');
+    if (fallbackCss.includes(expectedTouchAction) && matchesFontStack) return fallbackCss;
+    return this.buildThemeCss(
+      appearance,
+      this.resolvePalette(appearance.mode),
+      docAxis,
+      docLanguage,
+    );
   }
 
   private buildThemeCss(
     value: Appearance,
     palette: ResolvedReaderPalette,
     axis: ReaderAxis = this.appliedStageAxis,
+    language: string = this.resolveEffectiveLanguage(null),
   ): string {
-    const family = getReaderFontStack(value.fontFamily);
+    const family = getReaderFontStack(value.fontFamily, language);
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const isScrolled = value.flow === 'scrolled';
     const touchAction = isScrolled ? 'pan-y' : axis === 'vertical' ? 'pan-x' : 'pan-y';
@@ -18228,8 +18337,7 @@ export class ReaderSession {
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
     const darkCalloutTint =
       value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
-    const bodyFontRule =
-      value.publisherStyles || !family ? '' : ` font-family: ${family} !important;`;
+    const bodyFontRule = family ? ` font-family: ${family} !important;` : '';
     const paragraphFontRule = family ? 'font-family: inherit !important; ' : '';
     const bodyTextAlign = value.publisherStyles ? value.alignment : `${value.alignment} !important`;
     const indentDeclaration =
@@ -18241,7 +18349,7 @@ export class ReaderSession {
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
-      ...(family ? [`:where(html) { font-family: ${family}; }`] : []),
+      ...(family ? [`${PROSE_FONT_OVERRIDE_SELECTOR} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
