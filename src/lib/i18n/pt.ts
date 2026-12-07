@@ -864,6 +864,7 @@ export const pt: PartialMessages = {
   'reader.imageViewer.panDown': 'Mover para baixo',
   'reader.imageViewer.panRight': 'Mover para a direita',
   'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
+  'reader.imageViewer.captionAriaLabel': 'Legenda da ilustração',
   'reader.imageViewer.keyboardHelp':
     'Use mais e menos ou os botões para aplicar zoom, as setas, os botões de movimento ou arraste para mover quando ampliado e Escape para fechar.',
   'reader.imageViewer.illustrationAlt': 'Ilustração do livro',

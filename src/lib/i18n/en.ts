@@ -785,6 +785,7 @@ export const en = {
   'reader.imageViewer.panDown': 'Pan down',
   'reader.imageViewer.panRight': 'Pan right',
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
+  'reader.imageViewer.captionAriaLabel': 'Illustration caption',
   'reader.imageViewer.keyboardHelp':
     'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',

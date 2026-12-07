@@ -877,6 +877,7 @@ export const de: PartialMessages = {
   'reader.imageViewer.panDown': 'Nach unten verschieben',
   'reader.imageViewer.panRight': 'Nach rechts verschieben',
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
+  'reader.imageViewer.captionAriaLabel': 'Abbildungsbeschreibung',
   'reader.imageViewer.keyboardHelp':
     'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
   'reader.imageViewer.illustrationAlt': 'Buchabbildung',

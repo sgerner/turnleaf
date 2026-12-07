@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(a11y): make overflowing modal scroll regions keyboard focusable
+
 ## 0.8.0
 
 - feat(reader): add continuous vertical scroll mode
