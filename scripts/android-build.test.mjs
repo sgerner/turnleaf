@@ -43,6 +43,7 @@ describe('android-build helpers', () => {
     expect(gradleTask('debug')).toBe('assembleDebug');
     expect(gradleTask('release')).toBe('assembleRelease');
     expect(gradleTask('lint')).toBe(':app:lintDebug');
+    expect(gradleTask('test')).toBe(':app:testDebugUnitTest');
     expect(gradleTask('lock')).toBe('buildEnvironment');
     expect(gradleTask('check')).toBe('buildEnvironment');
     expect(() => gradleTask('unknown')).toThrow('Unsupported Android build mode: unknown');

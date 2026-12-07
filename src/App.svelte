@@ -91,7 +91,7 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
-  import { READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
+  import { parseBookIdCoordinates, READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
   import type { ReadingNotesBookBackup } from './lib/reader/notes-backup';
   import {
     createStartupNetworkHandoff,
@@ -785,13 +785,27 @@
         }
         return false;
       }
-      const parsedBinding =
-        saved && bindingPreferences
-          ? parseServerIdentityBinding(
-              bindingPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
-              saved.id,
-            )
-          : null;
+      const bindingRaw = bindingPreferences?.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY);
+      let parsedBinding =
+        saved && bindingRaw !== undefined ? parseServerIdentityBinding(bindingRaw, saved.id) : null;
+      if (!parsedBinding && !saved && bindingRaw !== undefined) {
+        const candidateNamespaces = [
+          ...new Set(
+            items
+              .map((item) => parseBookIdCoordinates(item.bookId)?.namespace ?? null)
+              .filter((namespace): namespace is string => Boolean(namespace)),
+          ),
+        ];
+        const unverifiedBinding = parseServerIdentityBinding(bindingRaw);
+        if (
+          unverifiedBinding &&
+          !unverifiedBinding.corrupted &&
+          (candidateNamespaces.length === 0 ||
+            candidateNamespaces.includes(unverifiedBinding.serverId))
+        ) {
+          parsedBinding = unverifiedBinding;
+        }
+      }
       const identity =
         parsedBinding &&
         !parsedBinding.corrupted &&

@@ -12,6 +12,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.File;
@@ -1405,6 +1406,232 @@ public class AppPrivateTransferPluginTest {
             fail("Expected file:// URI scheme to be rejected for SAF text export");
         } catch (AppPrivateTransferPlugin.TransferException error) {
             assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+    }
+
+    @Test
+    public void stagesLargeExportsInCacheSpoolWithTinySavedStateAndCleansUp() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("cache");
+        AtomicInteger recordedMode = new AtomicInteger(-1);
+        AppPrivateTransferPlugin.PosixFileOps recordingOps = new AppPrivateTransferPlugin.PosixFileOps() {
+            @Override
+            public boolean isSymbolicLink(String path) {
+                return false;
+            }
+
+            @Override
+            public FileDescriptor openWriteNoFollow(String path, int mode)
+                throws AppPrivateTransferPlugin.TransferException {
+                recordedMode.set(mode);
+                try {
+                    return new RandomAccessFile(new File(path), "rw").getFD();
+                } catch (IOException error) {
+                    throw new AppPrivateTransferPlugin.TransferException(
+                        AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                    );
+                }
+            }
+
+            @Override
+            public boolean isRegularFile(FileDescriptor fd) {
+                return fd != null && fd.valid();
+            }
+
+            @Override
+            public int write(FileDescriptor fd, byte[] buffer, int offset, int byteCount)
+                throws IOException {
+                new java.io.FileOutputStream(fd).write(buffer, offset, byteCount);
+                return byteCount;
+            }
+
+            @Override
+            public void close(FileDescriptor fd) {
+                // RandomAccessFile FD is closed when GC'd; host JVM test stub.
+            }
+        };
+
+        // Test 244 KiB (32-book), 5 MiB JSON, and 16 MiB Markdown payload budgets.
+        int[] payloadSizes = new int[] { 244 * 1024, 5 * 1024 * 1024, 16 * 1024 * 1024 };
+        for (int size : payloadSizes) {
+            byte[] payload = new byte[size];
+            java.util.Arrays.fill(payload, (byte) 'a');
+
+            String token = AppPrivateTransferPlugin.stageExportSpool(cacheDir, payload, recordingOps);
+            assertEquals(AppPrivateTransferPlugin.PRIVATE_FILE_MODE, recordedMode.get());
+
+            File spoolFile = AppPrivateTransferPlugin.resolveExportSpoolFile(
+                cacheDir,
+                token,
+                recordingOps
+            );
+            assertTrue(spoolFile.isFile());
+            assertEquals(size, spoolFile.length());
+
+            AppPrivateTransferPlugin plugin = new AppPrivateTransferPlugin();
+            AppPrivateTransferPlugin.ExportDocumentFormat format =
+                size == 16 * 1024 * 1024
+                    ? AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN
+                    : AppPrivateTransferPlugin.ExportDocumentFormat.JSON;
+            String fileName =
+                format == AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN
+                    ? "turnleaf-notes.md"
+                    : "turnleaf-notes-backup.json";
+            plugin.setPendingExportState(token, fileName, format);
+
+            Map<String, String> savedState = plugin.exportPendingTransferState();
+            int utf16Bytes = 0;
+            for (Map.Entry<String, String> entry : savedState.entrySet()) {
+                utf16Bytes += (entry.getKey().length() + entry.getValue().length()) * 2;
+            }
+            assertTrue(
+                "Saved state UTF-16 bytes must remain under 4 KiB, got " + utf16Bytes,
+                utf16Bytes < 4096
+            );
+
+            // Simulate MainActivity recreation restoring only the tiny saved state.
+            AppPrivateTransferPlugin recreated = new AppPrivateTransferPlugin();
+            recreated.restorePendingTransferState(savedState);
+            assertEquals(token, recreated.getPendingExportSpoolToken());
+            assertEquals(fileName, recreated.getPendingExportFileName());
+            assertEquals(format, recreated.getPendingExportFormat());
+
+            ByteArrayOutputStream written = new ByteArrayOutputStream(size);
+            AppPrivateTransferPlugin.ExportOutcome outcome =
+                AppPrivateTransferPlugin.completeSpoolDocumentExport(
+                    Activity.RESULT_OK,
+                    "content",
+                    cacheDir,
+                    recreated.getPendingExportSpoolToken(),
+                    recreated.getPendingExportFileName(),
+                    recreated.getPendingExportFormat(),
+                    recordingOps,
+                    () -> written
+                );
+            assertTrue(outcome.exported);
+            assertEquals(fileName, outcome.fileName);
+            assertEquals(size, written.size());
+            assertFalse("Spool file must be deleted after export", spoolFile.exists());
+        }
+
+        // Canceling an export deletes the spool file immediately without opening an output stream.
+        byte[] cancelPayload = "{\"version\":3}".getBytes(StandardCharsets.UTF_8);
+        String cancelToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            cancelPayload,
+            recordingOps
+        );
+        File cancelSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            cancelToken,
+            recordingOps
+        );
+        assertTrue(cancelSpool.exists());
+        AtomicInteger streamOpens = new AtomicInteger(0);
+        AppPrivateTransferPlugin.ExportOutcome canceled =
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
+                Activity.RESULT_CANCELED,
+                null,
+                cacheDir,
+                cancelToken,
+                "backup.json",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+                recordingOps,
+                () -> {
+                    streamOpens.incrementAndGet();
+                    return new ByteArrayOutputStream();
+                }
+            );
+        assertFalse(canceled.exported);
+        assertEquals(0, streamOpens.get());
+        assertFalse("Spool file must be deleted on cancel", cancelSpool.exists());
+
+        // Stale spools older than 24 hours are pruned while fresh spools remain.
+        String staleToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            cancelPayload,
+            recordingOps
+        );
+        String freshToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            cancelPayload,
+            recordingOps
+        );
+        File staleFile = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            staleToken,
+            recordingOps
+        );
+        File freshFile = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            freshToken,
+            recordingOps
+        );
+        long now = System.currentTimeMillis();
+        assertTrue(staleFile.setLastModified(now - AppPrivateTransferPlugin.EXPORT_SPOOL_MAX_AGE_MS - 1_000L));
+        AppPrivateTransferPlugin.pruneStaleExportSpools(cacheDir, now, recordingOps);
+        assertFalse("Stale spool older than 24h must be pruned", staleFile.exists());
+        assertTrue("Fresh spool must be preserved", freshFile.exists());
+        AppPrivateTransferPlugin.deleteExportSpoolQuietly(cacheDir, freshToken);
+        assertFalse(freshFile.exists());
+    }
+
+    @Test
+    public void handlesSafJsonDocumentImportLimitsAndActivityRecreationState() throws Exception {
+        AppPrivateTransferPlugin plugin = new AppPrivateTransferPlugin();
+        plugin.setPendingJsonImport(true);
+        Map<String, String> savedState = plugin.exportPendingTransferState();
+        assertEquals("true", savedState.get(AppPrivateTransferPlugin.STATE_IMPORT_JSON_PENDING));
+
+        AppPrivateTransferPlugin recreated = new AppPrivateTransferPlugin();
+        recreated.restorePendingTransferState(savedState);
+        assertTrue(recreated.isPendingJsonImport());
+
+        AppPrivateTransferPlugin.ImportOutcome canceled =
+            AppPrivateTransferPlugin.completeJsonDocumentImport(
+                Activity.RESULT_CANCELED,
+                null,
+                () -> new ByteArrayInputStream(new byte[0]),
+                AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES
+            );
+        assertFalse(canceled.imported);
+        assertNull(canceled.content);
+
+        String validJson = "{\"format\":\"turnleaf-reading-notes\",\"version\":3,\"books\":[]}";
+        AppPrivateTransferPlugin.ImportOutcome imported =
+            AppPrivateTransferPlugin.completeJsonDocumentImport(
+                Activity.RESULT_OK,
+                "content",
+                () -> new ByteArrayInputStream(validJson.getBytes(StandardCharsets.UTF_8)),
+                AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES
+            );
+        assertTrue(imported.imported);
+        assertEquals(validJson, imported.content);
+
+        try {
+            AppPrivateTransferPlugin.completeJsonDocumentImport(
+                Activity.RESULT_OK,
+                "file",
+                () -> new ByteArrayInputStream(validJson.getBytes(StandardCharsets.UTF_8)),
+                AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES
+            );
+            fail("Expected file:// URI scheme to be rejected for SAF JSON import");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+        }
+
+        byte[] oversized = new byte[AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES + 1];
+        java.util.Arrays.fill(oversized, (byte) ' ');
+        try {
+            AppPrivateTransferPlugin.completeJsonDocumentImport(
+                Activity.RESULT_OK,
+                "content",
+                () -> new ByteArrayInputStream(oversized),
+                AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES
+            );
+            fail("Expected 5 MiB JSON import limit to be enforced");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+            assertEquals(AppPrivateTransferPlugin.TransferFailure.JSON_IMPORT_TOO_LARGE, error.failure);
         }
     }
 

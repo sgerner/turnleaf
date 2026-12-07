@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: spool Android exports in native cache with SAF JSON import
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

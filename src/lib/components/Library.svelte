@@ -93,6 +93,7 @@
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
+  import { AppPrivateTransfer } from '../native/private-transfer';
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -11141,7 +11142,7 @@
   async function applyNotesBackupRestore(
     backup: ReadingNotesBackup,
     session: NotesBackupSettingsSession,
-    options: { stageUnmatchedBooks: boolean },
+    options: { stageUnmatchedBooks: boolean; allowLocalCoordinateFallback?: boolean },
   ): Promise<void> {
     const { hasPotentialServerNotesBooks } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return;
@@ -11154,7 +11155,10 @@
         backup,
         session.serverId,
         () => isCurrentNotesBackupSettingsSession(session),
-        { stageUnmatchedBooks: options.stageUnmatchedBooks },
+        {
+          stageUnmatchedBooks: options.stageUnmatchedBooks,
+          ...(options.allowLocalCoordinateFallback ? { allowLocalCoordinateFallback: true } : {}),
+        },
       );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
@@ -11191,8 +11195,15 @@
     notesBackupError = '';
     pendingNotesBackupConfirm = null;
     try {
+      const { isStartupRecoveryReadingNotesBackup } = await preloadNotesBackup();
+      if (!isCurrentNotesBackupSettingsSession(pending.session)) return;
+      const allowLocalCoordinateFallback = await isStartupRecoveryReadingNotesBackup(
+        pending.backup,
+      );
+      if (!isCurrentNotesBackupSettingsSession(pending.session)) return;
       await applyNotesBackupRestore(pending.backup, pending.session, {
         stageUnmatchedBooks: false,
+        allowLocalCoordinateFallback,
       });
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(pending.session)) {
@@ -11242,6 +11253,39 @@
       }
     } finally {
       notesBackupBusy = false;
+    }
+  }
+
+  function openNotesBackupRestorePicker(): void {
+    if (notesBackupBusy) return;
+    if (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      typeof AppPrivateTransfer.importJsonDocument === 'function'
+    ) {
+      void pickAndroidNotesBackupFile();
+      return;
+    }
+    notesBackupFileInput?.click();
+  }
+
+  async function pickAndroidNotesBackupFile(): Promise<void> {
+    const session = captureNotesBackupSettingsSession();
+    notesBackupMessage = '';
+    notesBackupError = '';
+    pendingNotesBackupConfirm = null;
+    try {
+      const picked = await AppPrivateTransfer.importJsonDocument!();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+      if (!picked.imported || typeof picked.content !== 'string') return;
+      await restoreNotesFromRawJson(picked.content, session);
+    } catch (cause) {
+      if (isCurrentNotesBackupSettingsSession(session)) {
+        const messageText = cause instanceof Error ? cause.message : '';
+        notesBackupError = /5\s*MiB|too large/i.test(messageText)
+          ? t('notesBackup.error.tooLarge')
+          : t('notesBackup.fileReadFailed');
+      }
     }
   }
 
@@ -12033,6 +12077,11 @@
         author={reading.book.author?.trim() || writersOfBook(reading.book).join(', ') || null}
         writers={reading.book.writers}
         series={distinctBookSeries(reading.book)}
+        chapterKey={reading.book.chapterKey}
+        libraryId={reading.book.libraryId}
+        seriesId={reading.book.seriesId}
+        chapterId={reading.book.chapterId}
+        fileId={reading.book.fileId}
         defaultMode={mode}
         initialCfi={reading.cfi}
         initialXPath={reading.xpath}
@@ -14117,7 +14166,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => notesBackupFileInput?.click()}
+          onclick={() => openNotesBackupRestorePicker()}
         >
           {t('notesBackup.restoreJsonBackup')}
         </button>

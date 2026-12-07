@@ -25,6 +25,7 @@ import {
 const {
   runtimeState,
   mockExportAndroidDocument,
+  mockImportAndroidJsonDocument,
   mockExportIosDocument,
   mockRemoveApiKey,
   spyGetPreferences,
@@ -36,6 +37,7 @@ const {
     platform: 'web' as 'web' | 'android' | 'ios',
   },
   mockExportAndroidDocument: vi.fn(),
+  mockImportAndroidJsonDocument: vi.fn(),
   mockExportIosDocument: vi.fn(),
   mockRemoveApiKey: vi.fn(async () => {}),
   spyGetPreferences: vi.fn<typeof DatabaseModule.getPreferences>(),
@@ -95,6 +97,7 @@ vi.mock('../native/private-transfer', () => ({
     exportMarkdown: vi.fn(),
     exportDocument: mockExportAndroidDocument,
     exportText: vi.fn(),
+    importJsonDocument: mockImportAndroidJsonDocument,
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
 }));
@@ -946,5 +949,92 @@ describe('Library Settings reading notes backup and native export', () => {
       );
     });
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
+  });
+
+  it('routes Restore JSON backup through native SAF importJsonDocument on Android and restores recovery backups', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    // Build a metadata-free startup-recovery backup bound to https://turnleaf.local
+    const recoveryBinding = await createReadingNotesServerBinding('https://turnleaf.local');
+    const recoveryPayload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.id,
+          author: null,
+          series: null,
+          bookmarks: [],
+          annotations: [
+            {
+              id: 'ann-recovery',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Recovered passage',
+              note: 'Restored via Android SAF',
+              createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      recoveryBinding,
+    );
+
+    mockImportAndroidJsonDocument.mockReset();
+    mockImportAndroidJsonDocument.mockResolvedValueOnce({ imported: false });
+    mockImportAndroidJsonDocument.mockImplementationOnce(async () => {
+      // Switch back to browser DB backing after native SAF picker resolves so JSDOM test executes browser storage.
+      runtimeState.platform = 'web';
+      return {
+        imported: true,
+        content: recoveryPayload,
+        fileName: 'turnleaf-notes-recovery.json',
+      };
+    });
+
+    const dialog = await openSettingsDialog(server);
+    const restoreBtn = findButton(dialog, 'Restore JSON backup')!;
+    runtimeState.platform = 'android';
+    // First tap: user cancels SAF picker cleanly.
+    restoreBtn.click();
+    await vi.waitFor(() => {
+      expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+    });
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    expect(backupSection.querySelector('p[role="alert"]')).toBeNull();
+
+    // Second tap: user picks the startup-recovery backup JSON.
+    restoreBtn.click();
+    await vi.waitFor(() => {
+      expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(2);
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+    });
+    findButton(dialog, 'Restore matching books')?.click();
+
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+    });
+    const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+    expect(prefsAfter.get(annotationsPreferenceKey(book.id))).toContain('Recovered passage');
   });
 });

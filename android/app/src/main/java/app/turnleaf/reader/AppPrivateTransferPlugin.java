@@ -10,6 +10,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -23,8 +24,10 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -48,6 +51,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
@@ -73,10 +77,20 @@ public class AppPrivateTransferPlugin extends Plugin {
     static final int MAX_REDIRECTS = 5;
     static final long MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L;
     static final int MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
+    static final int MAX_IMPORT_JSON_BYTES = 5 * 1024 * 1024;
     static final int MARKDOWN_WRITE_CHUNK_BYTES = 8 * 1024;
     static final int MAX_MARKDOWN_FILENAME_CODE_POINTS = 120;
     static final int PRIVATE_FILE_MODE = 0600;
     static final int MAX_PRE_CANCELLED_IDS = 256;
+    static final String EXPORT_SPOOL_DIR_NAME = "export-spool";
+    static final long EXPORT_SPOOL_MAX_AGE_MS = 24L * 60L * 60L * 1000L;
+    static final String STATE_EXPORT_SPOOL_TOKEN = "exportSpoolToken";
+    static final String STATE_EXPORT_FILE_NAME = "exportFileName";
+    static final String STATE_EXPORT_FORMAT = "exportFormat";
+    static final String STATE_IMPORT_JSON_PENDING = "importJsonPending";
+    private static final Pattern EXPORT_SPOOL_TOKEN_PATTERN = Pattern.compile(
+        "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    );
 
     private static final Set<Integer> REDIRECT_STATUSES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList(301, 302, 303, 307, 308))
@@ -174,6 +188,10 @@ public class AppPrivateTransferPlugin extends Plugin {
     private static final AtomicInteger ANONYMOUS_TRANSFER_SEQUENCE = new AtomicInteger(0);
 
     private volatile boolean pluginDestroyed = false;
+    private volatile String pendingExportSpoolToken = null;
+    private volatile String pendingExportFileName = null;
+    private volatile String pendingExportFormat = null;
+    private volatile boolean pendingJsonImport = false;
 
     private final ConcurrentMap<String, ActiveTransfer> activeTransfers =
         new ConcurrentHashMap<>();
@@ -288,6 +306,10 @@ public class AppPrivateTransferPlugin extends Plugin {
         OutputStream open() throws IOException;
     }
 
+    interface InputStreamSupplier {
+        InputStream open() throws IOException;
+    }
+
     interface PosixFileOps {
         boolean isSymbolicLink(String path) throws TransferException;
 
@@ -320,6 +342,10 @@ public class AppPrivateTransferPlugin extends Plugin {
         MARKDOWN_TOO_LARGE(CODE_INVALID_PARAMETERS, "Markdown export exceeds maximum size."),
         JSON_REQUIRED(CODE_INVALID_PARAMETERS, "JSON content is required."),
         JSON_TOO_LARGE(CODE_INVALID_PARAMETERS, "JSON export exceeds maximum size."),
+        JSON_IMPORT_TOO_LARGE(
+            CODE_INVALID_PARAMETERS,
+            "Selected JSON backup exceeds the 5 MiB limit."
+        ),
         TEXT_REQUIRED(CODE_INVALID_PARAMETERS, "Text content is required."),
         TEXT_TOO_LARGE(CODE_INVALID_PARAMETERS, "Text export exceeds maximum size."),
         TARGET_MUST_BE_PRIVATE(
@@ -356,6 +382,8 @@ public class AppPrivateTransferPlugin extends Plugin {
         TRANSFER_FAILED(CODE_GENERIC_ERROR, "The private file transfer failed."),
         PICKER_FAILED(CODE_GENERIC_ERROR, "Document picker failed."),
         OPEN_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not open selected document."),
+        READ_JSON_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not read selected JSON document."),
+        SPOOL_EXPORT_FAILED(CODE_GENERIC_ERROR, "Could not stage export payload."),
         WRITE_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not write Markdown document."),
         WRITE_JSON_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not write JSON document."),
         WRITE_TEXT_DOCUMENT_FAILED(CODE_GENERIC_ERROR, "Could not write text document."),
@@ -448,6 +476,133 @@ public class AppPrivateTransferPlugin extends Plugin {
             this.exported = exported;
             this.fileName = fileName;
         }
+    }
+
+    static final class ImportOutcome {
+        final boolean imported;
+        final String content;
+        final String fileName;
+
+        ImportOutcome(boolean imported, String content, String fileName) {
+            this.imported = imported;
+            this.content = content;
+            this.fileName = fileName;
+        }
+    }
+
+    @Override
+    protected Bundle saveInstanceState() {
+        Map<String, String> state = exportPendingTransferState();
+        if (state.isEmpty()) {
+            return null;
+        }
+        Bundle bundle = new Bundle();
+        for (Map.Entry<String, String> entry : state.entrySet()) {
+            bundle.putString(entry.getKey(), entry.getValue());
+        }
+        return bundle;
+    }
+
+    @Override
+    protected void restoreState(Bundle state) {
+        if (state == null) {
+            return;
+        }
+        Map<String, String> restored = new LinkedHashMap<>();
+        String spoolToken = state.getString(STATE_EXPORT_SPOOL_TOKEN);
+        if (spoolToken != null) {
+            restored.put(STATE_EXPORT_SPOOL_TOKEN, spoolToken);
+        }
+        String fileName = state.getString(STATE_EXPORT_FILE_NAME);
+        if (fileName != null) {
+            restored.put(STATE_EXPORT_FILE_NAME, fileName);
+        }
+        String format = state.getString(STATE_EXPORT_FORMAT);
+        if (format != null) {
+            restored.put(STATE_EXPORT_FORMAT, format);
+        }
+        String importPending = state.getString(STATE_IMPORT_JSON_PENDING);
+        if (importPending != null) {
+            restored.put(STATE_IMPORT_JSON_PENDING, importPending);
+        }
+        restorePendingTransferState(restored);
+    }
+
+    Map<String, String> exportPendingTransferState() {
+        Map<String, String> state = new LinkedHashMap<>();
+        String token = pendingExportSpoolToken;
+        if (token != null && EXPORT_SPOOL_TOKEN_PATTERN.matcher(token).matches()) {
+            state.put(STATE_EXPORT_SPOOL_TOKEN, token);
+            if (pendingExportFileName != null) {
+                state.put(STATE_EXPORT_FILE_NAME, pendingExportFileName);
+            }
+            if (pendingExportFormat != null) {
+                state.put(STATE_EXPORT_FORMAT, pendingExportFormat);
+            }
+        }
+        if (pendingJsonImport) {
+            state.put(STATE_IMPORT_JSON_PENDING, "true");
+        }
+        return state;
+    }
+
+    void restorePendingTransferState(Map<String, String> state) {
+        if (state == null) {
+            return;
+        }
+        String token = state.get(STATE_EXPORT_SPOOL_TOKEN);
+        if (token != null && EXPORT_SPOOL_TOKEN_PATTERN.matcher(token).matches()) {
+            pendingExportSpoolToken = token;
+            pendingExportFileName = state.get(STATE_EXPORT_FILE_NAME);
+            pendingExportFormat = state.get(STATE_EXPORT_FORMAT);
+        }
+        if ("true".equals(state.get(STATE_IMPORT_JSON_PENDING))) {
+            pendingJsonImport = true;
+        }
+    }
+
+    void setPendingExportState(String spoolToken, String fileName, ExportDocumentFormat format) {
+        pendingExportSpoolToken = spoolToken;
+        pendingExportFileName = fileName;
+        pendingExportFormat = format != null ? format.name() : null;
+    }
+
+    void clearPendingExportState() {
+        pendingExportSpoolToken = null;
+        pendingExportFileName = null;
+        pendingExportFormat = null;
+    }
+
+    void setPendingJsonImport(boolean pending) {
+        pendingJsonImport = pending;
+    }
+
+    boolean isPendingJsonImport() {
+        return pendingJsonImport;
+    }
+
+    String getPendingExportSpoolToken() {
+        return pendingExportSpoolToken;
+    }
+
+    String getPendingExportFileName() {
+        return pendingExportFileName;
+    }
+
+    ExportDocumentFormat getPendingExportFormat() {
+        return parseExportDocumentFormatName(pendingExportFormat);
+    }
+
+    private static ExportDocumentFormat parseExportDocumentFormatName(String name) {
+        if (name == null) {
+            return null;
+        }
+        for (ExportDocumentFormat format : ExportDocumentFormat.values()) {
+            if (format.name().equals(name)) {
+                return format;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -789,6 +944,32 @@ public class AppPrivateTransferPlugin extends Plugin {
         );
     }
 
+    @PluginMethod
+    public void importJsonDocument(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity is unavailable.", "UNAVAILABLE");
+            return;
+        }
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        setPendingJsonImport(true);
+
+        try {
+            startActivityForResult(call, intent, "handleImportJsonDocumentResult");
+        } catch (ActivityNotFoundException error) {
+            setPendingJsonImport(false);
+            releaseSavedCall(call);
+            call.reject("No document picker is available on this device.", "UNAVAILABLE");
+        } catch (RuntimeException error) {
+            setPendingJsonImport(false);
+            releaseSavedCall(call);
+            call.reject("Could not launch the document picker.", CODE_GENERIC_ERROR);
+        }
+    }
+
     private void startDocumentExport(
         PluginCall call,
         ExportDocumentFormat format,
@@ -801,7 +982,8 @@ public class AppPrivateTransferPlugin extends Plugin {
             call.reject(requiredMessage, CODE_INVALID_PARAMETERS);
             return;
         }
-        if (content.getBytes(StandardCharsets.UTF_8).length > MAX_MARKDOWN_BYTES) {
+        byte[] utf8 = content.getBytes(StandardCharsets.UTF_8);
+        if (utf8.length > MAX_MARKDOWN_BYTES) {
             call.reject(maxSizeMessage, CODE_INVALID_PARAMETERS);
             return;
         }
@@ -810,8 +992,34 @@ public class AppPrivateTransferPlugin extends Plugin {
             call.reject("Activity is unavailable.", "UNAVAILABLE");
             return;
         }
+        Context context = getContext();
+        if (context == null || context.getCacheDir() == null) {
+            call.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
+            return;
+        }
 
+        File cacheDir = context.getCacheDir();
         String safeFileName = sanitizeExportFileName(call.getString("fileName"), format);
+        pruneStaleExportSpools(cacheDir, System.currentTimeMillis(), ANDROID_POSIX_OPS);
+
+        final String spoolToken;
+        try {
+            spoolToken = stageExportSpool(cacheDir, utf8, ANDROID_POSIX_OPS);
+        } catch (TransferException error) {
+            call.reject(error.userMessage(), error.code);
+            return;
+        }
+
+        String previousSpoolToken = pendingExportSpoolToken;
+        if (previousSpoolToken != null && !previousSpoolToken.equals(spoolToken)) {
+            deleteExportSpoolQuietly(cacheDir, previousSpoolToken);
+        }
+
+        JSObject callData = call.getData();
+        if (callData != null) {
+            callData.remove("content");
+        }
+        setPendingExportState(spoolToken, safeFileName, format);
 
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -821,9 +1029,13 @@ public class AppPrivateTransferPlugin extends Plugin {
         try {
             startActivityForResult(call, intent, callbackMethodName);
         } catch (ActivityNotFoundException error) {
+            clearPendingExportState();
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
             releaseSavedCall(call);
             call.reject("No document picker is available on this device.", "UNAVAILABLE");
         } catch (RuntimeException error) {
+            clearPendingExportState();
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
             releaseSavedCall(call);
             call.reject("Could not launch the document picker.", CODE_GENERIC_ERROR);
         }
@@ -841,10 +1053,13 @@ public class AppPrivateTransferPlugin extends Plugin {
 
     @ActivityCallback
     private void handleExportDocumentResult(PluginCall call, ActivityResult result) {
-        ExportDocumentFormat format = resolveExportDocumentFormat(
-            call != null ? call.getString("mimeType") : null,
-            call != null ? call.getString("fileName") : null
-        );
+        ExportDocumentFormat format = getPendingExportFormat();
+        if (format == null) {
+            format = resolveExportDocumentFormat(
+                call != null ? call.getString("mimeType") : null,
+                call != null ? call.getString("fileName") : null
+            );
+        }
         handleDocumentExportResult(call, result, format);
     }
 
@@ -853,10 +1068,20 @@ public class AppPrivateTransferPlugin extends Plugin {
         ActivityResult result,
         ExportDocumentFormat format
     ) {
+        String spoolToken = pendingExportSpoolToken;
+        String pendingFileName = pendingExportFileName;
+        ExportDocumentFormat pendingFormat = getPendingExportFormat();
+        clearPendingExportState();
+
+        Context context = getContext();
+        File cacheDir = context != null ? context.getCacheDir() : null;
+
         if (call == null) {
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
             return;
         }
         if (result == null || result.getResultCode() == Activity.RESULT_CANCELED) {
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
             JSObject canceled = new JSObject();
             canceled.put("exported", false);
             call.resolve(canceled);
@@ -867,10 +1092,92 @@ public class AppPrivateTransferPlugin extends Plugin {
         Intent data = result.getData();
         Uri uri = data != null ? data.getData() : null;
         String scheme = uri != null ? uri.getScheme() : null;
-        String content = call.getString("content");
-        String requestedName = call.getString("fileName");
+        String requestedName =
+            pendingFileName != null ? pendingFileName : call.getString("fileName");
         ExportDocumentFormat targetFormat =
-            format != null ? format : ExportDocumentFormat.MARKDOWN;
+            pendingFormat != null
+                ? pendingFormat
+                : (format != null ? format : ExportDocumentFormat.MARKDOWN);
+
+        if (context == null || cacheDir == null) {
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
+            call.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
+            return;
+        }
+
+        ContentResolver resolver = context.getContentResolver();
+        try {
+            ioExecutor.execute(() -> {
+                try {
+                    StreamSupplier opener = () -> {
+                        if (uri == null) {
+                            return null;
+                        }
+                        try {
+                            return resolver.openOutputStream(uri, "wt");
+                        } catch (
+                            IllegalArgumentException | UnsupportedOperationException fallback
+                        ) {
+                            return resolver.openOutputStream(uri);
+                        }
+                    };
+                    ExportOutcome outcome = completeSpoolDocumentExport(
+                        resultCode,
+                        scheme,
+                        cacheDir,
+                        spoolToken,
+                        requestedName,
+                        targetFormat,
+                        ANDROID_POSIX_OPS,
+                        opener
+                    );
+                    JSObject resolved = new JSObject();
+                    resolved.put("exported", outcome.exported);
+                    if (outcome.exported) {
+                        String displayName = uri != null ? queryDisplayName(resolver, uri) : null;
+                        resolved.put(
+                            "fileName",
+                            displayName != null && !displayName.trim().isEmpty()
+                                ? sanitizeExportFileName(displayName, targetFormat)
+                                : outcome.fileName
+                        );
+                    }
+                    call.resolve(resolved);
+                } catch (TransferException error) {
+                    call.reject(error.userMessage(), error.code);
+                } catch (RuntimeException error) {
+                    String fallbackMessage = "Could not export document.";
+                    if (targetFormat == ExportDocumentFormat.MARKDOWN) {
+                        fallbackMessage = "Could not export Markdown notes.";
+                    } else if (targetFormat == ExportDocumentFormat.TEXT) {
+                        fallbackMessage = "Could not export text file.";
+                    }
+                    call.reject(fallbackMessage, CODE_GENERIC_ERROR);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
+            call.reject("Could not export document.", CODE_GENERIC_ERROR);
+        }
+    }
+
+    @ActivityCallback
+    private void handleImportJsonDocumentResult(PluginCall call, ActivityResult result) {
+        setPendingJsonImport(false);
+        if (call == null) {
+            return;
+        }
+        if (result == null || result.getResultCode() == Activity.RESULT_CANCELED) {
+            JSObject canceled = new JSObject();
+            canceled.put("imported", false);
+            call.resolve(canceled);
+            return;
+        }
+
+        int resultCode = result.getResultCode();
+        Intent data = result.getData();
+        Uri uri = data != null ? data.getData() : null;
+        String scheme = uri != null ? uri.getScheme() : null;
         Context context = getContext();
 
         if (context == null) {
@@ -879,52 +1186,36 @@ public class AppPrivateTransferPlugin extends Plugin {
         }
 
         ContentResolver resolver = context.getContentResolver();
-        ioExecutor.execute(() -> {
-            try {
-                StreamSupplier opener = () -> {
-                    if (uri == null) {
-                        return null;
-                    }
-                    try {
-                        return resolver.openOutputStream(uri, "wt");
-                    } catch (
-                        IllegalArgumentException | UnsupportedOperationException fallback
-                    ) {
-                        return resolver.openOutputStream(uri);
-                    }
-                };
-                ExportOutcome outcome = completeDocumentExport(
-                    resultCode,
-                    scheme,
-                    requestedName,
-                    targetFormat,
-                    content,
-                    opener
-                );
-                JSObject resolved = new JSObject();
-                resolved.put("exported", outcome.exported);
-                if (outcome.exported) {
-                    String displayName = uri != null ? queryDisplayName(resolver, uri) : null;
-                    resolved.put(
-                        "fileName",
-                        displayName != null && !displayName.trim().isEmpty()
-                            ? sanitizeExportFileName(displayName, targetFormat)
-                            : outcome.fileName
+        try {
+            ioExecutor.execute(() -> {
+                try {
+                    InputStreamSupplier opener = () ->
+                        uri != null ? resolver.openInputStream(uri) : null;
+                    ImportOutcome outcome = completeJsonDocumentImport(
+                        resultCode,
+                        scheme,
+                        opener,
+                        MAX_IMPORT_JSON_BYTES
                     );
+                    JSObject resolved = new JSObject();
+                    resolved.put("imported", outcome.imported);
+                    if (outcome.imported) {
+                        resolved.put("content", outcome.content);
+                        String displayName = uri != null ? queryDisplayName(resolver, uri) : null;
+                        if (displayName != null && !displayName.trim().isEmpty()) {
+                            resolved.put("fileName", displayName.trim());
+                        }
+                    }
+                    call.resolve(resolved);
+                } catch (TransferException error) {
+                    call.reject(error.userMessage(), error.code);
+                } catch (RuntimeException error) {
+                    call.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
                 }
-                call.resolve(resolved);
-            } catch (TransferException error) {
-                call.reject(error.userMessage(), error.code);
-            } catch (RuntimeException error) {
-                String fallbackMessage = "Could not export document.";
-                if (targetFormat == ExportDocumentFormat.MARKDOWN) {
-                    fallbackMessage = "Could not export Markdown notes.";
-                } else if (targetFormat == ExportDocumentFormat.TEXT) {
-                    fallbackMessage = "Could not export text file.";
-                }
-                call.reject(fallbackMessage, CODE_GENERIC_ERROR);
-            }
-        });
+            });
+        } catch (RejectedExecutionException error) {
+            call.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
+        }
     }
 
     private void releaseSavedCall(PluginCall call) {
@@ -1167,6 +1458,252 @@ public class AppPrivateTransferPlugin extends Plugin {
             throw new TransferException(writeFailure);
         }
         return new ExportOutcome(true, sanitizeExportFileName(requestedFileName, targetFormat));
+    }
+
+    static void pruneStaleExportSpools(File cacheDir, long nowMs, PosixFileOps posixOps) {
+        if (cacheDir == null) {
+            return;
+        }
+        File spoolDir = new File(cacheDir, EXPORT_SPOOL_DIR_NAME);
+        if (!spoolDir.exists()) {
+            return;
+        }
+        try {
+            assertNotSymbolicLink(cacheDir, posixOps);
+            assertNotSymbolicLink(spoolDir, posixOps);
+        } catch (TransferException error) {
+            return;
+        }
+        File[] entries = spoolDir.listFiles();
+        if (entries == null) {
+            return;
+        }
+        for (File entry : entries) {
+            if (entry == null) {
+                continue;
+            }
+            boolean isSymlink = false;
+            try {
+                isSymlink = posixOps != null && posixOps.isSymbolicLink(entry.getAbsolutePath());
+            } catch (TransferException ignored) {
+                continue;
+            }
+            if (isSymlink || nowMs - entry.lastModified() >= EXPORT_SPOOL_MAX_AGE_MS) {
+                deleteQuietly(entry);
+            }
+        }
+    }
+
+    static String stageExportSpool(File cacheDir, byte[] utf8, PosixFileOps posixOps)
+        throws TransferException {
+        if (cacheDir == null) {
+            throw new TransferException(TransferFailure.CONTEXT_UNAVAILABLE);
+        }
+        if (utf8 == null) {
+            throw new TransferException(TransferFailure.SPOOL_EXPORT_FAILED);
+        }
+        if (utf8.length > MAX_MARKDOWN_BYTES) {
+            throw new TransferException(TransferFailure.MARKDOWN_TOO_LARGE);
+        }
+        assertNotSymbolicLink(cacheDir, posixOps);
+        File spoolDir = new File(cacheDir, EXPORT_SPOOL_DIR_NAME);
+        assertNotSymbolicLink(spoolDir, posixOps);
+        if (!spoolDir.exists() && !spoolDir.mkdirs() && !spoolDir.isDirectory()) {
+            throw new TransferException(TransferFailure.CREATE_DIR_FAILED);
+        }
+        assertNotSymbolicLink(spoolDir, posixOps);
+
+        String token = UUID.randomUUID().toString().toLowerCase(Locale.ROOT);
+        File spoolFile = new File(spoolDir, token + ".spool");
+        assertNotSymbolicLink(spoolFile, posixOps);
+
+        if (posixOps != null) {
+            FileDescriptor fd = posixOps.openWriteNoFollow(
+                spoolFile.getAbsolutePath(),
+                PRIVATE_FILE_MODE
+            );
+            boolean succeeded = false;
+            try {
+                if (!posixOps.isRegularFile(fd)) {
+                    throw new TransferException(TransferFailure.OPEN_TARGET_FAILED);
+                }
+                for (int offset = 0; offset < utf8.length; offset += MARKDOWN_WRITE_CHUNK_BYTES) {
+                    int length = Math.min(MARKDOWN_WRITE_CHUNK_BYTES, utf8.length - offset);
+                    byte[] chunk =
+                        offset == 0 && length == utf8.length
+                            ? utf8
+                            : Arrays.copyOfRange(utf8, offset, offset + length);
+                    writeAllPosix(posixOps, fd, chunk, length, null);
+                }
+                succeeded = true;
+            } catch (IOException error) {
+                throw new TransferException(TransferFailure.SPOOL_EXPORT_FAILED);
+            } finally {
+                try {
+                    posixOps.close(fd);
+                } catch (IOException ignored) {
+                    // Best-effort close.
+                }
+                if (!succeeded) {
+                    deleteQuietly(spoolFile);
+                }
+            }
+        } else {
+            boolean succeeded = false;
+            try (FileOutputStream output = new FileOutputStream(spoolFile)) {
+                for (int offset = 0; offset < utf8.length; offset += MARKDOWN_WRITE_CHUNK_BYTES) {
+                    int length = Math.min(MARKDOWN_WRITE_CHUNK_BYTES, utf8.length - offset);
+                    output.write(utf8, offset, length);
+                }
+                output.flush();
+                succeeded = true;
+            } catch (IOException error) {
+                throw new TransferException(TransferFailure.SPOOL_EXPORT_FAILED);
+            } finally {
+                if (!succeeded) {
+                    deleteQuietly(spoolFile);
+                }
+            }
+        }
+        return token;
+    }
+
+    static File resolveExportSpoolFile(File cacheDir, String spoolToken, PosixFileOps posixOps)
+        throws TransferException {
+        if (
+            cacheDir == null ||
+            spoolToken == null ||
+            !EXPORT_SPOOL_TOKEN_PATTERN.matcher(spoolToken).matches()
+        ) {
+            throw new TransferException(TransferFailure.SPOOL_EXPORT_FAILED);
+        }
+        assertNotSymbolicLink(cacheDir, posixOps);
+        File spoolDir = new File(cacheDir, EXPORT_SPOOL_DIR_NAME);
+        assertNotSymbolicLink(spoolDir, posixOps);
+        File spoolFile = new File(spoolDir, spoolToken + ".spool");
+        assertNotSymbolicLink(spoolFile, posixOps);
+        if (!spoolFile.isFile()) {
+            throw new TransferException(TransferFailure.SPOOL_EXPORT_FAILED);
+        }
+        return spoolFile;
+    }
+
+    static void deleteExportSpoolQuietly(File cacheDir, String spoolToken) {
+        if (
+            cacheDir == null ||
+            spoolToken == null ||
+            !EXPORT_SPOOL_TOKEN_PATTERN.matcher(spoolToken).matches()
+        ) {
+            return;
+        }
+        File spoolDir = new File(cacheDir, EXPORT_SPOOL_DIR_NAME);
+        deleteQuietly(new File(spoolDir, spoolToken + ".spool"));
+    }
+
+    static ExportOutcome completeSpoolDocumentExport(
+        int resultCode,
+        String uriScheme,
+        File cacheDir,
+        String spoolToken,
+        String requestedFileName,
+        ExportDocumentFormat format,
+        PosixFileOps posixOps,
+        StreamSupplier outputOpener
+    ) throws TransferException {
+        ExportDocumentFormat targetFormat =
+            format != null ? format : ExportDocumentFormat.MARKDOWN;
+        TransferFailure tooLargeFailure = TransferFailure.MARKDOWN_TOO_LARGE;
+        TransferFailure writeFailure = TransferFailure.WRITE_DOCUMENT_FAILED;
+        if (targetFormat == ExportDocumentFormat.JSON) {
+            tooLargeFailure = TransferFailure.JSON_TOO_LARGE;
+            writeFailure = TransferFailure.WRITE_JSON_DOCUMENT_FAILED;
+        } else if (targetFormat == ExportDocumentFormat.TEXT) {
+            tooLargeFailure = TransferFailure.TEXT_TOO_LARGE;
+            writeFailure = TransferFailure.WRITE_TEXT_DOCUMENT_FAILED;
+        }
+        try {
+            if (resultCode == Activity.RESULT_CANCELED) {
+                return new ExportOutcome(false, null);
+            }
+            if (resultCode != Activity.RESULT_OK) {
+                throw new TransferException(TransferFailure.PICKER_FAILED);
+            }
+            if (uriScheme == null || !"content".equalsIgnoreCase(uriScheme)) {
+                throw new TransferException(TransferFailure.NON_CONTENT_URI);
+            }
+            File spoolFile = resolveExportSpoolFile(cacheDir, spoolToken, posixOps);
+            if (spoolFile.length() > MAX_MARKDOWN_BYTES) {
+                throw new TransferException(tooLargeFailure);
+            }
+            if (outputOpener == null) {
+                throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
+            }
+            try (
+                InputStream input = new FileInputStream(spoolFile);
+                OutputStream output = outputOpener.open()
+            ) {
+                if (output == null) {
+                    throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
+                }
+                byte[] buffer = new byte[MARKDOWN_WRITE_CHUNK_BYTES];
+                long totalBytes = 0L;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    totalBytes += read;
+                    if (totalBytes > MAX_MARKDOWN_BYTES) {
+                        throw new TransferException(tooLargeFailure);
+                    }
+                    output.write(buffer, 0, read);
+                }
+                output.flush();
+            } catch (IOException error) {
+                throw new TransferException(writeFailure);
+            }
+            return new ExportOutcome(true, sanitizeExportFileName(requestedFileName, targetFormat));
+        } finally {
+            deleteExportSpoolQuietly(cacheDir, spoolToken);
+        }
+    }
+
+    static ImportOutcome completeJsonDocumentImport(
+        int resultCode,
+        String uriScheme,
+        InputStreamSupplier inputOpener,
+        int maxBytes
+    ) throws TransferException {
+        if (resultCode == Activity.RESULT_CANCELED) {
+            return new ImportOutcome(false, null, null);
+        }
+        if (resultCode != Activity.RESULT_OK) {
+            throw new TransferException(TransferFailure.PICKER_FAILED);
+        }
+        if (uriScheme == null || !"content".equalsIgnoreCase(uriScheme)) {
+            throw new TransferException(TransferFailure.NON_CONTENT_URI);
+        }
+        if (inputOpener == null) {
+            throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
+        }
+        int effectiveLimit = maxBytes > 0 ? maxBytes : MAX_IMPORT_JSON_BYTES;
+        try (InputStream input = inputOpener.open()) {
+            if (input == null) {
+                throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
+            }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[MARKDOWN_WRITE_CHUNK_BYTES];
+            int totalBytes = 0;
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                totalBytes += read;
+                if (totalBytes > effectiveLimit) {
+                    throw new TransferException(TransferFailure.JSON_IMPORT_TOO_LARGE);
+                }
+                output.write(buffer, 0, read);
+            }
+            String content = new String(output.toByteArray(), StandardCharsets.UTF_8);
+            return new ImportOutcome(true, content, null);
+        } catch (IOException error) {
+            throw new TransferException(TransferFailure.READ_JSON_DOCUMENT_FAILED);
+        }
     }
 
     static Map<String, String> validateHeaders(Map<String, String> rawHeaders)
