@@ -151,4 +151,47 @@ describe('book accessibility labels', () => {
       'Open Seascraper, by Benjamin Wood',
     );
   });
+
+  it('projects single-spine and Chapter 1 local percentages while keeping multi-spine pagesRead > 0 deterministic', () => {
+    const activeSingleSpine = makeBook({
+      title: 'Single Spine Novella',
+      author: null,
+      series: null,
+      pages: 1,
+      pagesRead: 1,
+      localPercentage: 0.52,
+      hasActiveLocator: true,
+    });
+    const completedSingleSpine = makeBook({
+      ...activeSingleSpine,
+      localPercentage: 1,
+      hasActiveLocator: false,
+    });
+    const chapterOneBook = makeBook({
+      title: 'Ten Chapter Novel',
+      author: null,
+      series: null,
+      pages: 10,
+      pagesRead: 0,
+      localPercentage: 0.08,
+      hasActiveLocator: true,
+    });
+    const chapterTwoJourneyBook = makeBook({
+      title: 'Turnleaf CI EPUB',
+      author: null,
+      series: null,
+      downloadPath: 'books/primary-1-1.epub',
+      pages: 2,
+      pagesRead: 1,
+      localPercentage: 0.58,
+      hasActiveLocator: true,
+    });
+
+    expect(openBookLabel(activeSingleSpine)).toBe('Open Single Spine Novella, 52% complete');
+    expect(openBookLabel(completedSingleSpine)).toBe('Open Single Spine Novella, 100% complete');
+    expect(openBookLabel(chapterOneBook)).toBe('Open Ten Chapter Novel, 8% complete');
+    expect(openBookLabel(chapterTwoJourneyBook)).toBe(
+      'Open Turnleaf CI EPUB, downloaded for offline reading, 50% complete',
+    );
+  });
 });

@@ -22,12 +22,16 @@ export interface SharedCoverLoader<T, K extends CoverLoadKey = number> {
   retain: (keys: ReadonlySet<K>) => void;
 }
 
+export const OFFLINE_COVER_MISS = Symbol('OFFLINE_COVER_MISS');
+
+export type CachedCoverReadResult<T> = T | null | undefined | typeof OFFLINE_COVER_MISS;
+
 export interface SharedCoverLoaderOptions<T, K extends CoverLoadKey = number> {
   concurrency?: number;
   readCached?: (
     key: K,
     signal: AbortSignal,
-  ) => T | null | undefined | Promise<T | null | undefined>;
+  ) => CachedCoverReadResult<T> | Promise<CachedCoverReadResult<T>>;
 }
 
 export interface CoverLoaderOptions<T, K extends CoverLoadKey = number> {
@@ -180,11 +184,16 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
     if (readCached) {
       try {
         const cached = readCached(key, controller.signal);
-        if (isPromiseLike<T | null | undefined>(cached)) {
+        if (isPromiseLike<CachedCoverReadResult<T>>(cached)) {
           const cacheWork = Promise.resolve(cached)
             .then((hit) => {
               if (controller.signal.aborted) {
                 throw new DOMException('Aborted', 'AbortError');
+              }
+              if (hit === OFFLINE_COVER_MISS) {
+                if (requests.get(key) === request) requests.delete(key);
+                reject(new Error('Offline'));
+                return;
               }
               if (hit !== null && hit !== undefined) {
                 missing.delete(key);
@@ -202,6 +211,11 @@ export function createSharedCoverLoader<T, K extends CoverLoadKey = number>(
               inFlight.delete(cacheWork);
             });
           inFlight.add(cacheWork);
+          return promise;
+        }
+        if (cached === OFFLINE_COVER_MISS) {
+          requests.delete(key);
+          reject(new Error('Offline'));
           return promise;
         }
         if (cached !== null && cached !== undefined) {

@@ -27,9 +27,10 @@ export const en = {
   'app.releaseApkSize': 'APK {size} MB',
   'app.enterAuthKey': 'Enter auth key',
   'app.resetLocalData': 'Reset local data',
+  'app.resetLocalDataConfirmTitle': 'Reset local data?',
   'app.resetting': 'Resetting...',
   'app.resetLocalDataConfirm':
-    'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
+    'Reset local data? This clears saved reading progress, bookmarks, highlights, notes, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
   'app.error.credentialReadFailed':
     'Turnleaf could not read the saved Kavita key. Retry or enter the key again.',
   'app.error.databaseOpenFailed':
@@ -501,7 +502,7 @@ export const en = {
     'Could not reach GitHub Releases. Check your internet connection or open GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Delete this server?',
   'settings.deleteServerConfirmBody':
-    'This removes the server connection, downloaded books, cached covers, and local progress from this device.',
+    'This removes the server connection, downloaded books, cached covers, bookmarks, highlights, notes, and local progress from this device.',
   'settings.deleting': 'Deleting...',
   'settings.deleteNow': 'Delete now',
   'settings.error.deleteServerPartial':
@@ -515,7 +516,7 @@ export const en = {
 
   'settings.notesBackupTitle': 'Reading notes backup',
   'settings.notesBackupDescription':
-    'Export bookmarks, highlights, and notes as a JSON file or copy them to the clipboard. Restore merges matching books and keeps saved entries.',
+    'Save bookmarks, highlights, and notes to a JSON backup or Markdown file, or copy JSON to the clipboard. Restore merges newer edits and keeps saved entries.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -772,6 +773,8 @@ export const en = {
   'reader.imageViewer.fitAriaLabel': 'Fit illustration to screen',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Show illustration at 100% actual size',
+  'reader.imageViewer.paper': 'Paper',
+  'reader.imageViewer.paperAriaLabel': 'Paper background for transparent illustrations',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': 'Pan left',
   'reader.imageViewer.panUp': 'Pan up',
@@ -797,34 +800,36 @@ export const en = {
 
   // Reading notes backup and restore
   'notesBackup.exportJsonBackup': 'Export JSON backup',
-  'notesBackup.copyJson': 'Copy JSON',
+  'notesBackup.exportMarkdown': 'Export Markdown',
+  'notesBackup.exportBackupFirst': 'Export backup first',
+  'notesBackup.exportingBackup': 'Exporting…',
+  'notesBackup.markdownHeading': 'Reading notes',
   'notesBackup.copyJsonBackup': 'Copy JSON backup',
   'notesBackup.restoreJsonBackup': 'Restore JSON backup',
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
   'notesBackup.pasteJsonHint':
-    'Paste a version 2 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
+    'Paste a version 2 or 3 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',
   'notesBackup.copied': 'Reading notes JSON copied to clipboard.',
+  'notesBackup.markdownCopied': 'Reading notes Markdown copied to clipboard.',
   'notesBackup.downloaded': 'Downloaded reading notes JSON backup.',
-  'notesBackup.savedJson': 'Saved JSON backup as {filename}.',
+  'notesBackup.downloadedMarkdown': 'Downloaded reading notes Markdown.',
+  'notesBackup.savedJson': 'Saved reading notes JSON backup as {filename}.',
+  'notesBackup.savedMarkdown': 'Saved reading notes Markdown as {filename}.',
   'notesBackup.copyFallback':
     'Clipboard is unavailable. Select and copy the text from the field below.',
   'notesBackup.emptyLibrary': 'No saved bookmarks or highlights to export yet.',
   'notesBackup.emptyBackup': 'The backup file did not contain any bookmarks or highlights.',
   'notesBackup.restoredOne': 'Restored bookmarks and notes for {count} book.',
   'notesBackup.restoredOther': 'Restored bookmarks and notes for {count} books.',
-  'notesBackup.restoredWithSkippedOneOne':
-    'Restored bookmarks and notes for {count} book ({skipped} missing book skipped).',
-  'notesBackup.restoredWithSkippedOneOther':
-    'Restored bookmarks and notes for {count} book ({skipped} missing books skipped).',
-  'notesBackup.restoredWithSkippedOtherOne':
-    'Restored bookmarks and notes for {count} books ({skipped} missing book skipped).',
-  'notesBackup.restoredWithSkippedOtherOther':
-    'Restored bookmarks and notes for {count} books ({skipped} missing books skipped).',
+  'notesBackup.restoredWithSkippedOne':
+    'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
+  'notesBackup.restoredWithSkippedOther':
+    'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
   'notesBackup.confirmMismatchTitle': 'Restore backup from another server or account?',
   'notesBackup.confirmMismatchBody':
     'This backup was exported from a different Kavita account or server address. Matching books in your current library can still be restored.',
@@ -854,6 +859,8 @@ export const en = {
     'This backup belongs to a different Kavita server or account. No notes were changed.',
   'notesBackup.error.noMatchingBooks':
     'This backup does not contain notes for the connected server.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'Skipped {skipped} unsynced books from the backup. Sync your library and try again.',
 
   // Server continuity confirmation dialogs
   'continuity.differentAccount.title': 'Reset local library for this account?',
@@ -865,6 +872,14 @@ export const en = {
   'continuity.unverified.title': 'Keep your saved library or reset local data?',
   'continuity.unverified.body':
     'Turnleaf could not verify automatically that this connection uses the same Kavita account. Keep your saved library if this is the same account, or reset local data if you are switching accounts.',
+  'continuity.crossOriginVerified.body':
+    'Verified Kavita account {username} when changing server origin from {previousOrigin} to {nextOrigin}. Keep your saved library if both addresses point to the same Kavita server, or reset local data if this is a separate server.',
+  'continuity.confirmReset.title': 'Confirm local data reset?',
+  'continuity.confirmReset.body':
+    'Resetting permanently deletes local books, downloads, bookmarks, highlights, notes, and unsynced progress from this device before loading the new library. This cannot be undone.',
+  'continuity.gateDismissed.banner':
+    'Online books, cover loading, and progress sync remain paused until you review this server connection. Downloaded books stay available.',
+  'continuity.gateDismissed.reviewAction': 'Review connection',
   'continuity.keepAction': 'Keep saved library',
   'continuity.keepingAction': 'Keeping library…',
   'continuity.resetAction': 'Reset local data',

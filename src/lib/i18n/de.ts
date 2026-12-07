@@ -3,22 +3,28 @@ import type { PartialMessages } from './en';
 export const de: PartialMessages = {
   'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
   'settings.notesBackupDescription':
-    'Lesezeichen, Markierungen und Notizen als JSON-Datei exportieren oder in die Zwischenablage kopieren. Beim Wiederherstellen werden passende Bücher zusammengeführt und gespeicherte Einträge beibehalten.',
+    'Speichere Lesezeichen, Markierungen und Notizen als JSON-Sicherung oder Markdown-Datei oder kopiere JSON in die Zwischenablage. Beim Wiederherstellen werden neuere Bearbeitungen übernommen und gespeicherte Einträge beibehalten.',
   'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
-  'notesBackup.copyJson': 'JSON kopieren',
+  'notesBackup.exportMarkdown': 'Markdown exportieren',
+  'notesBackup.exportBackupFirst': 'Zuerst Sicherung exportieren',
+  'notesBackup.exportingBackup': 'Wird exportiert…',
+  'notesBackup.markdownHeading': 'Lesenotizen',
   'notesBackup.copyJsonBackup': 'JSON-Sicherung kopieren',
   'notesBackup.restoreJsonBackup': 'JSON-Sicherung wiederherstellen',
   'notesBackup.pasteJsonBackup': 'JSON-Sicherung einfügen',
   'notesBackup.hidePasteRestore': 'JSON-Wiederherstellung ausblenden',
   'notesBackup.pasteJsonLabel': 'Turnleaf-Lesenotizen-JSON einfügen',
   'notesBackup.pasteJsonHint':
-    'Füge ein von diesem Kavita-Server exportiertes Turnleaf-Sicherungs-JSON der Version 2 ein (mit serverFingerprint und books).',
+    'Füge ein von diesem Kavita-Server exportiertes Turnleaf-Sicherungs-JSON der Version 2 oder 3 ein (mit serverFingerprint und books).',
   'notesBackup.restorePastedJson': 'Eingefügtes JSON wiederherstellen',
   'notesBackup.exportedReadingNotes': 'Exportierte Lesenotizen',
   'notesBackup.selectAll': 'Alles auswählen',
   'notesBackup.copied': 'Lesenotizen-JSON in die Zwischenablage kopiert.',
+  'notesBackup.markdownCopied': 'Lesenotizen-Markdown in die Zwischenablage kopiert.',
   'notesBackup.downloaded': 'JSON-Sicherung der Lesenotizen heruntergeladen.',
-  'notesBackup.savedJson': 'JSON-Sicherung als {filename} gespeichert.',
+  'notesBackup.downloadedMarkdown': 'Markdown der Lesenotizen heruntergeladen.',
+  'notesBackup.savedJson': 'JSON-Sicherung der Lesenotizen als {filename} gespeichert.',
+  'notesBackup.savedMarkdown': 'Lesenotizen-Markdown als {filename} gespeichert.',
   'notesBackup.copyFallback':
     'Die Zwischenablage ist nicht verfügbar. Wähle den Text im Feld unten aus und kopiere ihn.',
   'notesBackup.emptyLibrary':
@@ -26,14 +32,10 @@ export const de: PartialMessages = {
   'notesBackup.emptyBackup': 'Die Sicherungsdatei enthält keine Lesezeichen oder Markierungen.',
   'notesBackup.restoredOne': 'Lesezeichen und Notizen für {count} Buch wiederhergestellt.',
   'notesBackup.restoredOther': 'Lesezeichen und Notizen für {count} Bücher wiederhergestellt.',
-  'notesBackup.restoredWithSkippedOneOne':
-    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} fehlendes Buch übersprungen).',
-  'notesBackup.restoredWithSkippedOneOther':
-    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} fehlende Bücher übersprungen).',
-  'notesBackup.restoredWithSkippedOtherOne':
-    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} fehlendes Buch übersprungen).',
-  'notesBackup.restoredWithSkippedOtherOther':
-    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} fehlende Bücher übersprungen).',
+  'notesBackup.restoredWithSkippedOne':
+    'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.restoredWithSkippedOther':
+    'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
   'notesBackup.confirmMismatchTitle':
     'Sicherung von einem anderen Server oder Konto wiederherstellen?',
   'notesBackup.confirmMismatchBody':
@@ -66,6 +68,8 @@ export const de: PartialMessages = {
     'Diese Sicherung gehört zu einem anderen Kavita-Server oder Konto. Es wurden keine Notizen geändert.',
   'notesBackup.error.noMatchingBooks':
     'Diese Sicherung enthält keine Notizen für den verbundenen Server.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '{skipped} nicht synchronisierte Bücher aus der Sicherung wurden übersprungen. Synchronisiere deine Bibliothek und versuche es erneut.',
 
   // Common actions
   'common.cancel': 'Abbrechen',
@@ -95,9 +99,10 @@ export const de: PartialMessages = {
   'app.releaseApkSize': 'APK ({size} MB)',
   'app.enterAuthKey': 'Auth-Schlüssel eingeben',
   'app.resetLocalData': 'Lokale Daten zurücksetzen',
+  'app.resetLocalDataConfirmTitle': 'Lokale Daten zurücksetzen?',
   'app.resetting': 'Wird zurückgesetzt…',
   'app.resetLocalDataConfirm':
-    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Einstellungen und Serverkonfiguration gelöscht. Gültige heruntergeladene EPUB-Dateien bleiben auf diesem Gerät und werden nach der Bibliothekssynchronisierung wieder verbunden.',
+    'Lokale Daten zurücksetzen? Dadurch werden gespeicherter Lesefortschritt, Lesezeichen, Markierungen, Notizen, Einstellungen und Serverkonfiguration gelöscht. Gültige heruntergeladene EPUB-Dateien bleiben auf diesem Gerät und werden nach der Bibliothekssynchronisierung wieder verbunden.',
   'app.error.credentialReadFailed':
     'Turnleaf konnte den gespeicherten Kavita-Schlüssel nicht lesen. Versuche es erneut oder gib den Schlüssel neu ein.',
   'app.error.databaseOpenFailed':
@@ -595,7 +600,7 @@ export const de: PartialMessages = {
     'GitHub Releases konnte nicht erreicht werden. Prüfe deine Internetverbindung oder öffne GitHub Releases.',
   'settings.deleteServerConfirmTitle': 'Diesen Server löschen?',
   'settings.deleteServerConfirmBody':
-    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover und lokaler Fortschritt von diesem Gerät entfernt.',
+    'Dadurch werden Serververbindung, heruntergeladene Bücher, zwischengespeicherte Cover, Lesezeichen, Markierungen, Notizen und lokaler Fortschritt von diesem Gerät entfernt.',
   'settings.deleting': 'Wird gelöscht…',
   'settings.deleteNow': 'Jetzt löschen',
   'settings.error.deleteServerPartial':
@@ -865,6 +870,8 @@ export const de: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': 'Abbildung an Bildschirm anpassen',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Abbildung in 100 % Originalgröße anzeigen',
+  'reader.imageViewer.paper': 'Papier',
+  'reader.imageViewer.paperAriaLabel': 'Papier-Hintergrund für transparente Abbildungen',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': 'Nach links verschieben',
   'reader.imageViewer.panUp': 'Nach oben verschieben',
@@ -898,6 +905,14 @@ export const de: PartialMessages = {
   'continuity.unverified.title': 'Gespeicherte Bibliothek behalten oder lokale Daten zurücksetzen?',
   'continuity.unverified.body':
     'Turnleaf konnte nicht automatisch prüfen, ob diese Verbindung dasselbe Kavita-Konto verwendet. Behalte deine gespeicherte Bibliothek, wenn es dasselbe Konto ist, oder setze die lokalen Daten zurück, wenn du das Konto wechselst.',
+  'continuity.crossOriginVerified.body':
+    'Kavita-Konto {username} beim Wechsel des Server-Ursprungs von {previousOrigin} zu {nextOrigin} bestätigt. Behalte deine gespeicherte Bibliothek, wenn beide Adressen auf denselben Kavita-Server verweisen, oder setze die lokalen Daten zurück, wenn es ein separater Server ist.',
+  'continuity.confirmReset.title': 'Zurücksetzen lokaler Daten bestätigen?',
+  'continuity.confirmReset.body':
+    'Durch das Zurücksetzen werden lokale Bücher, Downloads, Lesezeichen, Markierungen, Notizen und nicht synchronisierter Lesefortschritt dauerhaft von diesem Gerät gelöscht, bevor die neue Bibliothek geladen wird. Dies kann nicht rückgängig gemacht werden.',
+  'continuity.gateDismissed.banner':
+    'Online-Bücher, das Laden von Covern und die Fortschrittssynchronisierung bleiben pausiert, bis du diese Serververbindung überprüfst. Heruntergeladene Bücher bleiben verfügbar.',
+  'continuity.gateDismissed.reviewAction': 'Verbindung überprüfen',
   'continuity.keepAction': 'Gespeicherte Bibliothek behalten',
   'continuity.keepingAction': 'Bibliothek wird behalten…',
   'continuity.resetAction': 'Lokale Daten zurücksetzen',

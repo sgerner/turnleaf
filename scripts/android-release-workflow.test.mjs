@@ -400,6 +400,23 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
         "steps.confirm_current_before_publish.outputs.is_current == 'true'",
       );
     }
+
+    const publishReleaseStep = publishJob.steps.find(
+      (step) => step.name === 'Publish GitHub release',
+    );
+    expect(publishReleaseStep).toMatchObject({
+      if: "steps.confirm_current_before_publish.outputs.is_current == 'true'",
+      env: {
+        GH_TOKEN: '${{ github.token }}',
+        RELEASE_TAG: '${{ needs.build-release-apk.outputs.release_tag }}',
+        VERSION_BASE: '${{ needs.build-release-apk.outputs.version_base }}',
+        TESTED_REVISION: '${{ needs.build-release-apk.outputs.tested_revision }}',
+        EXPECTED_APK_SHA256: '${{ needs.build-release-apk.outputs.apk_sha256 }}',
+        EXPECTED_BUNDLE_SHA256: '${{ needs.attest-release-apk.outputs.bundle_sha256 }}',
+        EXPECTED_NOTES_SHA256: '${{ needs.build-release-apk.outputs.notes_sha256 }}',
+      },
+      run: 'node scripts/github-release.mjs publish',
+    });
   });
 
   it('marks is_current=true and exits 0 across all four guards when TESTED_REVISION matches current master', () => {

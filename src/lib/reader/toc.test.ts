@@ -391,6 +391,14 @@ describe('TOC path resolution and indexing', () => {
     ]);
     const firstItem: FlatTocItem | undefined = indexed.items[0];
     expect(firstItem?.sectionHref).toBe(malformedPercent);
+    expect(firstItem?.parentIndex).toBe(-1);
+    expect(firstItem?.firstChildIndex).toBe(-1);
+    expect(indexed.items[2]?.parentIndex).toBe(-1);
+    expect(indexed.items[2]?.firstChildIndex).toBe(3);
+    expect(indexed.items[3]?.parentIndex).toBe(2);
+    expect(indexed.items[3]?.firstChildIndex).toBe(-1);
+    expect(indexed.tree[2]?.firstChildIndex).toBe(3);
+    expect(indexed.tree[2]?.children[0]?.parentIndex).toBe(2);
     expect(sectionLabelForHref(indexed.labels, `${malformedPercent}#other`, 0)).toBe('Organic');
     expect(sectionLabelForHref(indexed.labels, `${loneSurrogate}#other`, 1)).toBe('Surrogate');
     expect(sectionLabelForHref(indexed.labels, 'Text/Ch%203.xhtml#sec-2', 2)).toBe(
@@ -589,5 +597,83 @@ describe('TOC path resolution and indexing', () => {
     expect(sectionLabelForHref(indexed.labels, 'Text/ch-2_split_001.xhtml', 6, spineHrefs)).toBe(
       'Chapter 2',
     );
+  });
+
+  it('precomputes canonical spine positions on IndexedToc and resolves active rows and section labels without linear spineHrefs scans', () => {
+    const spineCount = 600;
+    const rawSpineHrefs = Array.from({ length: spineCount }, (_, idx) => {
+      if (idx === 0) return 'Text/cover.xhtml';
+      if (idx === 100) return 'Text/Part%201.xhtml';
+      if (idx === 350) return 'Text/Chapter%209.xhtml';
+      return `Text/split_${String(idx).padStart(4, '0')}.xhtml`;
+    });
+    const toc: TocItem[] = [
+      {
+        label: 'Part One',
+        href: 'Text/Part%201.xhtml#p1',
+        children: [
+          {
+            label: 'Scene Alpha',
+            href: 'Text/Part%201.xhtml#alpha',
+            children: [],
+          },
+        ],
+      },
+      {
+        label: 'Chapter Nine',
+        href: 'Text/Chapter%209.xhtml',
+        children: [],
+      },
+    ];
+
+    const indexed = indexToc(toc, rawSpineHrefs);
+    expect(indexed.canonicalSpineHrefs).toHaveLength(spineCount);
+    expect(indexed.spinePositionsBySectionHref.get('Text/Part 1.xhtml')).toBe(100);
+    expect(indexed.spinePositionsBySectionHref.get('Text/Chapter 9.xhtml')).toBe(350);
+    expect(indexed.precedingRowBySpineIndex[349]).toBe(1);
+    expect(indexed.precedingLabelBySpineIndex[349]).toBe('Part One');
+    expect(indexed.precedingRowBySpineIndex[599]).toBe(2);
+    expect(indexed.precedingLabelBySpineIndex[599]).toBe('Chapter Nine');
+
+    // Wrap a standalone spine array in a Proxy to verify ad-hoc callers also memoize without re-scanning.
+    let elementReads = 0;
+    const trackedSpineHrefs = new Proxy(rawSpineHrefs, {
+      get(target, prop, receiver) {
+        if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+          elementReads += 1;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const indexedWithTracked = indexToc(toc, trackedSpineHrefs);
+    elementReads = 0;
+
+    // Even when spineIndex is omitted or mismatched, lookups use precomputed Maps/arrays in O(1).
+    expect(
+      resolveActiveTocIndex(indexedWithTracked, {
+        href: 'Text/split_0349.xhtml',
+        spineIndex: 0,
+        spineHrefs: trackedSpineHrefs,
+      }),
+    ).toBe(1);
+    expect(
+      resolveActiveTocIndex(indexedWithTracked, {
+        href: 'Text/split_0599.xhtml',
+        spineIndex: undefined,
+        spineHrefs: trackedSpineHrefs,
+      }),
+    ).toBe(2);
+    expect(
+      sectionLabelForHref(
+        indexedWithTracked.labels,
+        'Text/split_0349.xhtml',
+        349,
+        trackedSpineHrefs,
+      ),
+    ).toBe('Part One');
+    expect(
+      sectionLabelForHref(indexedWithTracked.labels, 'Text/split_0599.xhtml', 0, trackedSpineHrefs),
+    ).toBe('Chapter Nine');
+    expect(elementReads).toBe(0);
   });
 });

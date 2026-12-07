@@ -1161,97 +1161,104 @@ describe('Library filter preference persistence', () => {
     };
 
     await reconcileBooks(server.id, [longSynopsisBook]);
-    await mountLibrary();
+    const getBookByIdSpy = vi
+      .spyOn(DatabaseModule, 'getBookById')
+      .mockResolvedValue(longSynopsisBook);
+    try {
+      await mountLibrary();
 
-    // Header wraps without truncating <h1>Turnleaf</h1>, and empty #library-search uses compact right padding
-    const h1 = target.querySelector<HTMLElement>('header h1')!;
-    expect(h1.classList.contains('truncate')).toBe(false);
-    expect(h1.closest('header')?.classList.contains('flex-wrap')).toBe(true);
+      // Header wraps without truncating <h1>Turnleaf</h1>, and empty #library-search uses compact right padding
+      const h1 = target.querySelector<HTMLElement>('header h1')!;
+      expect(h1.classList.contains('truncate')).toBe(false);
+      expect(h1.closest('header')?.classList.contains('flex-wrap')).toBe(true);
 
-    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
-    expect(searchInput.classList.contains('pr-3')).toBe(true);
-    expect(searchInput.classList.contains('pr-14')).toBe(false);
+      const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+      expect(searchInput.classList.contains('pr-3')).toBe(true);
+      expect(searchInput.classList.contains('pr-14')).toBe(false);
 
-    searchInput.value = 'Alpha';
-    flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
-    expect(searchInput.classList.contains('pr-14')).toBe(true);
+      searchInput.value = 'Alpha';
+      flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
+      expect(searchInput.classList.contains('pr-14')).toBe(true);
 
-    searchInput.value = '';
-    flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
-    expect(searchInput.classList.contains('pr-3')).toBe(true);
+      searchInput.value = '';
+      flushSync(() => searchInput.dispatchEvent(new Event('input', { bubbles: true })));
+      expect(searchInput.classList.contains('pr-3')).toBe(true);
 
-    // Open Book actions on the 209-word synopsis book
-    const card = target.querySelector<HTMLElement>('[data-book-id="server:209:1"]')!;
-    flushSync(() => {
-      card.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
-    });
-    await vi.waitFor(() => {
-      expect(target.querySelector('#book-actions-synopsis')).not.toBeNull();
-    });
-    flushSync();
+      // Open Book actions on the 209-word synopsis book
+      const card = target.querySelector<HTMLElement>('[data-book-id="server:209:1"]')!;
+      flushSync(() => {
+        card.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+      });
+      await vi.waitFor(() => {
+        expect(target.querySelector('#book-actions-synopsis')).not.toBeNull();
+      });
+      flushSync();
 
-    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
-    const openBookBtn = [...dialog.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Open book'),
-    )!;
-    const synopsisEl = dialog.querySelector<HTMLElement>('#book-actions-synopsis')!;
-    const toggleBtn = dialog.querySelector<HTMLButtonElement>('[data-book-synopsis-toggle]')!;
+      const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+      const openBookBtn = [...dialog.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Open book'),
+      )!;
+      const synopsisEl = dialog.querySelector<HTMLElement>('#book-actions-synopsis')!;
+      const toggleBtn = dialog.querySelector<HTMLButtonElement>('[data-book-synopsis-toggle]')!;
 
-    // Action buttons appear above synopsis
-    expect(
-      Boolean(openBookBtn.compareDocumentPosition(synopsisEl) & Node.DOCUMENT_POSITION_FOLLOWING),
-    ).toBe(true);
+      // Action buttons appear above synopsis
+      expect(
+        Boolean(openBookBtn.compareDocumentPosition(synopsisEl) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
 
-    // Clamped to 4 lines initially, toggles full text on click
-    expect(synopsisEl.classList.contains('line-clamp-4')).toBe(true);
-    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
-    expect(toggleBtn.textContent?.trim()).toBe('Show full synopsis');
+      // Clamped to 4 lines initially, toggles full text on click
+      expect(synopsisEl.classList.contains('line-clamp-4')).toBe(true);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+      expect(toggleBtn.textContent?.trim()).toBe('Show full synopsis');
 
-    flushSync(() => toggleBtn.click());
-    expect(synopsisEl.classList.contains('line-clamp-4')).toBe(false);
-    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
-    expect(toggleBtn.textContent?.trim()).toBe('Show less synopsis');
+      flushSync(() => toggleBtn.click());
+      expect(synopsisEl.classList.contains('line-clamp-4')).toBe(false);
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+      expect(toggleBtn.textContent?.trim()).toBe('Show less synopsis');
 
-    // Overflowing .dialog-body scrolls via keyboard keys from Open book button
-    const dialogBody = dialog.querySelector<HTMLElement>('.dialog-body')!;
-    Object.defineProperty(dialogBody, 'clientHeight', { value: 240, configurable: true });
-    Object.defineProperty(dialogBody, 'scrollHeight', { value: 960, configurable: true });
-    dialogBody.scrollTop = 0;
+      // Overflowing .dialog-body scrolls via keyboard keys from Open book button
+      const dialogBody = dialog.querySelector<HTMLElement>('.dialog-body')!;
+      Object.defineProperty(dialogBody, 'clientHeight', { value: 240, configurable: true });
+      Object.defineProperty(dialogBody, 'scrollHeight', { value: 960, configurable: true });
+      dialogBody.scrollTop = 0;
 
-    openBookBtn.focus();
-    openBookBtn.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
-    );
-    expect(dialogBody.scrollTop).toBe(40);
-    openBookBtn.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
-    );
-    expect(dialogBody.scrollTop).toBe(720);
-    openBookBtn.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
-    );
-    expect(dialogBody.scrollTop).toBe(0);
+      openBookBtn.focus();
+      openBookBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+      );
+      expect(dialogBody.scrollTop).toBe(40);
+      openBookBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+      );
+      expect(dialogBody.scrollTop).toBe(720);
+      openBookBtn.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }),
+      );
+      expect(dialogBody.scrollTop).toBe(0);
 
-    flushSync(() => {
-      dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
-    });
-    await tick();
+      flushSync(() => {
+        dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
+      });
+      await tick();
 
-    // Open Settings -> Change server address -> serverAddressEditor applies min-w-0
-    flushSync(() => {
-      target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
-    });
-    const settingsDialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
-    const changeAddrBtn = [...settingsDialog.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Change server address'),
-    )!;
-    flushSync(() => changeAddrBtn.click());
+      // Open Settings -> Change server address -> serverAddressEditor applies min-w-0
+      flushSync(() => {
+        target.querySelector<HTMLButtonElement>('button[aria-label="Open settings"]')!.click();
+      });
+      const settingsDialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+      const changeAddrBtn = [...settingsDialog.querySelectorAll('button')].find((b) =>
+        b.textContent?.includes('Change server address'),
+      )!;
+      flushSync(() => changeAddrBtn.click());
 
-    const urlInput = settingsDialog.querySelector<HTMLInputElement>('#settings-server-url')!;
-    const addressForm = urlInput.closest('form')!;
-    expect(addressForm.classList.contains('min-w-0')).toBe(true);
-    expect(urlInput.classList.contains('min-w-0')).toBe(true);
-    expect(urlInput.closest('label')?.classList.contains('min-w-0')).toBe(true);
+      const urlInput = settingsDialog.querySelector<HTMLInputElement>('#settings-server-url')!;
+      const addressForm = urlInput.closest('form')!;
+      expect(addressForm.classList.contains('min-w-0')).toBe(true);
+      expect(urlInput.classList.contains('min-w-0')).toBe(true);
+      expect(urlInput.closest('label')?.classList.contains('min-w-0')).toBe(true);
+    } finally {
+      getBookByIdSpy.mockRestore();
+    }
   });
 
   it('hides role="listbox", clears aria-expanded and aria-controls, and renders No matches outside listbox on unmatched combobox queries', async () => {

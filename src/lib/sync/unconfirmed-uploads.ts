@@ -398,6 +398,78 @@ export async function deleteUnconfirmedUpload(
   );
 }
 
+export interface RekeyUnconfirmedUploadsOptions {
+  deleteBookIds?: Iterable<string> | undefined;
+  expectedEpoch?: SyncStorageEpoch | undefined;
+}
+
+export async function rekeyUnconfirmedUploads(
+  serverId: string,
+  rekeys: ReadonlyMap<string, string>,
+  options?: RekeyUnconfirmedUploadsOptions,
+): Promise<void> {
+  const expectedEpoch = options?.expectedEpoch;
+  if (expectedEpoch && !isSyncStorageEpochCurrent(serverId, expectedEpoch)) {
+    return;
+  }
+  const effectiveRekeys: Array<readonly [string, string]> = [];
+  for (const [oldBookId, newBookId] of rekeys) {
+    if (oldBookId !== newBookId) {
+      effectiveRekeys.push([oldBookId, newBookId]);
+    }
+  }
+  const deleteIds = new Set<string>(options?.deleteBookIds ?? []);
+  if (effectiveRekeys.length === 0 && deleteIds.size === 0) {
+    return;
+  }
+
+  const applyMutation = (entries: Map<string, UnconfirmedUpload>): boolean => {
+    const staged: Array<readonly [string, UnconfirmedUpload]> = [];
+    for (const [oldBookId, newBookId] of effectiveRekeys) {
+      const existing = entries.get(unconfirmedKeyFor(serverId, oldBookId));
+      if (existing !== undefined) {
+        staged.push([unconfirmedKeyFor(serverId, newBookId), existing]);
+      }
+    }
+    let changed = false;
+    for (const id of deleteIds) {
+      if (entries.delete(unconfirmedKeyFor(serverId, id))) changed = true;
+    }
+    for (const [oldBookId, newBookId] of effectiveRekeys) {
+      if (entries.delete(unconfirmedKeyFor(serverId, oldBookId))) changed = true;
+      if (entries.delete(unconfirmedKeyFor(serverId, newBookId))) changed = true;
+    }
+    for (const [newKey, upload] of staged) {
+      entries.set(newKey, upload);
+      changed = true;
+    }
+    return changed;
+  };
+
+  if (!Capacitor.isNativePlatform()) {
+    applyMutation(anonymousFallbackUploads);
+    if (typeof window === 'undefined') return;
+    try {
+      const entries = parseUnconfirmedRecord(
+        window.localStorage.getItem(UNCONFIRMED_SYNC_STORAGE_KEY),
+      );
+      if (!applyMutation(entries)) return;
+      if (entries.size === 0) {
+        window.localStorage.removeItem(UNCONFIRMED_SYNC_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(
+          UNCONFIRMED_SYNC_STORAGE_KEY,
+          JSON.stringify(Object.fromEntries(entries)),
+        );
+      }
+    } catch {
+      // Ignore storage errors; revision and chapter matching still prevent stale reuse.
+    }
+    return;
+  }
+  await mutateNativeJournal(applyMutation, expectedEpoch ? { serverId, expectedEpoch } : undefined);
+}
+
 /**
  * Remove persisted and in-memory unconfirmed-upload journal entries for a
  * deleted server or a full local storage reset.

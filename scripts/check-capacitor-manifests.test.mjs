@@ -19,6 +19,7 @@ import {
   extractPackageSwiftNodeModuleKeys,
   normalizeRepoPath,
   parseCapacitorConfig,
+  parseXmlDocument,
   parseXmlPlist,
   projectRoot,
   resolveInstalledCapacitorPlugins,
@@ -28,6 +29,8 @@ import {
   toGradleProjectName,
 } from './capacitor-plugins.mjs';
 import {
+  parseAndroidLintInfo,
+  parseSupportedLocalesFromSource,
   readAndroidManifestState,
   runCli,
   validateAndroidManifests,
@@ -117,6 +120,36 @@ describe('Capacitor plugin resolution and XML plist parsing', () => {
     ]) {
       const parsed = parseXmlPlist(badXml, 'test.plist');
       expect(parsed.ok).toBe(false);
+    }
+
+    const parsedDoc = parseXmlDocument(
+      '<?xml version="1.0" encoding="utf-8"?><paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="shared_cache" path="shared/" /></paths>',
+      'file_paths.xml',
+    );
+    expect(parsedDoc).toEqual({
+      ok: true,
+      root: {
+        tagName: 'paths',
+        attributes: { 'xmlns:android': 'http://schemas.android.com/apk/res/android' },
+        children: [
+          {
+            tagName: 'cache-path',
+            attributes: { name: 'shared_cache', path: 'shared/' },
+            children: [],
+            textContent: '',
+          },
+        ],
+        textContent: '',
+      },
+    });
+
+    for (const badDoc of [
+      '',
+      '<manifest><unclosed></manifest>',
+      '<manifest><uses-permission android:name="android.permission.INTERNET" /></manifest>',
+      '<!DOCTYPE foo [<!ENTITY xxe "secret">]><foo>&xxe;</foo>',
+    ]) {
+      expect(parseXmlDocument(badDoc, 'bad.xml').ok).toBe(false);
     }
   });
 
@@ -508,6 +541,511 @@ describe('Android Capacitor Gradle manifest validation', () => {
       expect(cliErrors.join('\n')).toContain('package-lock.json version (0.4.0)');
       expect(cliErrors.join('\n')).toContain('package-lock.json packages[""].version (0.4.0)');
       expect(cliErrors.join('\n')).toContain('npm install --package-lock-only');
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('parses balanced Gradle lint blocks and rejects missing flags, disable overrides, checkReleaseBuilds = false, and deprecated lintOptions', () => {
+    const state = readAndroidManifestState(projectRoot);
+    expect(parseAndroidLintInfo(state.appBuildGradleContent)).toMatchObject({
+      hasLintBlock: true,
+      hasLintOptionsBlock: false,
+      abortOnError: true,
+      warningsAsErrors: true,
+      checkTestSources: true,
+      checkReleaseBuildsDisabled: false,
+      hasDisableDirective: false,
+    });
+
+    const missingAbortOnError = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace('abortOnError = true', ''),
+    });
+    expect(missingAbortOnError.ok).toBe(false);
+    expect(missingAbortOnError.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with abortOnError = true.',
+    ]);
+
+    const falseAbortOnError = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        'abortOnError = true',
+        'abortOnError false',
+      ),
+    });
+    expect(falseAbortOnError.ok).toBe(false);
+    expect(falseAbortOnError.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with abortOnError = true.',
+    ]);
+
+    const missingWarningsAsErrors = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace('warningsAsErrors = true', ''),
+    });
+    expect(missingWarningsAsErrors.ok).toBe(false);
+    expect(missingWarningsAsErrors.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with warningsAsErrors = true.',
+    ]);
+
+    const missingCheckTestSources = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace('checkTestSources = true', ''),
+    });
+    expect(missingCheckTestSources.ok).toBe(false);
+    expect(missingCheckTestSources.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with checkTestSources = true.',
+    ]);
+
+    const falseCheckTestSources = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        'checkTestSources = true',
+        'checkTestSources = false',
+      ),
+    });
+    expect(falseCheckTestSources.ok).toBe(false);
+    expect(falseCheckTestSources.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with checkTestSources = true.',
+    ]);
+
+    for (const releaseBypass of ['checkReleaseBuilds = false', 'checkReleaseBuilds false']) {
+      const disabledReleaseLint = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${releaseBypass}`,
+        ),
+      });
+      expect(disabledReleaseLint.ok).toBe(false);
+      expect(disabledReleaseLint.errors).toEqual([
+        'android/app/build.gradle must not set lint checkReleaseBuilds = false.',
+      ]);
+    }
+
+    for (const disableSnippet of [
+      "disable 'NewApi'",
+      "disable('NewApi', 'InlinedApi')",
+      "disable += ['NewApi']",
+      "disable = ['NewApi']",
+      "disable.add('NewApi')",
+      "ignore 'NewApi'",
+    ]) {
+      const withDisable = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${disableSnippet}`,
+        ),
+      });
+      expect(withDisable.ok).toBe(false);
+      expect(withDisable.errors.join('\n')).toContain(
+        'android/app/build.gradle must not disable Android Lint checks in lint (found NewApi',
+      );
+    }
+
+    const commentedLintBlock = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        /\blint\s*\{[\s\S]*?\}/,
+        (block) => `/* ${block} */`,
+      ),
+    });
+    expect(commentedLintBlock.ok).toBe(false);
+    expect(commentedLintBlock.errors).toEqual([
+      'android/app/build.gradle must configure android.lint with warningsAsErrors = true.',
+      'android/app/build.gradle must configure android.lint with abortOnError = true.',
+      'android/app/build.gradle must configure android.lint with checkTestSources = true.',
+    ]);
+
+    const deprecatedLintOptions = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: `${state.appBuildGradleContent}\nandroid {\n    lintOptions {\n        abortOnError true\n    }\n}\n`,
+    });
+    expect(deprecatedLintOptions.ok).toBe(false);
+    expect(deprecatedLintOptions.errors).toContain(
+      'android/app/build.gradle must use the android.lint block instead of deprecated lintOptions.',
+    );
+  });
+
+  it('enforces AndroidManifest.xml, backup/extraction rules, FileProvider paths, network security, and locales_config.xml parity', () => {
+    const state = readAndroidManifestState(projectRoot);
+    expect(state.expectedLocales).toEqual(['en', 'zh-Hans', 'es', 'fr', 'hi', 'pt', 'de', 'ja']);
+    expect(parseSupportedLocalesFromSource('export const OTHER = [];').ok).toBe(false);
+
+    // 1. AndroidManifest.xml permissions, backup attributes, MainActivity locale configChanges, and FileProvider
+    const extraPermission = validateAndroidManifests({
+      ...state,
+      androidManifestContent: state.androidManifestContent.replace(
+        '<uses-permission android:name="android.permission.INTERNET" />',
+        '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />',
+      ),
+    });
+    expect(extraPermission.ok).toBe(false);
+    expect(extraPermission.errors.join('\n')).toContain(
+      'must declare only android.permission.INTERNET',
+    );
+
+    const enabledBackup = validateAndroidManifests({
+      ...state,
+      androidManifestContent: state.androidManifestContent.replace(
+        'android:allowBackup="false"',
+        'android:allowBackup="true"',
+      ),
+    });
+    expect(enabledBackup.ok).toBe(false);
+    expect(enabledBackup.errors).toContain(
+      'android/app/src/main/AndroidManifest.xml <application> must set android:allowBackup="false".',
+    );
+
+    for (const [attr, xmlRef] of [
+      ['android:fullBackupContent', '@xml/backup_rules'],
+      ['android:dataExtractionRules', '@xml/data_extraction_rules'],
+      ['android:localeConfig', '@xml/locales_config'],
+      ['android:networkSecurityConfig', '@xml/network_security_config'],
+    ]) {
+      const missingRef = validateAndroidManifests({
+        ...state,
+        androidManifestContent: state.androidManifestContent.replace(`${attr}="${xmlRef}"`, ''),
+      });
+      expect(missingRef.ok).toBe(false);
+      expect(missingRef.errors).toContain(
+        `android/app/src/main/AndroidManifest.xml <application> must set ${attr}="${xmlRef}".`,
+      );
+    }
+
+    const missingLocaleConfigChange = validateAndroidManifests({
+      ...state,
+      androidManifestContent: state.androidManifestContent.replace('|locale|', '|'),
+    });
+    expect(missingLocaleConfigChange.ok).toBe(false);
+    expect(missingLocaleConfigChange.errors).toContain(
+      'android/app/src/main/AndroidManifest.xml .MainActivity must include "locale" in android:configChanges.',
+    );
+
+    const exportedProvider = validateAndroidManifests({
+      ...state,
+      androidManifestContent: state.androidManifestContent.replace(
+        'android:exported="false"',
+        'android:exported="true"',
+      ),
+    });
+    expect(exportedProvider.ok).toBe(false);
+    expect(exportedProvider.errors).toContain(
+      'android/app/src/main/AndroidManifest.xml <provider androidx.core.content.FileProvider> must set android:exported="false".',
+    );
+
+    const wrongProviderAuthority = validateAndroidManifests({
+      ...state,
+      androidManifestContent: state.androidManifestContent.replace(
+        '${applicationId}.fileprovider',
+        'com.example.fileprovider',
+      ),
+    });
+    expect(wrongProviderAuthority.ok).toBe(false);
+    expect(wrongProviderAuthority.errors).toContain(
+      'android/app/src/main/AndroidManifest.xml androidx.core.content.FileProvider must set android:authorities="${applicationId}.fileprovider".',
+    );
+
+    // 2. backup_rules.xml and data_extraction_rules.xml
+    const backupIncludeLeak = validateAndroidManifests({
+      ...state,
+      backupRulesXmlContent: state.backupRulesXmlContent.replace(
+        '<exclude domain="root" path="." />',
+        '<include domain="file" path="." />\n    <exclude domain="root" path="." />',
+      ),
+    });
+    expect(backupIncludeLeak.ok).toBe(false);
+    expect(backupIncludeLeak.errors).toContain(
+      'android/app/src/main/res/xml/backup_rules.xml must not contain <include> tags.',
+    );
+
+    const backupWrongDomain = validateAndroidManifests({
+      ...state,
+      backupRulesXmlContent: state.backupRulesXmlContent.replace('domain="root"', 'domain="cache"'),
+    });
+    expect(backupWrongDomain.ok).toBe(false);
+    expect(backupWrongDomain.errors).toContain(
+      'android/app/src/main/res/xml/backup_rules.xml <full-backup-content> must include <exclude domain="root" path="." />.',
+    );
+
+    const extractionIncludeLeak = validateAndroidManifests({
+      ...state,
+      dataExtractionRulesXmlContent: state.dataExtractionRulesXmlContent.replace(
+        '<device-transfer>',
+        '<device-transfer>\n        <include domain="database" path="." />',
+      ),
+    });
+    expect(extractionIncludeLeak.ok).toBe(false);
+    expect(extractionIncludeLeak.errors).toContain(
+      'android/app/src/main/res/xml/data_extraction_rules.xml must not contain <include> tags.',
+    );
+
+    const extractionMissingDeviceTransferExclude = validateAndroidManifests({
+      ...state,
+      dataExtractionRulesXmlContent: [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<data-extraction-rules>',
+        '  <cloud-backup><exclude domain="root" path="." /></cloud-backup>',
+        '  <device-transfer><exclude domain="cache" path="." /></device-transfer>',
+        '</data-extraction-rules>',
+      ].join('\n'),
+    });
+    expect(extractionMissingDeviceTransferExclude.ok).toBe(false);
+    expect(extractionMissingDeviceTransferExclude.errors).toContain(
+      'android/app/src/main/res/xml/data_extraction_rules.xml <device-transfer> must include <exclude domain="root" path="." />.',
+    );
+
+    // 3. file_paths.xml
+    for (const forbiddenTag of ['files-path', 'external-path', 'root-path']) {
+      const widenedPaths = validateAndroidManifests({
+        ...state,
+        filePathsXmlContent: state.filePathsXmlContent.replace(
+          '</paths>',
+          `    <${forbiddenTag} name="leaked" path="." />\n</paths>`,
+        ),
+      });
+      expect(widenedPaths.ok).toBe(false);
+      expect(widenedPaths.errors.join('\n')).toContain(`must not declare <${forbiddenTag}>`);
+    }
+
+    const widenedCacheRoot = validateAndroidManifests({
+      ...state,
+      filePathsXmlContent: state.filePathsXmlContent.replace('path="shared/"', 'path="."'),
+    });
+    expect(widenedCacheRoot.ok).toBe(false);
+    expect(widenedCacheRoot.errors).toContain(
+      'android/app/src/main/res/xml/file_paths.xml <cache-path> must set name="shared_cache" and path="shared/" without extra attributes or children.',
+    );
+
+    // 4. locales_config.xml parity
+    const missingJaLocale = validateAndroidManifests({
+      ...state,
+      localesConfigXmlContent: state.localesConfigXmlContent.replace(
+        '    <locale android:name="ja" />\n',
+        '',
+      ),
+    });
+    expect(missingJaLocale.ok).toBe(false);
+    expect(missingJaLocale.errors.join('\n')).toContain(
+      'do not match src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES',
+    );
+
+    const extraKoLocale = validateAndroidManifests({
+      ...state,
+      localesConfigXmlContent: state.localesConfigXmlContent.replace(
+        '</locale-config>',
+        '    <locale android:name="ko" />\n</locale-config>',
+      ),
+    });
+    expect(extraKoLocale.ok).toBe(false);
+    expect(extraKoLocale.errors.join('\n')).toContain(
+      'do not match src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES',
+    );
+
+    // 5. network_security_config.xml
+    const userTrustAnchor = validateAndroidManifests({
+      ...state,
+      networkSecurityConfigXmlContent: state.networkSecurityConfigXmlContent.replace(
+        '<certificates src="system" />',
+        '<certificates src="system" />\n            <certificates src="user" />',
+      ),
+    });
+    expect(userTrustAnchor.ok).toBe(false);
+    expect(userTrustAnchor.errors.join('\n')).toContain('must trust only system CA certificates');
+
+    // 6. Malformed XML in any of the 6 files fails closed
+    for (const key of [
+      'androidManifestContent',
+      'backupRulesXmlContent',
+      'dataExtractionRulesXmlContent',
+      'filePathsXmlContent',
+      'localesConfigXmlContent',
+      'networkSecurityConfigXmlContent',
+    ]) {
+      const broken = validateAndroidManifests({
+        ...state,
+        [key]: '<broken><unclosed></broken>',
+      });
+      expect(broken.ok).toBe(false);
+      expect(broken.errors.join('\n')).toContain('contains malformed XML');
+    }
+  });
+
+  it('exits 1 from cap:check CLI for all six XML mutations, unexpected res/xml files, and all five Gradle lint bypasses, and 0 when clean', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-cli-mutations-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
+      symlinkSync(join(projectRoot, 'src'), join(tempRoot, 'src'), 'dir');
+
+      const state = readAndroidManifestState(projectRoot);
+      const resXmlDir = join(tempRoot, 'android', 'app', 'src', 'main', 'res', 'xml');
+      mkdirSync(resXmlDir, { recursive: true });
+
+      const files = {
+        buildGradle: {
+          path: join(tempRoot, 'android', 'app', 'build.gradle'),
+          clean: state.appBuildGradleContent,
+        },
+        capBuildGradle: {
+          path: join(tempRoot, 'android', 'app', 'capacitor.build.gradle'),
+          clean: state.capacitorBuildGradleContent,
+        },
+        capSettingsGradle: {
+          path: join(tempRoot, 'android', 'capacitor.settings.gradle'),
+          clean: state.capacitorSettingsGradleContent,
+        },
+        androidManifest: {
+          path: join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+          clean: state.androidManifestContent,
+        },
+        backupRules: {
+          path: join(resXmlDir, 'backup_rules.xml'),
+          clean: state.backupRulesXmlContent,
+        },
+        dataExtractionRules: {
+          path: join(resXmlDir, 'data_extraction_rules.xml'),
+          clean: state.dataExtractionRulesXmlContent,
+        },
+        filePaths: {
+          path: join(resXmlDir, 'file_paths.xml'),
+          clean: state.filePathsXmlContent,
+        },
+        localesConfig: {
+          path: join(resXmlDir, 'locales_config.xml'),
+          clean: state.localesConfigXmlContent,
+        },
+        networkSecurity: {
+          path: join(resXmlDir, 'network_security_config.xml'),
+          clean: state.networkSecurityConfigXmlContent,
+        },
+      };
+
+      const restoreClean = () => {
+        for (const entry of Object.values(files)) {
+          writeFileSync(entry.path, entry.clean);
+        }
+      };
+      restoreClean();
+      // Capacitor-generated gitignored config.xml is allowed after `npx cap sync android`
+      writeFileSync(join(resXmlDir, 'config.xml'), '<widget />');
+
+      const runTempCli = () => {
+        const errors = [];
+        const status = runCli(['--root', tempRoot], {
+          log: () => {},
+          errorLog: (msg) => errors.push(msg),
+        });
+        return { status, errorOutput: errors.join('\n') };
+      };
+
+      expect(runTempCli().status).toBe(0);
+
+      // Unexpected XML file in res/xml fails
+      const unexpectedXmlPath = join(resXmlDir, 'extra_paths.xml');
+      writeFileSync(unexpectedXmlPath, '<paths />');
+      const unexpectedRes = runTempCli();
+      expect(unexpectedRes.status).toBe(1);
+      expect(unexpectedRes.errorOutput).toContain('extra_paths.xml is unexpected');
+      rmSync(unexpectedXmlPath);
+
+      const mutations = [
+        // Six audited XML files
+        [
+          'androidManifest',
+          state.androidManifestContent.replace(
+            'android:allowBackup="false"',
+            'android:allowBackup="true"',
+          ),
+          'android:allowBackup="false"',
+        ],
+        [
+          'backupRules',
+          state.backupRulesXmlContent.replace(
+            '</full-backup-content>',
+            '  <include domain="file" path="." />\n</full-backup-content>',
+          ),
+          'backup_rules.xml must not contain <include>',
+        ],
+        [
+          'dataExtractionRules',
+          state.dataExtractionRulesXmlContent.replace('domain="root"', 'domain="cache"'),
+          'data_extraction_rules.xml <cloud-backup> must include <exclude domain="root" path="." />',
+        ],
+        [
+          'filePaths',
+          state.filePathsXmlContent.replace(
+            '</paths>',
+            '  <files-path name="private" path="." />\n</paths>',
+          ),
+          'file_paths.xml must not declare <files-path>',
+        ],
+        [
+          'localesConfig',
+          state.localesConfigXmlContent.replace('    <locale android:name="ja" />\n', ''),
+          'locales_config.xml locales',
+        ],
+        [
+          'networkSecurity',
+          state.networkSecurityConfigXmlContent.replace(
+            '<certificates src="system" />',
+            '<certificates src="user" />',
+          ),
+          'network_security_config.xml',
+        ],
+        // Five Gradle lint bypasses
+        [
+          'buildGradle',
+          state.appBuildGradleContent.replace('abortOnError = true', 'abortOnError = false'),
+          'abortOnError = true',
+        ],
+        [
+          'buildGradle',
+          state.appBuildGradleContent.replace(
+            'warningsAsErrors = true',
+            'warningsAsErrors = false',
+          ),
+          'warningsAsErrors = false',
+        ],
+        [
+          'buildGradle',
+          state.appBuildGradleContent.replace(
+            'checkTestSources = true',
+            'checkTestSources = false',
+          ),
+          'checkTestSources = true',
+        ],
+        [
+          'buildGradle',
+          state.appBuildGradleContent.replace(
+            'checkTestSources = true',
+            'checkTestSources = true\n        checkReleaseBuilds = false',
+          ),
+          'checkReleaseBuilds = false',
+        ],
+        [
+          'buildGradle',
+          state.appBuildGradleContent.replace(
+            'checkTestSources = true',
+            "checkTestSources = true\n        disable 'NewApi'",
+          ),
+          'must not disable Android Lint checks',
+        ],
+      ];
+
+      for (const [key, mutatedContent, expectedMessage] of mutations) {
+        writeFileSync(files[key].path, mutatedContent);
+        const result = runTempCli();
+        expect(result.status).toBe(1);
+        expect(result.errorOutput).toContain(expectedMessage);
+        restoreClean();
+      }
+
+      expect(runTempCli().status).toBe(0);
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

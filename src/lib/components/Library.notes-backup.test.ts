@@ -1,46 +1,67 @@
 // @vitest-environment jsdom
 
-import { flushSync, mount, tick, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as CapacitorCoreModule from '@capacitor/core';
 import type { ConnectionStatus } from '@capacitor/network';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as ThemesModule from '../themes/themes';
+import {
+  createLibraryFingerprint,
+  createRotatedServerId,
+  serializeServerIdentityBinding,
+  SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+} from '../kavita/connection';
+import {
+  annotationsPreferenceKey,
+  bookmarksPreferenceKey,
+  createReadingNotesServerBinding,
+  READING_NOTE_PREFERENCE_PREFIXES,
+  READING_NOTES_BACKUP_PLACEHOLDER,
+  serializeReadingNotesBackup,
+} from '../reader/notes-backup';
 
-const platformState = vi.hoisted(() => ({
-  native: true,
-  browserDepth: 0,
-  platform: 'android' as 'android' | 'ios' | 'web',
-  mockExportAndroidJson: vi.fn<
-    (options: {
-      fileName: string;
-      content: string;
-    }) => Promise<{ exported: boolean; fileName?: string }>
-  >(async ({ fileName }) => ({ exported: true, fileName })),
-  mockExportIosJson: vi.fn<
-    (options: {
-      filename: string;
-      json: string;
-    }) => Promise<{ exported: boolean; fileName?: string }>
-  >(async ({ filename }) => ({ exported: true, fileName: filename })),
-  mockGetNetworkStatus: vi.fn<() => Promise<ConnectionStatus>>(async () => ({
-    connected: false,
-    connectionType: 'none',
-  })),
-}));
-
-vi.mock('@capacitor/core', () => ({
-  Capacitor: {
-    isNativePlatform: () => platformState.native && platformState.browserDepth === 0,
-    getPlatform: () => platformState.platform,
-    convertFileSrc: (url: string) => url,
+const {
+  runtimeState,
+  mockExportAndroidDocument,
+  mockExportIosDocument,
+  mockRemoveApiKey,
+  spyGetPreferences,
+  spyGetPreferencesByPrefix,
+  spyGetBooks,
+  spyGetBookNoteMetadata,
+} = vi.hoisted(() => ({
+  runtimeState: {
+    platform: 'web' as 'web' | 'android' | 'ios',
   },
-  registerPlugin: () => ({}),
+  mockExportAndroidDocument: vi.fn(),
+  mockExportIosDocument: vi.fn(),
+  mockRemoveApiKey: vi.fn(async () => {}),
+  spyGetPreferences: vi.fn<typeof DatabaseModule.getPreferences>(),
+  spyGetPreferencesByPrefix: vi.fn<typeof DatabaseModule.getPreferencesByPrefix>(),
+  spyGetBooks: vi.fn<typeof DatabaseModule.getBooks>(),
+  spyGetBookNoteMetadata: vi.fn<typeof DatabaseModule.getBookNoteMetadata>(),
 }));
+
+vi.mock('@capacitor/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof CapacitorCoreModule>();
+  return {
+    ...actual,
+    Capacitor: {
+      ...actual.Capacitor,
+      isNativePlatform: () => runtimeState.platform !== 'web',
+      getPlatform: () => runtimeState.platform,
+    },
+  };
+});
 
 vi.mock('@capacitor/network', () => ({
   Network: {
-    getStatus: platformState.mockGetNetworkStatus,
+    getStatus: vi.fn<() => Promise<ConnectionStatus>>(async () => ({
+      connected: false,
+      connectionType: 'none',
+    })),
     addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })),
   },
 }));
@@ -52,12 +73,27 @@ vi.mock('@capacitor/app', () => ({
   },
 }));
 
+vi.mock('../database/database', async (importOriginal) => {
+  const actual = await importOriginal<typeof DatabaseModule>();
+  spyGetPreferences.mockImplementation(actual.getPreferences);
+  spyGetPreferencesByPrefix.mockImplementation(actual.getPreferencesByPrefix);
+  spyGetBooks.mockImplementation(actual.getBooks);
+  spyGetBookNoteMetadata.mockImplementation(actual.getBookNoteMetadata);
+  return {
+    ...actual,
+    getPreferences: spyGetPreferences,
+    getPreferencesByPrefix: spyGetPreferencesByPrefix,
+    getBooks: spyGetBooks,
+    getBookNoteMetadata: spyGetBookNoteMetadata,
+  };
+});
+
 vi.mock('../native/private-transfer', () => ({
   AppPrivateTransfer: {
     downloadFile: vi.fn(),
     cancelTransfer: vi.fn(async () => {}),
     exportMarkdown: vi.fn(),
-    exportJson: platformState.mockExportAndroidJson,
+    exportDocument: mockExportAndroidDocument,
     exportText: vi.fn(),
     addListener: vi.fn(async () => ({ remove: async () => {} })),
   },
@@ -66,14 +102,9 @@ vi.mock('../native/private-transfer', () => ({
 vi.mock('../native/ios-note-export', () => ({
   IOSNoteExport: {
     exportMarkdown: vi.fn(),
-    exportJson: platformState.mockExportIosJson,
+    exportDocument: mockExportIosDocument,
     exportText: vi.fn(),
   },
-}));
-
-vi.mock('../native/credentials', () => ({
-  removeApiKey: vi.fn(async () => {}),
-  saveApiKey: vi.fn(async () => {}),
 }));
 
 vi.mock('../downloads/native-download', async (importOriginal) => {
@@ -85,14 +116,16 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     clearDownloadedBooks: vi.fn(async () => {}),
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: vi.fn(async () => {}),
-    deleteDownloadedEpubs: async (paths: readonly string[]) => ({
-      removedPaths: [...new Set(paths)],
-      failedPaths: [],
-    }),
+    deleteDownloadedEpubs: vi.fn(async () => ({ removedPaths: [], failedPaths: [] })),
     listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: vi.fn(),
   };
 });
+
+vi.mock('../native/credentials', () => ({
+  removeApiKey: mockRemoveApiKey,
+  saveApiKey: vi.fn(async () => {}),
+}));
 
 vi.mock('../themes/themes', async (importOriginal) => {
   const actual = await importOriginal<typeof ThemesModule>();
@@ -103,44 +136,9 @@ vi.mock('../themes/themes', async (importOriginal) => {
   };
 });
 
-// Keep database.ts on its fast in-memory/localStorage test backing while Library.svelte sees native/web platform flags
-vi.mock('../database/database', async () => {
-  platformState.browserDepth += 1;
-  const actual = await vi.importActual<typeof DatabaseModule>('../database/database');
-  platformState.browserDepth -= 1;
-  const wrapBrowserCall = <Args extends unknown[], Result>(
-    fn: (...args: Args) => Promise<Result>,
-  ) => {
-    return async (...args: Args): Promise<Result> => {
-      platformState.browserDepth += 1;
-      try {
-        return await fn(...args);
-      } finally {
-        platformState.browserDepth -= 1;
-      }
-    };
-  };
-  return {
-    ...actual,
-    getBookById: wrapBrowserCall(actual.getBookById),
-    getBookNoteMetadata: wrapBrowserCall(actual.getBookNoteMetadata),
-    getBooks: wrapBrowserCall(actual.getBooks),
-    getPreferences: wrapBrowserCall(actual.getPreferences),
-    getPreferencesByPrefix: wrapBrowserCall(actual.getPreferencesByPrefix),
-    getReadingState: wrapBrowserCall(actual.getReadingState),
-    getSeriesSyncState: wrapBrowserCall(actual.getSeriesSyncState),
-    getServer: wrapBrowserCall(actual.getServer),
-    getSyncStatus: wrapBrowserCall(actual.getSyncStatus),
-    reconcileBooks: wrapBrowserCall(actual.reconcileBooks),
-    resetLocalDatabase: wrapBrowserCall(actual.resetLocalDatabase),
-    restoreReadingNotesBackup: wrapBrowserCall(actual.restoreReadingNotesBackup),
-    saveServer: wrapBrowserCall(actual.saveServer),
-    setPreference: wrapBrowserCall(actual.setPreference),
-    setPreferences: wrapBrowserCall(actual.setPreferences),
-  };
-});
-
 import {
+  BROWSER_BOOKS_STORAGE_KEY,
+  getPreferences,
   getPreferencesByPrefix,
   reconcileBooks,
   resetLocalDatabase,
@@ -149,15 +147,6 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
-import { createLibraryFingerprint, serializeServerIdentityBinding } from '../kavita/connection';
-import {
-  annotationsPreferenceKey,
-  bookmarksPreferenceKey,
-  createReadingNotesServerFingerprint,
-  parseReadingNotesBackup,
-  READING_NOTE_PREFERENCE_PREFIXES,
-  serializeReadingNotesBackup,
-} from '../reader/notes-backup';
 import Library from './Library.svelte';
 
 class MemoryStorage implements Storage {
@@ -182,58 +171,52 @@ class MemoryStorage implements Storage {
   }
 }
 
-function makeBook(
-  overrides: Partial<BookRecord> & Pick<BookRecord, 'id' | 'serverId'>,
-): BookRecord {
+async function flushUi(): Promise<void> {
+  await tick();
+  await Promise.resolve();
+  await tick();
+}
+
+function makeServer(id = 'primary'): ServerConfig {
   return {
-    libraryId: 1,
-    seriesId: 1,
-    volumeId: 1,
-    chapterId: 10,
-    fileId: 100,
-    title: 'Sample Book',
-    author: 'Ursula K. Le Guin',
-    series: 'Hainish Cycle',
-    descriptionHtml: null,
-    format: 'epub',
-    pages: 220,
-    pagesRead: 0,
-    createdAt: '2026-09-01T00:00:00.000Z',
-    lastReadAt: null,
-    downloadPath: null,
-    downloadStatus: 'none',
-    fileSize: 1_048_576,
-    remoteAvailable: true,
-    ...overrides,
+    id,
+    displayName: 'Home Kavita',
+    baseUrl: 'https://kavita.example.com',
+    credentialRef: `cred_${id}`,
+    kavitaVersion: '0.8.0',
+    lastConnectedAt: '2026-10-01T00:00:00.000Z',
   };
 }
 
-function findButton(root: ParentNode, label: string): HTMLButtonElement | undefined {
-  return [...root.querySelectorAll<HTMLButtonElement>('button')].find(
-    (btn) => btn.textContent?.trim() === label,
-  );
+function makeBook(serverId = 'primary'): BookRecord {
+  return {
+    id: `${serverId}:1:100:500`,
+    serverId,
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 100,
+    fileId: 500,
+    title: 'The Left Hand of Darkness',
+    author: 'Ursula K. Le Guin',
+    series: 'Hainish Cycle',
+    descriptionHtml: null,
+    chapterKey: 'isbn:9780441478125',
+    pages: 300,
+    pagesRead: 40,
+    format: 'epub',
+    createdAt: '2026-10-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
 }
 
-const sampleBookmark = {
-  id: 'bm-1',
-  cfi: 'epubcfi(/6/2!/4/2:0)',
-  href: 'Text/ch1.xhtml',
-  percentage: 0.2,
-  label: 'Opening scene',
-  savedAt: '2026-10-01T12:00:00.000Z',
-};
-
-const sampleAnnotation = {
-  id: 'ann-1',
-  cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:10)',
-  excerpt: 'Light is the left hand of darkness',
-  note: 'Core theme',
-  createdAt: '2026-10-01T12:05:00.000Z',
-};
-
-describe('Settings reading notes backup export, verification, confirmation, and catalog restore', () => {
-  let host: HTMLDivElement;
-  let mounted: ReturnType<typeof mount> | null = null;
+describe('Library Settings reading notes backup and native export', () => {
+  let target: HTMLDivElement;
+  let component: ReturnType<typeof mount> | null = null;
 
   beforeEach(async () => {
     Element.prototype.animate ??= (() => {
@@ -246,366 +229,601 @@ describe('Settings reading notes backup export, verification, confirmation, and 
       return animation as unknown as Animation;
     }) as typeof Element.prototype.animate;
 
-    platformState.native = true;
-    platformState.platform = 'android';
-    vi.stubGlobal('localStorage', new MemoryStorage());
-    vi.stubGlobal('navigator', {
-      ...window.navigator,
-      clipboard: {
-        writeText: vi.fn(async () => {}),
-      },
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: new MemoryStorage(),
     });
+    runtimeState.platform = 'web';
+    mockExportAndroidDocument.mockReset();
+    mockExportIosDocument.mockReset();
     await resetLocalDatabase();
-    vi.clearAllMocks();
-    platformState.mockExportAndroidJson.mockImplementation(async ({ fileName }) => ({
-      exported: true,
-      fileName,
-    }));
-    platformState.mockExportIosJson.mockImplementation(async ({ filename }) => ({
-      exported: true,
-      fileName: filename,
-    }));
-    platformState.mockGetNetworkStatus.mockResolvedValue({
-      connected: false,
-      connectionType: 'none',
-    });
-
-    document.body.innerHTML = '';
-    host = document.createElement('div');
-    document.body.append(host);
+    target = document.createElement('div');
+    document.body.appendChild(target);
   });
 
   afterEach(async () => {
-    if (mounted) {
-      await unmount(mounted);
-      mounted = null;
+    if (component) {
+      await unmount(component);
+      component = null;
     }
-    vi.unstubAllGlobals();
-    document.body.innerHTML = '';
+    target.remove();
   });
 
-  async function mountLibraryForPlatform(
-    server: ServerConfig,
-    platform: 'android' | 'ios' | 'web',
-  ): Promise<void> {
-    platformState.platform = platform;
-    platformState.native = platform !== 'web';
-    mounted = mount(Library, {
-      target: host,
+  function findButton(root: ParentNode, label: string): HTMLButtonElement | null {
+    return (
+      [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === label,
+      ) ?? null
+    );
+  }
+
+  async function openSettingsDialog(activeServer: ServerConfig) {
+    component = mount(Library, {
+      target,
       props: {
-        server,
+        server: activeServer,
         apiKey: 'secret-key',
         theme: 'fennec',
         mode: 'dark',
         onThemeChange: vi.fn(),
         onModeChange: vi.fn(),
         onApiKeyChange: vi.fn(),
-        onServerChange: vi.fn(),
         onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
       },
     });
-    await tick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await tick();
-  }
-
-  async function openSettingsDialog(): Promise<HTMLElement> {
-    const settingsBtn = host.querySelector<HTMLButtonElement>('[aria-label="Open settings"]');
+    await flushUi();
+    const settingsBtn = target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]');
     expect(settingsBtn).not.toBeNull();
-    settingsBtn!.click();
-    flushSync();
-    await tick();
-    const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
-    expect(dialog).not.toBeNull();
-    return dialog!;
+    settingsBtn?.click();
+    await flushUi();
+    const settingsDialog = target.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-title"]',
+    );
+    expect(settingsDialog).not.toBeNull();
+    return settingsDialog!;
   }
 
-  it('provides native Export JSON backup and Copy JSON on Android and iOS, and displays a valid version 2 paste hint', async () => {
-    const server: ServerConfig = {
-      id: 'primary',
-      displayName: 'Home Kavita',
-      baseUrl: 'https://kavita.example.com',
-      credentialRef: 'cred-primary',
-      kavitaVersion: '0.8.8',
-      lastConnectedAt: '2026-10-01T00:00:00.000Z',
+  it('exports v3 JSON backup and chapter-grouped Markdown via Android SAF and iOS document pickers', async () => {
+    const server = makeServer('primary');
+    const book = makeBook('primary');
+    const storedNotes = new Map<string, string>([
+      [
+        annotationsPreferenceKey(book.id),
+        JSON.stringify([
+          {
+            id: 'ann-1',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            excerpt: 'Light is the left hand of darkness',
+            note: 'Key theme',
+            chapter: 'Chapter 1',
+            percentage: 0.12,
+            createdAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+      ],
+    ]);
+    spyGetPreferences.mockResolvedValue(new Map());
+    spyGetPreferencesByPrefix.mockResolvedValue(storedNotes);
+    spyGetBooks.mockResolvedValue([book]);
+    spyGetBookNoteMetadata.mockResolvedValue([book]);
+
+    // 1. Android SAF export for JSON and Markdown
+    runtimeState.platform = 'android';
+    mockExportAndroidDocument
+      .mockResolvedValueOnce({ exported: true, fileName: 'turnleaf-reading-notes-2026-12-06.json' })
+      .mockResolvedValueOnce({ exported: true, fileName: 'turnleaf-reading-notes-2026-12-06.md' });
+
+    const androidDialog = await openSettingsDialog(server);
+    expect(findButton(androidDialog, 'Export JSON backup')).not.toBeNull();
+    expect(findButton(androidDialog, 'Export Markdown')).not.toBeNull();
+    expect(findButton(androidDialog, 'Copy JSON backup')).not.toBeNull();
+
+    findButton(androidDialog, 'Export JSON backup')?.click();
+    await vi.waitFor(() => {
+      expect(mockExportAndroidDocument).toHaveBeenCalledTimes(1);
+    });
+    const jsonCall = mockExportAndroidDocument.mock.calls[0]?.[0] as {
+      fileName: string;
+      content: string;
+      mimeType: string;
     };
-    const libraries = [{ id: 1, name: 'Books', type: 2 }];
-    await saveServer(server, {
-      serverIdentityBinding: serializeServerIdentityBinding({
-        serverId: server.id,
-        accountKey: '7:alice',
-        libraryFingerprint: createLibraryFingerprint(libraries),
-        libraries,
-        verifiedAt: '2026-10-01T00:00:00.000Z',
-      }),
+    expect(jsonCall.mimeType).toBe('application/json');
+    expect(jsonCall.fileName).toMatch(/\.json$/);
+    expect(JSON.parse(jsonCall.content)).toMatchObject({
+      format: 'turnleaf-reading-notes',
+      version: 3,
     });
-    const book = makeBook({ id: 'primary:1:10', serverId: 'primary', seriesId: 1, chapterId: 10 });
-    await reconcileBooks(server.id, [book]);
-    await setPreference(bookmarksPreferenceKey(book.id), JSON.stringify([sampleBookmark]));
-
-    // 1. Android: both Export JSON backup and Copy JSON buttons exist with >= 44px (min-h-11) class
-    await mountLibraryForPlatform(server, 'android');
-    const androidDialog = await openSettingsDialog();
-    const exportBtn = findButton(androidDialog, 'Export JSON backup');
-    const copyBtn = findButton(androidDialog, 'Copy JSON');
-    const pasteToggleBtn = findButton(androidDialog, 'Paste JSON backup');
-    expect(exportBtn).toBeDefined();
-    expect(copyBtn).toBeDefined();
-    expect(exportBtn!.className).toContain('min-h-11');
-    expect(copyBtn!.className).toContain('min-h-11');
-
-    exportBtn!.click();
     await vi.waitFor(() => {
-      expect(platformState.mockExportAndroidJson).toHaveBeenCalledTimes(1);
-    });
-    const exportedPayload = platformState.mockExportAndroidJson.mock.calls[0]![0];
-    expect(exportedPayload.fileName).toMatch(/^turnleaf-reading-notes-\d{4}-\d{2}-\d{2}\.json$/);
-    const parsedExport = parseReadingNotesBackup(exportedPayload.content);
-    expect(parsedExport.version).toBe(2);
-    expect(parsedExport.books).toHaveLength(1);
-    await vi.waitFor(() => {
-      expect(androidDialog.querySelector('[role="status"]')?.textContent).toContain(
-        `Saved JSON backup as ${exportedPayload.fileName}.`,
+      expect(androidDialog.textContent).toContain(
+        'Saved reading notes JSON backup as turnleaf-reading-notes-2026-12-06.json.',
       );
     });
 
-    copyBtn!.click();
+    findButton(androidDialog, 'Export Markdown')?.click();
     await vi.waitFor(() => {
-      expect(androidDialog.querySelector('[role="status"]')?.textContent).toBe(
-        'Reading notes JSON copied to clipboard.',
+      expect(mockExportAndroidDocument).toHaveBeenCalledTimes(2);
+    });
+    const mdCall = mockExportAndroidDocument.mock.calls[1]?.[0] as {
+      fileName: string;
+      content: string;
+      mimeType: string;
+    };
+    expect(mdCall.mimeType).toBe('text/markdown');
+    expect(mdCall.fileName).toMatch(/\.md$/);
+    expect(mdCall.content).toContain('## The Left Hand of Darkness');
+    expect(mdCall.content).toContain('### Chapter 1');
+    expect(mdCall.content).toContain('> Light is the left hand of darkness');
+
+    await unmount(component!);
+    component = null;
+
+    // 2. iOS UIDocumentPicker export for JSON
+    runtimeState.platform = 'ios';
+    mockExportIosDocument.mockResolvedValueOnce({
+      exported: true,
+      fileName: 'turnleaf-reading-notes-2026-12-06.json',
+    });
+    const iosDialog = await openSettingsDialog(server);
+    findButton(iosDialog, 'Export JSON backup')?.click();
+    await vi.waitFor(() => {
+      expect(mockExportIosDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mimeType: 'application/json',
+        }),
       );
     });
-
-    // Expanding Paste JSON backup displays a valid version 2 JSON placeholder
-    pasteToggleBtn!.click();
-    flushSync();
-    const pasteField = androidDialog.querySelector<HTMLTextAreaElement>('textarea');
-    expect(pasteField).not.toBeNull();
-    const parsedPlaceholder = parseReadingNotesBackup(pasteField!.placeholder);
-    expect(parsedPlaceholder.version).toBe(2);
-    expect(parsedPlaceholder.books).toEqual([]);
-
-    await unmount(mounted!);
-    mounted = null;
-
-    // 2. iOS: Export JSON backup invokes IOSNoteExport.exportJson
-    await mountLibraryForPlatform(server, 'ios');
-    const iosDialog = await openSettingsDialog();
-    findButton(iosDialog, 'Export JSON backup')!.click();
-    await vi.waitFor(() => {
-      expect(platformState.mockExportIosJson).toHaveBeenCalledTimes(1);
-    });
-    expect(platformState.mockExportIosJson.mock.calls[0]![0].filename).toMatch(/\.json$/);
-    expect(
-      parseReadingNotesBackup(platformState.mockExportIosJson.mock.calls[0]![0].json).version,
-    ).toBe(2);
   });
 
-  it('passes backup verification after renaming a library or adding a second library, and restores across primary <-> server_<timestamp> for single and multi-file EPUBs', async () => {
-    const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
-    const exportedFingerprint = await createReadingNotesServerFingerprint(
-      'https://kavita.example.com',
-      {
-        accountKey: '7:alice',
-        libraryFingerprint: createLibraryFingerprint(initialLibraries),
-      },
+  it('restores pasted v3 JSON across rotated server IDs, refreshes retained offline books immediately, and offers Export backup first on Delete server', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const rotatedId = createRotatedServerId('primary');
+    const server = makeServer(rotatedId);
+    const syncedBook = makeBook(rotatedId);
+    const retainedBook: BookRecord = {
+      ...makeBook(rotatedId),
+      id: `${rotatedId}:2:200:600`,
+      seriesId: 2,
+      chapterId: 200,
+      fileId: 600,
+      title: 'The Dispossessed',
+      chapterKey: null,
+      downloadPath: 'books/dispossessed.epub',
+      downloadStatus: 'available',
+    };
+    await saveServer(server);
+    await reconcileBooks(rotatedId, [syncedBook, retainedBook]);
+    await reconcileBooks(rotatedId, [syncedBook]);
+    // Clear downloadPath so retainedBook starts with remoteAvailable === false && hasLocalData === false
+    const rawBooks = JSON.parse(window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY)!);
+    for (const row of rawBooks.books) {
+      if (row.id === retainedBook.id) {
+        delete row.downloadPath;
+        delete row.downloadStatus;
+      }
+    }
+    window.localStorage.setItem(BROWSER_BOOKS_STORAGE_KEY, JSON.stringify(rawBooks));
+
+    const libraries = [
+      { id: 1, name: 'Books', type: 1 },
+      { id: 2, name: 'Added Library', type: 1 },
+    ];
+    await setPreference(
+      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+      serializeServerIdentityBinding({
+        serverId: rotatedId,
+        accountKey: '7:reader',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
     );
-    const rawFromPrimary = serializeReadingNotesBackup(
+
+    const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+    expect(target.textContent).not.toContain('The Dispossessed');
+
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea');
+    expect(textarea?.getAttribute('placeholder')).toBe(READING_NOTES_BACKUP_PLACEHOLDER);
+
+    // Backup created before library 2 was added and under `primary` namespace
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    const payload = serializeReadingNotesBackup(
       [
         {
-          bookId: 'primary:11:22',
-          title: 'Single File Novel',
-          author: 'Author',
-          series: null,
-          bookmarks: [sampleBookmark],
+          bookId: 'primary:1:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:9780441478125',
+          seriesId: 1,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [
+            {
+              id: 'bm-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Saved on previous install',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
           annotations: [],
         },
         {
-          bookId: 'primary:11:23:402',
-          title: 'Omnibus Part 2',
-          author: 'Author',
-          series: 'Omnibus',
-          bookmarks: [],
-          annotations: [sampleAnnotation],
+          bookId: 'primary:2:200:600',
+          title: 'The Dispossessed',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          seriesId: 2,
+          chapterId: 200,
+          fileId: 600,
+          bookmarks: [
+            {
+              id: 'bm-retained-compat',
+              cfi: 'epubcfi(/6/3!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.15,
+              label: 'Retained book bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:99:999:999',
+          title: 'Not Synced Yet',
+          author: 'Another Author',
+          series: null,
+          seriesId: 99,
+          chapterId: 999,
+          fileId: 999,
+          bookmarks: [
+            {
+              id: 'bm-2',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'chapter-2.xhtml',
+              percentage: 0.5,
+              label: 'Staged bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'other-server:77:777',
+          title: 'other-server:77:777',
+          author: null,
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-3',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'chapter-3.xhtml',
+              percentage: 0.7,
+              label: 'Foreign bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
         },
       ],
-      exportedFingerprint,
+      binding,
     );
 
-    //Rotated server_<timestamp> after renaming library 1 ("Novels") and adding library 2 ("Light Novels")
-    const rotatedServer: ServerConfig = {
-      id: 'server_1760000000000',
-      displayName: 'Home Kavita',
-      baseUrl: 'https://kavita.example.com',
-      credentialRef: 'cred-rotated',
-      kavitaVersion: '0.8.8',
-      lastConnectedAt: '2026-10-05T00:00:00.000Z',
-    };
-    const updatedLibraries = [
-      { id: 1, name: 'Novels', type: 2 },
-      { id: 2, name: 'Light Novels', type: 3 },
-    ];
-    await saveServer(rotatedServer, {
-      serverIdentityBinding: serializeServerIdentityBinding({
-        serverId: rotatedServer.id,
-        accountKey: '7:alice',
-        libraryFingerprint: createLibraryFingerprint(updatedLibraries),
-        libraries: updatedLibraries,
-        verifiedAt: '2026-10-05T00:00:00.000Z',
-      }),
-    });
-    await reconcileBooks(rotatedServer.id, [
-      makeBook({
-        id: `${rotatedServer.id}:11:22`,
-        serverId: rotatedServer.id,
-        seriesId: 11,
-        chapterId: 22,
-        fileId: 300,
-        multiFileChapter: false,
-        title: 'Single File Novel',
-      }),
-      makeBook({
-        id: `${rotatedServer.id}:11:23:401`,
-        serverId: rotatedServer.id,
-        seriesId: 11,
-        chapterId: 23,
-        fileId: 401,
-        multiFileChapter: true,
-        title: 'Omnibus Part 1',
-      }),
-      makeBook({
-        id: `${rotatedServer.id}:11:23:402`,
-        serverId: rotatedServer.id,
-        seriesId: 11,
-        chapterId: 23,
-        fileId: 402,
-        multiFileChapter: true,
-        title: 'Omnibus Part 2',
-      }),
-    ]);
+    textarea!.value = payload;
+    textarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
 
-    await mountLibraryForPlatform(rotatedServer, 'android');
-    const dialog = await openSettingsDialog();
-    findButton(dialog, 'Paste JSON backup')!.click();
-    flushSync();
-    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
-    textarea.value = rawFromPrimary;
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    findButton(dialog, 'Restore pasted JSON')!.click();
-
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    findButton(dialog, 'Restore pasted JSON')?.click();
     await vi.waitFor(() => {
-      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-        'Restored bookmarks and notes for 2 books.',
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 3 books (1 unsynced skipped).',
       );
     });
     expect(dialog.querySelector('#notes-backup-mismatch-title')).toBeNull();
-    expect(dialog.querySelector('p[role="alert"]')).toBeNull();
 
-    const stored = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+    const prefs = await getPreferences([
+      bookmarksPreferenceKey(syncedBook.id),
+      bookmarksPreferenceKey(retainedBook.id),
+      bookmarksPreferenceKey(`${rotatedId}:99:999:999`),
+    ]);
+    expect(JSON.parse(prefs.get(bookmarksPreferenceKey(syncedBook.id)) ?? '[]')).toHaveLength(1);
+    expect(JSON.parse(prefs.get(bookmarksPreferenceKey(retainedBook.id)) ?? '[]')).toHaveLength(1);
     expect(
-      JSON.parse(stored.get(bookmarksPreferenceKey(`${rotatedServer.id}:11:22`)) ?? '[]'),
-    ).toEqual([sampleBookmark]);
-    expect(
-      JSON.parse(stored.get(annotationsPreferenceKey(`${rotatedServer.id}:11:23:402`)) ?? '[]'),
-    ).toEqual([sampleAnnotation]);
+      JSON.parse(prefs.get(bookmarksPreferenceKey(`${rotatedId}:99:999:999`)) ?? '[]'),
+    ).toHaveLength(1);
+
+    // Retained offline book now has local notes and immediately appears in displayableBooks!
+    expect(target.textContent).toContain('The Dispossessed');
+
+    // Open Delete server confirmation: warns about note deletion and offers Export backup first
+    findButton(dialog, 'Delete server')?.click();
+    await flushUi();
+    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(confirmDialog).not.toBeNull();
+    expect(confirmDialog?.textContent).toContain('bookmarks, highlights, notes');
+    await vi.waitFor(() => {
+      expect(findButton(confirmDialog!, 'Export backup first')).not.toBeNull();
+    });
   });
 
-  it('displays an inline confirmation before writing notes on serverFingerprint mismatch, skips missing books safely, and immediately refreshes retained offline books in Library', async () => {
-    const server: ServerConfig = {
-      id: 'primary',
-      displayName: 'Home Kavita',
-      baseUrl: 'https://kavita.example.com',
-      credentialRef: 'cred-primary',
-      kavitaVersion: '0.8.8',
-      lastConnectedAt: '2026-10-06T00:00:00.000Z',
+  it('restores unmatched v3 JSON backup in Settings before any book enters the catalog and promotes staged notes on sync', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const rotatedId = createRotatedServerId('primary');
+    const server = makeServer(rotatedId);
+    // Save server with zero books in catalog (restoring before initial catalog sync completes)
+    await saveServer(server);
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await setPreference(
+      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+      serializeServerIdentityBinding({
+        serverId: rotatedId,
+        accountKey: '7:reader',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    );
+
+    const dialog = await openSettingsDialog(server);
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:1:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:9780441478125',
+          seriesId: 1,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [
+            {
+              id: 'bm-pre-sync',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Restored before catalog sync',
+              savedAt: '2026-11-01T00:00:00.000Z',
+              updatedAt: '2026-11-12T08:00:00.000Z',
+            },
+          ],
+          annotations: [
+            {
+              id: 'ann-pre-sync',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Light is the left hand of darkness',
+              note: 'Restored highlight before catalog sync',
+              createdAt: '2026-11-01T00:00:00.000Z',
+              updatedAt: '2026-11-12T08:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      binding,
+    );
+
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = payload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    findButton(dialog, 'Restore pasted JSON')?.click();
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+    });
+    expect(dialog.querySelector('textarea')).toBeNull();
+
+    // Verify staged preferences exist before the book enters the catalog
+    const stagedId = `${rotatedId}:1:100:500`;
+    const stagedPrefs = await getPreferences([
+      bookmarksPreferenceKey(stagedId),
+      annotationsPreferenceKey(stagedId),
+    ]);
+    expect(JSON.parse(stagedPrefs.get(bookmarksPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
+    expect(JSON.parse(stagedPrefs.get(annotationsPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
+
+    // Book later enters the catalog with re-indexed Kavita IDs
+    const reindexedBook: BookRecord = {
+      ...makeBook(rotatedId),
+      id: `${rotatedId}:88:880:990`,
+      seriesId: 88,
+      chapterId: 880,
+      fileId: 990,
     };
-    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await reconcileBooks(rotatedId, [reindexedBook]);
+
+    const promotedPrefs = await getPreferences([
+      bookmarksPreferenceKey(reindexedBook.id),
+      annotationsPreferenceKey(reindexedBook.id),
+      bookmarksPreferenceKey(stagedId),
+      annotationsPreferenceKey(stagedId),
+    ]);
+    expect(JSON.parse(promotedPrefs.get(bookmarksPreferenceKey(reindexedBook.id)) ?? '[]')).toEqual(
+      [
+        expect.objectContaining({
+          label: 'Restored before catalog sync',
+          updatedAt: '2026-11-12T08:00:00.000Z',
+        }),
+      ],
+    );
+    expect(
+      JSON.parse(promotedPrefs.get(annotationsPreferenceKey(reindexedBook.id)) ?? '[]'),
+    ).toEqual([
+      expect.objectContaining({
+        note: 'Restored highlight before catalog sync',
+        updatedAt: '2026-11-12T08:00:00.000Z',
+      }),
+    ]);
+    expect(promotedPrefs.has(bookmarksPreferenceKey(stagedId))).toBe(false);
+    expect(promotedPrefs.has(annotationsPreferenceKey(stagedId))).toBe(false);
+  });
+
+  it('displays an inline confirmation before writing notes on server/account mismatch, skips unmatched foreign books without staging, and immediately refreshes retained offline books', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
     await saveServer(server, {
       serverIdentityBinding: serializeServerIdentityBinding({
         serverId: server.id,
         accountKey: '7:alice',
         libraryFingerprint: createLibraryFingerprint(libraries),
         libraries,
-        verifiedAt: '2026-10-06T00:00:00.000Z',
+        verifiedAt: '2026-11-05T08:00:00.000Z',
       }),
     });
 
-    const activeBook = makeBook({
-      id: 'primary:1:10',
-      serverId: 'primary',
-      seriesId: 1,
-      chapterId: 10,
-      title: 'Currently Available Book',
-    });
-    const retainedOfflineBook = makeBook({
-      id: 'primary:2:20',
-      serverId: 'primary',
+    const activeBook = makeBook('primary');
+    const retainedOfflineBook: BookRecord = {
+      ...makeBook('primary'),
+      id: 'primary:2:20:200',
       seriesId: 2,
       chapterId: 20,
+      fileId: 200,
       title: 'Retained Removed Book',
-      remoteAvailable: false,
-      downloadPath: null,
-      downloadStatus: 'none',
-    });
-    // Persist retainedOfflineBook with remoteAvailable: false and no local data yet
-    await reconcileBooks(server.id, [
-      activeBook,
-      { ...retainedOfflineBook, downloadPath: 'books/temp.epub', downloadStatus: 'available' },
-    ]);
+      chapterKey: null,
+      downloadPath: 'books/temp.epub',
+      downloadStatus: 'available',
+    };
+    await reconcileBooks(server.id, [activeBook, retainedOfflineBook]);
     await reconcileBooks(server.id, [activeBook]);
-    // Clear its downloadPath in browser storage so remoteAvailable === false && hasLocalData === false initially
-    const rawState = JSON.parse(window.localStorage.getItem('turnleaf_browser_database_v1')!);
-    for (const row of rawState.books) {
-      if (row.id === 'primary:2:20') {
-        row.downloadPath = null;
-        row.downloadStatus = 'none';
+    const rawBooks = JSON.parse(window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY)!);
+    for (const row of rawBooks.books) {
+      if (row.id === retainedOfflineBook.id) {
+        delete row.downloadPath;
+        delete row.downloadStatus;
       }
     }
-    window.localStorage.setItem('turnleaf_browser_database_v1', JSON.stringify(rawState));
+    window.localStorage.setItem(BROWSER_BOOKS_STORAGE_KEY, JSON.stringify(rawBooks));
 
-    await mountLibraryForPlatform(server, 'android');
-    // Initially retainedOfflineBook has remoteAvailable === false and hasLocalData === false, so it is hidden from displayableBooks
-    expect(host.textContent).toContain('Currently Available Book');
-    expect(host.textContent).not.toContain('Retained Removed Book');
+    const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+    expect(target.textContent).not.toContain('Retained Removed Book');
 
-    const foreignFingerprint = await createReadingNotesServerFingerprint(
-      'https://other.example.com',
-      {
-        accountKey: '99:bob',
-        libraryFingerprint: createLibraryFingerprint(libraries),
-      },
-    );
-    const mismatchedBackupRaw = serializeReadingNotesBackup(
+    const foreignBinding = await createReadingNotesServerBinding('https://other-kavita.example', {
+      accountKey: '99:bob',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+    });
+    const mismatchedPayload = serializeReadingNotesBackup(
       [
         {
-          bookId: 'server_1755555555555:2:20',
+          bookId: 'server_1755555555555:88:880:990',
           title: 'Retained Removed Book',
-          author: 'Author',
-          series: null,
-          bookmarks: [sampleBookmark],
-          annotations: [sampleAnnotation],
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          seriesId: 88,
+          chapterId: 880,
+          fileId: 990,
+          bookmarks: [
+            {
+              id: 'bm-mismatch-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Cross-server bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [
+            {
+              id: 'ann-mismatch-1',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Saved passage',
+              note: 'Cross-server highlight',
+              createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
         },
         {
-          bookId: 'server_1755555555555:999:888',
+          bookId: 'primary:999:888:777',
+          title: 'Foreign Unmatched Primary Book',
+          author: 'Other Author',
+          series: null,
+          seriesId: 999,
+          chapterId: 888,
+          fileId: 777,
+          bookmarks: [
+            {
+              id: 'bm-foreign-primary',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'chapter-2.xhtml',
+              percentage: 0.4,
+              label: 'Must not stage on mismatch',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'server_1755555555555:555:444',
           title: 'Completely Absent Book',
           author: null,
           series: null,
-          bookmarks: [sampleBookmark],
+          bookmarks: [
+            {
+              id: 'bm-absent',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'chapter-3.xhtml',
+              percentage: 0.6,
+              label: 'Also skipped',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
           annotations: [],
         },
       ],
-      foreignFingerprint,
+      foreignBinding,
     );
 
-    const dialog = await openSettingsDialog();
-    findButton(dialog, 'Paste JSON backup')!.click();
-    flushSync();
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
     const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
-    textarea.value = mismatchedBackupRaw;
+    textarea.value = mismatchedPayload;
     textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    findButton(dialog, 'Restore pasted JSON')!.click();
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
 
     // Inline confirmation card appears BEFORE any notes are written
     await vi.waitFor(() => {
@@ -619,36 +837,114 @@ describe('Settings reading notes backup export, verification, confirmation, and 
     expect(cancelBtn?.className).toContain('min-h-11');
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
 
-    // Cancel aborts without writing notes
-    cancelBtn!.click();
-    flushSync();
+    // Cancel aborts with zero writes
+    cancelBtn?.click();
+    await flushUi();
     expect(dialog.querySelector('#notes-backup-mismatch-title')).toBeNull();
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
 
-    // Trigger again and confirm restore
-    findButton(dialog, 'Restore pasted JSON')!.click();
+    // Trigger again and confirm Restore matching books
+    findButton(dialog, 'Restore pasted JSON')?.click();
     await vi.waitFor(() => {
-      expect(findButton(dialog, 'Restore matching books')).toBeDefined();
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
     });
-    findButton(dialog, 'Restore matching books')!.click();
+    findButton(dialog, 'Restore matching books')?.click();
 
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
     await vi.waitFor(() => {
-      expect(dialog.querySelector('[role="status"]')?.textContent).toBe(
-        'Restored bookmarks and notes for 1 book (1 missing book skipped).',
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toBe(
+        'Restored bookmarks and notes for 1 book (2 unsynced skipped).',
       );
     });
 
     const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
-    expect(JSON.parse(prefsAfter.get(bookmarksPreferenceKey('primary:2:20')) ?? '[]')).toEqual([
-      sampleBookmark,
-    ]);
-    expect(prefsAfter.has(bookmarksPreferenceKey('primary:999:888'))).toBe(false);
+    expect(
+      JSON.parse(prefsAfter.get(bookmarksPreferenceKey(retainedOfflineBook.id)) ?? '[]'),
+    ).toHaveLength(1);
+    expect(
+      JSON.parse(prefsAfter.get(annotationsPreferenceKey(retainedOfflineBook.id)) ?? '[]'),
+    ).toHaveLength(1);
+    expect(prefsAfter.has(bookmarksPreferenceKey('primary:999:888:777'))).toBe(false);
+    expect(prefsAfter.has(bookmarksPreferenceKey('primary:555:444'))).toBe(false);
 
-    // Close Settings and verify Retained Removed Book immediately appears in displayableBooks without restarting!
-    dialog.querySelector<HTMLButtonElement>('button[title="Close"]')!.click();
-    flushSync();
-    await tick();
-    expect(host.textContent).toContain('Retained Removed Book');
-    expect(host.textContent).not.toContain('Completely Absent Book');
+    // Close Settings and verify Retained Removed Book immediately appears in Library without restarting
+    dialog.querySelector<HTMLButtonElement>('button[title="Close"]')?.click();
+    await flushUi();
+    expect(target.textContent).toContain('Retained Removed Book');
+    expect(target.textContent).not.toContain('Foreign Unmatched Primary Book');
+    expect(target.textContent).not.toContain('Completely Absent Book');
+  });
+
+  it('reports no matching books after confirming mismatch restore when zero catalog books match', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [makeBook('primary')]);
+
+    const foreignBinding = await createReadingNotesServerBinding('https://other-kavita.example', {
+      accountKey: '99:bob',
+    });
+    const unmatchedForeignPayload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:999:888:777',
+          title: 'Unrelated Foreign Book',
+          author: 'Other Author',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-unrelated',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Unrelated bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      foreignBinding,
+    );
+
+    const dialog = await openSettingsDialog(server);
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = unmatchedForeignPayload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
+
+    await vi.waitFor(() => {
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+    });
+    findButton(dialog, 'Restore matching books')?.click();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="alert"]')?.textContent).toBe(
+        'This backup does not contain notes for the connected server.',
+      );
+    });
+    expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
   });
 });

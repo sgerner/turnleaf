@@ -9,12 +9,31 @@ export type ReaderPageRange = Pick<CurrentReaderLocation, 'cfi' | 'endCfi' | 'hr
 
 const CFI_STEP_PATTERN = /^[1-9]\d*(?:\[[^[\]!,:]*\])?$/;
 const CFI_TERMINAL_PATTERN = /^\d+(?:\[[^[\]!,:]*\])?$/;
+const MAX_PARSED_CFI_CACHE_SIZE = 256;
 let epubCfiInstance: EpubCFI | null = null;
+const parsedEpubCfiCache = new Map<string, ParsedEpubCfi>();
 
 function getEpubCfi(): EpubCFI | null {
   if (typeof EpubCFI !== 'function') return null;
   epubCfiInstance ??= new EpubCFI();
   return epubCfiInstance;
+}
+
+function getParsedValidEpubCfi(cfi: string): ParsedEpubCfi {
+  const cached = parsedEpubCfiCache.get(cfi);
+  if (cached !== undefined) {
+    parsedEpubCfiCache.delete(cfi);
+    parsedEpubCfiCache.set(cfi, cached);
+    return cached;
+  }
+  const parsed = new EpubCFI(cfi) as ParsedEpubCfi;
+  while (parsedEpubCfiCache.size >= MAX_PARSED_CFI_CACHE_SIZE) {
+    const oldestKey = parsedEpubCfiCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    parsedEpubCfiCache.delete(oldestKey);
+  }
+  parsedEpubCfiCache.set(cfi, parsed);
+  return parsed;
 }
 
 type ParsedCfiStep = {
@@ -118,13 +137,14 @@ function isZeroStartExtension(shorter: ParsedEpubCfi, longer: ParsedEpubCfi): bo
   return longPoint.steps.slice(shortPoint.steps.length).every((step) => step.index === 0);
 }
 
-function compareValidEpubCfis(cfiA: string, cfiB: string): number {
+function compareValidEpubCfis(cfiA: string | ParsedEpubCfi, cfiB: string | ParsedEpubCfi): number {
   const epubCfi = getEpubCfi();
   if (!epubCfi) {
     throw new Error('EpubCFI unavailable');
   }
-  const parsedA = new EpubCFI(cfiA) as ParsedEpubCfi;
-  const parsedB = new EpubCFI(cfiB) as ParsedEpubCfi;
+  const parsedA = typeof cfiA === 'string' ? getParsedValidEpubCfi(cfiA) : cfiA;
+  const parsedB = typeof cfiB === 'string' ? getParsedValidEpubCfi(cfiB) : cfiB;
+  if (parsedA === parsedB) return 0;
   if (parsedA.spinePos === parsedB.spinePos) {
     const pointA = resolvedStepsAndTerminal(parsedA);
     const pointB = resolvedStepsAndTerminal(parsedB);
@@ -142,6 +162,32 @@ function compareValidEpubCfis(cfiA: string, cfiB: string): number {
     }
   }
   return epubCfi.compare(parsedA, parsedB);
+}
+
+type OrderedPageBounds = {
+  lower: ParsedEpubCfi;
+  upper: ParsedEpubCfi;
+};
+
+function resolveOrderedPageBounds(current: ReaderPageRange): OrderedPageBounds | null {
+  const startCfi = current.cfi;
+  const endCfi = current.endCfi ?? current.cfi;
+  if (!isValidEpubCfi(startCfi) || !isValidEpubCfi(endCfi)) {
+    return null;
+  }
+  try {
+    const parsedStart = getParsedValidEpubCfi(startCfi);
+    if (endCfi === startCfi) {
+      return { lower: parsedStart, upper: parsedStart };
+    }
+    const parsedEnd = getParsedValidEpubCfi(endCfi);
+    const boundsOrder = compareValidEpubCfis(parsedStart, parsedEnd);
+    return boundsOrder <= 0
+      ? { lower: parsedStart, upper: parsedEnd }
+      : { lower: parsedEnd, upper: parsedStart };
+  } catch {
+    return null;
+  }
 }
 
 export function isBookmarkInRange(
@@ -166,19 +212,19 @@ export function isBookmarkInRange(
     return false;
   }
 
-  const startCfi = current.cfi;
-  const endCfi = current.endCfi ?? current.cfi;
-  if (!isValidEpubCfi(bookmark.cfi) || !isValidEpubCfi(startCfi) || !isValidEpubCfi(endCfi)) {
+  if (!isValidEpubCfi(bookmark.cfi)) {
+    return false;
+  }
+  const orderedBounds = resolveOrderedPageBounds(current);
+  if (!orderedBounds) {
     return false;
   }
 
   try {
-    const boundsOrder = compareValidEpubCfis(startCfi, endCfi);
-    const lowerCfi = boundsOrder <= 0 ? startCfi : endCfi;
-    const upperCfi = boundsOrder <= 0 ? endCfi : startCfi;
+    const parsedBookmark = getParsedValidEpubCfi(bookmark.cfi);
     return (
-      compareValidEpubCfis(bookmark.cfi, lowerCfi) >= 0 &&
-      compareValidEpubCfis(bookmark.cfi, upperCfi) <= 0
+      compareValidEpubCfis(parsedBookmark, orderedBounds.lower) >= 0 &&
+      compareValidEpubCfis(parsedBookmark, orderedBounds.upper) <= 0
     );
   } catch {
     return false;
@@ -189,7 +235,53 @@ export function findBookmarksInRange(
   bookmarks: readonly StoredReaderLocation[],
   current: ReaderPageRange,
 ): StoredReaderLocation[] {
-  return bookmarks.filter((bookmark) => isBookmarkInRange(bookmark, current));
+  if (bookmarks.length === 0) return [];
+  const exactId = `${current.cfi}|${current.href}`;
+  const currentHasHref = Boolean(current.href);
+  const currentCanonicalHref = currentHasHref ? canonicalHref(current.href) : '';
+  let orderedBounds: OrderedPageBounds | null | undefined;
+  const matched: StoredReaderLocation[] = [];
+
+  for (let i = 0; i < bookmarks.length; i += 1) {
+    const bookmark = bookmarks[i]!;
+    if (bookmark.id === exactId) {
+      matched.push(bookmark);
+      continue;
+    }
+    if (
+      bookmark.href === current.href &&
+      (bookmark.cfi === current.cfi ||
+        (current.endCfi !== undefined && bookmark.cfi === current.endCfi))
+    ) {
+      matched.push(bookmark);
+      continue;
+    }
+    if (bookmark.href && currentHasHref && canonicalHref(bookmark.href) !== currentCanonicalHref) {
+      continue;
+    }
+    if (!isValidEpubCfi(bookmark.cfi)) {
+      continue;
+    }
+    if (orderedBounds === undefined) {
+      orderedBounds = resolveOrderedPageBounds(current);
+    }
+    if (!orderedBounds) {
+      continue;
+    }
+    try {
+      const parsedBookmark = getParsedValidEpubCfi(bookmark.cfi);
+      if (
+        compareValidEpubCfis(parsedBookmark, orderedBounds.lower) >= 0 &&
+        compareValidEpubCfis(parsedBookmark, orderedBounds.upper) <= 0
+      ) {
+        matched.push(bookmark);
+      }
+    } catch {
+      // Ignore malformed bookmark CFIs that fail runtime parsing.
+    }
+  }
+
+  return matched;
 }
 
 export function togglePageBookmark(

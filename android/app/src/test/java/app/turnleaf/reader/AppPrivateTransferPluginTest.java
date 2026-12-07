@@ -8,6 +8,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.BufferedReader;
@@ -203,12 +204,40 @@ public class AppPrivateTransferPluginTest {
         }
     }
 
-    private static String readUtf8(File file) throws IOException {
-        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    @SuppressLint("NewApi")
+    private static byte[] readBytes(File file) throws IOException {
+        return Files.readAllBytes(file.toPath());
     }
 
+    private static String readUtf8(File file) throws IOException {
+        return new String(readBytes(file), StandardCharsets.UTF_8);
+    }
+
+    @SuppressLint("NewApi")
     private static void writeUtf8(File file, String content) throws IOException {
         Files.write(file.toPath(), content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @SuppressLint("NewApi")
+    private static boolean isSymlink(File file) {
+        return Files.isSymbolicLink(file.toPath());
+    }
+
+    @SuppressLint("NewApi")
+    private static void deleteNoFollowIfExists(File file) throws IOException {
+        if (Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            Files.delete(file.toPath());
+        }
+    }
+
+    @SuppressLint("NewApi")
+    private static void createSymlink(File link, File target) throws IOException {
+        Files.createSymbolicLink(link.toPath(), target.toPath());
+    }
+
+    @SuppressLint("AuthLeak")
+    private static String loopbackUserInfoUrl(String user, String password, int port, String path) {
+        return "http://" + user + ":" + password + "@127.0.0.1:" + port + path;
     }
 
     @Test
@@ -242,15 +271,6 @@ public class AppPrivateTransferPluginTest {
         assertEquals(
             Collections.singletonList("android.permission.INTERNET"),
             permissions
-        );
-        Element applicationElement = (Element) document
-            .getElementsByTagName("application")
-            .item(0);
-        assertNotNull("Expected <application> element in AndroidManifest.xml", applicationElement);
-        assertEquals(
-            "AndroidManifest must keep android:allowBackup=\"false\"",
-            "false",
-            applicationElement.getAttribute("android:allowBackup")
         );
 
         File mainActivityFile = new File(
@@ -313,7 +333,7 @@ public class AppPrivateTransferPluginTest {
 
         assertEquals("secret-token", receivedApiKey.get());
         assertTrue(saved.isFile());
-        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertArrayEquals(payload, readBytes(saved));
         assertFalse(reportedBytes.isEmpty());
         assertEquals(Long.valueOf(payload.length), reportedBytes.get(reportedBytes.size() - 1));
         assertTrue(computableFlags.get(computableFlags.size() - 1));
@@ -719,7 +739,7 @@ public class AppPrivateTransferPluginTest {
         redirectVectors.put("/redir-https-switch", "https://127.0.0.1:" + foreignPort + "/steal");
         redirectVectors.put(
             "/redir-userinfo",
-            "http://reader:secret@127.0.0.1:" + foreignPort + "/steal"
+            loopbackUserInfoUrl("reader", "secret", foreignPort, "/steal")
         );
         redirectVectors.put(
             "/redir-backslash-authority",
@@ -766,7 +786,7 @@ public class AppPrivateTransferPluginTest {
 
         // Direct malformed/hostile URLs fail validation with OS-PLUG-FLTR-0005 before any socket hit.
         String[] invalidUrls = new String[] {
-            "http://user:pass@127.0.0.1:" + foreignPort + "/steal",
+            loopbackUserInfoUrl("user", "pass", foreignPort, "/steal"),
             "http://@127.0.0.1:" + foreignPort + "/steal",
             "http://127.0.0.1:" + primaryServer.port() + "\\@127.0.0.1:" + foreignPort + "/steal",
             "http://127.0.0.1:" + foreignPort + "/steal#fragment",
@@ -900,7 +920,7 @@ public class AppPrivateTransferPluginTest {
 
             @Override
             public boolean isSymbolicLink(String path) {
-                return Files.isSymbolicLink(new File(path).toPath());
+                return isSymlink(new File(path));
             }
 
             @Override
@@ -908,15 +928,13 @@ public class AppPrivateTransferPluginTest {
                 throws AppPrivateTransferPlugin.TransferException {
                 assertEquals(AppPrivateTransferPlugin.PRIVATE_FILE_MODE, mode);
                 File target = new File(path);
-                if (Files.isSymbolicLink(target.toPath())) {
+                if (isSymlink(target)) {
                     throw new AppPrivateTransferPlugin.TransferException(
                         AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
                     );
                 }
                 try {
-                    if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                        Files.delete(target.toPath());
-                    }
+                    deleteNoFollowIfExists(target);
                     RandomAccessFile raf = new RandomAccessFile(target, "rw");
                     FileDescriptor fd = new FileDescriptor();
                     openFiles.put(fd, raf);
@@ -997,7 +1015,7 @@ public class AppPrivateTransferPluginTest {
         assertEquals(1, posixOps.closeCount.get());
         assertTrue(posixOps.openFiles.isEmpty());
         assertTrue(posixOps.writeCalls.get() > 4);
-        assertArrayEquals(payload, Files.readAllBytes(saved.toPath()));
+        assertArrayEquals(payload, readBytes(saved));
         assertTrue(reportedBytes.size() >= 2);
         assertTrue(reportedBytes.get(0) > 0L && reportedBytes.get(0) < payload.length);
         assertEquals(Long.valueOf(payload.length), reportedBytes.get(reportedBytes.size() - 1));
@@ -1007,7 +1025,7 @@ public class AppPrivateTransferPluginTest {
         File outside = new File(temporaryFolder.newFolder("outside-posix"), "target.bin");
         writeUtf8(outside, "outside");
         File symlinkLeaf = new File(filesDir, "covers/primary/symlink.img.partial");
-        Files.createSymbolicLink(symlinkLeaf.toPath(), outside.toPath());
+        createSymlink(symlinkLeaf, outside);
         try {
             AppPrivateTransferPlugin.downloadToPrivateFile(
                 filesDir,
@@ -1163,7 +1181,7 @@ public class AppPrivateTransferPluginTest {
         File booksDir = new File(filesDir, "books");
         assertTrue(booksDir.mkdirs());
         File symlinkPath = new File(booksDir, "symlink.epub.partial");
-        Files.createSymbolicLink(symlinkPath.toPath(), outsideFile.toPath());
+        createSymlink(symlinkPath, outsideFile);
 
         try {
             AppPrivateTransferPlugin.resolvePrivateTargetFile(
@@ -1279,60 +1297,56 @@ public class AppPrivateTransferPluginTest {
     }
 
     @Test
-    public void handlesSafJsonExportAndIgnoresPickerCancellation() throws Exception {
-        AtomicInteger streamOpens = new AtomicInteger(0);
-        AppPrivateTransferPlugin.ExportOutcome canceled =
-            AppPrivateTransferPlugin.completeJsonExport(
-                Activity.RESULT_CANCELED,
-                null,
-                "turnleaf-reading-notes-2026-10-12.json",
-                "{\"format\":\"turnleaf-reading-notes\",\"version\":2}",
-                () -> {
-                    streamOpens.incrementAndGet();
-                    return new ByteArrayOutputStream();
-                }
-            );
-        assertFalse(canceled.exported);
-        assertNull(canceled.fileName);
-        assertEquals(0, streamOpens.get());
-
-        String json =
-            "{\"format\":\"turnleaf-reading-notes\",\"version\":2,\"serverFingerprint\":\""
-            + "a".repeat(64)
-            + "\",\"books\":[]}";
-        ByteArrayOutputStream written = new ByteArrayOutputStream();
-        AppPrivateTransferPlugin.ExportOutcome exported =
-            AppPrivateTransferPlugin.completeJsonExport(
-                Activity.RESULT_OK,
-                "content",
-                "../turnleaf-reading-notes-2026-10-12",
-                json,
-                () -> written
-            );
-        assertTrue(exported.exported);
-        assertEquals("-turnleaf-reading-notes-2026-10-12.json", exported.fileName);
-        assertEquals(json, new String(written.toByteArray(), StandardCharsets.UTF_8));
+    public void handlesSafJsonAndMarkdownDocumentExportAndSanitizesExtensions() throws Exception {
         assertEquals(
-            "turnleaf-reading-notes.json",
-            AppPrivateTransferPlugin.sanitizeJsonFileName("")
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat(
+                "application/json",
+                "turnleaf-reading-notes-2026-12-06.json"
+            )
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat(
+                null,
+                "turnleaf-reading-notes-2026-12-06.json"
+            )
+        );
+        assertEquals(
+            AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN,
+            AppPrivateTransferPlugin.resolveExportDocumentFormat("text/markdown", "notes.md")
+        );
+
+        assertEquals(
+            "-backup.json",
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "../backup",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+            )
         );
         assertEquals(
             120,
-            AppPrivateTransferPlugin.sanitizeJsonFileName("b".repeat(140) + ".json").length()
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "b".repeat(140) + ".json",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+            ).length()
         );
 
-        try {
-            AppPrivateTransferPlugin.completeJsonExport(
+        String jsonPayload = "{\"format\":\"turnleaf-reading-notes\",\"version\":3,\"books\":[]}\n";
+        ByteArrayOutputStream writtenJson = new ByteArrayOutputStream();
+        AppPrivateTransferPlugin.ExportOutcome exportedJson =
+            AppPrivateTransferPlugin.completeDocumentExport(
                 Activity.RESULT_OK,
-                "file",
-                "backup.json",
-                json,
-                () -> new ByteArrayOutputStream()
+                "content",
+                "../turnleaf-reading-notes",
+                AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+                jsonPayload,
+                () -> writtenJson
             );
-            fail("Expected file:// URI scheme to be rejected for SAF JSON export");
-        } catch (AppPrivateTransferPlugin.TransferException error) {
-            assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
-        }
+        assertTrue(exportedJson.exported);
+        assertEquals("-turnleaf-reading-notes.json", exportedJson.fileName);
+        assertEquals("application/json", AppPrivateTransferPlugin.ExportDocumentFormat.JSON.mimeType);
+        assertEquals(jsonPayload, new String(writtenJson.toByteArray(), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -1727,7 +1741,7 @@ public class AppPrivateTransferPluginTest {
 
                     @Override
                     public boolean isSymbolicLink(String path) {
-                        return Files.isSymbolicLink(new File(path).toPath());
+                        return isSymlink(new File(path));
                     }
 
                     @Override

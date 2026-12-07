@@ -3,6 +3,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as databaseModule from './database';
 import {
+  BROWSER_BOOKS_STORAGE_KEY,
+  BROWSER_SHELVES_STORAGE_KEY,
   getBooks,
   reconcileBooks,
   removeServer,
@@ -246,6 +248,73 @@ describe('offline shelf and co-author persistence', () => {
       ['b2', 1],
       ['b3', 0],
     ]);
+  });
+
+  it('writes only the browser shelves storage key and skips unchanged shelf writes', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({ id: 'primary:10:100', seriesId: 10, chapterId: 100, title: 'Dune' }),
+    ]);
+
+    const getItemSpy = vi.spyOn(window.localStorage, 'getItem');
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem');
+
+    await expect(
+      saveServerLibraries(server.id, [{ id: 1, name: 'Fiction', type: 2 }]),
+    ).resolves.toBe(true);
+    await expect(saveWantToReadShelf(server.id, [20, 10, 20])).resolves.toBe(true);
+    await expect(
+      saveReadingListShelves(server.id, [
+        {
+          id: 3,
+          title: 'Hugo Winners',
+          promoted: true,
+          items: [
+            { order: 2, seriesId: 20, chapterId: 200 },
+            { order: 1, seriesId: 10, chapterId: 100 },
+          ],
+        },
+      ]),
+    ).resolves.toBe(true);
+    await expect(
+      saveCollectionShelves(server.id, [
+        { id: 9, title: 'Sci-Fi', promoted: false, seriesIds: [10, 20, 10] },
+      ]),
+    ).resolves.toBe(true);
+
+    // Shelf updates must never read or re-serialize the browser books catalog
+    expect(getItemSpy.mock.calls.map(([key]) => key)).not.toContain(BROWSER_BOOKS_STORAGE_KEY);
+    expect(setItemSpy.mock.calls.map(([key]) => key)).toEqual([
+      BROWSER_SHELVES_STORAGE_KEY,
+      BROWSER_SHELVES_STORAGE_KEY,
+      BROWSER_SHELVES_STORAGE_KEY,
+      BROWSER_SHELVES_STORAGE_KEY,
+    ]);
+
+    // Repeat identical saves return false and perform zero localStorage writes
+    setItemSpy.mockClear();
+    await expect(
+      saveServerLibraries(server.id, [{ id: 1, name: 'Fiction', type: 2 }]),
+    ).resolves.toBe(false);
+    await expect(saveWantToReadShelf(server.id, [20, 10])).resolves.toBe(false);
+    await expect(
+      saveReadingListShelves(server.id, [
+        {
+          id: 3,
+          title: 'Hugo Winners',
+          promoted: true,
+          items: [
+            { order: 1, seriesId: 10, chapterId: 100 },
+            { order: 2, seriesId: 20, chapterId: 200 },
+          ],
+        },
+      ]),
+    ).resolves.toBe(false);
+    await expect(
+      saveCollectionShelves(server.id, [
+        { id: 9, title: 'Sci-Fi', promoted: false, seriesIds: [10, 20] },
+      ]),
+    ).resolves.toBe(false);
+    expect(setItemSpy).not.toHaveBeenCalled();
   });
 
   it('matches positive chapterId items strictly without pulling unlisted EPUB volumes via series fallback', () => {

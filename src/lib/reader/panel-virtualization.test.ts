@@ -4,20 +4,47 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ANNOTATION_ARIA_EXCERPT_LIMIT,
   ANNOTATION_ESTIMATED_HEIGHT_PX,
+  BOOKMARK_ESTIMATED_HEIGHT_PX,
   ItemHeightCache,
   PANEL_LIST_GAP_PX,
+  SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
+  anchorPanelScrollTop,
+  annotationEstimatedHeightFor,
+  bookmarkEstimatedHeightFor,
   buildVirtualListSegments,
   calculateVariableHeightWindow,
   clipAnnotationAriaExcerpt,
   computeVariableHeightLayout,
   createCardSizeTracker,
   getRenderedPanelIndices,
+  searchResultEstimatedHeightFor,
+  targetScrollTopForControlBounds,
   targetScrollTopForPanelItem,
 } from './panel-virtualization';
 
 describe('panel-virtualization', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('scales unmeasured bookmark, annotation, and search height estimates with root font size and text scaling', () => {
+    expect(bookmarkEstimatedHeightFor(16, 1)).toBe(BOOKMARK_ESTIMATED_HEIGHT_PX);
+    expect(annotationEstimatedHeightFor(16, 1)).toBe(ANNOTATION_ESTIMATED_HEIGHT_PX);
+    expect(searchResultEstimatedHeightFor(16, 1)).toBe(SEARCH_RESULT_ESTIMATED_HEIGHT_PX);
+
+    expect(bookmarkEstimatedHeightFor(32, 1)).toBe(BOOKMARK_ESTIMATED_HEIGHT_PX * 2);
+    expect(annotationEstimatedHeightFor(32, 1)).toBe(ANNOTATION_ESTIMATED_HEIGHT_PX * 2);
+    expect(searchResultEstimatedHeightFor(32, 1)).toBe(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * 2);
+
+    expect(bookmarkEstimatedHeightFor(32, 1.25)).toBe(
+      Math.ceil(BOOKMARK_ESTIMATED_HEIGHT_PX * 2 * 1.25),
+    );
+    expect(annotationEstimatedHeightFor(32, 1.25)).toBe(
+      Math.ceil(ANNOTATION_ESTIMATED_HEIGHT_PX * 2 * 1.25),
+    );
+    expect(searchResultEstimatedHeightFor(32, 1.25)).toBe(
+      Math.ceil(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * 2 * 1.25),
+    );
   });
 
   it('computes variable-height offsets with cached overrides and exact total height', () => {
@@ -37,7 +64,7 @@ describe('panel-virtualization', () => {
     expect(cache.get('card-3')).toBeUndefined();
   });
 
-  it('selects visible windows, keeps boundary and pinned rows, and builds exact normal-flow spacers', () => {
+  it('mounts contiguous item windows without sentinels and builds at most one top and one bottom spacer', () => {
     const items = Array.from({ length: 200 }, (_, index) => ({ id: `note-${index}` }));
     const cache = new ItemHeightCache();
     cache.set('note-50', 280);
@@ -51,16 +78,23 @@ describe('panel-virtualization', () => {
     );
     const midScrollTop = layout.offsets[50]!;
     const window = calculateVariableHeightWindow(layout, midScrollTop, 360, 2);
-    const rendered = getRenderedPanelIndices(items.length, window, [120]);
+    const rendered = getRenderedPanelIndices(items.length, window);
 
-    expect(rendered[0]).toBe(0);
-    expect(rendered.at(-1)).toBe(199);
+    expect(rendered).not.toContain(0);
+    expect(rendered).not.toContain(199);
     expect(rendered).toContain(50);
     expect(rendered).toContain(51);
-    expect(rendered).toContain(120);
     expect(rendered.length).toBeLessThan(15);
+    for (let i = 1; i < rendered.length; i += 1) {
+      expect(rendered[i]).toBe(rendered[i - 1]! + 1);
+    }
 
     const segments = buildVirtualListSegments(items, layout, rendered, PANEL_LIST_GAP_PX);
+    const spacers = segments.filter((segment) => segment.kind === 'spacer');
+    expect(spacers).toHaveLength(2);
+    expect(segments[0]?.kind).toBe('spacer');
+    expect(segments.at(-1)?.kind).toBe('spacer');
+
     // Verify total vertical span of items + spacers + grid gaps equals full unvirtualized height
     const segmentCount = segments.length;
     const sumHeights = segments.reduce(
@@ -72,7 +106,50 @@ describe('panel-virtualization', () => {
     expect(totalRenderedHeight).toBe(layout.totalHeight);
   });
 
-  it('computes scroll targets accounting for list offsetTop and tall editors', () => {
+  it('anchors scrollTop when measured item heights change above the viewport or above focusedIndex', () => {
+    const items = Array.from({ length: 10 }, (_, index) => ({ id: `card-${index}` }));
+    const cache = new ItemHeightCache();
+    cache.set('card-1', 240);
+    cache.set('card-4', 280);
+    cache.set('card-7', 300);
+
+    // Item 1 (previous estimated 100 -> 240, +140) is strictly above scrollTop=350 (listOffsetTop=50 => bottom=258 <= 350).
+    // Item 4 is intersecting/below scrollTop=350 and focusedIndex=-1, so only item 1 shifts scrollTop.
+    const anchoredByViewport = anchorPanelScrollTop({
+      items,
+      changes: [
+        { id: 'card-1', previousCachedHeight: undefined, nextHeight: 240 },
+        { id: 'card-4', previousCachedHeight: undefined, nextHeight: 280 },
+        { id: 'card-7', previousCachedHeight: undefined, nextHeight: 300 },
+      ],
+      heightCache: cache,
+      estimatedHeightPx: 100,
+      gapPx: 8,
+      listOffsetTop: 50,
+      scrollTop: 350,
+      focusedIndex: -1,
+    });
+    expect(anchoredByViewport).toBe(350 + 140);
+
+    // When focusedIndex=6, both card-1 (+140) and card-4 (+180) are above focusedIndex=6, while card-7 is below it.
+    const anchoredByFocus = anchorPanelScrollTop({
+      items,
+      changes: [
+        { id: 'card-1', previousCachedHeight: undefined, nextHeight: 240 },
+        { id: 'card-4', previousCachedHeight: undefined, nextHeight: 280 },
+        { id: 'card-7', previousCachedHeight: undefined, nextHeight: 300 },
+      ],
+      heightCache: cache,
+      estimatedHeightPx: 100,
+      gapPx: 8,
+      listOffsetTop: 50,
+      scrollTop: 350,
+      focusedIndex: 6,
+    });
+    expect(anchoredByFocus).toBe(350 + 140 + 180);
+  });
+
+  it('computes scroll targets accounting for list offsetTop, end alignment, and tall-card control bounds', () => {
     const items = Array.from({ length: 20 }, (_, index) => ({ id: `item-${index}` }));
     const cache = new ItemHeightCache();
     cache.set('item-10', 520);
@@ -96,10 +173,25 @@ describe('panel-virtualization', () => {
       listOffsetTop + layout.offsets[1]!,
     );
 
-    // Taller than viewport: aligns top of tall editor with top of viewport
+    // Taller than viewport: nearest aligns top, while 'end' aligns bottom so trailing Delete action is visible
     expect(targetScrollTopForPanelItem(layout, 10, listOffsetTop, 0, viewportHeight)).toBe(
       listOffsetTop + layout.offsets[10]!,
     );
+    expect(targetScrollTopForPanelItem(layout, 10, listOffsetTop, 0, viewportHeight, 'end')).toBe(
+      listOffsetTop + layout.offsets[10]! + layout.heights[10]! - viewportHeight,
+    );
+
+    // Control bounds helper keeps a trailing Delete button on a 620px card 100% inside a 320px dialog-body
+    const deleteControlTop = 2400;
+    const deleteControlHeight = 48;
+    const aligned = targetScrollTopForControlBounds(
+      deleteControlTop,
+      deleteControlHeight,
+      1900,
+      320,
+    );
+    expect(deleteControlTop).toBeGreaterThanOrEqual(aligned);
+    expect(deleteControlTop + deleteControlHeight).toBeLessThanOrEqual(aligned + 320);
   });
 
   it('tracks card height changes via ResizeObserver', () => {

@@ -3,36 +3,38 @@ import type { PartialMessages } from './en';
 export const es: PartialMessages = {
   'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
   'settings.notesBackupDescription':
-    'Exporta marcadores, resaltados y notas como un archivo JSON o cópialos al portapapeles. Al restaurar, se combinan los libros coincidentes y se conservan las entradas guardadas.',
+    'Guarda marcadores, resaltados y notas en una copia JSON o archivo Markdown, o copia el JSON al portapapeles. Al restaurar se combinan las ediciones más recientes y se conservan las entradas guardadas.',
   'notesBackup.exportJsonBackup': 'Exportar copia JSON',
-  'notesBackup.copyJson': 'Copiar JSON',
+  'notesBackup.exportMarkdown': 'Exportar Markdown',
+  'notesBackup.exportBackupFirst': 'Exportar copia primero',
+  'notesBackup.exportingBackup': 'Exportando…',
+  'notesBackup.markdownHeading': 'Notas de lectura',
   'notesBackup.copyJsonBackup': 'Copiar copia JSON',
   'notesBackup.restoreJsonBackup': 'Restaurar copia JSON',
   'notesBackup.pasteJsonBackup': 'Pegar copia JSON',
   'notesBackup.hidePasteRestore': 'Ocultar restauración de JSON pegado',
   'notesBackup.pasteJsonLabel': 'Pegar JSON de notas de lectura de Turnleaf',
   'notesBackup.pasteJsonHint':
-    'Pega un objeto JSON de copia de Turnleaf versión 2 exportado desde este servidor Kavita (con serverFingerprint y books).',
+    'Pega un objeto JSON de copia de Turnleaf versión 2 o 3 exportado desde este servidor Kavita (con serverFingerprint y books).',
   'notesBackup.restorePastedJson': 'Restaurar JSON pegado',
   'notesBackup.exportedReadingNotes': 'Notas de lectura exportadas',
   'notesBackup.selectAll': 'Seleccionar todo',
   'notesBackup.copied': 'Se copió el JSON de las notas de lectura al portapapeles.',
+  'notesBackup.markdownCopied': 'Se copió el Markdown de las notas de lectura al portapapeles.',
   'notesBackup.downloaded': 'Se descargó la copia JSON de las notas de lectura.',
-  'notesBackup.savedJson': 'Copia JSON guardada como {filename}.',
+  'notesBackup.downloadedMarkdown': 'Se descargó el Markdown de las notas de lectura.',
+  'notesBackup.savedJson': 'Se guardó la copia JSON de las notas de lectura como {filename}.',
+  'notesBackup.savedMarkdown': 'Se guardó el Markdown de las notas de lectura como {filename}.',
   'notesBackup.copyFallback':
     'El portapapeles no está disponible. Selecciona y copia el texto del campo siguiente.',
   'notesBackup.emptyLibrary': 'Aún no hay marcadores ni resaltados guardados para exportar.',
   'notesBackup.emptyBackup': 'El archivo de copia no contiene marcadores ni resaltados.',
   'notesBackup.restoredOne': 'Se restauraron marcadores y notas de {count} libro.',
   'notesBackup.restoredOther': 'Se restauraron marcadores y notas de {count} libros.',
-  'notesBackup.restoredWithSkippedOneOne':
-    'Se restauraron marcadores y notas de {count} libro (se omitió {skipped} libro ausente).',
-  'notesBackup.restoredWithSkippedOneOther':
-    'Se restauraron marcadores y notas de {count} libro (se omitieron {skipped} libros ausentes).',
-  'notesBackup.restoredWithSkippedOtherOne':
-    'Se restauraron marcadores y notas de {count} libros (se omitió {skipped} libro ausente).',
-  'notesBackup.restoredWithSkippedOtherOther':
-    'Se restauraron marcadores y notas de {count} libros (se omitieron {skipped} libros ausentes).',
+  'notesBackup.restoredWithSkippedOne':
+    'Se restauraron marcadores y notas de {count} libro ({skipped} sin sincronizar omitidos).',
+  'notesBackup.restoredWithSkippedOther':
+    'Se restauraron marcadores y notas de {count} libros ({skipped} sin sincronizar omitidos).',
   'notesBackup.confirmMismatchTitle': '¿Restaurar copia de otro servidor o cuenta?',
   'notesBackup.confirmMismatchBody':
     'Esta copia se exportó desde otra cuenta o dirección de servidor de Kavita. Los libros coincidentes de tu biblioteca actual aún se pueden restaurar.',
@@ -66,6 +68,8 @@ export const es: PartialMessages = {
   'notesBackup.error.serverMismatch':
     'Esta copia pertenece a otro servidor o cuenta de Kavita. No se modificó ninguna nota.',
   'notesBackup.error.noMatchingBooks': 'Esta copia no contiene notas para el servidor conectado.',
+  'notesBackup.error.noSyncedMatchingBooks':
+    'Se omitieron {skipped} libros sin sincronizar de la copia. Sincroniza tu biblioteca e inténtalo de nuevo.',
 
   // Common actions
   'common.cancel': 'Cancelar',
@@ -95,9 +99,10 @@ export const es: PartialMessages = {
   'app.releaseApkSize': 'APK de {size} MB',
   'app.enterAuthKey': 'Introducir clave de autenticación',
   'app.resetLocalData': 'Restablecer datos locales',
+  'app.resetLocalDataConfirmTitle': '¿Restablecer los datos locales?',
   'app.resetting': 'Restableciendo…',
   'app.resetLocalDataConfirm':
-    '¿Restablecer los datos locales? Esto borra el progreso de lectura, la configuración y los datos del servidor guardados. Los archivos EPUB descargados válidos permanecen en este dispositivo y se reconectan tras sincronizar la biblioteca.',
+    '¿Restablecer los datos locales? Esto borra el progreso de lectura, los marcadores, los resaltados, las notas, la configuración y los datos del servidor guardados. Los archivos EPUB descargados válidos permanecen en este dispositivo y se reconectan tras sincronizar la biblioteca.',
   'app.error.credentialReadFailed':
     'Turnleaf no pudo leer la clave de Kavita guardada. Reintenta o vuelve a introducir la clave.',
   'app.error.databaseOpenFailed':
@@ -578,7 +583,7 @@ export const es: PartialMessages = {
     'No se pudo conectar con GitHub Releases. Comprueba tu conexión a internet o abre GitHub Releases.',
   'settings.deleteServerConfirmTitle': '¿Eliminar este servidor?',
   'settings.deleteServerConfirmBody':
-    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché y el progreso local de este dispositivo.',
+    'Esto elimina la conexión del servidor, los libros descargados, las portadas en caché, los marcadores, los resaltados, las notas y el progreso local de este dispositivo.',
   'settings.deleting': 'Eliminando…',
   'settings.deleteNow': 'Eliminar ahora',
   'settings.error.deleteServerPartial':
@@ -846,6 +851,8 @@ export const es: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': 'Ajustar ilustración a la pantalla',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': 'Mostrar ilustración al 100 % de su tamaño real',
+  'reader.imageViewer.paper': 'Papel',
+  'reader.imageViewer.paperAriaLabel': 'Papel claro de fondo para ilustraciones transparentes',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': 'Desplazar a la izquierda',
   'reader.imageViewer.panUp': 'Desplazar hacia arriba',
@@ -880,6 +887,14 @@ export const es: PartialMessages = {
     '¿Conservar tu biblioteca guardada o restablecer los datos locales?',
   'continuity.unverified.body':
     'Turnleaf no pudo verificar automáticamente si esta conexión usa la misma cuenta de Kavita. Conserva tu biblioteca guardada si es la misma cuenta o restablece los datos locales si estás cambiando de cuenta.',
+  'continuity.crossOriginVerified.body':
+    'Se verificó la cuenta de Kavita {username} al cambiar el origen del servidor de {previousOrigin} a {nextOrigin}. Conserva tu biblioteca guardada si ambas direcciones apuntan al mismo servidor Kavita o restablece los datos locales si se trata de un servidor distinto.',
+  'continuity.confirmReset.title': '¿Confirmar el restablecimiento de datos locales?',
+  'continuity.confirmReset.body':
+    'Al restablecer se eliminan permanentemente los libros locales, descargas, marcadores, resaltados, notas y el progreso no sincronizado de este dispositivo antes de cargar la nueva biblioteca. Esta acción no se puede deshacer.',
+  'continuity.gateDismissed.banner':
+    'Los libros en línea, la carga de portadas y la sincronización de progreso permanecen en pausa hasta que revises esta conexión del servidor. Los libros descargados siguen disponibles.',
+  'continuity.gateDismissed.reviewAction': 'Revisar conexión',
   'continuity.keepAction': 'Conservar biblioteca guardada',
   'continuity.keepingAction': 'Conservando biblioteca…',
   'continuity.resetAction': 'Restablecer datos locales',
