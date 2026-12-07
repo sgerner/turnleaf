@@ -498,3 +498,114 @@ it('stages unmatched v3 backup notes before any book enters the catalog and prom
     [importedBookmark],
   );
 });
+
+it('restores only catalog-matched books and skips unmatched primary/rotated entries when stageUnmatchedBooks is false', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const rotatedId = 'server_1760000000000';
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: rotatedId,
+        displayName: 'Home Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: `cred_${rotatedId}`,
+        kavitaVersion: '0.8.0',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [
+        {
+          id: `${rotatedId}:88:880:990`,
+          serverId: rotatedId,
+          libraryId: 1,
+          seriesId: 88,
+          volumeId: 8,
+          chapterId: 880,
+          fileId: 990,
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          descriptionHtml: null,
+          chapterKey: 'isbn:9780441478125',
+          pages: 300,
+          pagesRead: 0,
+          format: 'epub',
+          createdAt: '2026-11-12T00:00:00.000Z',
+          lastReadAt: null,
+          downloadPath: null,
+          downloadStatus: 'none',
+          fileSize: null,
+          remoteAvailable: false,
+        },
+      ],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+  vi.resetModules();
+  const database = await import('./database');
+
+  const foreignBackup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:10:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:978-0-441-47812-5',
+          seriesId: 10,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [importedBookmark],
+          annotations: [importedAnnotation],
+        },
+        {
+          bookId: 'primary:20:200:600',
+          title: 'Foreign Unmatched Book',
+          author: 'Another Author',
+          series: null,
+          seriesId: 20,
+          chapterId: 200,
+          fileId: 600,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
+      ],
+      'f'.repeat(64),
+    ),
+  );
+
+  expect(
+    await database.restoreReadingNotesBackupForCatalog(foreignBackup, rotatedId, () => true, {
+      stageUnmatchedBooks: false,
+    }),
+  ).toEqual({
+    matchedBookCount: 1,
+    stagedBookCount: 0,
+    skippedBookCount: 1,
+  });
+
+  const restoredPrefs = await database.getPreferences([
+    bookmarksPreferenceKey(`${rotatedId}:88:880:990`),
+    annotationsPreferenceKey(`${rotatedId}:88:880:990`),
+    bookmarksPreferenceKey(`${rotatedId}:20:200:600`),
+    noteMetaPreferenceKey(`${rotatedId}:20:200:600`),
+  ]);
+  expect(
+    JSON.parse(restoredPrefs.get(bookmarksPreferenceKey(`${rotatedId}:88:880:990`)) ?? '[]'),
+  ).toEqual([importedBookmark]);
+  expect(
+    JSON.parse(restoredPrefs.get(annotationsPreferenceKey(`${rotatedId}:88:880:990`)) ?? '[]'),
+  ).toEqual([importedAnnotation]);
+  expect(restoredPrefs.has(bookmarksPreferenceKey(`${rotatedId}:20:200:600`))).toBe(false);
+  expect(restoredPrefs.has(noteMetaPreferenceKey(`${rotatedId}:20:200:600`))).toBe(false);
+
+  const booksAfterRestore = await database.getBooks(rotatedId);
+  expect(booksAfterRestore.find((item) => item.id === `${rotatedId}:88:880:990`)).toMatchObject({
+    remoteAvailable: false,
+    hasLocalData: true,
+  });
+});

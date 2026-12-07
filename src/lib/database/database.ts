@@ -49,7 +49,11 @@ import {
   type BookNoteMetadata,
 } from '../reader/note-meta';
 import type * as NotesBackupModule from '../reader/notes-backup';
-import type { CatalogNotesBook, ReadingNotesBackup } from '../reader/notes-backup';
+import type {
+  CatalogNotesBook,
+  ReadingNotesBackup,
+  RemapReadingNotesBackupOptions,
+} from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import {
   BOOKS_SERVER_FILE_INDEX_NAME,
@@ -9276,6 +9280,7 @@ export async function restoreReadingNotesBackupForCatalog(
   backup: ReadingNotesBackup,
   serverId: string,
   shouldCommit: () => boolean = () => true,
+  options?: RemapReadingNotesBackupOptions,
 ): Promise<RestoreReadingNotesBackupResult> {
   const emptyResult: RestoreReadingNotesBackupResult = {
     matchedBookCount: 0,
@@ -9299,7 +9304,7 @@ export async function restoreReadingNotesBackupForCatalog(
         (book) => book.serverId === serverId,
       );
       const activeBookIds = new Set(activeBooks.map((book) => book.id));
-      const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks);
+      const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
       activeSession = true;
       outcome = {
         matchedBookCount: 0,
@@ -9359,7 +9364,7 @@ export async function restoreReadingNotesBackupForCatalog(
       chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
     }));
     const activeBookIds = new Set(activeBooks.map((book) => book.id));
-    const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks);
+    const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
     if (remapped.backup.books.length === 0) {
       return {
         matchedBookCount: 0,

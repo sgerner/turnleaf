@@ -17,6 +17,7 @@ import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
   createReadingNotesServerBinding,
+  READING_NOTE_PREFERENCE_PREFIXES,
   READING_NOTES_BACKUP_PLACEHOLDER,
   serializeReadingNotesBackup,
 } from '../reader/notes-backup';
@@ -136,7 +137,9 @@ vi.mock('../themes/themes', async (importOriginal) => {
 });
 
 import {
+  BROWSER_BOOKS_STORAGE_KEY,
   getPreferences,
+  getPreferencesByPrefix,
   reconcileBooks,
   resetLocalDatabase,
   saveServer,
@@ -372,7 +375,7 @@ describe('Library Settings reading notes backup and native export', () => {
     });
   });
 
-  it('restores pasted v3 JSON across rotated server IDs, reports skipped unsynced books, and offers Export backup first on Delete server', async () => {
+  it('restores pasted v3 JSON across rotated server IDs, refreshes retained offline books immediately, and offers Export backup first on Delete server', async () => {
     const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
     spyGetPreferences.mockImplementation(actualDb.getPreferences);
     spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
@@ -382,8 +385,30 @@ describe('Library Settings reading notes backup and native export', () => {
     const rotatedId = createRotatedServerId('primary');
     const server = makeServer(rotatedId);
     const syncedBook = makeBook(rotatedId);
+    const retainedBook: BookRecord = {
+      ...makeBook(rotatedId),
+      id: `${rotatedId}:2:200:600`,
+      seriesId: 2,
+      chapterId: 200,
+      fileId: 600,
+      title: 'The Dispossessed',
+      chapterKey: null,
+      downloadPath: 'books/dispossessed.epub',
+      downloadStatus: 'available',
+    };
     await saveServer(server);
+    await reconcileBooks(rotatedId, [syncedBook, retainedBook]);
     await reconcileBooks(rotatedId, [syncedBook]);
+    // Clear downloadPath so retainedBook starts with remoteAvailable === false && hasLocalData === false
+    const rawBooks = JSON.parse(window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY)!);
+    for (const row of rawBooks.books) {
+      if (row.id === retainedBook.id) {
+        delete row.downloadPath;
+        delete row.downloadStatus;
+      }
+    }
+    window.localStorage.setItem(BROWSER_BOOKS_STORAGE_KEY, JSON.stringify(rawBooks));
+
     const libraries = [
       { id: 1, name: 'Books', type: 1 },
       { id: 2, name: 'Added Library', type: 1 },
@@ -400,6 +425,11 @@ describe('Library Settings reading notes backup and native export', () => {
     );
 
     const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+    expect(target.textContent).not.toContain('The Dispossessed');
+
     findButton(dialog, 'Paste JSON backup')?.click();
     await flushUi();
 
@@ -429,6 +459,26 @@ describe('Library Settings reading notes backup and native export', () => {
               href: 'chapter-1.xhtml',
               percentage: 0.2,
               label: 'Saved on previous install',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:2:200:600',
+          title: 'The Dispossessed',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          seriesId: 2,
+          chapterId: 200,
+          fileId: 600,
+          bookmarks: [
+            {
+              id: 'bm-retained-compat',
+              cfi: 'epubcfi(/6/3!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.15,
+              label: 'Retained book bookmark',
               savedAt: '2026-11-01T00:00:00.000Z',
             },
           ],
@@ -485,18 +535,24 @@ describe('Library Settings reading notes backup and native export', () => {
     findButton(dialog, 'Restore pasted JSON')?.click();
     await vi.waitFor(() => {
       expect(backupSection.querySelector('[role="status"]')?.textContent).toContain(
-        'Restored bookmarks and notes for 2 books (1 unsynced skipped).',
+        'Restored bookmarks and notes for 3 books (1 unsynced skipped).',
       );
     });
+    expect(dialog.querySelector('#notes-backup-mismatch-title')).toBeNull();
 
     const prefs = await getPreferences([
       bookmarksPreferenceKey(syncedBook.id),
+      bookmarksPreferenceKey(retainedBook.id),
       bookmarksPreferenceKey(`${rotatedId}:99:999:999`),
     ]);
     expect(JSON.parse(prefs.get(bookmarksPreferenceKey(syncedBook.id)) ?? '[]')).toHaveLength(1);
+    expect(JSON.parse(prefs.get(bookmarksPreferenceKey(retainedBook.id)) ?? '[]')).toHaveLength(1);
     expect(
       JSON.parse(prefs.get(bookmarksPreferenceKey(`${rotatedId}:99:999:999`)) ?? '[]'),
     ).toHaveLength(1);
+
+    // Retained offline book now has local notes and immediately appears in displayableBooks!
+    expect(target.textContent).toContain('The Dispossessed');
 
     // Open Delete server confirmation: warns about note deletion and offers Export backup first
     findButton(dialog, 'Delete server')?.click();
@@ -636,5 +692,259 @@ describe('Library Settings reading notes backup and native export', () => {
     ]);
     expect(promotedPrefs.has(bookmarksPreferenceKey(stagedId))).toBe(false);
     expect(promotedPrefs.has(annotationsPreferenceKey(stagedId))).toBe(false);
+  });
+
+  it('displays an inline confirmation before writing notes on server/account mismatch, skips unmatched foreign books without staging, and immediately refreshes retained offline books', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+
+    const activeBook = makeBook('primary');
+    const retainedOfflineBook: BookRecord = {
+      ...makeBook('primary'),
+      id: 'primary:2:20:200',
+      seriesId: 2,
+      chapterId: 20,
+      fileId: 200,
+      title: 'Retained Removed Book',
+      chapterKey: null,
+      downloadPath: 'books/temp.epub',
+      downloadStatus: 'available',
+    };
+    await reconcileBooks(server.id, [activeBook, retainedOfflineBook]);
+    await reconcileBooks(server.id, [activeBook]);
+    const rawBooks = JSON.parse(window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY)!);
+    for (const row of rawBooks.books) {
+      if (row.id === retainedOfflineBook.id) {
+        delete row.downloadPath;
+        delete row.downloadStatus;
+      }
+    }
+    window.localStorage.setItem(BROWSER_BOOKS_STORAGE_KEY, JSON.stringify(rawBooks));
+
+    const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+    expect(target.textContent).not.toContain('Retained Removed Book');
+
+    const foreignBinding = await createReadingNotesServerBinding('https://other-kavita.example', {
+      accountKey: '99:bob',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+    });
+    const mismatchedPayload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'server_1755555555555:88:880:990',
+          title: 'Retained Removed Book',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          seriesId: 88,
+          chapterId: 880,
+          fileId: 990,
+          bookmarks: [
+            {
+              id: 'bm-mismatch-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Cross-server bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [
+            {
+              id: 'ann-mismatch-1',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Saved passage',
+              note: 'Cross-server highlight',
+              createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+        {
+          bookId: 'primary:999:888:777',
+          title: 'Foreign Unmatched Primary Book',
+          author: 'Other Author',
+          series: null,
+          seriesId: 999,
+          chapterId: 888,
+          fileId: 777,
+          bookmarks: [
+            {
+              id: 'bm-foreign-primary',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'chapter-2.xhtml',
+              percentage: 0.4,
+              label: 'Must not stage on mismatch',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'server_1755555555555:555:444',
+          title: 'Completely Absent Book',
+          author: null,
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-absent',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'chapter-3.xhtml',
+              percentage: 0.6,
+              label: 'Also skipped',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      foreignBinding,
+    );
+
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = mismatchedPayload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
+
+    // Inline confirmation card appears BEFORE any notes are written
+    await vi.waitFor(() => {
+      expect(dialog.querySelector('#notes-backup-mismatch-title')?.textContent).toBe(
+        'Restore backup from another server or account?',
+      );
+    });
+    const confirmBtn = findButton(dialog, 'Restore matching books');
+    const cancelBtn = findButton(dialog, 'Cancel');
+    expect(confirmBtn?.className).toContain('min-h-11');
+    expect(cancelBtn?.className).toContain('min-h-11');
+    expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
+
+    // Cancel aborts with zero writes
+    cancelBtn?.click();
+    await flushUi();
+    expect(dialog.querySelector('#notes-backup-mismatch-title')).toBeNull();
+    expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
+
+    // Trigger again and confirm Restore matching books
+    findButton(dialog, 'Restore pasted JSON')?.click();
+    await vi.waitFor(() => {
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+    });
+    findButton(dialog, 'Restore matching books')?.click();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toBe(
+        'Restored bookmarks and notes for 1 book (2 unsynced skipped).',
+      );
+    });
+
+    const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+    expect(
+      JSON.parse(prefsAfter.get(bookmarksPreferenceKey(retainedOfflineBook.id)) ?? '[]'),
+    ).toHaveLength(1);
+    expect(
+      JSON.parse(prefsAfter.get(annotationsPreferenceKey(retainedOfflineBook.id)) ?? '[]'),
+    ).toHaveLength(1);
+    expect(prefsAfter.has(bookmarksPreferenceKey('primary:999:888:777'))).toBe(false);
+    expect(prefsAfter.has(bookmarksPreferenceKey('primary:555:444'))).toBe(false);
+
+    // Close Settings and verify Retained Removed Book immediately appears in Library without restarting
+    dialog.querySelector<HTMLButtonElement>('button[title="Close"]')?.click();
+    await flushUi();
+    expect(target.textContent).toContain('Retained Removed Book');
+    expect(target.textContent).not.toContain('Foreign Unmatched Primary Book');
+    expect(target.textContent).not.toContain('Completely Absent Book');
+  });
+
+  it('reports no matching books after confirming mismatch restore when zero catalog books match', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [makeBook('primary')]);
+
+    const foreignBinding = await createReadingNotesServerBinding('https://other-kavita.example', {
+      accountKey: '99:bob',
+    });
+    const unmatchedForeignPayload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:999:888:777',
+          title: 'Unrelated Foreign Book',
+          author: 'Other Author',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-unrelated',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Unrelated bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      foreignBinding,
+    );
+
+    const dialog = await openSettingsDialog(server);
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = unmatchedForeignPayload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
+
+    await vi.waitFor(() => {
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+    });
+    findButton(dialog, 'Restore matching books')?.click();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="alert"]')?.textContent).toBe(
+        'This backup does not contain notes for the connected server.',
+      );
+    });
+    expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
   });
 });
