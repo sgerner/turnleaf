@@ -1861,7 +1861,7 @@ async function run() {
     await waitFor('rendered cover after reconnect', () => web.evaluate(renderedCover));
 
     // Reconnect syncAndRefresh runs progress upload and catalog refresh concurrently, so reload once
-    // after /api/Reader/progress settles to let automatic startup delta refresh observe pagesRead=1.
+    // after /api/Reader/progress settles to let automatic startup delta refresh observe pagesRead=2.
     const listBeforeProgressedDelta = fixture.seriesListRequests;
     await web.evaluate('window.__turnleafDeltaReloadMarker = true; window.location.reload(); true');
     await waitFor('online delta reload navigation', () =>
@@ -1876,7 +1876,7 @@ async function run() {
       return (
         fingerprints.length === 2 &&
         Number(fingerprints[0]?.series_id) === 1 &&
-        Number(fingerprints[0]?.pages_read) === 1 &&
+        Number(fingerprints[0]?.pages_read) === 2 &&
         Number(fingerprints[1]?.series_id) === 2 &&
         Number(fingerprints[1]?.pages_read) === 0
       );
@@ -1951,12 +1951,12 @@ async function run() {
     if (
       finalFingerprints.length !== 2 ||
       Number(finalFingerprints[0]?.series_id) !== 1 ||
-      Number(finalFingerprints[0]?.pages_read) !== 1 ||
+      Number(finalFingerprints[0]?.pages_read) !== 2 ||
       Number(finalFingerprints[1]?.series_id) !== 2 ||
       Number(finalFingerprints[1]?.pages_read) !== 0
     ) {
       throw new Error(
-        `Expected persisted series_fingerprints rows for series 1 (pages_read=1) and series 2 (pages_read=0) after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
+        `Expected persisted series_fingerprints rows for series 1 (pages_read=2) and series 2 (pages_read=0) after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
       );
     }
     assertNoHostileRequests(fixture, 'completing reconnect sync');

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): expect completed volume page count
 - test(android): expect the start of the first chapter
 - test(android): include recent uploads in smoke timeout
 - test(android): expect de-scoped manual sync paths
