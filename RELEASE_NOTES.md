@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0
+
 - test(android): assert offline download survives rename
 - test(android): verify refreshed title for hidden completed book
 - test(android): expect completed volume page count
