@@ -3818,3 +3818,40 @@ it('uses half-open key/book_id ranges and NOT EXISTS study filters in native get
   expect(queries[0]?.values).toHaveLength(501);
   expect(queries[1]?.values).toHaveLength(6);
 });
+
+it('restores prior cached download columns on native SQLite when markDownloaded receives preserveCatalogBaseline restore fields', async () => {
+  const { markDownloaded } = await import('./database');
+  await openAndClearMocks();
+
+  mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
+    if (statement.startsWith('SELECT 1 FROM books WHERE id=?')) {
+      return { values: [{ '1': 1, id: values?.[0] }] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
+
+  await markDownloaded('primary:40:700:902', 'books/primary-40-700.file-902.dl-old.epub', 10_000, {
+    preserveCatalogBaseline: true,
+    fileSize: 10_000,
+    downloadStatus: 'available',
+    remoteFileSize: 14_000,
+    pages: 12,
+    downloadedBytes: 10_000,
+    downloadedPages: 9,
+  });
+
+  expect(mocks.db.run).toHaveBeenCalledOnce();
+  const [sql, params] = mocks.db.run.mock.calls[0]!;
+  expect(sql).toContain('remote_file_size=?');
+  expect(sql).toContain('downloaded_pages=?');
+  expect(params).toEqual([
+    'books/primary-40-700.file-902.dl-old.epub',
+    'available',
+    10_000,
+    14_000,
+    12,
+    10_000,
+    9,
+    'primary:40:700:902',
+  ]);
+});

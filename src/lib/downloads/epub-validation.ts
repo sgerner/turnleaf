@@ -1135,7 +1135,7 @@ function inflateRawBounded(
         const hlit = readBits(5) + 257;
         const hdist = readBits(5) + 1;
         const hclen = readBits(4) + 4;
-        if (hlit > 286 || hdist > 30) failMalformed();
+        if (hlit > 286) failMalformed();
 
         const codeLengthLengths = new Uint8Array(19);
         for (let i = 0; i < hclen; i += 1) {
@@ -2113,7 +2113,7 @@ async function inflateRawStreamBounded(
         const hlit = readBits(5) + 257;
         const hdist = readBits(5) + 1;
         const hclen = readBits(4) + 4;
-        if (hlit > 286 || hdist > 30) failMalformed();
+        if (hlit > 286) failMalformed();
 
         if (bufByteLen - (bitPos >>> 3) < 10 && fileReadOffset < compressedSize) {
           await refillInput();

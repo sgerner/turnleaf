@@ -2828,4 +2828,303 @@ describe('EPUB container validation', () => {
     // Only inspectZipArchive's 4 KiB head and 64 KiB EOCD tail reads run; zero entry reads occur.
     expect(readCalls).toBe(2);
   });
+
+  it('permits RFC 1951 dynamic-block HDIST counts 31 and 32 and rejects reserved distance symbols 30 and 31 at decode time', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+
+    const buildDynamicDeflateBlock = (options: {
+      hdistCount: 31 | 32;
+      literals: Uint8Array;
+      backRefDistSym?: number;
+      zeroReservedLengths?: boolean;
+    }): Uint8Array => {
+      // HLIT = 258 (symbols 0..257): 254 symbols of length 8 + 4 symbols of length 9 => Kraft sum 1.
+      const hlit = 258;
+      const litLengths = new Uint8Array(hlit);
+      litLengths.fill(8, 0, 254);
+      litLengths.fill(9, 254, 258);
+
+      // HDIST = 31 or 32: either assign non-zero lengths across all hdist symbols
+      // or zero lengths on reserved symbols 30/31 (PKZIP-style trailing zero lengths).
+      const hdist = options.hdistCount;
+      const distLengths = new Uint8Array(hdist);
+      if (options.zeroReservedLengths) {
+        // 2 symbols (0 and 1) of length 4 + 14 symbols (2..15) of length 4 = 16 * 2^-4 = 1,
+        // leaving symbols 16..hdist-1 (including 30/31) with code length 0.
+        distLengths.fill(4, 0, 16);
+      } else if (hdist === 31) {
+        distLengths[0] = 4;
+        distLengths.fill(5, 1, 31);
+      } else {
+        distLengths.fill(5, 0, 32);
+      }
+
+      const buildCanonicalCodes = (lengths: Uint8Array) => {
+        const maxBits = Math.max(...lengths);
+        const count = new Int32Array(maxBits + 1);
+        for (const len of lengths) {
+          if (len > 0) count[len]! += 1;
+        }
+        const nextCode = new Int32Array(maxBits + 1);
+        let code = 0;
+        for (let bits = 1; bits <= maxBits; bits += 1) {
+          code = (code + count[bits - 1]!) << 1;
+          nextCode[bits] = code;
+        }
+        const codes = new Int32Array(lengths.length);
+        for (let sym = 0; sym < lengths.length; sym += 1) {
+          const len = lengths[sym]!;
+          if (len > 0) {
+            codes[sym] = nextCode[len]!;
+            nextCode[len]! += 1;
+          }
+        }
+        return codes;
+      };
+
+      const litCodes = buildCanonicalCodes(litLengths);
+      const distCodes = buildCanonicalCodes(distLengths);
+
+      // Only code lengths {0, 4, 5, 8, 9} appear; assign lengths {1, 3, 3, 3, 3} => 1/2 + 4/8 = 1.
+      const codeLengthOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+      const clLengths = new Uint8Array(19);
+      clLengths[0] = 1;
+      clLengths[4] = 3;
+      clLengths[5] = 3;
+      clLengths[8] = 3;
+      clLengths[9] = 3;
+      const clCodes = buildCanonicalCodes(clLengths);
+      const hclen = 12; // covers indices 0..11 in codeLengthOrder (includes 0, 8, 9, 5, 4)
+
+      const bytes: number[] = [];
+      let bitBuf = 0;
+      let bitCount = 0;
+      const writeBitsLsb = (val: number, count: number) => {
+        for (let i = 0; i < count; i += 1) {
+          bitBuf |= ((val >>> i) & 1) << bitCount;
+          bitCount += 1;
+          if (bitCount === 8) {
+            bytes.push(bitBuf);
+            bitBuf = 0;
+            bitCount = 0;
+          }
+        }
+      };
+      const writeHuffmanMsb = (huffCode: number, len: number) => {
+        for (let i = len - 1; i >= 0; i -= 1) {
+          writeBitsLsb((huffCode >>> i) & 1, 1);
+        }
+      };
+
+      // Block header: BFINAL=1, BTYPE=2 (dynamic Huffman)
+      writeBitsLsb(1, 1);
+      writeBitsLsb(2, 2);
+      writeBitsLsb(hlit - 257, 5);
+      writeBitsLsb(hdist - 1, 5);
+      writeBitsLsb(hclen - 4, 4);
+
+      for (let i = 0; i < hclen; i += 1) {
+        const sym = codeLengthOrder[i]!;
+        writeBitsLsb(clLengths[sym]!, 3);
+      }
+
+      for (let sym = 0; sym < hlit; sym += 1) {
+        const len = litLengths[sym]!;
+        writeHuffmanMsb(clCodes[len]!, clLengths[len]!);
+      }
+      for (let sym = 0; sym < hdist; sym += 1) {
+        const len = distLengths[sym]!;
+        writeHuffmanMsb(clCodes[len]!, clLengths[len]!);
+      }
+
+      for (const byte of options.literals) {
+        writeHuffmanMsb(litCodes[byte]!, litLengths[byte]!);
+      }
+
+      if (options.backRefDistSym !== undefined) {
+        // Symbol 257 = copy length 3 (0 extra bits)
+        writeHuffmanMsb(litCodes[257]!, litLengths[257]!);
+        writeHuffmanMsb(distCodes[options.backRefDistSym]!, distLengths[options.backRefDistSym]!);
+      }
+
+      // End-of-block symbol 256
+      writeHuffmanMsb(litCodes[256]!, litLengths[256]!);
+      if (bitCount > 0) {
+        bytes.push(bitBuf);
+      }
+      return new Uint8Array(bytes);
+    };
+
+    const xmlPrefix = new TextEncoder().encode(
+      '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container> ',
+    );
+    // With backRefDistSym = 0 (distance 1, length 3), repeats trailing ' ' 3 more times.
+    const expectedValidXml = new Uint8Array(xmlPrefix.length + 3);
+    expectedValidXml.set(xmlPrefix, 0);
+    expectedValidXml.fill(0x20, xmlPrefix.length);
+
+    const forceFallbackModes: Array<() => void> = [
+      () => {
+        vi.stubGlobal(
+          'DecompressionStream',
+          class {
+            constructor(format: string) {
+              throw new TypeError(`Unsupported compression format: ${format}`);
+            }
+          },
+        );
+      },
+      () => {
+        vi.stubGlobal('DecompressionStream', undefined);
+      },
+    ];
+
+    for (const hdistCount of [31, 32] as const) {
+      for (const zeroReservedLengths of [false, true]) {
+        const validStream = buildDynamicDeflateBlock({
+          hdistCount,
+          literals: xmlPrefix,
+          backRefDistSym: 0,
+          zeroReservedLengths,
+        });
+
+        // 1. Streaming fallback (inflateRawStreamBounded) accepts HDIST counts 31 and 32.
+        for (const stubFallback of forceFallbackModes) {
+          stubFallback();
+          const chunks: Uint8Array[] = [];
+          await inflateBoundedEntry(
+            0,
+            validStream.byteLength,
+            expectedValidXml.byteLength,
+            async (offset, length) => validStream.subarray(offset, offset + length),
+            (chunk) => {
+              chunks.push(chunk);
+            },
+          );
+          expect(concatBytes(...chunks)).toEqual(expectedValidXml);
+        }
+
+        // 2. Synchronous metadata decoder (inflateRawBounded via validateEpubArchive) accepts HDIST 31 and 32.
+        const epubWithDynamicHdist = makeZip([
+          { name: 'mimetype', data: new TextEncoder().encode('application/epub+zip') },
+          {
+            name: 'META-INF/container.xml',
+            data: validStream,
+            declaredSize: expectedValidXml.byteLength,
+            compressionMethod: 8,
+          },
+          { name: 'OEBPS/cover.jpg', data: new Uint8Array(1024) },
+        ]);
+        await expect(
+          validateEpubArchive(epubWithDynamicHdist.byteLength, async (offset, length) =>
+            epubWithDynamicHdist.slice(offset, offset + length),
+          ),
+        ).resolves.toBeUndefined();
+      }
+    }
+
+    // 3. Reserved distance symbols 30 and 31 are rejected at decode time in both decoders.
+    const reservedCases: Array<{ hdistCount: 31 | 32; distSym: 30 | 31 }> = [
+      { hdistCount: 31, distSym: 30 },
+      { hdistCount: 32, distSym: 30 },
+      { hdistCount: 32, distSym: 31 },
+    ];
+
+    for (const { hdistCount, distSym } of reservedCases) {
+      const reservedStream = buildDynamicDeflateBlock({
+        hdistCount,
+        literals: xmlPrefix,
+        backRefDistSym: distSym,
+      });
+
+      for (const stubFallback of forceFallbackModes) {
+        stubFallback();
+        await expect(
+          inflateBoundedEntry(
+            0,
+            reservedStream.byteLength,
+            expectedValidXml.byteLength,
+            async (offset, length) => reservedStream.subarray(offset, offset + length),
+            () => {},
+          ),
+        ).rejects.toMatchObject({
+          name: 'EpubValidationError',
+          code: 'corrupted-archive',
+        });
+      }
+
+      const invalidEpub = makeZip([
+        { name: 'mimetype', data: new TextEncoder().encode('application/epub+zip') },
+        {
+          name: 'META-INF/container.xml',
+          data: reservedStream,
+          declaredSize: expectedValidXml.byteLength,
+          compressionMethod: 8,
+        },
+      ]);
+      await expect(
+        validateEpubArchive(invalidEpub.byteLength, async (offset, length) =>
+          invalidEpub.slice(offset, offset + length),
+        ),
+      ).rejects.toMatchObject({
+        name: 'EpubValidationError',
+        code: 'corrupted-archive',
+      });
+    }
+
+    // 4. Fixed-Huffman blocks (BTYPE=1) also reject reserved distance symbols 30 and 31 at decode time.
+    const buildFixedBlockWithDistSym = (distSym: 30 | 31): Uint8Array => {
+      const bytes: number[] = [];
+      let bitBuf = 0;
+      let bitCount = 0;
+      const writeBitsLsb = (val: number, count: number) => {
+        for (let i = 0; i < count; i += 1) {
+          bitBuf |= ((val >>> i) & 1) << bitCount;
+          bitCount += 1;
+          if (bitCount === 8) {
+            bytes.push(bitBuf);
+            bitBuf = 0;
+            bitCount = 0;
+          }
+        }
+      };
+      const writeHuffmanMsb = (huffCode: number, len: number) => {
+        for (let i = len - 1; i >= 0; i -= 1) {
+          writeBitsLsb((huffCode >>> i) & 1, 1);
+        }
+      };
+      // BFINAL=1, BTYPE=1 (fixed Huffman)
+      writeBitsLsb(1, 1);
+      writeBitsLsb(1, 2);
+      // Literal 'A' (0x41 = 65): fixed literal 0..143 uses 8-bit code (0x30 + sym)
+      writeHuffmanMsb(0x30 + 0x41, 8);
+      // Length symbol 257 (length 3, 0 extra bits): fixed 256..279 uses 7-bit code (sym - 256) = 1
+      writeHuffmanMsb(1, 7);
+      // Distance symbol 30 or 31: fixed distance uses 5-bit code = distSym
+      writeHuffmanMsb(distSym, 5);
+      // EOB 256: 7-bit code 0
+      writeHuffmanMsb(0, 7);
+      if (bitCount > 0) bytes.push(bitBuf);
+      return new Uint8Array(bytes);
+    };
+
+    for (const distSym of [30, 31] as const) {
+      const fixedReserved = buildFixedBlockWithDistSym(distSym);
+      for (const stubFallback of forceFallbackModes) {
+        stubFallback();
+        await expect(
+          inflateBoundedEntry(
+            0,
+            fixedReserved.byteLength,
+            4,
+            async (offset, length) => fixedReserved.subarray(offset, offset + length),
+            () => {},
+          ),
+        ).rejects.toMatchObject({
+          name: 'EpubValidationError',
+          code: 'corrupted-archive',
+        });
+      }
+    }
+  });
 });
