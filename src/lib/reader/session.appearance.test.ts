@@ -1124,7 +1124,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
           .poem p { margin-left: 32px; }
           code, pre, kbd, samp { font-family: 'Source Code Pro', monospace; }
         </style></head><body>
-          <section><p id="prose">Standard Ebooks chapter prose <code id="inline-code"><span id="code-span">epub:type</span></code> <kbd id="inline-kbd">Esc</kbd> <samp id="inline-samp">200</samp>.</p></section>
+          <section><p id="prose">Standard Ebooks chapter prose <svg id="se-inline-svg" viewBox="0 0 80 20"><text id="se-svg-text"><tspan id="se-svg-tspan">Plate I</tspan></text></svg> <code id="inline-code"><span id="code-span">epub:type</span></code> <kbd id="inline-kbd">Esc</kbd> <samp id="inline-samp">200</samp>.</p></section>
           <blockquote class="epigraph"><p id="epigraph">Right-aligned epigraph</p></blockquote>
           <div class="poem"><p id="poem-line">Indented verse line</p></div>
           <pre id="code-block"><code id="block-code">verse()</code></pre>
@@ -1161,6 +1161,21 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
             <math id="formula"><mi id="math-mi">x</mi></math>
             <pre id="code-block"><code id="block-code">package()</code></pre>
           </div>
+        </body></html>`,
+      },
+      {
+        name: 'Ancestor font with unstyled inline SVG',
+        nativeFont: 'Gill Sans',
+        html: `<!doctype html><html><head><style>
+          html { font-family: 'Palatino Linotype', Georgia, serif; }
+          .diagram-section { font-family: 'Gill Sans', sans-serif; }
+        </style></head><body>
+          <svg id="body-svg" viewBox="0 0 100 24"><text id="body-svg-text">Header diagram</text></svg>
+          <p id="root-prose">Root prose with <var id="inherited-var">k</var>, <svg id="html-prose-svg" viewBox="0 0 100 24"><text id="html-svg-text"><tspan id="html-svg-tspan">Root inline diagram</tspan></text></svg>, <code id="inline-code"><span id="code-span">x = 1</span></code>, <kbd id="inline-kbd">Enter</kbd>, and <samp id="inline-samp">ok</samp>.</p>
+          <section class="diagram-section">
+            <p id="prose">Section prose with unstyled inline SVG <svg id="inline-svg" viewBox="0 0 100 24"><text id="unstyled-svg-text"><tspan id="unstyled-svg-tspan">Axis label</tspan></text></svg></p>
+          </section>
+          <pre id="code-block"><code id="block-code">renderDiagram()</code></pre>
         </body></html>`,
       },
     ];
@@ -1215,6 +1230,9 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
           ) as HTMLStyleElement | null;
           expect(themeStyle?.sheet?.cssRules).toHaveLength(19);
           expect(styleOf('prose').fontFamily).toContain(expectedFamily);
+          if (doc.getElementById('root-prose')) {
+            expect(styleOf('root-prose').fontFamily).toContain(expectedFamily);
+          }
           if (doc.getElementById('prose-span')) {
             expect(styleOf('prose-span').fontFamily).toContain(expectedFamily);
           }
@@ -1222,7 +1240,7 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
             expect(styleOf('callout-prose').fontFamily).toContain(expectedFamily);
           }
 
-          // Monospace, math, and SVG subtrees retain their technical fonts under every preset.
+          // Monospace, math, and SVG subtrees retain their technical or inherited publisher fonts under every preset.
           expect(styleOf('inline-code').fontFamily).not.toContain(expectedFamily);
           expect(styleOf('inline-code').fontFamily).toContain('monospace');
           expect(styleOf('code-span').fontFamily).not.toContain(expectedFamily);
@@ -1242,6 +1260,29 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
           }
           if (doc.getElementById('math-mi')) {
             expect(styleOf('math-mi').fontFamily).toContain('STIX Two Math');
+          }
+          if (doc.getElementById('se-svg-tspan')) {
+            expect(styleOf('se-svg-text').fontFamily).toContain('League Spartan');
+            expect(styleOf('se-svg-tspan').fontFamily).toContain('League Spartan');
+            expect(styleOf('se-svg-tspan').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('body-svg-text')) {
+            expect(styleOf('body-svg-text').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('body-svg-text').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('html-svg-tspan')) {
+            expect(styleOf('html-svg-text').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('html-svg-tspan').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('html-svg-tspan').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('inherited-var')) {
+            expect(styleOf('inherited-var').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('inherited-var').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('unstyled-svg-tspan')) {
+            expect(styleOf('unstyled-svg-text').fontFamily).toContain('Gill Sans');
+            expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+            expect(styleOf('unstyled-svg-tspan').fontFamily).not.toContain(expectedFamily);
           }
 
           // Publisher scene breaks, right-aligned epigraphs, poetry indentation, and callout layout stay intact.
@@ -1271,7 +1312,14 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
         ) as HTMLStyleElement | null;
         expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(18);
         expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+        expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
         expect(styleOf('prose').fontFamily).toContain(fixture.nativeFont);
+        if (doc.getElementById('root-prose')) {
+          expect(styleOf('root-prose').fontFamily).toContain('Palatino Linotype');
+        }
+        if (doc.getElementById('unstyled-svg-tspan')) {
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+        }
         if (doc.getElementById('prose-span')) {
           expect(styleOf('prose-span').fontFamily).toContain(fixture.nativeFont);
         }
@@ -1284,6 +1332,26 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
         });
         expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(23);
         expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+
+        // Disabling publisherStyles clears excluded publisher font rules and applies the reader font to body; re-enabling restores them.
+        if (doc.getElementById('unstyled-svg-tspan')) {
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: false,
+            fontFamily: 'sans',
+          });
+          expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Inter Variable');
+
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: true,
+            fontFamily: 'sans',
+          });
+          expect(styleOf('prose').fontFamily).toContain('Inter Variable');
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+          expect(styleOf('unstyled-svg-tspan').fontFamily).not.toContain('Inter Variable');
+        }
       } finally {
         session.destroy();
       }
