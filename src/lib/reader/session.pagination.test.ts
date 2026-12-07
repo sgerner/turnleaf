@@ -2002,4 +2002,250 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     session.destroy();
   });
+
+  it('retains SectionVisualIndex across link tabindex syncs and paint-only focus events while invalidating on layout focus/tabindex rules, sibling combinators, focus geometry shifts, CSSOM edits, and unreadable cssRules', async () => {
+    const cfiBase = '/6/2[sec-focus-cache]';
+    const focusMarkup = [
+      '<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><head>',
+      '  <style id="publisher-focus-rules">',
+      '    a:focus, a:focus-visible, .note-box:focus-within, [tabindex="-1"] {',
+      '      outline: 2px solid #0044cc;',
+      '      outline-offset: 2px;',
+      '      background-color: #eef4ff;',
+      '      color: #002266;',
+      '      text-decoration: underline;',
+      '      box-shadow: 0 0 0 2px #ffffff;',
+      '    }',
+      '    li:nth-child(2n+1) a:focus { border-color: #0044cc; border-radius: 3px; }',
+      '  </style>',
+      '</head><body>',
+      '  <p id="p0-lead">PageZeroLead openingWords</p>',
+      '  <p id="p0-link-wrap"><a id="link-p0" href="#p1-target">PageZeroLink jumpForward</a></p>',
+      '  <p id="p0-tail">PageZeroTail closingWords</p>',
+      '  <div id="p1-target" class="note-box"><a id="link-p1" href="#p0-lead">PageOneLink jumpBack</a></div>',
+      '  <p id="p1-mid">PageOneMid bodyWords</p>',
+      '  <p id="p1-end">PageOneEnd finalWords</p>',
+      '  <p id="p2-start">PageTwoStart extraWords</p>',
+      '  <p id="p2-mid">PageTwoMid moreWords</p>',
+      '  <p id="p2-end">PageTwoEnd lastWords</p>',
+      '  <img id="decor-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="" />',
+      '</body></html>',
+    ].join('\n');
+
+    let shiftPageOneLinkOnFocus = false;
+
+    function applyFocusChapterLayouts(doc: Document): void {
+      const assignTextLayout = (
+        textNode: Text | null | undefined,
+        pageIndex: number,
+        leftInPage: number,
+        top: number,
+      ) => {
+        if (!textNode) throw new Error('Missing expected text node');
+        const matches = [...textNode.data.matchAll(/\S+/g)];
+        const words = matches.map((match, idx) => {
+          const left = pageIndex * VIEWPORT_WIDTH + leftInPage + idx * 110;
+          const right = left + 96;
+          return {
+            start: match.index!,
+            end: match.index! + match[0].length,
+            rect: { left, right, top, bottom: top + 20 },
+          };
+        });
+        const union = {
+          left: Math.min(...words.map((w) => w.rect.left)),
+          right: Math.max(...words.map((w) => w.rect.right)),
+          top: Math.min(...words.map((w) => w.rect.top)),
+          bottom: Math.max(...words.map((w) => w.rect.bottom)),
+        };
+        layoutRegistry.set(textNode, { words, union });
+        const parentEl = textNode.parentElement as HTMLElement | null;
+        if (parentEl && parentEl.localName === 'a') {
+          const domRect = new DOMRect(
+            union.left,
+            union.top,
+            union.right - union.left,
+            union.bottom - union.top,
+          );
+          parentEl.getBoundingClientRect = () => domRect;
+          parentEl.getClientRects = () =>
+            Object.assign([domRect], {
+              item: (idx: number) => (idx === 0 ? domRect : null),
+            }) as unknown as DOMRectList;
+        }
+      };
+
+      assignTextLayout(doc.getElementById('p0-lead')?.firstChild as Text, 0, 24, 60);
+      assignTextLayout(doc.getElementById('link-p0')?.firstChild as Text, 0, 24, 140);
+      assignTextLayout(doc.getElementById('p0-tail')?.firstChild as Text, 0, 24, 240);
+      assignTextLayout(
+        doc.getElementById('link-p1')?.firstChild as Text,
+        1,
+        shiftPageOneLinkOnFocus ? 80 : 24,
+        120,
+      );
+      assignTextLayout(doc.getElementById('p1-mid')?.firstChild as Text, 1, 24, 240);
+      assignTextLayout(doc.getElementById('p1-end')?.firstChild as Text, 1, 24, 360);
+      assignTextLayout(doc.getElementById('p2-start')?.firstChild as Text, 2, 24, 80);
+      assignTextLayout(doc.getElementById('p2-mid')?.firstChild as Text, 2, 24, 220);
+      assignTextLayout(doc.getElementById('p2-end')?.firstChild as Text, 2, 24, 380);
+    }
+
+    const { book, sections } = createRealRenditionBook([
+      { href: 'focus-cache.xhtml', paragraphs: 1 },
+    ]);
+    const initialDoc = new DOMParser().parseFromString(focusMarkup, 'application/xhtml+xml');
+    Object.defineProperty(initialDoc, 'defaultView', { value: window, configurable: true });
+    applyFocusChapterLayouts(initialDoc);
+    sections[0]!.cfiBase = cfiBase;
+    sections[0]!.markup = focusMarkup;
+    sections[0]!.paragraphCount = 0;
+    sections[0]!.totalPages = 3;
+    sections[0]!.registerCustomLayouts = (doc) => {
+      applyFocusChapterLayouts(doc);
+    };
+    sections[0]!.doc = initialDoc;
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    await runWithFrames(
+      session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn()),
+    );
+    await settleQueueAndFrames();
+
+    type InternalSession = {
+      sectionTextNodeCache: Map<
+        Document,
+        {
+          styleRevision: number;
+          imageRevision: number;
+          visualIndex: { layoutSignature: string } | null;
+          drainMutations: (() => void) | null;
+        }
+      >;
+      rendition: {
+        manager: {
+          mapping: {
+            page: (
+              contents: EpubContents,
+              base: string,
+              start: number,
+              end: number,
+            ) => { start: string; end: string };
+          };
+          views: { first: () => { contents: EpubContents } };
+        };
+      };
+    };
+
+    const internal = session as unknown as InternalSession;
+    const contents = internal.rendition.manager.views.first().contents;
+    const liveDoc = contents.document;
+    expect(liveDoc.getElementById('epubjs-inserted-css-turnleaf')).not.toBeNull();
+
+    internal.rendition.manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH);
+    const cacheEntry = internal.sectionTextNodeCache.get(liveDoc)!;
+    expect(cacheEntry).toBeDefined();
+    const initialVisualIndex = cacheEntry.visualIndex;
+    expect(initialVisualIndex).not.toBeNull();
+
+    const linkP0 = liveDoc.getElementById('link-p0')!;
+    const linkP1 = liveDoc.getElementById('link-p1')!;
+    expect(linkP0.getAttribute('tabindex')).toBeNull();
+    expect(linkP1.getAttribute('tabindex')).toBe('-1');
+
+    // Spy on body.getElementsByTagName to confirm per-turn layout checks do not scan <img> tags.
+    const getElementsSpy = vi.spyOn(liveDoc.body, 'getElementsByTagName');
+
+    // 1. Turning to Page 1 syncs link tabindex attributes (link-p0 -> -1, link-p1 -> restored) WITHOUT clearing visualIndex.
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+    expect(linkP0.getAttribute('tabindex')).toBe('-1');
+    expect(linkP1.getAttribute('tabindex')).toBeNull();
+    expect(cacheEntry.visualIndex).toBe(initialVisualIndex);
+    expect(getElementsSpy.mock.calls.some(([tag]) => tag.toLowerCase() === 'img')).toBe(false);
+    getElementsSpy.mockRestore();
+
+    // 2. Non-layout focusin and focusout events preserve SectionVisualIndex despite #epubjs-inserted-css-turnleaf and paint-only publisher :focus rules.
+    linkP1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(cacheEntry.visualIndex).toBe(initialVisualIndex);
+    linkP1.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: linkP0 }));
+    expect(cacheEntry.visualIndex).toBe(initialVisualIndex);
+
+    // 3. Focus event that shifts an unsampled focused node's geometry invalidates SectionVisualIndex even without CSS rules.
+    shiftPageOneLinkOnFocus = true;
+    applyFocusChapterLayouts(liveDoc);
+    linkP1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(cacheEntry.visualIndex).toBeNull();
+
+    // Rebuild visual index at the new geometry.
+    internal.rendition.manager.mapping.page(contents, cfiBase, VIEWPORT_WIDTH, VIEWPORT_WIDTH * 2);
+    const rebuiltAfterShift = cacheEntry.visualIndex;
+    expect(rebuiltAfterShift).not.toBeNull();
+
+    // 4. Publisher :focus-within rule with a layout declaration invalidates SectionVisualIndex via insertRule AND on subsequent focusin.
+    const publisherStyle = liveDoc.getElementById('publisher-focus-rules') as HTMLStyleElement;
+    const revBeforeInsert = cacheEntry.styleRevision;
+    const ruleIndex = publisherStyle.sheet!.insertRule(
+      '.note-box:focus-within { padding-left: 16px; }',
+      publisherStyle.sheet!.cssRules.length,
+    );
+    expect(cacheEntry.styleRevision).toBeGreaterThan(revBeforeInsert);
+    expect(cacheEntry.visualIndex).toBeNull();
+
+    internal.rendition.manager.mapping.page(contents, cfiBase, VIEWPORT_WIDTH, VIEWPORT_WIDTH * 2);
+    const sigWithPaddingRule = cacheEntry.visualIndex!.layoutSignature;
+    linkP1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(cacheEntry.visualIndex).toBeNull();
+
+    // 5. Replacing a CSSOM rule via deleteRule + insertRule (keeping cssRules.length identical) updates layoutSignature,
+    // and sibling-combinator :focus rules still invalidate SectionVisualIndex on focus.
+    publisherStyle.sheet!.deleteRule(ruleIndex);
+    const siblingRuleIndex = publisherStyle.sheet!.insertRule(
+      'a:focus + span { color: #aa0000; }',
+      publisherStyle.sheet!.cssRules.length,
+    );
+    internal.rendition.manager.mapping.page(contents, cfiBase, VIEWPORT_WIDTH, VIEWPORT_WIDTH * 2);
+    expect(cacheEntry.visualIndex!.layoutSignature).not.toBe(sigWithPaddingRule);
+    linkP1.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(cacheEntry.visualIndex).toBeNull();
+
+    // 6. Publisher [tabindex] layout rule invalidates SectionVisualIndex when tabindex attributes change.
+    publisherStyle.sheet!.deleteRule(siblingRuleIndex);
+    const tabIndexRuleIdx = publisherStyle.sheet!.insertRule(
+      '[tabindex="-1"] { margin-left: 8px; }',
+      publisherStyle.sheet!.cssRules.length,
+    );
+    internal.rendition.manager.mapping.page(contents, cfiBase, VIEWPORT_WIDTH, VIEWPORT_WIDTH * 2);
+    expect(cacheEntry.visualIndex).not.toBeNull();
+    await runWithFrames(session.previous());
+    await settleQueueAndFrames();
+    // Note: session.previous() called reportLocation which rebuilt visualIndex AFTER syncContentsVisibleColumnLinks;
+    // verify direct tabindex attribute mutation with [tabindex="-1"] layout rule clears visualIndex immediately.
+    internal.rendition.manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH);
+    expect(cacheEntry.visualIndex).not.toBeNull();
+    linkP1.setAttribute('tabindex', '0');
+    cacheEntry.drainMutations?.();
+    expect(cacheEntry.visualIndex).toBeNull();
+    publisherStyle.sheet!.deleteRule(tabIndexRuleIdx);
+
+    // 7. Cross-origin / unreadable sheet.cssRules falls back safely without throwing.
+    const crossOriginStyle = liveDoc.createElement('style');
+    liveDoc.head.appendChild(crossOriginStyle);
+    const unreadableSheet = crossOriginStyle.sheet!;
+    Object.defineProperty(unreadableSheet, 'cssRules', {
+      configurable: true,
+      get() {
+        throw new DOMException('Cannot access cross-origin cssRules', 'SecurityError');
+      },
+    });
+    expect(() =>
+      internal.rendition.manager.mapping.page(contents, cfiBase, 0, VIEWPORT_WIDTH),
+    ).not.toThrow();
+    expect(cacheEntry.visualIndex).not.toBeNull();
+    linkP0.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(cacheEntry.visualIndex).toBeNull();
+
+    session.destroy();
+  });
 });

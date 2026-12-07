@@ -19,6 +19,25 @@ export interface VariableHeightWindow {
   endIndex: number;
 }
 
+export interface MeasuredHeightChange {
+  id: string;
+  previousCachedHeight: number | undefined;
+  nextHeight: number;
+}
+
+export interface ScrollAnchorParams {
+  items: readonly { id: string }[];
+  changes: readonly MeasuredHeightChange[];
+  heightCache: Pick<ItemHeightCache, 'get'>;
+  estimatedHeightPx: number;
+  gapPx?: number;
+  listOffsetTop: number;
+  scrollTop: number;
+  focusedIndex?: number;
+}
+
+export type PanelScrollAlignment = 'nearest' | 'start' | 'end';
+
 export type VirtualListSegment<T> =
   | {
       kind: 'item';
@@ -33,6 +52,33 @@ export type VirtualListSegment<T> =
       endIndex: number;
       height: number;
     };
+
+function typographyScaleFactor(rootFontPx = 16, textScaling = 1): number {
+  const rem = Number.isFinite(rootFontPx) && rootFontPx > 0 ? rootFontPx : 16;
+  const scale = Number.isFinite(textScaling) && textScaling > 0 ? textScaling : 1;
+  return (rem * Math.max(1, scale)) / 16;
+}
+
+export function bookmarkEstimatedHeightFor(rootFontPx = 16, textScaling = 1): number {
+  return Math.max(
+    BOOKMARK_ESTIMATED_HEIGHT_PX,
+    Math.ceil(BOOKMARK_ESTIMATED_HEIGHT_PX * typographyScaleFactor(rootFontPx, textScaling)),
+  );
+}
+
+export function annotationEstimatedHeightFor(rootFontPx = 16, textScaling = 1): number {
+  return Math.max(
+    ANNOTATION_ESTIMATED_HEIGHT_PX,
+    Math.ceil(ANNOTATION_ESTIMATED_HEIGHT_PX * typographyScaleFactor(rootFontPx, textScaling)),
+  );
+}
+
+export function searchResultEstimatedHeightFor(rootFontPx = 16, textScaling = 1): number {
+  return Math.max(
+    SEARCH_RESULT_ESTIMATED_HEIGHT_PX,
+    Math.ceil(SEARCH_RESULT_ESTIMATED_HEIGHT_PX * typographyScaleFactor(rootFontPx, textScaling)),
+  );
+}
 
 export class ItemHeightCache {
   private readonly heights = new Map<string, number>();
@@ -70,7 +116,7 @@ export class ItemHeightCache {
 
 export function createCardSizeTracker(
   cache: ItemHeightCache,
-  onHeightChanged: () => void,
+  onHeightChanged: (changes: readonly MeasuredHeightChange[]) => void,
 ): {
   observe: (
     node: HTMLElement,
@@ -79,10 +125,18 @@ export function createCardSizeTracker(
   disconnect: () => void;
 } {
   const idsByElement = new WeakMap<Element, string>();
+  const recordHeight = (id: string, measured: number): MeasuredHeightChange | null => {
+    const previousCachedHeight = cache.get(id);
+    if (!cache.set(id, measured)) return null;
+    const nextHeight = cache.get(id);
+    if (nextHeight === undefined) return null;
+    return { id, previousCachedHeight, nextHeight };
+  };
+
   const observer =
     typeof ResizeObserver !== 'undefined'
       ? new ResizeObserver((entries) => {
-          let changed = false;
+          const changes: MeasuredHeightChange[] = [];
           for (const entry of entries) {
             const id = idsByElement.get(entry.target);
             if (!id) continue;
@@ -93,9 +147,10 @@ export function createCardSizeTracker(
                 : entry.contentRect.height > 0
                   ? entry.contentRect.height
                   : (entry.target as HTMLElement).offsetHeight;
-            if (cache.set(id, measured)) changed = true;
+            const change = recordHeight(id, measured);
+            if (change) changes.push(change);
           }
-          if (changed) onHeightChanged();
+          if (changes.length > 0) onHeightChanged(changes);
         })
       : null;
 
@@ -104,8 +159,9 @@ export function createCardSizeTracker(
       let currentId = initialId;
       idsByElement.set(node, currentId);
       const initialHeight = node.getBoundingClientRect().height || node.offsetHeight;
-      if (cache.set(currentId, initialHeight)) {
-        onHeightChanged();
+      const initialChange = recordHeight(currentId, initialHeight);
+      if (initialChange) {
+        onHeightChanged([initialChange]);
       }
       observer?.observe(node);
 
@@ -115,8 +171,9 @@ export function createCardSizeTracker(
           currentId = nextId;
           idsByElement.set(node, currentId);
           const height = node.getBoundingClientRect().height || node.offsetHeight;
-          if (cache.set(currentId, height)) {
-            onHeightChanged();
+          const change = recordHeight(currentId, height);
+          if (change) {
+            onHeightChanged([change]);
           }
         },
         destroy() {
@@ -129,6 +186,70 @@ export function createCardSizeTracker(
       observer?.disconnect();
     },
   };
+}
+
+export function anchorPanelScrollTop({
+  items,
+  changes,
+  heightCache,
+  estimatedHeightPx,
+  gapPx = PANEL_LIST_GAP_PX,
+  listOffsetTop,
+  scrollTop,
+  focusedIndex = -1,
+}: ScrollAnchorParams): number {
+  const safeScrollTop = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
+  if (items.length === 0 || changes.length === 0) return safeScrollTop;
+
+  const fallbackHeight = Math.max(1, Number.isFinite(estimatedHeightPx) ? estimatedHeightPx : 1);
+  const safeGap = Math.max(0, Number.isFinite(gapPx) ? gapPx : 0);
+  const safeListTop = Math.max(0, Number.isFinite(listOffsetTop) ? listOffsetTop : 0);
+  const hasFocusedItem =
+    Number.isInteger(focusedIndex) && focusedIndex >= 0 && focusedIndex < items.length;
+
+  const changeById = new Map<string, MeasuredHeightChange>();
+  for (const change of changes) {
+    const existing = changeById.get(change.id);
+    if (existing) {
+      changeById.set(change.id, {
+        id: change.id,
+        previousCachedHeight: existing.previousCachedHeight,
+        nextHeight: change.nextHeight,
+      });
+    } else {
+      changeById.set(change.id, change);
+    }
+  }
+  if (changeById.size === 0) return safeScrollTop;
+
+  let prevCursor = 0;
+  let scrollDelta = 0;
+
+  for (let index = 0; index < items.length; index += 1) {
+    const id = items[index]!.id;
+    const change = changeById.get(id);
+    const cachedAfter = heightCache.get(id);
+    const heightAfter = cachedAfter !== undefined && cachedAfter > 0 ? cachedAfter : fallbackHeight;
+    const prevHeight = change
+      ? change.previousCachedHeight !== undefined && change.previousCachedHeight > 0
+        ? change.previousCachedHeight
+        : fallbackHeight
+      : heightAfter;
+    const prevTopInPanel = safeListTop + prevCursor;
+    const prevBottomInPanel = prevTopInPanel + prevHeight;
+
+    const isAboveViewport = safeScrollTop > 0 && prevBottomInPanel <= safeScrollTop;
+    const isAboveFocused = hasFocusedItem && index < focusedIndex;
+
+    if (change && (isAboveViewport || isAboveFocused)) {
+      scrollDelta += change.nextHeight - prevHeight;
+    }
+
+    prevCursor += prevHeight + (index < items.length - 1 ? safeGap : 0);
+  }
+
+  if (scrollDelta === 0) return safeScrollTop;
+  return Math.max(0, Math.round((safeScrollTop + scrollDelta) * 2) / 2);
 }
 
 export function computeVariableHeightLayout(
@@ -233,33 +354,20 @@ export function calculateVariableHeightWindow(
   return { startIndex, endIndex };
 }
 
-export function getRenderedPanelIndices(
-  itemCount: number,
-  window: VariableHeightWindow,
-  pinnedIndices: readonly number[] = [],
-): number[] {
+export function getRenderedPanelIndices(itemCount: number, window: VariableHeightWindow): number[] {
   const count = Math.max(0, Math.floor(Number.isFinite(itemCount) ? itemCount : 0));
   if (count === 0) return [];
 
-  const unique = new Set<number>();
-  const add = (index: number) => {
-    if (Number.isInteger(index) && index >= 0 && index < count) {
-      unique.add(index);
-    }
-  };
+  const rawStart = Number.isFinite(window.startIndex) ? Math.floor(window.startIndex) : 0;
+  const rawEnd = Number.isFinite(window.endIndex) ? Math.floor(window.endIndex) : count;
+  const start = Math.min(count - 1, Math.max(0, rawStart));
+  const end = Math.min(count, Math.max(start + 1, rawEnd));
 
-  add(0);
-  for (const pinned of pinnedIndices) {
-    add(pinned);
-  }
-  const start = Math.max(0, window.startIndex);
-  const end = Math.min(count, window.endIndex);
+  const indices = new Array<number>(end - start);
   for (let index = start; index < end; index += 1) {
-    add(index);
+    indices[index - start] = index;
   }
-  add(count - 1);
-
-  return [...unique].sort((a, b) => a - b);
+  return indices;
 }
 
 export function buildVirtualListSegments<T extends { id: string }>(
@@ -270,15 +378,34 @@ export function buildVirtualListSegments<T extends { id: string }>(
 ): VirtualListSegment<T>[] {
   if (items.length === 0 || renderedIndices.length === 0) return [];
   const gap = Math.max(0, Number.isFinite(gapPx) ? gapPx : 0);
-  const segments: VirtualListSegment<T>[] = [];
+  const validIndices: number[] = [];
+  for (const index of renderedIndices) {
+    if (Number.isInteger(index) && index >= 0 && index < items.length) {
+      validIndices.push(index);
+    }
+  }
+  if (validIndices.length === 0) return [];
 
-  for (let pos = 0; pos < renderedIndices.length; pos += 1) {
-    const index = renderedIndices[pos]!;
+  const segments: VirtualListSegment<T>[] = [];
+  const firstIndex = validIndices[0]!;
+  if (firstIndex > 0) {
+    const topSpacerHeight = Math.max(0, layout.offsets[firstIndex]! - gap);
+    segments.push({
+      kind: 'spacer',
+      key: `spacer-0-${firstIndex - 1}`,
+      startIndex: 0,
+      endIndex: firstIndex,
+      height: topSpacerHeight,
+    });
+  }
+
+  for (let pos = 0; pos < validIndices.length; pos += 1) {
+    const index = validIndices[pos]!;
     const item = items[index];
     if (!item) continue;
 
     if (pos > 0) {
-      const prevIndex = renderedIndices[pos - 1]!;
+      const prevIndex = validIndices[pos - 1]!;
       if (index > prevIndex + 1) {
         const prevBottom = layout.offsets[prevIndex]! + layout.heights[prevIndex]!;
         const nextTop = layout.offsets[index]!;
@@ -301,6 +428,19 @@ export function buildVirtualListSegments<T extends { id: string }>(
     });
   }
 
+  const lastIndex = validIndices[validIndices.length - 1]!;
+  if (lastIndex < items.length - 1) {
+    const lastBottom = layout.offsets[lastIndex]! + layout.heights[lastIndex]!;
+    const bottomSpacerHeight = Math.max(0, layout.totalHeight - lastBottom - gap);
+    segments.push({
+      kind: 'spacer',
+      key: `spacer-${lastIndex + 1}-${items.length - 1}`,
+      startIndex: lastIndex + 1,
+      endIndex: items.length,
+      height: bottomSpacerHeight,
+    });
+  }
+
   return segments;
 }
 
@@ -310,6 +450,7 @@ export function targetScrollTopForPanelItem(
   listOffsetTop: number,
   currentScrollTop: number,
   viewportHeight: number,
+  align: PanelScrollAlignment = 'nearest',
 ): number {
   if (index < 0 || index >= layout.offsets.length) return Math.max(0, currentScrollTop);
   const safeListTop = Math.max(0, Number.isFinite(listOffsetTop) ? listOffsetTop : 0);
@@ -323,11 +464,58 @@ export function targetScrollTopForPanelItem(
   const itemHeight = layout.heights[index]!;
   const itemBottom = itemTop + itemHeight;
 
+  if (align === 'start') {
+    return Math.max(0, itemTop);
+  }
+  if (align === 'end') {
+    if (itemHeight >= safeViewport || itemBottom > safeScrollTop + safeViewport) {
+      return Math.max(0, itemBottom - safeViewport);
+    }
+    if (itemTop < safeScrollTop) {
+      return Math.max(0, itemTop);
+    }
+    return safeScrollTop;
+  }
+
   if (itemHeight >= safeViewport || itemTop < safeScrollTop) {
     return Math.max(0, itemTop);
   }
   if (itemBottom > safeScrollTop + safeViewport) {
     return Math.max(0, itemBottom - safeViewport);
+  }
+  return safeScrollTop;
+}
+
+export function targetScrollTopForControlBounds(
+  controlTop: number,
+  controlHeight: number,
+  currentScrollTop: number,
+  viewportHeight: number,
+  marginPx = 8,
+): number {
+  const safeTop = Math.max(0, Number.isFinite(controlTop) ? controlTop : 0);
+  const safeHeight = Math.max(0, Number.isFinite(controlHeight) ? controlHeight : 0);
+  const safeScrollTop = Math.max(0, Number.isFinite(currentScrollTop) ? currentScrollTop : 0);
+  const safeViewport =
+    Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : PANEL_FALLBACK_VIEWPORT_HEIGHT_PX;
+
+  if (safeHeight >= safeViewport) {
+    return safeTop;
+  }
+
+  const rawMargin = Number.isFinite(marginPx) ? Math.max(0, marginPx) : 0;
+  const maxMargin = Math.max(0, Math.floor((safeViewport - safeHeight) / 2));
+  const pad = Math.min(rawMargin, maxMargin);
+  const paddedTop = Math.max(0, safeTop - pad);
+  const paddedBottom = safeTop + safeHeight + pad;
+
+  if (paddedTop < safeScrollTop) {
+    return paddedTop;
+  }
+  if (paddedBottom > safeScrollTop + safeViewport) {
+    return Math.max(0, paddedBottom - safeViewport);
   }
   return safeScrollTop;
 }

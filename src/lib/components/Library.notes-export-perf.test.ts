@@ -270,6 +270,7 @@ import {
 import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
+  NOTES_BACKUP_VERSION,
   parseReadingNotesBackup,
   serializeReadingNotesBackup,
 } from '../reader/notes-backup';
@@ -467,13 +468,16 @@ describe('Library notes backup hydrated metadata reuse and v2 import preservatio
     expect(steadyQueries.some((sql) => sql.includes('FROM books'))).toBe(false);
     expect(steadyQueries.some((sql) => sql.includes('LIKE'))).toBe(false);
     const steadyBackup = parseReadingNotesBackup(copiedText);
-    expect(steadyBackup.version).toBe(2);
+    expect(steadyBackup.version).toBe(NOTES_BACKUP_VERSION);
     expect(steadyBackup.books).toEqual([
       {
         bookId: book.id,
         title: 'A Wizard of Earthsea',
         author: 'Ursula K. Le Guin',
         series: 'Earthsea Cycle',
+        libraryId: 1,
+        seriesId: 1,
+        chapterId: 10,
         bookmarks: [bookmark],
         annotations: [],
       },

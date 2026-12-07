@@ -118,16 +118,21 @@ describe('startup entry bundle guardrails', () => {
     expect(
       entryClosureModules.some((id) => id.endsWith('/src/lib/downloads/transfer-errors.ts')),
     ).toBe(true);
+    expect(entryClosureModules.some((id) => id.endsWith('/src/lib/reader/note-meta.ts'))).toBe(
+      true,
+    );
 
     for (const deferredSuffix of [
       '/src/lib/components/Onboarding.svelte',
       '/src/lib/components/Library.svelte',
       '/src/lib/components/DiagnosticsPanel.svelte',
+      '/src/lib/components/ConfirmDialog.svelte',
       '/src/lib/downloads/native-download.ts',
       '/src/lib/downloads/epub-validation.ts',
       '/src/lib/downloads/download-session.ts',
       '/src/lib/components/book-open.ts',
       '/src/lib/reader/notes-backup.ts',
+      '/src/lib/native/document-export.ts',
     ]) {
       expect(
         entryClosureModules.some((id) => id.endsWith(deferredSuffix)),
@@ -148,6 +153,7 @@ describe('startup entry bundle guardrails', () => {
       '/src/lib/downloads/epub-validation.ts',
       '/src/lib/components/book-open.ts',
       '/src/lib/reader/notes-backup.ts',
+      '/src/lib/native/document-export.ts',
     ]) {
       expect(
         onboardingClosureModules.some((id) => id.endsWith(excludedFromOnboarding)),
@@ -167,6 +173,7 @@ describe('startup entry bundle guardrails', () => {
       '/src/lib/downloads/download-session.ts',
       '/src/lib/components/book-open.ts',
       '/src/lib/reader/notes-backup.ts',
+      '/src/lib/native/document-export.ts',
     ]) {
       expect(
         libraryClosureModules.some((id) => id.endsWith(excludedFromLibrary)),

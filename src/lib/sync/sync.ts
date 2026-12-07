@@ -3,8 +3,10 @@ import {
   confirmSync,
   getActivePendingSyncItem,
   getPendingSync,
+  getReadingState,
   markSyncFailure,
   type PendingSyncItem,
+  type StoredReadingState,
 } from '../database/database';
 import { KavitaError, type KavitaClient } from '../kavita/client';
 import type { KavitaProgress } from '../kavita/types';
@@ -19,6 +21,7 @@ import {
   recordUnconfirmedUpload,
   type SyncStorageEpoch,
   type UnconfirmedUpload,
+  type UnconfirmedUploadIntent,
   UNCONFIRMED_SYNC_DIRECTORY,
   UNCONFIRMED_SYNC_FILE_PATH,
   UNCONFIRMED_SYNC_STORAGE_KEY,
@@ -40,10 +43,95 @@ interface ActiveFlush {
   subscribers: Set<symbol>;
 }
 
+interface DeferredConflictHold {
+  epoch: SyncStorageEpoch;
+  baselinePageNum: number | null;
+  baselineXpath: string | null;
+  baselineUpdatedAt: string | null;
+}
+
 const flushing = new Map<string, ActiveFlush>();
+const deferredConflictHolds = new Map<string, DeferredConflictHold>();
 
 function normalizeScrollId(value: string | null | undefined): string | null {
-  return value ? value : null;
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed ? trimmed : null;
+}
+
+function normalizeLocatorXPath(xpath: string | null | undefined): string | null {
+  const trimmed = xpath?.trim().replace(/\/+$/, '');
+  return trimmed ? trimmed : null;
+}
+
+function parseJsonProgress(raw: string): KavitaProgress | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as KavitaProgress;
+  } catch {
+    return null;
+  }
+}
+
+function chapterIdOf(progress: KavitaProgress | null | undefined): number | null {
+  const chapterId = progress?.chapterId;
+  return typeof chapterId === 'number' && Number.isFinite(chapterId) ? chapterId : null;
+}
+
+function deferredConflictKeyFor(
+  serverId: string,
+  chapterId: number | null,
+  bookId: string,
+  revision: number,
+  updatedAt: string,
+): string {
+  const scope = chapterId !== null ? `chapter:${chapterId}` : `book:${bookId}`;
+  return `${serverId}\0${scope}\0${revision}\0${updatedAt}`;
+}
+
+function extractSavedServerBaseline(readingState: StoredReadingState | null): {
+  pageNum: number | null;
+  xpath: string | null;
+  updatedAt: string | null;
+} {
+  return {
+    pageNum:
+      typeof readingState?.serverPageNum === 'number' && Number.isFinite(readingState.serverPageNum)
+        ? readingState.serverPageNum
+        : null,
+    xpath: normalizeLocatorXPath(readingState?.serverXpath),
+    updatedAt: readingState?.serverUpdatedAt ?? null,
+  };
+}
+
+function remoteMatchesSavedBaseline(
+  readingState: StoredReadingState | null,
+  remote: KavitaProgress,
+): boolean {
+  const baseline = extractSavedServerBaseline(readingState);
+  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
+  const hasRemoteLocation = remoteXpath !== null || remote.pageNum > 0;
+  if (baseline.pageNum === null && baseline.xpath === null) {
+    return !hasRemoteLocation;
+  }
+  if (baseline.pageNum !== null && remote.pageNum !== baseline.pageNum) {
+    return false;
+  }
+  return remoteXpath === baseline.xpath;
+}
+
+function remotePredatesIntent(remote: KavitaProgress, intent: UnconfirmedUploadIntent): boolean {
+  const remoteXpath = normalizeLocatorXPath(remote.bookScrollId);
+  const hasRemoteLocation = remoteXpath !== null || remote.pageNum > 0;
+  const remoteTimestamp = validRemoteTimestamp(remote.lastModifiedUtc);
+  if (!hasRemoteLocation && remoteTimestamp === null) {
+    return true;
+  }
+  const intentTimestamp = validRemoteTimestamp(intent.intentRecordedAt ?? intent.updatedAt);
+  if (remoteTimestamp === null || intentTimestamp === null) {
+    return false;
+  }
+  return Date.parse(remoteTimestamp) < Date.parse(intentTimestamp);
 }
 
 function isEmptyRemoteDate(value: string | undefined): boolean {
@@ -279,11 +367,15 @@ async function run(
       }
       if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
 
+      const cachedPayload = cached !== undefined ? parseJsonProgress(cached.payload) : null;
+      const itemChapterId = chapterIdOf(payload);
+      const cachedChapterId = chapterIdOf(cachedPayload);
       const matchingUpload =
         cached !== undefined &&
         cached.revision === item.revision &&
         cached.updatedAt === item.updatedAt &&
-        cached.payload === item.payload
+        (cached.payload === item.payload ||
+          (cachedPayload !== null && cachedChapterId !== null && cachedChapterId === itemChapterId))
           ? cached
           : undefined;
       if (cached && !matchingUpload) {
@@ -299,43 +391,27 @@ async function run(
         if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
       }
 
+      let confirmedPayload: KavitaProgress =
+        matchingUpload && cachedPayload !== null ? cachedPayload : payload;
       let serverUpdatedAt =
         matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
           ? matchingUpload.serverUpdatedAt
           : undefined;
 
+      const holdKey = deferredConflictKeyFor(
+        serverId,
+        itemChapterId,
+        item.bookId,
+        item.revision,
+        item.updatedAt,
+      );
+
       if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
         if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
+          let remote: KavitaProgress;
           try {
-            const remote = await client.getProgress(payload.chapterId, signal);
-            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-            const reconciledAt = resolveReconciledServerTimestamp(payload, remote);
-            if (reconciledAt !== null) {
-              try {
-                await recordUnconfirmedUpload(
-                  serverId,
-                  item.bookId,
-                  {
-                    status: 'accepted',
-                    revision: item.revision,
-                    updatedAt: item.updatedAt,
-                    payload: item.payload,
-                    serverUpdatedAt: reconciledAt,
-                  },
-                  epoch,
-                );
-                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-                serverUpdatedAt = reconciledAt;
-                attempted.set(item.bookId, item);
-              } catch (receiptError) {
-                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-                if (signal.aborted) break;
-                attempted.set(item.bookId, item);
-                failures.set(item.bookId, receiptError);
-                continue;
-              }
-            }
+            remote = await client.getProgress(payload.chapterId, signal);
           } catch (reconcileError) {
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             if (signal.aborted) break;
@@ -360,11 +436,116 @@ async function run(
             failures.set(item.bookId, reconcileError);
             continue;
           }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+
+          const intentPayload = cachedPayload ?? payload;
+          const reconciledFromIntent = resolveReconciledServerTimestamp(intentPayload, remote);
+          const reconciledAt =
+            reconciledFromIntent ?? resolveReconciledServerTimestamp(payload, remote);
+          if (reconciledAt !== null) {
+            const acceptedPayloadJson =
+              reconciledFromIntent !== null ? matchingUpload.payload : item.payload;
+            const acceptedPayload = reconciledFromIntent !== null ? intentPayload : payload;
+            try {
+              await recordUnconfirmedUpload(
+                serverId,
+                item.bookId,
+                {
+                  status: 'accepted',
+                  revision: item.revision,
+                  updatedAt: item.updatedAt,
+                  payload: acceptedPayloadJson,
+                  serverUpdatedAt: reconciledAt,
+                },
+                epoch,
+              );
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              confirmedPayload = acceptedPayload;
+              serverUpdatedAt = reconciledAt;
+              deferredConflictHolds.delete(holdKey);
+              attempted.set(item.bookId, item);
+            } catch (receiptError) {
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, receiptError);
+              continue;
+            }
+          } else {
+            let readingState: StoredReadingState | null;
+            try {
+              readingState = await getReadingState(item.bookId);
+            } catch (readingStateError) {
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, readingStateError);
+              continue;
+            }
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+
+            const canRetryIntent =
+              remoteMatchesSavedBaseline(readingState, remote) ||
+              remotePredatesIntent(remote, matchingUpload);
+            if (!canRetryIntent) {
+              try {
+                await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
+              } catch (journalDeleteError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, journalDeleteError);
+                continue;
+              }
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              const baseline = extractSavedServerBaseline(readingState);
+              deferredConflictHolds.set(holdKey, {
+                epoch,
+                baselinePageNum: baseline.pageNum,
+                baselineXpath: baseline.xpath,
+                baselineUpdatedAt: baseline.updatedAt,
+              });
+              attempted.set(item.bookId, item);
+              continue;
+            }
+            deferredConflictHolds.delete(holdKey);
+          }
         }
       }
 
       if (!serverUpdatedAt) {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
+
+        const existingHold = deferredConflictHolds.get(holdKey);
+        if (existingHold) {
+          if (!isSyncStorageEpochCurrent(serverId, existingHold.epoch)) {
+            deferredConflictHolds.delete(holdKey);
+          } else {
+            let currentReadingState: StoredReadingState | null;
+            try {
+              currentReadingState = await getReadingState(item.bookId);
+            } catch (readingStateError) {
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              attempted.set(item.bookId, item);
+              failures.set(item.bookId, readingStateError);
+              continue;
+            }
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            const currentBaseline = extractSavedServerBaseline(currentReadingState);
+            if (
+              currentBaseline.pageNum === existingHold.baselinePageNum &&
+              currentBaseline.xpath === existingHold.baselineXpath &&
+              currentBaseline.updatedAt === existingHold.baselineUpdatedAt
+            ) {
+              attempted.set(item.bookId, item);
+              continue;
+            }
+            deferredConflictHolds.delete(holdKey);
+          }
+        }
 
         let activeItem: PendingSyncItem | null;
         try {
@@ -400,6 +581,10 @@ async function run(
         const hadExistingIntent =
           matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
         if (!hadExistingIntent) {
+          const preservedIntentAt =
+            matchingUpload?.status === 'intent' && matchingUpload.intentRecordedAt
+              ? matchingUpload.intentRecordedAt
+              : new Date().toISOString();
           try {
             await recordUnconfirmedUpload(
               serverId,
@@ -409,7 +594,7 @@ async function run(
                 revision: item.revision,
                 updatedAt: item.updatedAt,
                 payload: activePayloadJson,
-                intentRecordedAt: new Date().toISOString(),
+                intentRecordedAt: preservedIntentAt,
               },
               epoch,
             );
@@ -466,6 +651,7 @@ async function run(
         } else if (signal.aborted) {
           break;
         }
+        confirmedPayload = payload;
         attempted.set(item.bookId, item);
 
         try {
@@ -546,11 +732,16 @@ async function run(
             epoch,
           },
           {
-            pageNum: typeof payload.pageNum === 'number' ? payload.pageNum : null,
-            bookScrollId: normalizeScrollId(payload.bookScrollId),
+            pageNum:
+              typeof confirmedPayload.pageNum === 'number' &&
+              Number.isFinite(confirmedPayload.pageNum)
+                ? confirmedPayload.pageNum
+                : null,
+            bookScrollId: normalizeScrollId(confirmedPayload.bookScrollId),
           },
         );
         if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+        deferredConflictHolds.delete(holdKey);
         await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
         failures.delete(item.bookId);
       } catch (confirmError) {

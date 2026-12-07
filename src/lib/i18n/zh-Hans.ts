@@ -3,26 +3,37 @@ import type { PartialMessages } from './en';
 export const zhHans: PartialMessages = {
   'settings.notesBackupTitle': '阅读笔记备份',
   'settings.notesBackupDescription':
-    '将书签和高亮导出为 JSON。网页端会下载文件；移动端会复制备份。恢复时会添加笔记并保留已保存的条目。',
+    '将书签、高亮和笔记保存为 JSON 备份或 Markdown 文件，或复制 JSON 到剪贴板。恢复时会合并较新的修改并保留已保存的条目。',
   'notesBackup.exportJsonBackup': '导出 JSON 备份',
-  'notesBackup.copyJson': '复制 JSON',
+  'notesBackup.exportMarkdown': '导出 Markdown',
+  'notesBackup.exportBackupFirst': '先导出备份',
+  'notesBackup.exportingBackup': '正在导出…',
+  'notesBackup.markdownHeading': '阅读笔记',
   'notesBackup.copyJsonBackup': '复制 JSON 备份',
   'notesBackup.restoreJsonBackup': '恢复 JSON 备份',
   'notesBackup.pasteJsonBackup': '粘贴 JSON 备份',
   'notesBackup.hidePasteRestore': '隐藏粘贴 JSON 恢复区',
   'notesBackup.pasteJsonLabel': '粘贴 Turnleaf 阅读笔记 JSON',
   'notesBackup.pasteJsonHint':
-    '粘贴从此 Kavita 服务器导出的第 2 版 Turnleaf 备份 JSON 对象（包含 serverFingerprint 和 books）。',
+    '粘贴从此 Kavita 服务器导出的第 2 或 3 版 Turnleaf 备份 JSON 对象（包含 serverFingerprint 和 books）。',
   'notesBackup.restorePastedJson': '恢复已粘贴的 JSON',
   'notesBackup.exportedReadingNotes': '已导出的阅读笔记',
   'notesBackup.selectAll': '全选',
   'notesBackup.copied': '阅读笔记 JSON 已复制到剪贴板。',
+  'notesBackup.markdownCopied': '阅读笔记 Markdown 已复制到剪贴板。',
   'notesBackup.downloaded': '阅读笔记 JSON 备份已下载。',
+  'notesBackup.downloadedMarkdown': '阅读笔记 Markdown 已下载。',
+  'notesBackup.savedJson': '已将阅读笔记 JSON 备份保存为 {filename}。',
+  'notesBackup.savedMarkdown': '已将阅读笔记 Markdown 保存为 {filename}。',
   'notesBackup.copyFallback': '剪贴板不可用。请在下方文本框中选择并复制内容。',
   'notesBackup.emptyLibrary': '目前没有可导出的已保存书签或高亮。',
   'notesBackup.emptyBackup': '备份文件中没有书签或高亮。',
   'notesBackup.restoredOne': '已恢复 {count} 本书的书签和笔记。',
   'notesBackup.restoredOther': '已恢复 {count} 本书的书签和笔记。',
+  'notesBackup.restoredWithSkippedOne':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
+  'notesBackup.restoredWithSkippedOther':
+    '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
   'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
   'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
   'notesBackup.fileReadFailed': '无法读取所选备份文件。',
@@ -43,6 +54,8 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法验证已保存的服务器身份。请重新连接后再试。',
   'notesBackup.error.serverMismatch': '此备份属于其他 Kavita 服务器或账户。没有更改任何笔记。',
   'notesBackup.error.noMatchingBooks': '此备份不包含当前连接服务器的笔记。',
+  'notesBackup.error.noSyncedMatchingBooks':
+    '已跳过备份中 {skipped} 本未同步的书籍。请先同步书库后再试。',
 
   // Common actions
   'common.cancel': '取消',
@@ -72,9 +85,10 @@ export const zhHans: PartialMessages = {
   'app.releaseApkSize': 'APK 大小 {size} MB',
   'app.enterAuthKey': '输入认证密钥',
   'app.resetLocalData': '重置本地数据',
+  'app.resetLocalDataConfirmTitle': '确定要重置本地数据吗？',
   'app.resetting': '正在重置…',
   'app.resetLocalDataConfirm':
-    '确定要重置本地数据吗？这将清除已保存的阅读进度、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
+    '确定要重置本地数据吗？这将清除已保存的阅读进度、书签、高亮、笔记、设置和服务器配置。有效的已下载 EPUB 文件会保留在此设备上，并在书库同步后重新关联。',
   'app.error.credentialReadFailed': 'Turnleaf 无法读取已保存的 Kavita 密钥。请重试或重新输入密钥。',
   'app.error.databaseOpenFailed':
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
@@ -498,7 +512,7 @@ export const zhHans: PartialMessages = {
     '无法连接到 GitHub Releases。请检查互联网连接或打开 GitHub Releases。',
   'settings.deleteServerConfirmTitle': '确定要删除此服务器吗？',
   'settings.deleteServerConfirmBody':
-    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面以及本地阅读进度。',
+    '这将从本设备移除服务器连接、已下载的书籍、缓存的封面、书签、高亮、笔记以及本地阅读进度。',
   'settings.deleting': '正在删除…',
   'settings.deleteNow': '立即删除',
   'settings.error.deleteServerPartial':
@@ -751,6 +765,8 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.fitAriaLabel': '将插图适应屏幕大小',
   'reader.imageViewer.actualSize': '100%',
   'reader.imageViewer.actualSizeAriaLabel': '按 100% 原始尺寸显示插图',
+  'reader.imageViewer.paper': '纸面',
+  'reader.imageViewer.paperAriaLabel': '纸面浅色背景（适用于透明插图）',
   'reader.imageViewer.zoomLevel': '{percent}%',
   'reader.imageViewer.panLeft': '向左平移',
   'reader.imageViewer.panUp': '向上平移',
@@ -784,6 +800,14 @@ export const zhHans: PartialMessages = {
   'continuity.unverified.title': '保留已保存的书库还是重置本地数据？',
   'continuity.unverified.body':
     'Turnleaf 无法自动验证此连接是否使用同一个 Kavita 账户。如果是同一账户，请保留已保存的书库；如果正在切换账户，请重置本地数据。',
+  'continuity.crossOriginVerified.body':
+    '将服务器源从 {previousOrigin} 更改为 {nextOrigin} 时，已验证 Kavita 账户 {username}。如果两个地址指向同一台 Kavita 服务器，请保留已保存的书库；如果这是一台独立的服务器，请重置本地数据。',
+  'continuity.confirmReset.title': '确认重置本地数据？',
+  'continuity.confirmReset.body':
+    '重置将在加载新书库之前，从此设备永久删除本地书籍、下载内容、书签、高亮、笔记以及未同步的阅读进度。此操作无法撤销。',
+  'continuity.gateDismissed.banner':
+    '在您检查此服务器连接之前，在线书籍、封面加载和阅读进度同步将保持暂停。已下载的书籍仍可正常阅读。',
+  'continuity.gateDismissed.reviewAction': '检查连接',
   'continuity.keepAction': '保留已保存的书库',
   'continuity.keepingAction': '正在保留书库…',
   'continuity.resetAction': '重置本地数据',

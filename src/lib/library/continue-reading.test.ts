@@ -1,4 +1,14 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  getBooks,
+  getPendingSync,
+  getReadingState,
+  reconcileBooks,
+  resetLocalDatabase,
+  saveLocalProgress,
+} from '../database/database';
 import { createTestBook } from '../database/fixtures/test-records';
 import { computeReadingListBookOrder, type StoredReadingListShelf } from '../database/shelves';
 import {
@@ -8,6 +18,11 @@ import {
 } from './continue-reading';
 
 describe('Continue reading', () => {
+  beforeEach(async () => {
+    localStorage.clear();
+    await resetLocalDatabase();
+  });
+
   it('resumes a remote book online and switches to the most recent local option offline', () => {
     const local = createTestBook({
       id: 'local',
@@ -69,6 +84,63 @@ describe('Continue reading', () => {
       book: volumeTwo,
       nextInList: false,
     });
+  });
+
+  it('selects unread sibling EPUBs in the same multi-file chapter before advancing to later chapters while skipping other series', () => {
+    const completed = createTestBook({
+      id: 'server:82:1406:2114',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2114,
+      volumeNumber: 3,
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      pages: 5,
+      pagesRead: 5,
+      syncProgress: false,
+      lastReadAt: '2026-01-02T00:00:00Z',
+    });
+    const siblingFile2115 = createTestBook({
+      id: 'server:82:1406:2115',
+      seriesId: 82,
+      chapterId: 1406,
+      fileId: 2115,
+      volumeNumber: 3,
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      pages: 4,
+      pagesRead: 0,
+      syncProgress: false,
+    });
+    const chapter1407 = createTestBook({
+      id: 'server:82:1407',
+      seriesId: 82,
+      chapterId: 1407,
+      fileId: 2116,
+      volumeNumber: 5,
+      pages: 16,
+      pagesRead: 0,
+    });
+    const volumeTen = createTestBook({
+      ...chapter1407,
+      id: 'server:82:1410',
+      chapterId: 1410,
+      volumeNumber: 10,
+    });
+    const otherSeries = createTestBook({ ...chapter1407, id: 'other-series', seriesId: 3 });
+
+    expect(
+      selectContinueBook([volumeTen, otherSeries, chapter1407, completed, siblingFile2115], false),
+    ).toBe(siblingFile2115);
+
+    const completedSibling = {
+      ...siblingFile2115,
+      pagesRead: 4,
+      lastReadAt: '2026-01-03T00:00:00Z',
+    };
+    expect(
+      selectContinueBook([volumeTen, otherSeries, completedSibling, completed, chapter1407], false),
+    ).toBe(chapter1407);
   });
 
   it('advances to item N + 1 across series boundaries in active Reading List order online and offline', () => {
@@ -417,5 +489,133 @@ describe('Continue reading', () => {
       available: true,
     });
     expect(selectContinueBook(allBooks, false, membership)).toBe(seriesBNextInList);
+  });
+
+  it('selects active single-spine and Chapter 1 EPUBs without treating them as completed or unread', () => {
+    const activeSingleSpine = createTestBook({
+      id: 'single-spine',
+      seriesId: 5,
+      chapterId: 1,
+      volumeNumber: 1,
+      pages: 1,
+      pagesRead: 1,
+      localPercentage: 0.52,
+      hasActiveLocator: true,
+      lastReadAt: '2026-01-03T00:00:00Z',
+    });
+    const nextVolume = createTestBook({
+      id: 'single-spine-v2',
+      seriesId: 5,
+      chapterId: 2,
+      volumeNumber: 2,
+      pages: 1,
+      pagesRead: 0,
+    });
+    expect(selectContinueBook([activeSingleSpine, nextVolume], false)).toBe(activeSingleSpine);
+
+    // Once completed (hasActiveLocator cleared), advances to next unread volume
+    const completedSingleSpine = createTestBook({
+      ...activeSingleSpine,
+      localPercentage: 1,
+      hasActiveLocator: false,
+    });
+    expect(selectContinueBook([completedSingleSpine, nextVolume], false)).toBe(nextVolume);
+
+    // Chapter 1 of a multi-spine book (pagesRead === 0 with localPercentage > 0) resumes in-progress
+    const chapterOneBook = createTestBook({
+      id: 'chapter-one',
+      seriesId: 6,
+      chapterId: 10,
+      pages: 10,
+      pagesRead: 0,
+      localPercentage: 0.08,
+      hasActiveLocator: true,
+      lastReadAt: '2026-01-04T00:00:00Z',
+    });
+    expect(selectContinueBook([chapterOneBook], false)).toBe(chapterOneBook);
+  });
+
+  it('keeps Volume 1 in progress inside the final chapter, then marks pagesRead = pages on the final linear page while preserving cfi/xpath, hiding Volume 1, and selecting Volume 2', async () => {
+    const serverId = 'server-continue';
+    const volumeOne = createTestBook({
+      id: `${serverId}:7:1`,
+      serverId,
+      seriesId: 7,
+      volumeId: 1,
+      chapterId: 1,
+      volumeNumber: 1,
+      title: 'Volume 1',
+      series: 'Chronicles',
+      pages: 8,
+      pagesRead: 0,
+      downloadPath: 'books/vol-1.epub',
+      downloadStatus: 'available',
+      downloadedPages: 8,
+    });
+    const volumeTwo = createTestBook({
+      id: `${serverId}:7:2`,
+      serverId,
+      seriesId: 7,
+      volumeId: 2,
+      chapterId: 2,
+      volumeNumber: 2,
+      title: 'Volume 2',
+      series: 'Chronicles',
+      pages: 8,
+      pagesRead: 0,
+    });
+    await reconcileBooks(serverId, [volumeOne, volumeTwo]);
+
+    // Stopping on the first page of the final chapter keeps pagesRead = pages - 1
+    await saveLocalProgress(
+      volumeOne,
+      'epubcfi(/6/16!/4/2/2:0)',
+      '//body/DocFragment[8]/body/p[1]',
+      7 / 8,
+      7,
+      'Chapter 8',
+      false,
+    );
+    const midFinalBooks = await getBooks(serverId);
+    const midVolumeOne = midFinalBooks.find((item) => item.id === volumeOne.id)!;
+    expect(midVolumeOne.pagesRead).toBe(7);
+    expect(
+      midFinalBooks
+        .filter((item) => !(item.pages > 0 && item.pagesRead >= item.pages))
+        .map((item) => item.id),
+    ).toEqual([volumeOne.id, volumeTwo.id]);
+    expect(selectContinueBook(midFinalBooks, false)?.id).toBe(volumeOne.id);
+
+    // Reaching the final linear page sets pagesRead = pages, preserves cfi & xpath, hides Volume 1, and advances to Volume 2
+    const finalCfi = 'epubcfi(/6/16!/4/2/18:0)';
+    const finalXPath = '//body/DocFragment[8]/body/p[9]';
+    await saveLocalProgress(midVolumeOne, finalCfi, finalXPath, 1, 7, 'Chapter 8', true);
+
+    const finishedBooks = await getBooks(serverId);
+    const finishedVolumeOne = finishedBooks.find((item) => item.id === volumeOne.id)!;
+    expect(finishedVolumeOne.pagesRead).toBe(8);
+
+    const savedState = await getReadingState(volumeOne.id);
+    expect(savedState).toMatchObject({
+      cfi: finalCfi,
+      xpath: finalXPath,
+      percentage: 1,
+      chapterLabel: 'Chapter 8',
+      pendingSync: true,
+    });
+
+    const pending = await getPendingSync(serverId);
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+      chapterId: 1,
+      pageNum: 8,
+      bookScrollId: '//body/p[9]',
+    });
+
+    const visibleUnderHideCompleted = finishedBooks.filter(
+      (item) => !(item.pages > 0 && item.pagesRead >= item.pages),
+    );
+    expect(visibleUnderHideCompleted.map((item) => item.id)).toEqual([volumeTwo.id]);
+    expect(selectContinueBook(finishedBooks, false)?.id).toBe(volumeTwo.id);
   });
 });

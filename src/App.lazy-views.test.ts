@@ -8,6 +8,7 @@ import type * as DownloadSessionModule from './lib/downloads/download-session';
 import type * as EpubValidationModule from './lib/downloads/epub-validation';
 import type * as NativeDownloadModule from './lib/downloads/native-download';
 import type * as ReleasesModule from './lib/github/releases';
+import type * as DocumentExportModule from './lib/native/document-export';
 import type * as NotesBackupModule from './lib/reader/notes-backup';
 
 function deferred<T>() {
@@ -58,11 +59,13 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     onboarding: number;
     library: number;
     diagnosticsPanel: number;
+    confirmDialog: number;
     nativeDownload: number;
     downloadSession: number;
     epubValidation: number;
     bookOpen: number;
     notesBackup: number;
+    documentExport: number;
   };
   let libraryGate: Promise<void> | null;
   let failNextOnboardingImport: boolean;
@@ -75,11 +78,13 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       onboarding: 0,
       library: 0,
       diagnosticsPanel: 0,
+      confirmDialog: 0,
       nativeDownload: 0,
       downloadSession: 0,
       epubValidation: 0,
       bookOpen: 0,
       notesBackup: 0,
+      documentExport: 0,
     };
     libraryGate = null;
     failNextOnboardingImport = false;
@@ -185,6 +190,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       loads.diagnosticsPanel += 1;
       return importOriginal();
     });
+    vi.doMock('./lib/components/ConfirmDialog.svelte', async (importOriginal) => {
+      loads.confirmDialog += 1;
+      return importOriginal();
+    });
     vi.doMock('./lib/downloads/native-download', async (importOriginal) => {
       loads.nativeDownload += 1;
       const actual = await importOriginal<typeof NativeDownloadModule>();
@@ -220,6 +229,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     vi.doMock('./lib/reader/notes-backup', async (importOriginal) => {
       loads.notesBackup += 1;
       return importOriginal<typeof NotesBackupModule>();
+    });
+    vi.doMock('./lib/native/document-export', async (importOriginal) => {
+      loads.documentExport += 1;
+      return importOriginal<typeof DocumentExportModule>();
     });
 
     target = document.createElement('div');
@@ -335,11 +348,13 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       onboarding: 0,
       library: 0,
       diagnosticsPanel: 1,
+      confirmDialog: 0,
       nativeDownload: 0,
       downloadSession: 0,
       epubValidation: 0,
       bookOpen: 0,
       notesBackup: 0,
+      documentExport: 0,
     });
     expect(document.activeElement?.hasAttribute('data-view-focus')).toBe(true);
 
@@ -367,11 +382,13 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       onboarding: 2,
       library: 0,
       diagnosticsPanel: 1,
+      confirmDialog: 1,
       nativeDownload: 0,
       downloadSession: 0,
       epubValidation: 0,
       bookOpen: 0,
       notesBackup: 0,
+      documentExport: 0,
     });
 
     // 3. Connect from Onboarding with Library gated: Onboarding remains visible (no blank frame) until Library resolves
@@ -403,9 +420,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     expect(loads.epubValidation).toBe(0);
     expect(loads.bookOpen).toBe(0);
     expect(loads.notesBackup).toBe(0);
+    expect(loads.documentExport).toBe(0);
   }, 15_000);
 
-  it('cold-boots into Library with zero bytes evaluated from Onboarding, download-session, epub-validation, book-open, or notes-backup, then loads them on demand', async () => {
+  it('cold-boots into Library with zero bytes evaluated from Onboarding, download-session, epub-validation, book-open, notes-backup, or document-export, then loads them on demand', async () => {
     getServerImpl = async () => savedServer;
     Object.defineProperty(window.navigator, 'onLine', {
       configurable: true,
@@ -446,11 +464,13 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     expect(loads.epubValidation).toBe(0);
     expect(loads.bookOpen).toBe(0);
     expect(loads.notesBackup).toBe(0);
+    expect(loads.documentExport).toBe(0);
 
-    // Opening Settings still does NOT load notes-backup until export/restore runs
+    // Opening Settings still does NOT load notes-backup or document-export until export/restore runs
     target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
     svelte.flushSync();
     expect(loads.notesBackup).toBe(0);
+    expect(loads.documentExport).toBe(0);
 
     const exportBtn = Array.from(document.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes('Export JSON backup'),
@@ -458,6 +478,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     exportBtn.click();
     await vi.waitFor(() => {
       expect(loads.notesBackup).toBe(1);
+      expect(loads.documentExport).toBe(1);
     });
 
     const closeSettingsBtn = Array.from(document.querySelectorAll('button')).find(

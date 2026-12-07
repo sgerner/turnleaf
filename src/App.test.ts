@@ -24,6 +24,7 @@ const {
   getServerMock,
   saveServerMock,
   getPreferencesMock,
+  getPreferencesByPrefixMock,
   setPreferenceMock,
   setPreferencesMock,
   getBooksMock,
@@ -82,6 +83,7 @@ const {
     getServerMock: vi.fn(),
     saveServerMock: vi.fn().mockResolvedValue(undefined),
     getPreferencesMock: vi.fn(),
+    getPreferencesByPrefixMock: vi.fn().mockResolvedValue(new Map()),
     setPreferenceMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     getBooksMock: vi.fn(),
@@ -159,6 +161,7 @@ vi.mock('./lib/database/database', () => ({
   getServer: getServerMock,
   saveServer: saveServerMock,
   getPreferences: getPreferencesMock,
+  getPreferencesByPrefix: getPreferencesByPrefixMock,
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
@@ -168,15 +171,18 @@ vi.mock('./lib/database/database', () => ({
     fingerprints: new Map(),
     seriesIdsWithBooks: new Set(),
   }),
+  deleteSeriesFingerprint: vi.fn().mockResolvedValue(undefined),
   getSyncStatus: getSyncStatusMock,
   removeServer: removeServerMock,
   resetLocalDatabase: resetLocalDatabaseMock,
   acceptRemoteProgress: vi.fn(),
+  acknowledgeConflictBaseline: vi.fn().mockResolvedValue(true),
   isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: markDownloadedMock,
   markBookCompleted: vi.fn(),
   removeDownload: vi.fn(),
   reconcileBooks: vi.fn(),
+  reconcileSeriesBooks: vi.fn().mockResolvedValue(new Map()),
   saveLocalProgress: vi.fn(),
   saveRemoteProgress: vi.fn(),
   readBrowserShelfData: vi.fn(() => ({ libraries: [], shelves: [] })),
@@ -470,7 +476,10 @@ describe('App shell releaseBanner layout', () => {
   });
 
   it('marks .release-banner inert while Reader.svelte is open and restores it on close', async () => {
-    await import('./lib/components/Reader.svelte');
+    await Promise.all([
+      import('./lib/components/Library.svelte'),
+      import('./lib/components/Reader.svelte'),
+    ]);
     getServerMock.mockResolvedValue(savedServer);
     getApiKeyMock.mockResolvedValue('secret-api-key');
     getBooksMock.mockResolvedValue([downloadedBook]);
@@ -1073,13 +1082,102 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       flushSync();
 
       expect(confirmSpy).toHaveBeenCalledWith(
-        'Reset local data? This clears saved reading progress, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
+        'Reset local data? This clears saved reading progress, bookmarks, highlights, notes, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
       );
       await vi.waitFor(() => {
         expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
       });
     } finally {
       confirmSpy.mockRestore();
+    }
+  });
+
+  it('offers Export backup first in a confirmation dialog before Reset local data when saved notes exist', async () => {
+    getServerMock.mockRejectedValueOnce(new Error('corrupt server table'));
+    getPreferencesByPrefixMock.mockResolvedValue(
+      new Map([
+        [
+          'readerAnnotations:primary:1:10',
+          JSON.stringify([
+            {
+              id: 'ann-1',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Recoverable highlight',
+              note: 'Important note',
+              createdAt: '2026-10-01T00:00:00.000Z',
+            },
+          ]),
+        ],
+        [
+          'readerNoteMeta:primary:1:10',
+          JSON.stringify({
+            title: 'Recovered Novel',
+            author: 'Recovered Author',
+            series: null,
+          }),
+        ],
+      ]),
+    );
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:backup');
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      mounted = mount(App, { target });
+
+      const findButton = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === label,
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findButton('Reset local data')).not.toBeNull();
+      });
+
+      // Wait a microtask for recoverableStartupNotes probe to settle.
+      await tick();
+      await Promise.resolve();
+      await tick();
+
+      findButton('Reset local data')?.click();
+      flushSync();
+
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain('Export backup first');
+      expect(dialog?.textContent).toContain(
+        'clears saved reading progress, bookmarks, highlights, notes',
+      );
+
+      const exportFirstBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export backup first');
+      exportFirstBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledOnce();
+        expect(anchorClickSpy).toHaveBeenCalledOnce();
+        expect(dialog?.querySelector('[role="status"]')?.textContent).toContain(
+          'Downloaded reading notes JSON backup.',
+        );
+      });
+      expect(resetLocalDatabaseMock).not.toHaveBeenCalled();
+
+      const confirmResetBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Reset local data');
+      confirmResetBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      getPreferencesByPrefixMock.mockResolvedValue(new Map());
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
     }
   });
 

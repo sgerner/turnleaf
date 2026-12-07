@@ -1341,9 +1341,9 @@ it('normalizes optional cover metadata and rechecks nested chapter cache entries
   expect(normalizedSeries).toMatchObject({
     hasCoverImage: false,
     coverImageLocked: true,
-    lastModifiedUtc: '0001-01-01T00:00:00Z',
     lastFolderScanned: '0001-01-01T00:00:00',
   });
+  expect('lastModifiedUtc' in normalizedSeries!).toBe(false);
   expect(normalizedDetail.volumes![0]).toMatchObject({
     hasCoverImage: true,
     coverImageLocked: false,
@@ -1388,7 +1388,7 @@ it('drops malformed cover metadata without copying raw values into diagnostics',
 
   expect(normalizedSeries!.hasCoverImage).toBeUndefined();
   expect(normalizedSeries!.coverImageLocked).toBeUndefined();
-  expect(normalizedSeries!.lastModifiedUtc).toBeUndefined();
+  expect('lastModifiedUtc' in normalizedSeries!).toBe(false);
   expect(normalizedSeries!.lastFolderScanned).toBeUndefined();
   expect(normalizedDetail.volumes![0]!.hasCoverImage).toBeUndefined();
   expect(normalizedDetail.volumes![0]!.coverImage).toBeUndefined();

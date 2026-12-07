@@ -21,6 +21,8 @@ export const INTERACTIVE_READER_TARGET_SELECTOR = [
   '[role="checkbox"]',
   '[role="menuitem"]',
   '[data-turnleaf-illustration]',
+  'img[tabindex]:not([tabindex="-1"])',
+  'svg[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
 function isHiddenOrInertElement(element: Element): boolean {
