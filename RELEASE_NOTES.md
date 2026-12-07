@@ -3,6 +3,35 @@
 ## Unreleased
 
 - fix(reader): dock search match bar and align vertical/RTL direction
+- fix: stage unmatched reading notes in preferences during backup restore
+- test: restore PR 550 refresh regression coverage
+- fix: revalidate catalog on manual refresh and download errors
+- fix: normalize Kavita wire sync and project local progress
+
+- refactor: consolidate server rotation handlers in Library
+
+- test: raise Svelte compiler test timeout and await refresh settle in multi-file Library tests
+- fix: keep reading progress local for all EPUBs in multi-file Kavita chapters
+- perf: filter reader focus resets and cache page-turn lookups
+- fix: normalize EPUB language tags before spine serialization
+- fix: back dark-mode diagrams with toggleable paper matte and fix viewer zoom
+- perf: index cover slots and cache cover directory entries
+- fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
+- fix: verify release digests and enforce publish guards
+- ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
+- feat: add continuity recovery banner and reset guardrails
+- feat: focus chapter illustrations inline with compact viewer layout
+- fix(android): validate XML manifests, test lint, and APK badging
+- fix: derive legacy spine baselines and commit remote opens after restore
+- feat: add portable v3 reading notes backup and native file export
+- feat(reader): commit excursions on page turns and flushes
+- fix(reader): scope display abort state and stabilize android journey
+- fix: harden recovery for file-backed upload receipts
+- test: keep Android reading journey mid-chapter checkpoint before final page
+- feat(reader): complete linear EPUBs automatically on final linear pages
+- test: extend Vitest timeout for full-component compiler and workflow gate checks
+- fix: reconcile complete series batches atomically before saving fingerprints
+- perf: coalesce progressive sync batches and compact web storage
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0

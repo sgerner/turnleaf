@@ -303,10 +303,30 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "IOSNoteExport"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "exportMarkdown", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "exportDocument", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "exportText", returnType: CAPPluginReturnPromise),
     ]
 
-    private static let maxMarkdownBytes = 10 * 1_024 * 1_024
+    private enum ExportFormat {
+        case markdown
+        case json
+
+        var fileExtension: String {
+            switch self {
+            case .markdown: return ".md"
+            case .json: return ".json"
+            }
+        }
+
+        var defaultStem: String {
+            switch self {
+            case .markdown: return "book-notes"
+            case .json: return "turnleaf-notes-backup"
+            }
+        }
+    }
+
+    private static let maxExportBytes = 10 * 1_024 * 1_024
     private static let noteStagingFolder = "turnleaf-note-export"
     private static let textStagingFolder = "turnleaf-text-export"
     private var exportInFlight = false
@@ -317,24 +337,43 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func exportMarkdown(_ call: CAPPluginCall) {
-        guard let markdown = call.getString("markdown") else {
-            call.reject("Markdown content is required.")
+        performExport(call, fallbackFormat: .markdown)
+    }
+
+    @objc func exportDocument(_ call: CAPPluginCall) {
+        performExport(call, fallbackFormat: .markdown)
+    }
+
+    private func performExport(_ call: CAPPluginCall, fallbackFormat: ExportFormat) {
+        guard let content = call.getString("content") ?? call.getString("markdown") else {
+            call.reject("Export content is required.")
             return
         }
 
-        let data = Data(markdown.utf8)
-        guard data.count <= Self.maxMarkdownBytes else {
-            call.reject("Markdown notes exceed maximum export size.")
+        let data = Data(content.utf8)
+        guard data.count <= Self.maxExportBytes else {
+            call.reject("Export content exceeds maximum export size.")
             return
         }
 
-        let filename = Self.sanitizeFilename(call.getString("filename") ?? "book-notes.md")
+        let rawFilename = call.getString("filename") ?? call.getString("fileName")
+        let format = Self.resolveFormat(
+            mimeType: call.getString("mimeType"),
+            rawFilename: rawFilename,
+            fallback: fallbackFormat
+        )
+        let filename = Self.sanitizeFilename(
+            rawFilename ?? (format.defaultStem + format.fileExtension),
+            format: format
+        )
         presentDocumentExport(
             data: data,
             filename: filename,
             stagingFolder: Self.noteStagingFolder,
             unavailableMessage: "Note export is unavailable.",
-            stageFailureMessage: "Could not stage Markdown notes.",
+            stageFailureMessage: format == .json
+                ? "Could not stage JSON backup."
+                : "Could not stage Markdown notes.",
             call: call
         )
     }
@@ -346,7 +385,7 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         }
 
         let data = Data(content.utf8)
-        guard data.count <= Self.maxMarkdownBytes else {
+        guard data.count <= Self.maxExportBytes else {
             call.reject("Text export exceeds maximum export size.")
             return
         }
@@ -412,6 +451,26 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private static func resolveFormat(
+        mimeType: String?,
+        rawFilename: String?,
+        fallback: ExportFormat
+    ) -> ExportFormat {
+        if let normalizedMime = mimeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            if normalizedMime == "application/json" || normalizedMime.hasSuffix("+json") {
+                return .json
+            }
+            if normalizedMime == "text/markdown" || normalizedMime == "text/x-markdown" {
+                return .markdown
+            }
+        }
+        if let trimmedName = rawFilename?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           trimmedName.hasSuffix(".json") {
+            return .json
+        }
+        return fallback
+    }
+
     private static func stageDocument(
         _ data: Data,
         filename: String,
@@ -436,22 +495,45 @@ public final class TurnleafIOSNoteExportPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private static func sanitizeFilename(_ raw: String) -> String {
-        sanitizeExportFilename(raw, extensionSuffix: ".md", fallbackStem: "book-notes")
+    private static func sanitizeFilename(_ raw: String, format: ExportFormat) -> String {
+        switch format {
+        case .json:
+            return sanitizeExportFilename(
+                raw,
+                recognizedSuffixes: [".json"],
+                extensionSuffix: format.fileExtension,
+                fallbackStem: format.defaultStem
+            )
+        case .markdown:
+            return sanitizeExportFilename(
+                raw,
+                recognizedSuffixes: [".markdown", ".md"],
+                extensionSuffix: format.fileExtension,
+                fallbackStem: format.defaultStem
+            )
+        }
     }
 
     private static func sanitizeTextFilename(_ raw: String) -> String {
-        sanitizeExportFilename(raw, extensionSuffix: ".txt", fallbackStem: "turnleaf-diagnostics")
+        sanitizeExportFilename(
+            raw,
+            recognizedSuffixes: [".text", ".txt"],
+            extensionSuffix: ".txt",
+            fallbackStem: "turnleaf-diagnostics"
+        )
     }
 
     private static func sanitizeExportFilename(
         _ raw: String,
+        recognizedSuffixes: [String],
         extensionSuffix: String,
         fallbackStem: String
     ) -> String {
         var stem = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if stem.lowercased().hasSuffix(extensionSuffix) {
-            stem.removeLast(extensionSuffix.count)
+        let lower = stem.lowercased()
+        for suffix in recognizedSuffixes where lower.hasSuffix(suffix) {
+            stem.removeLast(suffix.count)
+            break
         }
 
         var safeStem = ""

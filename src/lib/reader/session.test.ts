@@ -26,10 +26,12 @@ import {
 } from './fixtures/session-test-helpers';
 import {
   measureClampedContentsTextWidth,
+  normalizeEpubLanguageTag,
   ReaderSession,
   resolveReaderKeyboardAction,
   resolveReaderPaginationLayout,
   resolveReaderSwipeAction,
+  sanitizeEpubDocument,
 } from './session';
 
 const testState = {
@@ -2187,6 +2189,278 @@ describe('ReaderSession publisher formatting cascade', () => {
     }
   });
 
+  it('backs dark-mode img and dark-stroke svg diagrams across all 23 themes, preserves figcaption text, and serializes currentColor SVGs on extraction', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { cssColorToHex, skeletonThemes } = await import('../themes/themes');
+    const { contrastRatio, parseCssColor } = await import('./color-contrast');
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+    const frame = document.createElement('iframe');
+    viewport.appendChild(frame);
+    document.body.appendChild(viewport);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const originalThemes = mockRendition.themes;
+    const prevDatasetTheme = document.documentElement.dataset.theme;
+    const rootStyle = document.documentElement.style;
+    const createdBlobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      createdBlobs.push(obj as Blob);
+      return `blob:diagram-${createdBlobs.length}`;
+    });
+
+    try {
+      const chapterDoc = frame.contentDocument!;
+      chapterDoc.open();
+      chapterDoc.write(`<!doctype html><html><head><style>
+        figure { background-color: #ffffff; padding: 8px; }
+        .axis-stroke { stroke: #1e293b; fill: none; }
+        .theme-stroke { stroke: currentColor; fill: none; }
+      </style></head><body>
+        <figure id="raster-fig">
+          <img id="raster-diagram" src="charts/gearbox.png" alt="Gearbox diagram" width="640" height="480" />
+          <figcaption id="raster-caption">Figure 1.1: Gearbox cross-section.</figcaption>
+        </figure>
+        <figure id="dark-svg-fig">
+          <svg id="dark-svg" viewBox="0 0 200 120">
+            <title>Pressure curve</title>
+            <path id="dark-svg-path" stroke="#111827" fill="none" d="M10 100 L190 20" />
+          </svg>
+          <figcaption id="dark-svg-caption">Figure 1.2: Pressure curve.</figcaption>
+        </figure>
+        <figure id="css-dark-svg-fig">
+          <svg id="css-dark-svg" viewBox="0 0 200 120">
+            <title>Velocity profile</title>
+            <path id="css-dark-svg-path" class="axis-stroke" d="M10 60 L190 60" />
+          </svg>
+        </figure>
+        <figure id="current-color-svg-fig">
+          <svg id="current-color-svg" viewBox="0 0 200 120" stroke="currentColor" fill="none">
+            <title>Theme-adaptive waveform</title>
+            <style>.inner-label { fill: currentColor; }</style>
+            <path id="current-color-path" style="stroke: currentColor;" d="M10 60 Q100 10 190 60" />
+            <text id="current-color-text" class="inner-label" fill="currentColor" x="20" y="30">f(t)</text>
+          </svg>
+          <figcaption id="current-color-caption">Figure 1.3: Adaptive waveform.</figcaption>
+        </figure>
+      </body></html>`);
+      chapterDoc.close();
+      Object.defineProperty(chapterDoc, 'baseURI', {
+        value: 'http://localhost/epub/OEBPS/chapter1.xhtml',
+        configurable: true,
+      });
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Contents, {
+        document: chapterDoc,
+        content: chapterDoc.body,
+        window: frame.contentWindow,
+        locationOf: vi.fn(async () => ({ left: 0, top: 0 })),
+      });
+      testState.activeSectionIndex = 0;
+      testState.sections = [{ href: 'chapter-one.xhtml', index: 0, contents }];
+
+      const realThemes = new Rendition(new Book(), {})
+        .themes as unknown as typeof mockRendition.themes & {
+        rendition: unknown;
+      };
+      realThemes.rendition = mockRendition;
+      mockRendition.themes = realThemes;
+
+      const applyThemeCssVars = (theme: string) => {
+        const cssPath =
+          theme === 'eink'
+            ? join(process.cwd(), 'src/lib/themes/eink.css')
+            : join(process.cwd(), 'node_modules/@skeletonlabs/skeleton/src/themes', `${theme}.css`);
+        const css = readFileSync(cssPath, 'utf8');
+        document.documentElement.dataset.theme = theme;
+        for (const token of [
+          '--color-surface-50',
+          '--color-surface-950',
+          '--color-primary-300',
+          '--color-primary-400',
+          '--color-primary-600',
+          '--color-primary-700',
+          '--color-primary-200',
+          '--color-primary-800',
+        ]) {
+          const match = css.match(new RegExp(`${token}\\s*:\\s*([^;]+);`));
+          rootStyle.setProperty(token, match?.[1]?.trim() ?? '');
+        }
+      };
+
+      const onIllustration = vi.fn();
+      applyThemeCssVars('fennec');
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        viewport,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'dark', publisherStyles: true },
+        vi.fn(),
+        vi.fn(),
+        undefined,
+        undefined,
+        onIllustration,
+      );
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(chapterDoc.getElementById(id)!);
+      const darkInk: [number, number, number] = [17, 24, 39];
+
+      for (const theme of skeletonThemes) {
+        applyThemeCssVars(theme);
+        session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+
+        const darkPageBg = parseCssColor(
+          viewport.style.backgroundColor || viewport.style.background,
+        )!;
+        const imgPlate = parseCssColor(styleOf('raster-diagram').backgroundColor);
+        const svgPlate = parseCssColor(styleOf('dark-svg').backgroundColor);
+        const cssSvgPlate = parseCssColor(styleOf('css-dark-svg').backgroundColor);
+        expect(imgPlate, `${theme} img light plate`).not.toBeNull();
+        expect(svgPlate, `${theme} dark-stroke svg light plate`).not.toBeNull();
+        expect(cssSvgPlate, `${theme} css dark-stroke svg light plate`).not.toBeNull();
+
+        expect(
+          contrastRatio(darkInk, imgPlate!),
+          `${theme} dark-ink on img plate`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(darkInk, svgPlate!),
+          `${theme} dark-ink on svg plate`,
+        ).toBeGreaterThanOrEqual(3);
+        expect(
+          contrastRatio(darkInk, cssSvgPlate!),
+          `${theme} dark-ink on css svg plate`,
+        ).toBeGreaterThanOrEqual(3);
+        if (theme === 'eink') {
+          expect(cssColorToHex(styleOf('raster-diagram').backgroundColor)).toBe('#ffffff');
+          expect(cssColorToHex(styleOf('dark-svg').backgroundColor)).toBe('#ffffff');
+        }
+
+        // Pure currentColor SVG stays transparent on the dark backdrop
+        const currentColorBg = styleOf('current-color-svg').backgroundColor.trim().toLowerCase();
+        expect(
+          currentColorBg === 'transparent' || currentColorBg === 'rgba(0, 0, 0, 0)',
+          `${theme} pure currentColor svg background: ${currentColorBg}`,
+        ).toBe(true);
+
+        // Figcaption stays on the dark page surface with >= 4.5:1 light text contrast
+        for (const captionId of ['raster-caption', 'dark-svg-caption', 'current-color-caption']) {
+          const capBg = styleOf(captionId).backgroundColor.trim().toLowerCase();
+          expect(capBg === 'transparent' || capBg === 'rgba(0, 0, 0, 0)').toBe(true);
+          const capFg = parseCssColor(styleOf(captionId).color)!;
+          expect(
+            contrastRatio(capFg, darkPageBg),
+            `${theme} ${captionId} text contrast`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+
+      // Extract illustrations in dark mode
+      applyThemeCssVars('fennec');
+      session.applyAppearance({ ...defaultAppearance, mode: 'dark', publisherStyles: true });
+      const darkPageBg = parseCssColor(
+        viewport.style.backgroundColor || viewport.style.background,
+      )!;
+
+      const clickCall = (mockRendition.on as Mock).mock.calls.find(([event]) => event === 'click');
+      const clickListener = clickCall?.[1] as
+        ((event: Partial<MouseEvent>, c: Contents) => void) | undefined;
+      expect(clickListener).toBeTypeOf('function');
+
+      // 1) Raster <img> gets preferLightSurface: true
+      clickListener!(
+        { target: chapterDoc.getElementById('raster-diagram')!, clientX: 180, clientY: 200 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(1));
+      expect(onIllustration.mock.calls[0]?.[0]).toMatchObject({
+        src: 'http://localhost/epub/OEBPS/charts/gearbox.png',
+        caption: 'Figure 1.1: Gearbox cross-section.',
+        preferLightSurface: true,
+      });
+
+      // 2) Dark-stroke <svg> gets preferLightSurface: true without baking background-color into serialized SVG
+      clickListener!(
+        { target: chapterDoc.getElementById('dark-svg-path')!, clientX: 180, clientY: 320 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(2));
+      expect(onIllustration.mock.calls[1]?.[0]).toMatchObject({
+        src: 'blob:diagram-1',
+        alt: 'Pressure curve',
+        caption: 'Figure 1.2: Pressure curve.',
+        preferLightSurface: true,
+      });
+      const darkSvgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[0]!);
+      });
+      expect(darkSvgText).not.toContain('background-color');
+
+      // 3) Pure currentColor <svg> resolves currentColor to light computed hex and keeps preferLightSurface: false
+      clickListener!(
+        { target: chapterDoc.getElementById('current-color-path')!, clientX: 180, clientY: 460 },
+        contents,
+      );
+      await vi.waitFor(() => expect(onIllustration).toHaveBeenCalledTimes(3));
+      expect(onIllustration.mock.calls[2]?.[0]).toMatchObject({
+        src: 'blob:diagram-2',
+        alt: 'Theme-adaptive waveform',
+        caption: 'Figure 1.3: Adaptive waveform.',
+        preferLightSurface: false,
+      });
+      const currentColorSvgText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(createdBlobs[1]!);
+      });
+      expect(currentColorSvgText.toLowerCase()).not.toContain('currentcolor');
+      const serializedSvgDoc = new DOMParser().parseFromString(
+        currentColorSvgText,
+        'image/svg+xml',
+      );
+      const serializedStroke = serializedSvgDoc.documentElement.getAttribute('stroke') ?? '';
+      const serializedStrokeRgb = parseCssColor(serializedStroke);
+      expect(serializedStrokeRgb).not.toBeNull();
+      expect(contrastRatio(serializedStrokeRgb!, darkPageBg)).toBeGreaterThanOrEqual(3);
+
+      // Switching back to light mode and destroying restores clean inline styles
+      session.applyAppearance({ ...defaultAppearance, mode: 'light', publisherStyles: true });
+      expect(chapterDoc.getElementById('dark-svg')!.hasAttribute('style')).toBe(false);
+      expect(chapterDoc.getElementById('css-dark-svg')!.hasAttribute('style')).toBe(false);
+      session.destroy();
+    } finally {
+      mockRendition.themes = originalThemes;
+      testState.sections = [];
+      for (const token of [
+        '--color-surface-50',
+        '--color-surface-950',
+        '--color-primary-300',
+        '--color-primary-400',
+        '--color-primary-600',
+        '--color-primary-700',
+        '--color-primary-200',
+        '--color-primary-800',
+      ]) {
+        rootStyle.removeProperty(token);
+      }
+      if (prevDatasetTheme === undefined) {
+        delete document.documentElement.dataset.theme;
+      } else {
+        document.documentElement.dataset.theme = prevDatasetTheme;
+      }
+      viewport.remove();
+    }
+  });
+
   it('mounts post-theme SVG highlights as mode-aware underlays with >= 4.5:1 contrast across all 23 themes', async () => {
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
@@ -3975,6 +4249,92 @@ describe('ReaderSession styled iframe expansion before CFI positioning', () => {
     session.destroy();
   });
 
+  it('keeps wasLastDisplayAborted false when a newer display supersedes an in-flight previous turn or displayCfi', async () => {
+    const chapter1StartCfi = 'epubcfi(/6/2!/4/2/2:0)';
+    const chapter1JumpCfi = 'epubcfi(/6/2!/4/2/8:0)';
+    const chapter2StartCfi = 'epubcfi(/6/4!/4/2/2:0)';
+    let chapter1Css = createDeferred<Response>();
+    let chapter2Css = createDeferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('chapter-1.css')) return chapter1Css.promise;
+        return chapter2Css.promise;
+      }),
+    );
+
+    const harness = createSimulatedEpubHarness([
+      {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-1.css" /></head><body><p>Chapter one</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {
+          [chapter1StartCfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+          [chapter1JumpCfi]: { unthemedPage: 2, pageAt18: 3, pageAt34: 6 },
+        },
+      },
+      {
+        href: 'chapter-2.xhtml',
+        index: 1,
+        html: '<html xmlns="http://www.w3.org/1999/xhtml"><head><base href="http://localhost/_capacitor_file/books/book.epub/OEBPS/" /><link rel="stylesheet" href="styles/chapter-2.css" /></head><body><p>Chapter two</p></body></html>',
+        pagesAt16: 2,
+        pagesAt18: 4,
+        pagesAt34: 8,
+        cfiTargets: {
+          [chapter2StartCfi]: { unthemedPage: 1, pageAt18: 1, pageAt34: 1 },
+        },
+      },
+    ]);
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 411, 842),
+    );
+
+    chapter1Css.resolve(new Response(':root { --c1: 1; }', { status: 200 }));
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, chapter1StartCfi, null, null, defaultAppearance, vi.fn(), vi.fn());
+
+    // 1. In-flight previous() rejecting with AbortError after display('chapter-2.xhtml') starts
+    let rejectAbortedPrev!: (reason?: unknown) => void;
+    const abortedPrevPromise = new Promise<void>((_, reject) => {
+      rejectAbortedPrev = reject;
+    });
+    const basePrev = harness.rendition.prev;
+    harness.rendition.prev = vi.fn(() => abortedPrevPromise);
+    chapter2Css = createDeferred<Response>();
+
+    const prevPromise = session.previous();
+    const prevSettled = prevPromise.catch((error: unknown) => error);
+    const jumpAfterPrevPromise = session.display('chapter-2.xhtml', 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(1));
+    rejectAbortedPrev(new DOMException('The operation was aborted.', 'AbortError'));
+    await expect(prevSettled).resolves.toBeInstanceOf(DOMException);
+    chapter2Css.resolve(new Response(':root { --c2: 1; }', { status: 200 }));
+    await expect(jumpAfterPrevPromise).resolves.toBeUndefined();
+    expect(session.wasLastDisplayAborted()).toBe(false);
+    harness.rendition.prev = basePrev;
+
+    // 2. In-flight displayCfi() superseded by display('chapter-2.xhtml')
+    chapter1Css = createDeferred<Response>();
+    chapter2Css = createDeferred<Response>();
+    harness.manager.clear();
+    const staleDisplayCfiPromise = session.displayCfi(chapter1JumpCfi, 'jump');
+    await vi.waitFor(() => expect(harness.activeViews[0]?.section.index).toBe(0));
+    const supersedingDisplayPromise = session.display('chapter-2.xhtml', 'jump');
+    await expect(staleDisplayCfiPromise).resolves.toBe(false);
+    chapter1Css.resolve(new Response(':root { --c1: 2; }', { status: 200 }));
+    chapter2Css.resolve(new Response(':root { --c2: 2; }', { status: 200 }));
+    await expect(supersedingDisplayPromise).resolves.toBeUndefined();
+    expect(session.wasLastDisplayAborted()).toBe(false);
+
+    session.destroy();
+  });
+
   it('injects uncached bundled @font-face CSS and awaits document.fonts.load before expanding initial views', async () => {
     const targetCfi = 'epubcfi(/6/2!/4/2/16:0)';
     await warmReaderFontAssets('accessible');
@@ -5348,6 +5708,7 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
 
       // Vertical Japanese chapters often declare inline <html dir="ltr"> alongside OPF <spine page-progression-direction="rtl">.
       const verticalDoc = manager.views.first()?.contents?.document;
+      expect(verticalDoc?.documentElement.getAttribute('lang')).toBe('ja');
       verticalDoc?.documentElement.setAttribute('dir', 'ltr');
       expect(session.readingDirection(manager.views.first()?.contents)).toBe('rtl');
 
@@ -5675,5 +6036,84 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
       session.destroy();
       dom.cleanup();
     }
+  });
+});
+
+describe('EPUB language tag normalization and XHTML serialization', () => {
+  it('normalizes valid BCP 47 tags while rejecting empty, undetermined, and malformed tokens', () => {
+    expect(normalizeEpubLanguageTag('ja')).toBe('ja');
+    expect(normalizeEpubLanguageTag('  fr_ca  ')).toBe('fr-CA');
+    expect(normalizeEpubLanguageTag('zh_hans_cn')).toBe('zh-Hans-CN');
+    expect(normalizeEpubLanguageTag('zh-cmn-Hans-CN')).toBe('zh-cmn-Hans-CN');
+    expect(normalizeEpubLanguageTag('es_419')).toBe('es-419');
+    expect(normalizeEpubLanguageTag('de_CH_1996')).toBe('de-CH-1996');
+    expect(normalizeEpubLanguageTag('en-u-co-phonebk')).toBe('en-u-co-phonebk');
+    expect(normalizeEpubLanguageTag('en-x-custom')).toBe('en-x-custom');
+
+    expect(normalizeEpubLanguageTag('')).toBeNull();
+    expect(normalizeEpubLanguageTag('   ')).toBeNull();
+    expect(normalizeEpubLanguageTag(null)).toBeNull();
+    expect(normalizeEpubLanguageTag(undefined)).toBeNull();
+    expect(normalizeEpubLanguageTag('und')).toBeNull();
+    expect(normalizeEpubLanguageTag('UND')).toBeNull();
+    expect(normalizeEpubLanguageTag('und_Latn')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-')).toBeNull();
+    expect(normalizeEpubLanguageTag('-en')).toBeNull();
+    expect(normalizeEpubLanguageTag('en--US')).toBeNull();
+    expect(normalizeEpubLanguageTag('en_US.UTF-8')).toBeNull();
+    expect(normalizeEpubLanguageTag('en US')).toBeNull();
+    expect(normalizeEpubLanguageTag('123')).toBeNull();
+    expect(normalizeEpubLanguageTag('x-private')).toBeNull();
+    expect(normalizeEpubLanguageTag('unknown')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-US-Latn')).toBeNull();
+    expect(normalizeEpubLanguageTag('en-u')).toBeNull();
+  });
+
+  it('mirrors valid xml:lang onto missing lang, preserves explicit HTML lang precedence, and survives HTML srcdoc reparse', async () => {
+    const xhtml = new DOMParser().parseFromString(
+      `<html xmlns="http://www.w3.org/1999/xhtml" xml:lang=" fr_CA ">
+        <head><title xml:lang="fr_CA">Chapitre</title></head>
+        <body>
+          <p id="prose">Texte principal <span id="inline-de" xml:lang="de_DE">Zeitgeist</span>.</p>
+          <p id="both" lang=" en_GB " xml:lang="fr">Explicit HTML wins.</p>
+          <p id="empty-html" lang="   " xml:lang="es_MX">Empty HTML falls back to XML.</p>
+          <p id="und-html" lang="und" xml:lang="it">Undetermined HTML falls back to XML.</p>
+          <p id="invalid-both" lang="und" xml:lang="bad_tag!">Inherits root language.</p>
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+            <title id="svg-title" xml:lang="ja_JP">図表タイトル</title>
+          </svg>
+        </body>
+      </html>`,
+      'application/xhtml+xml',
+    );
+
+    await sanitizeEpubDocument(xhtml, new Map(), undefined, { fallbackLanguage: 'pt_BR' });
+
+    const serialized = new XMLSerializer().serializeToString(xhtml.documentElement);
+    const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
+
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('fr-CA');
+    expect(reparsed.querySelector('head > title')?.getAttribute('lang')).toBe('fr-CA');
+    expect(reparsed.getElementById('inline-de')?.getAttribute('lang')).toBe('de-DE');
+    expect(reparsed.getElementById('both')?.getAttribute('lang')).toBe('en-GB');
+    expect(reparsed.getElementById('empty-html')?.getAttribute('lang')).toBe('es-MX');
+    expect(reparsed.getElementById('und-html')?.getAttribute('lang')).toBe('it');
+    expect(reparsed.getElementById('invalid-both')?.hasAttribute('lang')).toBe(false);
+    expect(reparsed.getElementById('svg-title')?.getAttribute('lang')).toBe('ja-JP');
+  });
+
+  it('keeps explicit HTML lang authoritative when un-namespaced XML elements are normalized to XHTML', async () => {
+    const bareXml = new DOMParser().parseFromString(
+      '<html><head></head><body><p id="conflict" lang="en_US" xml:lang="fr_FR">Hello</p></body></html>',
+      'text/xml',
+    );
+
+    await sanitizeEpubDocument(bareXml, new Map(), undefined, { fallbackLanguage: ' zh_CN ' });
+
+    const serialized = new XMLSerializer().serializeToString(bareXml.documentElement);
+    const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
+
+    expect(reparsed.documentElement.getAttribute('lang')).toBe('zh-CN');
+    expect(reparsed.getElementById('conflict')?.getAttribute('lang')).toBe('en-US');
   });
 });

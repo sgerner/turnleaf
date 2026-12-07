@@ -24,8 +24,20 @@ function isAvailable(book: BookRecord, offline: boolean): boolean {
   return Boolean(book.downloadPath) || (!offline && book.remoteAvailable !== false);
 }
 
+function hasReadingProgress(book: BookRecord): boolean {
+  return (
+    book.pagesRead > 0 ||
+    Boolean(book.hasActiveLocator) ||
+    (typeof book.localPercentage === 'number' && book.localPercentage > 0)
+  );
+}
+
 function isBookCompleted(book: BookRecord): boolean {
-  return book.pages > 0 && book.pagesRead >= book.pages;
+  return (
+    book.pages > 0 &&
+    book.pagesRead >= book.pages &&
+    !(book.pages === 1 && Boolean(book.hasActiveLocator))
+  );
 }
 
 function isMembershipMap(
@@ -146,8 +158,8 @@ export function resolveContinueReading(
   let fallbackCompleted: BookRecord | null = null;
 
   for (const book of orderedInputs) {
-    if (book.pages <= 0 || book.pagesRead <= 0) continue;
-    if (book.pagesRead < book.pages) {
+    if (book.pages <= 0 || !hasReadingProgress(book)) continue;
+    if (!isBookCompleted(book)) {
       if (isAvailable(book, offline)) {
         const tieBreak = readingListMembership
           ? (book.lastReadAt ?? '') >= (inProgress?.lastReadAt ?? '')

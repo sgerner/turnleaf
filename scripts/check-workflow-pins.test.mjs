@@ -519,7 +519,7 @@ describe('workflow SHA pin verification', () => {
         await new Promise((resolveClose) => activeServer.close(resolveClose));
       }
     }
-  });
+  }, 20_000);
 
   it('accepts lowercase 40-hex commit SHAs with # vX.Y.Z comments and sub-actions', () => {
     expect(

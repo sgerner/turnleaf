@@ -122,13 +122,16 @@ vi.mock('./lib/database/database', () => ({
     fingerprints: new Map(),
     seriesIdsWithBooks: new Set(),
   })),
+  deleteSeriesFingerprint: vi.fn(async () => {}),
   getSyncStatus: mocks.getSyncStatus,
   acceptRemoteProgress: vi.fn(async () => {}),
+  acknowledgeConflictBaseline: vi.fn(async () => true),
   isBookDownloadOutdated: vi.fn(() => false),
   markDownloaded: vi.fn(async () => {}),
   markBookCompleted: vi.fn(async () => {}),
   removeDownload: vi.fn(async () => {}),
   reconcileBooks: mocks.reconcileBooks,
+  reconcileSeriesBooks: vi.fn(async () => new Map()),
   saveLocalProgress: mocks.saveLocalProgress,
   saveRemoteProgress: vi.fn(async () => {}),
   resetLocalDatabase: vi.fn(async () => {}),
@@ -458,6 +461,20 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       lastConnectedAt: '2026-01-01T00:00:00.000Z',
     });
     mocks.getApiKey.mockResolvedValue('saved-active-key');
+    mocks.getPreferences.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'primary',
+            accountKey: '1:reader',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
 
     instance = mount(App, { target });
     await settle();
@@ -518,7 +535,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     // Reopen inline edit: cross-origin change with blank replacement key reuses saved-active-key,
     // keeps address errors scoped to #settings-address-error without invalidating #replacement-api-key,
-    // and requires Continuity confirmation before saving
+    // shows verified cross-origin continuity copy with Keep saved library focused first, and reverts cleanly on Cancel
     restoredChangeBtn.click();
     await settle();
 
@@ -553,7 +570,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       'Kavita rejected this auth key.',
     );
 
-    // Next submit succeeds and opens Continuity confirmation showing candidate URL, account, libraries, and counts
+    // Next submit succeeds and opens Continuity confirmation showing both origins, account, libraries, and counts
     vi.mocked(fetch).mockClear();
     reopenedUrlInput
       .closest('form')!
@@ -563,21 +580,38 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
 
     const continuityDialog = target.querySelector('[role="alertdialog"]');
     expect(continuityDialog).not.toBeNull();
+    expect(continuityDialog?.textContent).toContain('Keep your saved library or reset local data?');
+    expect(continuityDialog?.textContent).toContain('https://192.168.1.8:5000');
     expect(continuityDialog?.textContent).toContain('https://books.example.com');
     expect(continuityDialog?.textContent).toContain('reader');
     expect(continuityDialog?.textContent).toContain('Books');
+    expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
     expect(mocks.saveServer).not.toHaveBeenCalled();
 
-    // Cancel Continuity dialog -> leaves original server untouched
-    Array.from(continuityDialog!.querySelectorAll('button'))
+    // Cancel Continuity dialog -> reverts uncommitted inline edits and restores focus cleanly
+    Array.from(continuityDialog!.querySelectorAll<HTMLButtonElement>('button'))
       .find((btn) => btn.textContent?.trim() === 'Cancel')!
       .click();
     await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(target.querySelector('#settings-server-url')).toBeNull();
     expect(mocks.saveServer).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('https://192.168.1.8:5000');
+    expect(replacementKeyInput.value).toBe('');
+
+    const changeBtnAfterContinuityCancel = Array.from(target.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Change server address',
+    )!;
+    expect(document.activeElement).toBe(changeBtnAfterContinuityCancel);
 
     // Same-origin subpath update with blank replacement key reuses saved-active-key and normalizes UI routes
-    setInputValue(reopenedUrlInput, 'https://192.168.1.8:5000/kavita/preferences#clients');
-    reopenedUrlInput
+    changeBtnAfterContinuityCancel.click();
+    await settle();
+    vi.mocked(fetch).mockClear();
+    const sameOriginUrlInput = target.querySelector<HTMLInputElement>('#settings-server-url')!;
+    setInputValue(sameOriginUrlInput, 'https://192.168.1.8:5000/kavita/preferences#clients');
+    sameOriginUrlInput
       .closest('form')!
       .querySelector<HTMLButtonElement>('button[type="submit"]')!
       .click();
@@ -1565,6 +1599,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(confirmResetBtn).toBeTruthy();
     confirmResetBtn.click();
     await settle();
+    expect(target.textContent).toContain('Confirm local data reset?');
+    expect(target.textContent).toContain(
+      'local books, downloads, bookmarks, highlights, notes, and unsynced progress',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
 
     expect(persistedServer.id).not.toBe('primary');
     expect(persistedPrefs.has('pendingServerIdentityGate')).toBe(false);
@@ -1696,6 +1738,13 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     // Re-submit and confirm reset -> rotates namespace and removes old EPUBs
     target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
     await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
     Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
@@ -2028,6 +2077,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
     await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
     expect(mocks.saveServer).toHaveBeenCalledTimes(1);
     const serverA = mocks.saveServer.mock.calls[0]?.[0] as { id: string; baseUrl: string };
     expect(serverA.baseUrl).toBe('https://server-a.example.com');
@@ -2064,6 +2117,10 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     await settle();
 
     // ServerA had 0 local books yet (refresh was still suspended), but its bound account (2:bob) differs from 3:carol -> confirm reset
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
     Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
       .find((btn) => btn.textContent?.trim() === 'Reset local data')!
       .click();
@@ -2158,6 +2215,377 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     } finally {
       Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true });
     }
+  });
+
+  it('dismisses startup gate-continuity via Android Back into a persistent Review connection banner without exiting the app', async () => {
+    const persistedPrefs = new Map<string, string>([
+      [
+        'pendingServerIdentityGate',
+        JSON.stringify({
+          serverId: 'primary',
+          expectedAccountKey: '1:alice',
+          expectedLibraryFingerprint: '1:2:books',
+          expectedLibraries: [{ id: 1, name: 'Books', type: 2 }],
+          createdAt: '2026-09-01T00:00:00.000Z',
+        }),
+      ],
+    ]);
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'https://books.example.com',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue('saved-active-key');
+    mocks.getPreferences.mockImplementation(async () => new Map(persistedPrefs));
+    mocks.setPreference.mockImplementation(async (key: string, value: string | null) => {
+      if (value === null) persistedPrefs.delete(key);
+      else persistedPrefs.set(key, value);
+    });
+    mocks.saveServer.mockImplementation(
+      async (
+        _next: unknown,
+        options?: { serverIdentityBinding?: string; pendingIdentityGate?: string | null },
+      ) => {
+        if (options && 'pendingIdentityGate' in options) {
+          if (options.pendingIdentityGate === null) {
+            persistedPrefs.delete('pendingServerIdentityGate');
+          } else if (typeof options.pendingIdentityGate === 'string') {
+            persistedPrefs.set('pendingServerIdentityGate', options.pendingIdentityGate);
+          }
+        }
+        if (typeof options?.serverIdentityBinding === 'string') {
+          persistedPrefs.set('serverIdentityBinding', options.serverIdentityBinding);
+        }
+      },
+    );
+    mocks.getBooks.mockResolvedValue([
+      {
+        id: 'primary:1:10',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        title: 'Downloaded Novel',
+        author: 'Author',
+        series: null,
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 40,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        lastReadAt: '2026-09-01T00:00:00.000Z',
+        downloadPath: 'books/primary-1-10.epub',
+        downloadStatus: 'available',
+        fileSize: 2048,
+      },
+      {
+        id: 'primary:2:20',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 2,
+        chapterId: 20,
+        title: 'Online Only Novel',
+        author: 'Author',
+        series: null,
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 0,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 2048,
+      },
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const noHeaders = { get: () => null };
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: false,
+            status: 403,
+            headers: noHeaders,
+            json: async () => ({}),
+          };
+        }
+        if (url.includes('/api/Series/v2')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => [
+              { id: 1, libraryId: 1, name: 'Downloaded Novel', pages: 100, pagesRead: 40 },
+              { id: 2, libraryId: 1, name: 'Online Only Novel', pages: 100, pagesRead: 0 },
+            ],
+          };
+        }
+        if (url.includes('/api/Series/metadata')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => ({ writers: [{ name: 'Author' }] }),
+          };
+        }
+        if (url.includes('/api/Series/series-detail')) {
+          const isSeries1 = url.includes('seriesId=1');
+          return {
+            ok: true,
+            status: 200,
+            headers: noHeaders,
+            json: async () => ({
+              volumes: [
+                {
+                  id: isSeries1 ? 1 : 2,
+                  chapters: [
+                    {
+                      id: isSeries1 ? 10 : 20,
+                      volumeId: isSeries1 ? 1 : 2,
+                      title: isSeries1 ? 'Downloaded Novel' : 'Online Only Novel',
+                      titleName: isSeries1 ? 'Downloaded Novel' : 'Online Only Novel',
+                      pages: 100,
+                      pagesRead: isSeries1 ? 40 : 0,
+                      format: 3,
+                      files: [{ id: 1, format: 3, extension: '.epub', bytes: 2048 }],
+                    },
+                  ],
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: noHeaders,
+          json: async () => [],
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Keep your saved library or reset local data?',
+    );
+
+    // 1st Android Back dismisses gate-continuity into the single persistent Review connection banner without exiting the app
+    pressAndroidBack();
+    await settle();
+
+    expect(mocks.exitApp).not.toHaveBeenCalled();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    const banners = target.querySelectorAll('[data-banner="continuity-gate"]');
+    expect(banners).toHaveLength(1);
+    const reviewBtn = Array.from(banners[0]!.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Review connection',
+    )!;
+    expect(reviewBtn).toBeTruthy();
+
+    // Downloaded book stays readable while online-only book remains paused
+    const openButtonsWhileDismissed = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
+    );
+    const downloadedOpen = openButtonsWhileDismissed.find((btn) =>
+      btn.getAttribute('aria-label')?.includes('Downloaded Novel'),
+    )!;
+    const onlineOnlyOpen = openButtonsWhileDismissed.find((btn) =>
+      btn.getAttribute('aria-label')?.includes('Online Only Novel'),
+    )!;
+    expect(downloadedOpen.disabled).toBe(false);
+    expect(onlineOnlyOpen.disabled).toBe(true);
+
+    // Reopen via Review connection and confirm Keep saved library -> clears banner and unblocks online book
+    reviewBtn.click();
+    await settle();
+    expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Keep saved library')!
+      .click();
+    await settle();
+
+    expect(target.querySelector('[data-banner="continuity-gate"]')).toBeNull();
+    const onlineOnlyOpenAfterConfirm = Array.from(
+      target.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
+    ).find((btn) => btn.getAttribute('aria-label')?.includes('Online Only Novel'))!;
+    expect(onlineOnlyOpenAfterConfirm.disabled).toBe(false);
+  });
+
+  it('shows verified cross-origin copy in Onboarding reconnect, focuses Keep saved library first, reverts URL edits on cancel, and requires two-step reset confirmation', async () => {
+    mocks.getServer.mockResolvedValue({
+      id: 'primary',
+      displayName: 'Books',
+      baseUrl: 'http://192.168.1.25:5000',
+      credentialRef: 'server_primary_api_key',
+      kavitaVersion: '0.8.5',
+      lastConnectedAt: '2026-09-01T00:00:00.000Z',
+    });
+    mocks.getApiKey.mockResolvedValue(null);
+    mocks.getPreferences.mockResolvedValue(
+      new Map([
+        [
+          'serverIdentityBinding',
+          JSON.stringify({
+            serverId: 'primary',
+            accountKey: '1:alice',
+            libraryFingerprint: '1:2:books',
+            libraries: [{ id: 1, name: 'Books', type: 2 }],
+            verifiedAt: '2026-09-01T00:00:00.000Z',
+          }),
+        ],
+      ]),
+    );
+    mocks.getBooks.mockResolvedValue([
+      {
+        id: 'primary:1:10',
+        serverId: 'primary',
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 10,
+        title: 'Earthsea',
+        author: 'Ursula K. Le Guin',
+        series: 'Earthsea',
+        descriptionHtml: null,
+        format: 'epub',
+        pages: 100,
+        pagesRead: 35,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        lastReadAt: null,
+        downloadPath: 'books/primary-1-10.epub',
+        downloadStatus: 'available',
+        fileSize: 2048,
+      },
+    ]);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/api/Library/libraries')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => [{ id: 1, name: 'Books', type: 2 }],
+          };
+        }
+        if (url.endsWith('/api/Health')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ version: '0.8.8' }),
+          };
+        }
+        if (url.endsWith('/api/Account/refresh-account')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            json: async () => ({ id: 1, username: 'alice' }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => [],
+        };
+      }) as unknown as typeof fetch,
+    );
+
+    instance = mount(App, { target });
+    await settle();
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[data-credential-alert] button'))
+      .find((button) => button.textContent?.trim() === 'Enter auth key')!
+      .click();
+    await settle();
+
+    // Open Change server address in Onboarding and submit cross-origin HTTPS URL for the same verified account
+    Array.from(target.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+
+    setInputValue(
+      target.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://reader.example.com',
+    );
+    setInputValue(target.querySelector<HTMLInputElement>('#kavita-auth-key')!, 'alice-key');
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    const dialog = target.querySelector('[role="alertdialog"]')!;
+    expect(dialog).not.toBeNull();
+    expect(dialog.textContent).toContain('http://192.168.1.25:5000');
+    expect(dialog.textContent).toContain('https://reader.example.com');
+    expect(dialog.textContent).toContain('alice');
+    expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
+
+    // Cancel reverts uncommitted URL change cleanly
+    Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Cancel')!
+      .click();
+    await settle();
+    expect(target.querySelector('input[type="url"]')).toBeNull();
+    expect(target.textContent).toContain('http://192.168.1.25:5000');
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    // Re-open Change server address, submit again, and verify two-step Reset local data confirmation
+    Array.from(target.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Change server address')!
+      .click();
+    await settle();
+    setInputValue(
+      target.querySelector<HTMLInputElement>('input[type="url"]')!,
+      'https://reader.example.com',
+    );
+    target.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await settle();
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
+
+    const stepTwoDialog = target.querySelector('[role="alertdialog"]')!;
+    expect(stepTwoDialog.textContent).toContain('Confirm local data reset?');
+    expect(stepTwoDialog.textContent).toContain(
+      'local books, downloads, bookmarks, highlights, notes, and unsynced progress',
+    );
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+    expect(mocks.saveServer).not.toHaveBeenCalled();
+
+    Array.from(stepTwoDialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
+    await settle();
+
+    expect(mocks.saveServer).toHaveBeenCalledTimes(1);
+    expect(mocks.clearDownloadedBooks).toHaveBeenCalledWith({
+      serverId: 'primary',
+      trackedPaths: ['books/primary-1-10.epub'],
+    });
   });
 
   it('gates cross-origin Keep saved library against conflicting catalogs, blocks batch eviction and progress sync, and preserves multi-file chapter IDs on reset', async () => {
@@ -2450,7 +2878,7 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     expect(mocks.reconcileBooks).not.toHaveBeenCalled();
     expect(syncMocks.flushProgress).not.toHaveBeenCalled();
 
-    // Close Settings, refresh library -> gate mismatch reappears -> confirm Reset local data
+    // Close Settings, refresh library -> gate mismatch reappears -> confirm Reset local data (two-step)
     const closeSettingsBtn = Array.from(target.querySelectorAll('button')).find(
       (btn) =>
         btn.getAttribute('aria-label') === 'Close settings' || btn.textContent?.trim() === 'Close',
@@ -2465,6 +2893,14 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'),
     ).find((btn) => btn.textContent?.trim() === 'Reset local data')!;
     resetBtn.click();
+    await settle();
+
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    Array.from(target.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button'))
+      .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+      .click();
     await settle();
 
     expect(mocks.reconcileBooks).toHaveBeenCalledTimes(1);

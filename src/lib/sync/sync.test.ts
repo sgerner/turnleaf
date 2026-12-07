@@ -9,6 +9,14 @@ import * as unconfirmedUploads from './unconfirmed-uploads';
 
 const STORAGE_KEY = 'turnleaf_browser_database_v1';
 
+function readStoredSyncState<T>(): T {
+  return JSON.parse(
+    localStorage.getItem(database.BROWSER_READING_STATE_STORAGE_KEY) ??
+      localStorage.getItem(STORAGE_KEY) ??
+      '{}',
+  ) as T;
+}
+
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
 
@@ -33,6 +41,12 @@ class MemoryStorage implements Storage {
   }
 
   setItem(key: string, value: string): void {
+    if (key === STORAGE_KEY) {
+      this.values.delete(database.BROWSER_BOOKS_STORAGE_KEY);
+      this.values.delete(database.BROWSER_FINGERPRINTS_STORAGE_KEY);
+      this.values.delete(database.BROWSER_SHELVES_STORAGE_KEY);
+      this.values.delete(database.BROWSER_READING_STATE_STORAGE_KEY);
+    }
     this.values.set(key, value);
   }
 }
@@ -135,7 +149,7 @@ it('keeps and uploads a newer local relocation when an older upload completes', 
     expect.objectContaining({ pageNum: 20, bookScrollId: 'xpath-b' }),
     expect.any(AbortSignal),
   );
-  const acknowledged = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof first;
+  const acknowledged = readStoredSyncState<typeof first>();
   expect(acknowledged.syncQueue['book-1']).toBeUndefined();
   expect(acknowledged.readingState['book-1']).toMatchObject({
     pendingSync: false,
@@ -176,7 +190,7 @@ it('continues syncing later items when an earlier item fails', async () => {
   );
   expect(saveProgress).toHaveBeenCalledTimes(2);
 
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']?.lastError).toBe('first item failed');
   expect(saved.syncQueue['book-2']).toBeUndefined();
   expect(saved.readingState['book-2']?.pendingSync).toBe(false);
@@ -278,7 +292,7 @@ it('aborts a stalled upload and syncs via the new client when the client instanc
     expect.objectContaining({ pageNum: 3 }),
     expect.any(AbortSignal),
   );
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']).toBeUndefined();
   expect(saved.readingState['book-1']?.pendingSync).toBe(false);
 });
@@ -305,9 +319,7 @@ it('never increments retry counts on caller cancellation while recording timeout
   cancelProgressFlush('server');
   await expect(cancelledFlush).resolves.toBeUndefined();
 
-  const afterCancel = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterCancel = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterCancel.syncQueue['book-1']).toMatchObject({
     attemptCount: 0,
     lastError: null,
@@ -318,9 +330,7 @@ it('never increments retry counts on caller cancellation while recording timeout
     '1 reading progress item failed to sync.',
   );
 
-  const afterTimeout = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterTimeout = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterTimeout.syncQueue['book-1']).toMatchObject({
     attemptCount: 1,
     lastError: 'Kavita did not respond in time.',
@@ -365,7 +375,7 @@ it('isolates SQLITE_BUSY during confirmSync and confirms locally on retry withou
   expect(saveProgress).toHaveBeenCalledTimes(2);
   expect(markFailureSpy).not.toHaveBeenCalled();
 
-  const afterBusy = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterBusy = readStoredSyncState<typeof state>();
   expect(afterBusy.syncQueue['book-1']?.attemptCount).toBe(0);
   expect(afterBusy.syncQueue['book-1']?.lastError).toBeNull();
   expect(afterBusy.syncQueue['book-2']).toBeUndefined();
@@ -376,7 +386,7 @@ it('isolates SQLITE_BUSY during confirmSync and confirms locally on retry withou
   expect(saveProgress).toHaveBeenCalledTimes(2);
   expect(confirmSpy).toHaveBeenCalledTimes(3);
 
-  const afterRetry = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const afterRetry = readStoredSyncState<typeof state>();
   expect(afterRetry.syncQueue['book-1']).toBeUndefined();
   expect(afterRetry.readingState['book-1']?.pendingSync).toBe(false);
 });
@@ -417,7 +427,7 @@ it('continues syncing remaining books when markSyncFailure throws SQLITE_BUSY', 
   );
 
   expect(saveProgress).toHaveBeenCalledTimes(2);
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as typeof state;
+  const saved = readStoredSyncState<typeof state>();
   expect(saved.syncQueue['book-1']).toBeDefined();
   expect(saved.syncQueue['book-2']).toBeUndefined();
   expect(saved.readingState['book-2']?.pendingSync).toBe(false);
@@ -461,9 +471,7 @@ it('uses caller-local cancellation when two callers share a flush and only one a
   resolveUpload1();
   await expect(flushA).resolves.toBeUndefined();
 
-  const afterJoinerAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterJoinerAbort = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterJoinerAbort.syncQueue['book-1']).toBeUndefined();
   expect(afterJoinerAbort.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -504,9 +512,7 @@ it('uses caller-local cancellation when two callers share a flush and only one a
   resolveUpload2();
   await expect(joinerFlush).resolves.toBeUndefined();
 
-  const afterInitiatorAbort = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const afterInitiatorAbort = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(afterInitiatorAbort.syncQueue['book-1']).toBeUndefined();
   expect(afterInitiatorAbort.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -571,9 +577,7 @@ it('suppresses duplicate uploads after an app restart when confirmSync previousl
   expect(saveProgressAfterRestart).not.toHaveBeenCalled();
   expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
-  const confirmed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const confirmed = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(confirmed.syncQueue['book-1']).toBeUndefined();
   expect(confirmed.readingState['book-1']?.pendingSync).toBe(false);
 
@@ -710,7 +714,7 @@ it('stops flushing at a transport denial without counting skipped items as uploa
   await expect(flushProgress({ saveProgress } as never, 'server')).resolves.toBeUndefined();
   expect(saveProgress).toHaveBeenCalledTimes(2);
 
-  const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ExpandableFixture;
+  const saved = readStoredSyncState<ExpandableFixture>();
   expect(saved.syncQueue['book-1']).toBeUndefined();
   expect(saved.syncQueue['book-2']).toMatchObject({
     attemptCount: 0,
@@ -723,6 +727,8 @@ it('stops flushing at a transport denial without counting skipped items as uploa
 });
 
 it('does not confirm an interrupted intent from differing clock-skewed or newer remote progress', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-09-07T10:00:00.000Z'));
   const payloadJson = JSON.stringify({
     libraryId: 1,
     seriesId: 1,
@@ -731,10 +737,22 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     pageNum: 20,
     bookScrollId: '//body/p[20]',
   });
-  localStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify(pendingState('2026-09-07T10:00:00.000Z', payloadJson)),
-  );
+  const seeded = pendingState('2026-09-07T10:00:00.000Z', payloadJson);
+  seeded.serverConfig = {
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  } as never;
+  Object.assign(seeded.readingState['book-1'], {
+    serverPageNum: 5,
+    serverXpath: '//body/p[5]',
+    serverUpdatedAt: '2026-09-07T09:00:00.000Z',
+    syncRevision: 1,
+  });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(seeded));
 
   // Persist an interrupted intent from a failed upload attempt at 10:00Z.
   const initialSave = vi.fn().mockRejectedValueOnce(new Error('network timeout'));
@@ -743,7 +761,7 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
   );
   expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
 
-  // Case 1: Clock skew where an older remote location carries a future timestamp.
+  // Case 1: Clock skew where Kavita still matches the reading_state baseline retries the upload.
   const getSkewedRemote = vi.fn().mockResolvedValue({
     libraryId: 1,
     seriesId: 1,
@@ -758,9 +776,10 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     flushProgress({ getProgress: getSkewedRemote, saveProgress: saveBlocked } as never, 'server'),
   ).rejects.toThrow('1 reading progress item failed to sync.');
   expect(saveBlocked).toHaveBeenCalledOnce();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toContain('"status":"intent"');
 
-  // Case 2: Genuine newer remote update from another device must also leave pendingSync intact until resolved.
-  const getNewerRemote = vi.fn().mockResolvedValue({
+  // Case 2: Genuine newer remote update from another device clears the stale intent, skips POST, and keeps pendingSync intact.
+  const newerRemote = {
     libraryId: 1,
     seriesId: 1,
     volumeId: 1,
@@ -768,27 +787,42 @@ it('does not confirm an interrupted intent from differing clock-skewed or newer 
     pageNum: 80,
     bookScrollId: '//body/p[80]',
     lastModifiedUtc: '2026-09-07T10:05:00.000Z',
-  });
-  const saveBlockedAgain = vi.fn().mockRejectedValueOnce(new Error('still offline'));
+  };
+  const getNewerRemote = vi.fn().mockResolvedValue(newerRemote);
+  const saveShouldNotRun = vi.fn().mockResolvedValue(undefined);
   await expect(
     flushProgress(
-      { getProgress: getNewerRemote, saveProgress: saveBlockedAgain } as never,
+      { getProgress: getNewerRemote, saveProgress: saveShouldNotRun } as never,
       'server',
     ),
-  ).rejects.toThrow('1 reading progress item failed to sync.');
-  expect(saveBlockedAgain).toHaveBeenCalledOnce();
+  ).resolves.toBeUndefined();
+  expect(saveShouldNotRun).not.toHaveBeenCalled();
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
 
-  const stillPending = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as ReturnType<
-    typeof pendingState
-  >;
+  const stillPending = readStoredSyncState<ReturnType<typeof pendingState>>();
   expect(stillPending.syncQueue['book-1']).toBeDefined();
   expect(stillPending.readingState['book-1']?.pendingSync).toBe(true);
 
-  // When an outbound flush later succeeds (e.g. choosing local), the local payload uploads cleanly.
+  // Repeated flushes before conflict resolution still send zero POST requests.
+  await expect(
+    flushProgress(
+      { getProgress: getNewerRemote, saveProgress: saveShouldNotRun } as never,
+      'server',
+    ),
+  ).resolves.toBeUndefined();
+  expect(saveShouldNotRun).not.toHaveBeenCalled();
+
+  // Choosing the local position updates the saved server baseline first and uploads on the next flush.
+  const currentLocal = await database.getReadingState('book-1');
+  await expect(
+    database.acknowledgeConflictBaseline(book, newerRemote, currentLocal!),
+  ).resolves.toBe(true);
+
   const saveConfirmed = vi.fn().mockResolvedValueOnce(undefined);
   await expect(
     flushProgress({ getProgress: getNewerRemote, saveProgress: saveConfirmed } as never, 'server'),
   ).resolves.toBeUndefined();
+  expect(saveConfirmed).toHaveBeenCalledOnce();
   expect(saveConfirmed).toHaveBeenCalledWith(
     expect.objectContaining({ pageNum: 20, bookScrollId: '//body/p[20]' }),
     expect.any(AbortSignal),
@@ -879,8 +913,8 @@ it('records serverPageNum and serverXpath on readingState after flushProgress su
   expect(saveProgress).toHaveBeenCalledOnce();
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
     chapterLabel: 'Prologue',
-    serverPageNum: 1,
-    serverXpath: '//body/DocFragment[1]/body/p[2]',
+    serverPageNum: 0,
+    serverXpath: '//body/p[2]',
     pendingSync: false,
   });
 });
@@ -928,14 +962,122 @@ it('re-verifies the active sync_queue revision before client.saveProgress and sk
   expect(saveProgress).toHaveBeenCalledTimes(1);
   expect(saveProgress).toHaveBeenCalledWith(
     expect.objectContaining({
-      pageNum: 4,
-      bookScrollId: '//body/DocFragment[4]/body/p[9]',
+      pageNum: 3,
+      bookScrollId: '//body/p[9]',
     }),
     expect.any(AbortSignal),
   );
   await expect(database.getReadingState(book.id)).resolves.toMatchObject({
-    serverPageNum: 4,
-    serverXpath: '//body/DocFragment[4]/body/p[9]',
+    serverPageNum: 3,
+    serverXpath: '//body/p[9]',
     pendingSync: false,
   });
+});
+
+it('matches accepted receipts across routing rewrites and same-chapter rekeys while recording the receipt baseline', async () => {
+  await database.saveServer({
+    id: 'primary',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'primary_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+  const singleFileBook = {
+    ...book,
+    id: 'primary:1:10',
+    serverId: 'primary',
+    chapterId: 10,
+    downloadPath: 'books/primary-1-10.epub',
+    downloadStatus: 'available',
+    fileSize: 4096,
+    remoteFileSize: 4096,
+    downloadedBytes: 4096,
+    downloadedPages: 100,
+  };
+  await database.reconcileBooks('primary', [singleFileBook]);
+  await database.saveLocalProgress(
+    singleFileBook,
+    'epubcfi(/6/6!/4/4)',
+    '//body/DocFragment[3]/body/p[4]',
+    0.25,
+    2,
+  );
+
+  const realConfirm = database.confirmSync;
+  vi.spyOn(database, 'confirmSync')
+    .mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'))
+    .mockImplementation(realConfirm);
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+
+  await expect(flushProgress({ saveProgress } as never, 'primary')).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+
+  // Refresh metadata: volumeId changes, remote pages change (flipping incompatibleSpine), and single-file chapter migrates to multi-file ID.
+  const multiFileBook = {
+    ...singleFileBook,
+    id: 'primary:1:10:501',
+    volumeId: 99,
+    pages: 160,
+    fileSize: 8192,
+    remoteFileSize: 8192,
+    fileId: 501,
+    chapterEpubIndex: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+  };
+  const remapped = await database.reconcileBooks('primary', [multiFileBook]);
+  expect(remapped.get('primary:1:10')).toBe('primary:1:10:501');
+
+  await expect(flushProgress({ saveProgress } as never, 'primary')).resolves.toBeUndefined();
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(localStorage.getItem('turnleaf_unconfirmed_sync_v1')).toBeNull();
+  await expect(database.getReadingState('primary:1:10:501')).resolves.toMatchObject({
+    serverPageNum: 2,
+    serverXpath: '//body/p[4]',
+    pendingSync: false,
+  });
+});
+
+it('fences rekeyUnconfirmedUploads behind SyncStorageEpoch and supports cycle-safe swaps', async () => {
+  const epoch = unconfirmedUploads.getSyncStorageEpoch('primary');
+  await unconfirmedUploads.recordUnconfirmedUpload('primary', 'primary:1:10:501', {
+    status: 'accepted',
+    revision: 1,
+    updatedAt: '2026-09-07T01:00:00.000Z',
+    payload: '{"chapterId":10,"pageNum":12}',
+    serverUpdatedAt: '2026-09-07T01:00:01.000Z',
+  });
+  await unconfirmedUploads.recordUnconfirmedUpload('primary', 'primary:1:10:502', {
+    status: 'accepted',
+    revision: 2,
+    updatedAt: '2026-09-07T01:05:00.000Z',
+    payload: '{"chapterId":11,"pageNum":24}',
+    serverUpdatedAt: '2026-09-07T01:05:01.000Z',
+  });
+
+  await unconfirmedUploads.rekeyUnconfirmedUploads(
+    'primary',
+    new Map([
+      ['primary:1:10:501', 'primary:1:10:502'],
+      ['primary:1:10:502', 'primary:1:10:501'],
+    ]),
+    { expectedEpoch: epoch },
+  );
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:501')).toMatchObject({
+    revision: 2,
+  });
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:502')).toMatchObject({
+    revision: 1,
+  });
+
+  await unconfirmedUploads.clearUnconfirmedUploads('primary');
+  await unconfirmedUploads.rekeyUnconfirmedUploads(
+    'primary',
+    new Map([['primary:1:10:501', 'primary:1:10:503']]),
+    { expectedEpoch: epoch },
+  );
+  expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:503')).toBeUndefined();
 });

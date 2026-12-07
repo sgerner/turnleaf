@@ -4,7 +4,8 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { focusViewEntry } from './lib/a11y/modal-focus';
+  import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
+  import ConfirmDialog from './lib/components/ConfirmDialog.svelte';
   import Onboarding from './lib/components/Onboarding.svelte';
   import Library from './lib/components/Library.svelte';
   import DiagnosticsPanel from './lib/components/DiagnosticsPanel.svelte';
@@ -59,6 +60,7 @@
     hasPendingCleanupWork,
     hasPendingServerIdentityGate,
     parsePendingCleanupJournal,
+    parseServerIdentityBinding,
     parseStaleCredentialRefs,
     PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
@@ -68,6 +70,16 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
+  import { exportTextDocument } from './lib/native/document-export';
+  import {
+    collectLibraryReadingNotes,
+    copyTextWithExecFallback,
+    createNotesExportFileName,
+    createReadingNotesServerBinding,
+    READING_NOTE_PREFERENCE_PREFIXES,
+    serializeReadingNotesBackup,
+    type ReadingNotesBookBackup,
+  } from './lib/reader/notes-backup';
   import {
     createStartupNetworkHandoff,
     hasActiveTransport,
@@ -165,6 +177,14 @@
   let booting = $state(Capacitor.isNativePlatform());
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
+  let recoverableStartupNotes = $state<ReadingNotesBookBackup[] | null>(null);
+  let resetConfirmState = $state<{
+    opener: HTMLElement | null;
+    backupMessage?: string | undefined;
+    error?: string | undefined;
+  } | null>(null);
+  let resetConfirmRef = $state<{ requestCancel: () => void } | null>(null);
+  let removeResetBackHandler: (() => void) | null = null;
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
   let savedCredentialUnreadable = $state(false);
@@ -221,6 +241,8 @@
     disposeActiveNetworkHandoff();
     booting = true;
     startupError = null;
+    recoverableStartupNotes = null;
+    closeResetConfirmDialog();
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
@@ -424,6 +446,7 @@
         detail: 'database-open-failed',
       });
       startupError = 'app.error.databaseOpenFailed';
+      void probeRecoverableStartupNotes(generation);
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
         networkHandoff.dispose();
@@ -476,10 +499,144 @@
 
   onDestroy(() => {
     destroyed = true;
+    closeResetConfirmDialog();
     disposeActiveNetworkHandoff();
     void backListenerHandle?.remove();
     backListenerHandle = null;
   });
+
+  function closeResetConfirmDialog(): void {
+    removeResetBackHandler?.();
+    removeResetBackHandler = null;
+    resetConfirmState = null;
+  }
+
+  function openResetConfirmDialog(opener: HTMLElement | null): void {
+    closeResetConfirmDialog();
+    resetConfirmState = { opener };
+    removeResetBackHandler = registerBackHandler(() => {
+      if (!resetConfirmState) return false;
+      resetConfirmRef?.requestCancel();
+      return true;
+    });
+  }
+
+  async function probeRecoverableStartupNotes(generation: number): Promise<void> {
+    if (
+      !('getPreferencesByPrefix' in database) ||
+      typeof database.getPreferencesByPrefix !== 'function'
+    ) {
+      return;
+    }
+    try {
+      const notePreferences = await database.getPreferencesByPrefix(
+        READING_NOTE_PREFERENCE_PREFIXES,
+      );
+      if (destroyed || !mounted || generation !== loadGeneration) return;
+      const items = collectLibraryReadingNotes(notePreferences, []);
+      recoverableStartupNotes = items.length > 0 ? items : null;
+    } catch {
+      // Leave recoverableStartupNotes null when preferences cannot be read.
+    }
+  }
+
+  async function exportStartupRecoveryBackup(): Promise<boolean> {
+    if (!resetConfirmState) return false;
+    resetConfirmState = {
+      ...resetConfirmState,
+      error: undefined,
+      backupMessage: undefined,
+    };
+    try {
+      const saved = await getServer().catch(() => null);
+      const [notePreferences, bindingPreferences, savedBooks] = await Promise.all([
+        'getPreferencesByPrefix' in database &&
+        typeof database.getPreferencesByPrefix === 'function'
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+          : Promise.resolve(null),
+        getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
+        saved
+          ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      let items = notePreferences
+        ? collectLibraryReadingNotes(notePreferences, savedBooks, saved?.id)
+        : (recoverableStartupNotes ?? []);
+      if (items.length === 0 && notePreferences) {
+        items = collectLibraryReadingNotes(notePreferences, savedBooks);
+      }
+      if (items.length === 0) {
+        if (resetConfirmState) {
+          resetConfirmState = {
+            ...resetConfirmState,
+            backupMessage: t('notesBackup.emptyLibrary'),
+          };
+        }
+        return false;
+      }
+      const parsedBinding =
+        saved && bindingPreferences
+          ? parseServerIdentityBinding(
+              bindingPreferences.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY),
+              saved.id,
+            )
+          : null;
+      const identity =
+        parsedBinding &&
+        !parsedBinding.corrupted &&
+        (parsedBinding.accountKey || parsedBinding.libraryFingerprint.trim())
+          ? {
+              accountKey: parsedBinding.accountKey,
+              libraryFingerprint: parsedBinding.libraryFingerprint,
+            }
+          : undefined;
+      const serverBinding = await createReadingNotesServerBinding(
+        saved?.baseUrl ?? 'https://turnleaf.local',
+        identity,
+      );
+      const content = serializeReadingNotesBackup(items, serverBinding);
+      let statusMessage = '';
+      try {
+        const outcome = await exportTextDocument({
+          fileName: createNotesExportFileName('json'),
+          content,
+          mimeType: 'application/json',
+        });
+        if (outcome.kind === 'saved') {
+          statusMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
+        } else if (outcome.kind === 'downloaded') {
+          statusMessage = t('notesBackup.downloaded');
+        }
+      } catch {
+        const copied = await copyTextWithExecFallback(content);
+        statusMessage = copied ? t('notesBackup.copied') : t('notesBackup.readFailed');
+      }
+      if (statusMessage && resetConfirmState) {
+        if (statusMessage === t('notesBackup.readFailed')) {
+          resetConfirmState = {
+            ...resetConfirmState,
+            error: statusMessage,
+          };
+        } else {
+          resetConfirmState = {
+            ...resetConfirmState,
+            backupMessage: statusMessage,
+          };
+        }
+      }
+    } catch (cause) {
+      if (resetConfirmState) {
+        resetConfirmState = {
+          ...resetConfirmState,
+          error:
+            cause instanceof Error && cause.message === t('notesBackup.error.tooLarge')
+              ? cause.message
+              : t('notesBackup.readFailed'),
+        };
+      }
+    }
+    return false;
+  }
 
   async function repairLocalData(): Promise<void> {
     const preservedTheme = uiTheme;
@@ -994,7 +1151,13 @@
                     class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
                     type="button"
                     disabled={repairing}
-                    onclick={() => {
+                    onclick={(event) => {
+                      if (recoverableStartupNotes && recoverableStartupNotes.length > 0) {
+                        openResetConfirmDialog(
+                          (event.currentTarget as HTMLElement | null) ?? activeElement(),
+                        );
+                        return;
+                      }
                       if (window.confirm(t('app.resetLocalDataConfirm'))) {
                         void repairLocalData();
                       }
@@ -1051,6 +1214,34 @@
       </div>
     {/if}
   </div>
+  {#if resetConfirmState}
+    {@const activeResetConfirm = resetConfirmState}
+    <ConfirmDialog
+      bind:this={resetConfirmRef}
+      title={t('app.resetLocalDataConfirmTitle')}
+      description={t('app.resetLocalDataConfirm')}
+      confirmLabel={t('app.resetLocalData')}
+      busyLabel={t('app.resetting')}
+      secondaryLabel={t('notesBackup.exportBackupFirst')}
+      secondaryBusyLabel={t('notesBackup.exportingBackup')}
+      secondaryTone="surface"
+      onSecondary={() => exportStartupRecoveryBackup()}
+      busy={repairing}
+      errorMessage={activeResetConfirm.error}
+      opener={activeResetConfirm.opener}
+      onCancel={closeResetConfirmDialog}
+      onConfirm={async () => {
+        closeResetConfirmDialog();
+        await repairLocalData();
+      }}
+    >
+      {#if activeResetConfirm.backupMessage}
+        <p class="break-words text-surface-700-300" role="status">
+          {activeResetConfirm.backupMessage}
+        </p>
+      {/if}
+    </ConfirmDialog>
+  {/if}
 </div>
 
 <style>

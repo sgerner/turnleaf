@@ -2,22 +2,50 @@ import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCdpClient } from './android-cdp.mjs';
+import { openBookLabel } from '../src/lib/a11y/book-labels';
+import { reconcileBooksInTransaction } from '../src/lib/database/database';
+import { createMemorySqliteDatabase } from '../src/lib/database/fixtures/sqlite-test-adapter';
+import { testServer } from '../src/lib/database/fixtures/test-records';
 import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import {
+  hasCompleteSeriesSummary,
+  mapSeriesToBooks,
+  partitionSeriesDelta,
+  toSeriesFingerprint,
+} from '../src/lib/kavita/mapper';
+import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import {
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
+  chapterLinkClick,
   chapterPosition,
+  continueReadingNextVolume,
   createJourneyEpub,
+  excursionControlsVisible,
+  followChapterLinkExcursion,
   installCspMonitor,
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
+  jumpViaContents,
+  readSqliteSeriesFingerprints,
+  returnFromExcursion,
+  seriesTitle,
+  setReaderFontSize,
+  settledChapter,
   startFixture,
+  stepBackToChapter,
   styledChapter,
+  title,
+  triggerManualReaderSync,
+  turnUntilBookEnd,
   turnUntilChapter,
   turnUntilMidChapter,
+  volumeTwoTitle,
   waitForStableChapterPosition,
+  waitForStableCompletionUpload,
+  waitForStableMidChapterPosition,
   waitForStablePassageUpload,
 } from './android-reading-journey.mjs';
 
@@ -194,10 +222,10 @@ describe('Android reading journey fixture', () => {
   });
 
   it('waits for the restored passage to remain the latest progress upload', async () => {
-    const path = '/DocFragment[2]/body/p[2]';
-    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
+    const path = '/body/p[2]';
+    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `/${path}` }];
 
-    await expect(waitForStablePassageUpload(uploads, 0, path)).resolves.toEqual(uploads[0]);
+    await expect(waitForStablePassageUpload(uploads, 0, path, 1)).resolves.toEqual(uploads[0]);
   });
 
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
@@ -348,6 +376,7 @@ describe('Android reading journey fixture', () => {
     expect(archiveText).toContain('/hostile/packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-packaged-import.css');
     expect(archiveText).toContain('/hostile/escaped-bg.png');
+    expect(archiveText).toContain('id="chapter1-link" href="chapter1.xhtml"');
     expect(fixture.hostileRequests).toEqual([]);
 
     const simulatedLeak = await fetch(`http://127.0.0.1:${fixture.port}/hostile/img-src.png`);
@@ -488,8 +517,141 @@ describe('Android reading journey fixture', () => {
       return false;
     });
 
-    await turnUntilChapter({ evaluate }, 2);
+    await expect(turnUntilChapter({ evaluate }, 2)).resolves.toBeUndefined();
     expect(page).toBe(2);
+  });
+
+  it('activates chapter links, Contents jumps, reader font size, excursion probes, and manual Sync', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <button aria-label="Show reading controls"></button>
+        <button aria-label="Contents"></button>
+        <button aria-label="Text, reading appearance"></button>
+        <button data-reader-focus="sync-latest"></button>
+        <div id="reader-contents"><button>Chapter 2</button></div>
+        <div id="reader-appearance">
+          <input aria-label="Text size" value="18" />
+          <button aria-label="Close reading appearance"></button>
+        </div>
+        <div aria-label="Reading excursion controls"></div>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const frame = dom.window.document.createElement('iframe');
+    dom.window.document.body.appendChild(frame);
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 2</h1><p style="font-size: 34px"><a id="chapter1-link" href="chapter1.xhtml">Previous</a></p>';
+
+    const linkClicked = vi.fn();
+    frame.contentDocument.querySelector('#chapter1-link').addEventListener('click', (event) => {
+      event.preventDefault();
+      linkClicked();
+    });
+    const tocClicked = vi.fn();
+    dom.window.document
+      .querySelector('#reader-contents button')
+      .addEventListener('click', tocClicked);
+    const syncClicked = vi.fn();
+    dom.window.document
+      .querySelector('[data-reader-focus="sync-latest"]')
+      .addEventListener('click', syncClicked);
+
+    const web = {
+      evaluate: async (expression) => dom.window.eval(expression),
+    };
+
+    expect(await web.evaluate(excursionControlsVisible)).toBe(true);
+    expect(await web.evaluate(chapterLinkClick(2, '#chapter1-link'))).toBe(true);
+    expect(linkClicked).toHaveBeenCalledOnce();
+
+    await jumpViaContents(web, 'Chapter 2');
+    expect(tocClicked).toHaveBeenCalledOnce();
+
+    await setReaderFontSize(web, 2, 34);
+    expect(dom.window.document.querySelector('[aria-label="Text size"]').value).toBe('34');
+
+    await triggerManualReaderSync(web);
+    expect(syncClicked).toHaveBeenCalledOnce();
+
+    dom.window.document.querySelector('[aria-label="Reading excursion controls"]').remove();
+    expect(await web.evaluate(excursionControlsVisible)).toBe(false);
+    dom.window.close();
+  });
+
+  it('clicks link, Return, and Previous page triggers once and waits for settled chapter title', async () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><head><title>Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf</title></head><body>
+        <button aria-label="Previous page"></button>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const frame = dom.window.document.createElement('iframe');
+    dom.window.document.body.appendChild(frame);
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 1</h1><p><a id="internal-link" href="chapter2.xhtml">Jump</a></p>';
+
+    const web = {
+      evaluate: async (expression) => dom.window.eval(expression),
+    };
+
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+    frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+    expect(await web.evaluate(settledChapter(2))).toBe(false);
+    dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf';
+    frame.contentDocument.body.innerHTML =
+      '<h1>Chapter 1</h1><p><a id="internal-link" href="chapter2.xhtml">Jump</a></p>';
+
+    let linkClicks = 0;
+    frame.contentDocument.querySelector('#internal-link').addEventListener('click', (event) => {
+      event.preventDefault();
+      linkClicks += 1;
+      frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+      setTimeout(() => {
+        const bar = dom.window.document.createElement('div');
+        bar.setAttribute('aria-label', 'Reading excursion controls');
+        const returnButton = dom.window.document.createElement('button');
+        returnButton.setAttribute('aria-label', 'Return to previous reading location');
+        returnButton.addEventListener('click', () => {
+          returnClicks += 1;
+          frame.contentDocument.body.innerHTML = '<h1>Chapter 1</h1>';
+          setTimeout(() => {
+            bar.remove();
+            dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 1 · Turnleaf';
+          }, 300);
+        });
+        bar.appendChild(returnButton);
+        dom.window.document.body.appendChild(bar);
+        dom.window.document.title = 'Turnleaf CI EPUB · Chapter 2 · page 1 · Turnleaf';
+      }, 300);
+    });
+
+    let returnClicks = 0;
+    let prevClicks = 0;
+    dom.window.document
+      .querySelector('[aria-label="Previous page"]')
+      .addEventListener('click', () => {
+        prevClicks += 1;
+        frame.contentDocument.body.innerHTML = '<h1>Chapter 1</h1>';
+        setTimeout(() => {
+          dom.window.document.title = 'Turnleaf CI EPUB · Chapter 1 · page 2 · Turnleaf';
+        }, 300);
+      });
+
+    await followChapterLinkExcursion(web, 1, '#internal-link', 2);
+    expect(linkClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(2))).toBe(true);
+
+    await returnFromExcursion(web, 1);
+    expect(returnClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+
+    frame.contentDocument.body.innerHTML = '<h1>Chapter 2</h1>';
+    dom.window.document.title = 'Turnleaf CI EPUB · Chapter 2 · page 1 · Turnleaf';
+    await stepBackToChapter(web, 1);
+    expect(prevClicks).toBe(1);
+    expect(await web.evaluate(settledChapter(1))).toBe(true);
+
+    dom.window.close();
   });
 
   it('serves unauthenticated 503 connectivity checks without recording offline or 404 requests', async () => {
@@ -503,6 +665,399 @@ describe('Android reading journey fixture', () => {
     expect(fixture.notFoundPaths).toEqual([]);
   });
 
+  it('serves a two-volume series, tracks final-page completion uploads, and verifies Volume 2 continuation', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const detailBefore = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=1`, {
+        headers,
+      })
+    ).json();
+    expect(detailBefore.volumes).toHaveLength(2);
+    expect(detailBefore.volumes[0].chapters[0]).toMatchObject({
+      id: 1,
+      title,
+      pages: 2,
+      pagesRead: 0,
+    });
+    expect(detailBefore.volumes[1].chapters[0]).toMatchObject({
+      id: 2,
+      title: volumeTwoTitle,
+      pages: 2,
+      pagesRead: 0,
+    });
+
+    let progressPercent = 50;
+    const web = {
+      evaluate: vi.fn(async (expression) => {
+        if (expression.includes('.reader-progress')) return progressPercent;
+        if (expression.includes('Next page')) {
+          progressPercent = Math.min(100, progressPercent + 25);
+          return true;
+        }
+        return false;
+      }),
+    };
+    await expect(turnUntilBookEnd(web)).resolves.toBe(100);
+
+    await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 2,
+        bookScrollId: '//body/p[12]',
+      }),
+    });
+    await expect(waitForStableCompletionUpload(fixture.uploads, 0, 2)).resolves.toMatchObject({
+      chapterId: 1,
+      pageNum: 2,
+      bookScrollId: '//body/p[12]',
+    });
+
+    const chapterOneProgress = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=1`, {
+        headers,
+      })
+    ).json();
+    const chapterTwoProgress = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=2`, {
+        headers,
+      })
+    ).json();
+    expect(chapterOneProgress.pageNum).toBe(2);
+    expect(chapterTwoProgress.pageNum).toBe(0);
+
+    const dom = new JSDOM(
+      `<main>
+        <button type="button">
+          <p>Continue reading · Next volume</p>
+          <h2>${volumeTwoTitle}</h2>
+        </button>
+        <article>
+          <button data-book-open aria-label="Open ${volumeTwoTitle}, 0% complete"></button>
+        </article>
+      </main>`,
+      { runScripts: 'outside-only' },
+    );
+    expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(true);
+
+    const unfinishedCard = dom.window.document.createElement('button');
+    unfinishedCard.setAttribute('data-book-open', '');
+    unfinishedCard.setAttribute('aria-label', `Open ${title}, ${seriesTitle}, 50% complete`);
+    dom.window.document.querySelector('main').append(unfinishedCard);
+    expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(false);
+    dom.window.close();
+
+    const seriesJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
+    ).json();
+    const mappedBooks = mapSeriesToBooks(
+      'ci-server',
+      normalizeSeriesPage(seriesJson)[0],
+      normalizeSeriesDetail(detailBefore),
+    );
+    expect(mappedBooks).toHaveLength(2);
+    const downloadedMidVolumeOne = {
+      ...mappedBooks[0],
+      downloadPath: 'books/ci-vol1.epub',
+      pagesRead: 1,
+    };
+    expect(openBookLabel(downloadedMidVolumeOne)).toBe(
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+    );
+
+    const startPage = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'Start passage',
+      progress: 50,
+    };
+    const midCandidate = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 2,
+      passage: 'Mid passage',
+      progress: 60,
+    };
+    const midSamples = [
+      { ...midCandidate, progress: 100 },
+      midCandidate,
+      midCandidate,
+      midCandidate,
+      midCandidate,
+    ];
+    let midIdx = 0;
+    await expect(
+      waitForStableMidChapterPosition(
+        { evaluate: async () => midSamples[midIdx++] ?? midCandidate },
+        2,
+        startPage,
+      ),
+    ).resolves.toEqual(midCandidate);
+    expect(midIdx).toBe(5);
+  });
+
+  it('emits created on /api/Series/v2 without lastModifiedUtc, persists series_fingerprints in SQLite, and reconciles delta and manual refreshes', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+
+    const rawSeriesRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, {
+      headers: { 'x-api-key': 'turnleaf-ci-only' },
+    });
+    expect(rawSeriesRes.status).toBe(200);
+    const rawSeries = await rawSeriesRes.json();
+    expect(rawSeries).toHaveLength(1);
+    expect(rawSeries[0]).toMatchObject({
+      id: 1,
+      libraryId: 1,
+      name: 'Turnleaf CI EPUB Series',
+      pages: 4,
+      pagesRead: 0,
+      created: '2026-09-01T00:00:00Z',
+      lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+    });
+    expect('lastModifiedUtc' in rawSeries[0]).toBe(false);
+
+    const { db, adapter } = await createMemorySqliteDatabase(testServer);
+    try {
+      const sqliteWeb = {
+        evaluate: async (expression) => {
+          const fakeWindow = {
+            Capacitor: {
+              Plugins: {
+                CapacitorSQLite: {
+                  query: ({ statement, values }) => adapter.query(statement, values),
+                },
+              },
+            },
+          };
+          return Function('Capacitor', `return (${expression});`)(fakeWindow.Capacitor);
+        },
+      };
+
+      const fetchSeriesList = async () => {
+        const res = await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2?pageNumber=1`, {
+          headers: { 'x-api-key': 'turnleaf-ci-only' },
+        });
+        expect(res.status).toBe(200);
+        return normalizeSeriesPage(await res.json(), new Set([1]));
+      };
+      const fetchSeriesDetail = async (seriesId) => {
+        const res = await fetch(
+          `http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=${seriesId}`,
+          {
+            headers: { 'x-api-key': 'turnleaf-ci-only' },
+          },
+        );
+        expect(res.status).toBe(200);
+        return normalizeSeriesDetail(await res.json());
+      };
+
+      const initialSeries = await fetchSeriesList();
+      expect(initialSeries).toHaveLength(1);
+      expect(hasCompleteSeriesSummary(initialSeries[0])).toBe(true);
+
+      const initialDetail = await fetchSeriesDetail(1);
+      const initialBooks = mapSeriesToBooks(testServer.id, initialSeries[0], initialDetail);
+      expect(
+        openBookLabel({
+          ...initialBooks[0],
+          downloadPath: 'books/field-notes.epub',
+          pagesRead: 1,
+        }),
+      ).toBe(
+        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+      );
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        initialBooks,
+        '2026-09-02T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(initialSeries[0])],
+        },
+      );
+
+      const storedFingerprints = await readSqliteSeriesFingerprints(sqliteWeb);
+      expect(storedFingerprints).toHaveLength(1);
+      expect(storedFingerprints[0]).toMatchObject({
+        server_id: testServer.id,
+        series_id: 1,
+        library_id: 1,
+        name: 'Turnleaf CI EPUB Series',
+        format: 3,
+        pages: 4,
+        pages_read: 0,
+        created: '2026-09-01T00:00:00Z',
+        last_chapter_added_utc: '2026-09-01T00:00:00Z',
+      });
+
+      // Unchanged automatic delta refresh skips getSeriesDetail
+      const detailCountBeforeDelta = fixture.seriesDetailRequests;
+      const unchangedSeries = await fetchSeriesList();
+      const fingerprintMap = new Map(
+        storedFingerprints.map((row) => [
+          Number(row.series_id),
+          {
+            seriesId: Number(row.series_id),
+            libraryId: Number(row.library_id),
+            name: row.name === null ? undefined : String(row.name),
+            format: Number(row.format),
+            pages: Number(row.pages),
+            pagesRead: row.pages_read === null ? undefined : Number(row.pages_read),
+            created: String(row.created),
+            latestReadDate: String(row.latest_read_date),
+            lastChapterAddedUtc: String(row.last_chapter_added_utc),
+            ...(row.cover_token ? { coverToken: String(row.cover_token) } : {}),
+          },
+        ]),
+      );
+      const syncState = {
+        fingerprints: fingerprintMap,
+        seriesIdsWithBooks: new Set([1]),
+      };
+      const deltaUnchanged = partitionSeriesDelta(unchangedSeries, syncState);
+      expect(deltaUnchanged.seriesToFetch).toEqual([]);
+      expect([...deltaUnchanged.unchangedSeriesIds]).toEqual([1]);
+      expect(deltaUnchanged.allLocalSeriesUnchanged).toBe(true);
+      expect(fixture.seriesDetailRequests).toBe(detailCountBeforeDelta);
+
+      // Mutate chapters in series-detail without changing SeriesDto summary fields:
+      // delta refresh still sees unchanged summary, while manual bypass refresh fetches series-detail and adds chapter 2
+      fixture.setExtraChapter(true);
+      const seriesWithExtraChapter = await fetchSeriesList();
+      expect(partitionSeriesDelta(seriesWithExtraChapter, syncState).seriesToFetch).toEqual([]);
+
+      const addedDetail = await fetchSeriesDetail(1);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        mapSeriesToBooks(testServer.id, seriesWithExtraChapter[0], addedDetail),
+        '2026-09-03T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(seriesWithExtraChapter[0])],
+        },
+      );
+      const booksAfterAdd = (
+        await adapter.query(
+          'SELECT id, title, remote_available FROM books WHERE server_id = ? ORDER BY id ASC',
+          [testServer.id],
+        )
+      ).values;
+      expect(booksAfterAdd.map((row) => row.id)).toEqual([
+        'server:1:1',
+        'server:1:2',
+        'server:1:3',
+      ]);
+
+      // Mark chapter 1 downloaded, then delete the added chapter and revise chapter 1 with unchanged SeriesDto summary:
+      // manual refresh evicts the deleted chapter, keeps volume 2, and preserves the old download offline when identity changes.
+      await adapter.run(
+        `UPDATE books SET download_path = 'books/field-notes.epub', download_status = 'available', file_size = 2048 WHERE id = ?`,
+        ['server:1:1'],
+      );
+      fixture.setExtraChapter(false);
+      fixture.setChapterTitle('Turnleaf CI EPUB (Revised)');
+
+      const editedSeries = await fetchSeriesList();
+      const editedDetail = await fetchSeriesDetail(1);
+      const editedBooks = mapSeriesToBooks(testServer.id, editedSeries[0], editedDetail);
+      expect(
+        openBookLabel({
+          ...editedBooks[0],
+          downloadPath: 'books/field-notes.epub',
+          pagesRead: 1,
+        }),
+      ).toBe(
+        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+      );
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        editedBooks,
+        '2026-09-04T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(editedSeries[0])],
+        },
+      );
+
+      const booksAfterManualRefresh = (
+        await adapter.query(
+          'SELECT id, title, download_status, remote_available FROM books WHERE server_id = ? ORDER BY id ASC',
+          [testServer.id],
+        )
+      ).values;
+      expect(booksAfterManualRefresh.map((row) => row.id)).toEqual([
+        'server:1:1',
+        'server:1:1:offline',
+        'server:1:2',
+      ]);
+      expect(booksAfterManualRefresh[0]).toMatchObject({
+        id: 'server:1:1',
+        title: 'Turnleaf CI EPUB (Revised)',
+        download_status: 'none',
+        remote_available: 1,
+      });
+      expect(booksAfterManualRefresh[1]).toMatchObject({
+        id: 'server:1:1:offline',
+        title: 'Turnleaf CI EPUB',
+        download_status: 'available',
+        remote_available: 0,
+      });
+
+      // Uploading reading progress changes pagesRead on /api/Series/v2 so automatic delta refresh updates series_fingerprints
+      const progressRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': 'turnleaf-ci-only',
+        },
+        body: JSON.stringify({ chapterId: 1, pageNum: 1 }),
+      });
+      expect(progressRes.status).toBe(200);
+
+      const progressedSeries = await fetchSeriesList();
+      const deltaProgressed = partitionSeriesDelta(progressedSeries, syncState);
+      expect(deltaProgressed.seriesToFetch.map((s) => s.id)).toEqual([1]);
+
+      const progressedDetail = await fetchSeriesDetail(1);
+      await reconcileBooksInTransaction(
+        adapter,
+        testServer.id,
+        mapSeriesToBooks(testServer.id, progressedSeries[0], progressedDetail),
+        '2026-09-05T00:00:00.000Z',
+        false,
+        null,
+        {
+          seriesFingerprints: [toSeriesFingerprint(progressedSeries[0])],
+        },
+      );
+      const updatedFingerprints = await readSqliteSeriesFingerprints(sqliteWeb);
+      expect(updatedFingerprints).toHaveLength(1);
+      expect(updatedFingerprints[0]).toMatchObject({
+        server_id: testServer.id,
+        series_id: 1,
+        pages: 4,
+        pages_read: 1,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it('gates EPUB downloads until aborted or released and exposes the optional secondary catalog book', async () => {
     const fixture = await startFixture({ gateDownloads: true });
     fixtures.push(fixture);
@@ -512,13 +1067,27 @@ describe('Android reading journey fixture', () => {
       headers: { 'x-api-key': 'turnleaf-ci-only' },
     });
     expect(await seriesResponse.json()).toEqual([
-      expect.objectContaining({ id: 1, name: 'Turnleaf CI EPUB' }),
+      expect.objectContaining({ id: 1, name: seriesTitle }),
       expect.objectContaining({ id: 2, name: 'Zz Pending EPUB' }),
     ]);
 
+    const secondaryDetail = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=2`, {
+        headers: { 'x-api-key': 'turnleaf-ci-only' },
+      })
+    ).json();
+    expect(secondaryDetail.volumes).toHaveLength(1);
+    expect(secondaryDetail.volumes[0].chapters[0]).toMatchObject({
+      id: 3,
+      volumeId: 3,
+      title: 'Zz Pending EPUB',
+      pages: 2,
+      pagesRead: 0,
+    });
+
     const abortController = new AbortController();
     const cancelledFetch = fetch(
-      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=2`,
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=3`,
       {
         headers: { 'x-api-key': 'turnleaf-ci-only' },
         signal: abortController.signal,
