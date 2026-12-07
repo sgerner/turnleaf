@@ -3,7 +3,6 @@ import type { Plugin } from 'vite';
 export const EPUBJS_XMLDOM_STUB_ID = '\0turnleaf:epubjs-stub:xmldom';
 export const EPUBJS_LOCALFORAGE_STUB_ID = '\0turnleaf:epubjs-stub:localforage';
 export const EPUBJS_STORE_STUB_ID = '\0turnleaf:epubjs-stub:store';
-export const EPUBJS_CONTINUOUS_MANAGER_STUB_ID = '\0turnleaf:epubjs-stub:continuous-manager';
 
 const EPUBJS_STUB_SPECIFIERS = new Map<string, string>([
   ['@xmldom/xmldom', EPUBJS_XMLDOM_STUB_ID],
@@ -12,10 +11,6 @@ const EPUBJS_STUB_SPECIFIERS = new Map<string, string>([
   ['./store.js', EPUBJS_STORE_STUB_ID],
   ['./store/index', EPUBJS_STORE_STUB_ID],
   ['./store/index.js', EPUBJS_STORE_STUB_ID],
-  ['./managers/continuous', EPUBJS_CONTINUOUS_MANAGER_STUB_ID],
-  ['./managers/continuous.js', EPUBJS_CONTINUOUS_MANAGER_STUB_ID],
-  ['./managers/continuous/index', EPUBJS_CONTINUOUS_MANAGER_STUB_ID],
-  ['./managers/continuous/index.js', EPUBJS_CONTINUOUS_MANAGER_STUB_ID],
 ]);
 
 const EPUBJS_XMLDOM_STUB_CODE = [
@@ -31,7 +26,6 @@ const EPUBJS_STUB_MODULES = new Map<string, string>([
   [EPUBJS_XMLDOM_STUB_ID, EPUBJS_XMLDOM_STUB_CODE],
   [EPUBJS_LOCALFORAGE_STUB_ID, EPUBJS_DEFAULT_UNDEFINED_STUB_CODE],
   [EPUBJS_STORE_STUB_ID, EPUBJS_DEFAULT_UNDEFINED_STUB_CODE],
-  [EPUBJS_CONTINUOUS_MANAGER_STUB_ID, EPUBJS_DEFAULT_UNDEFINED_STUB_CODE],
 ]);
 
 export function isEpubjsImporter(importer: string | undefined): boolean {
