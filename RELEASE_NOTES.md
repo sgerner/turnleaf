@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test: diagnose offline progress journey state
 - fix: stage unmatched reading notes in preferences during backup restore
 - test: restore PR 550 refresh regression coverage
 - fix: revalidate catalog on manual refresh and download errors
