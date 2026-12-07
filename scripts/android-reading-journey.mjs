@@ -1022,7 +1022,6 @@ export async function waitForStablePassageUpload(
 ) {
   let previousPayload = null;
   let consecutiveSamples = 0;
-  const expectsDocFragment = expectedPath.includes('/DocFragment[');
   return waitFor('stable upload of the expected passage', () => {
     const progress = uploads.slice(startIndex).at(-1);
     if (
@@ -1031,7 +1030,7 @@ export async function waitForStablePassageUpload(
       progress.pageNum !== expectedPageNum ||
       typeof progress.bookScrollId !== 'string' ||
       !progress.bookScrollId.includes(expectedPath) ||
-      progress.bookScrollId.includes('/DocFragment[') !== expectsDocFragment
+      progress.bookScrollId.includes('/DocFragment[')
     ) {
       previousPayload = null;
       consecutiveSamples = 0;
@@ -1826,11 +1825,7 @@ async function run() {
     await waitFor('link excursion controls cleared after Stay here', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });
-    await waitForStablePassageUpload(
-      fixture.uploads,
-      uploadsBeforeLinkStaySync,
-      '/DocFragment[1]/body/h1[1]',
-    );
+    await waitForStablePassageUpload(fixture.uploads, uploadsBeforeLinkStaySync, '/body/h1[1]');
 
     const uploadsBeforeJumpSync = fixture.uploads.length;
     await jumpViaContents(web, 'Chapter 2');
@@ -1843,11 +1838,7 @@ async function run() {
     await waitFor('jump excursion flushed and cleared by manual Sync', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });
-    await waitForStablePassageUpload(
-      fixture.uploads,
-      uploadsBeforeJumpSync,
-      '/DocFragment[2]/body/h1[1]',
-    );
+    await waitForStablePassageUpload(fixture.uploads, uploadsBeforeJumpSync, '/body/h1[1]');
     const completionUploadStart = fixture.uploads.length;
     await turnUntilBookEnd(web);
     await waitForStableCompletionUpload(fixture.uploads, completionUploadStart, 2);

@@ -228,13 +228,6 @@ describe('Android reading journey fixture', () => {
     await expect(waitForStablePassageUpload(uploads, 0, path, 1)).resolves.toEqual(uploads[0]);
   });
 
-  it('retains the expected DocFragment in chapter-scoped progress uploads', async () => {
-    const path = '/DocFragment[1]/body/h1[1]';
-    const uploads = [{ chapterId: 1, pageNum: 1, bookScrollId: `//body${path}` }];
-
-    await expect(waitForStablePassageUpload(uploads, 0, path, 1)).resolves.toEqual(uploads[0]);
-  });
-
   it('serves series covers as PNG with zero 404 responses and enforces the API key', async () => {
     const fixture = await startFixture();
     fixtures.push(fixture);
