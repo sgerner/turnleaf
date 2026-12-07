@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: guard continuous scroll hooks, keyboard stepping, jumps, focus, and layout
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

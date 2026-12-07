@@ -9703,10 +9703,27 @@
     overscroll-behavior-y: contain;
   }
 
+  .reader-shell[data-flow='scrolled'][data-axis='vertical']
+    .reader-viewport
+    :global(.epub-container) {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+  }
+
   .reader-shell[data-flow='scrolled'] .reader-viewport :global(.epub-view + .epub-view) {
     border-top: 1px solid color-mix(in oklab, var(--reader-text) 14%, transparent);
     margin-top: 1.5rem;
     padding-top: 1.5rem;
+  }
+
+  .reader-shell[data-flow='scrolled'][data-axis='vertical']
+    .reader-viewport
+    :global(.epub-view + .epub-view) {
+    border-top: 0;
+    margin-top: 0;
+    padding-top: 0;
   }
 
   .reader-viewport :global(.epub-view > svg) {

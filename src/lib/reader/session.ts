@@ -992,7 +992,7 @@ type InternalRendition = Rendition & {
 export function resolveReaderPaginationLayout(
   viewportWidth: number,
   viewportHeight: number,
-  appearance: Pick<Appearance, 'fontSize' | 'margin'>,
+  appearance: Pick<Appearance, 'fontSize' | 'margin'> & { flow?: Appearance['flow'] | undefined },
   axis: ReaderAxis = 'horizontal',
 ): ReaderPaginationLayout {
   const safeFontSize =
@@ -1030,6 +1030,17 @@ export function resolveReaderPaginationLayout(
     };
   }
 
+  const maxSingleStageWidth = maxColumnWidth + gap;
+  if (appearance.flow === 'scrolled') {
+    return {
+      columns: 1,
+      gap,
+      minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
+      stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
+      stageHeight: normalizedHeight,
+    };
+  }
+
   if (normalizedWidth >= minSpreadWidth) {
     const evenViewportWidth = normalizedWidth - (normalizedWidth % 2);
     const maxSpreadStageWidth = 2 * (maxColumnWidth + gap);
@@ -1042,7 +1053,6 @@ export function resolveReaderPaginationLayout(
     };
   }
 
-  const maxSingleStageWidth = maxColumnWidth + gap;
   return {
     columns: 1,
     gap,
@@ -1195,6 +1205,7 @@ interface AppliedLayoutState {
 interface PendingReportEntry {
   id: number;
   operation: PendingNavigationOperation | null;
+  userScroll?: boolean | undefined;
 }
 
 function isZeroRect(rect: DOMRect): boolean {
@@ -7172,6 +7183,13 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private lockedScrollTop = 0;
   private userScrolledSinceRelocation = false;
+  private scrolledExcursionAnchor: { spineIndex: number; pageIndex: number } | null = null;
+  private continuousScrollTarget: {
+    container: HTMLElement;
+    axis: 'vertical' | 'horizontal';
+    offset: number;
+    updatedAt: number;
+  } | null = null;
   private displayOperationCount = 0;
   private syncingColumnLinksDepth = 0;
   private aligningFocusTarget: Element | null = null;
@@ -7237,6 +7255,15 @@ export class ReaderSession {
     if (this.isScrolledFlow()) {
       this.lockedScrollLeft = container.scrollLeft;
       this.lockedScrollTop = container.scrollTop;
+      if (this.continuousScrollTarget && this.continuousScrollTarget.container === container) {
+        const currentOffset =
+          this.continuousScrollTarget.axis === 'vertical'
+            ? container.scrollTop
+            : container.scrollLeft;
+        if (Math.abs(currentOffset - this.continuousScrollTarget.offset) <= 1) {
+          this.continuousScrollTarget = null;
+        }
+      }
       if (!this.isProgrammaticScrollAllowed()) {
         this.userScrolledSinceRelocation = true;
       }
@@ -7600,7 +7627,7 @@ export class ReaderSession {
       this.appliedStageSize = hasInitialBounds
         ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
         : null;
-      this.appliedStageAxis = isScrolled ? 'vertical' : 'horizontal';
+      this.appliedStageAxis = 'horizontal';
       type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
         gap?: number;
       };
@@ -7961,10 +7988,10 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
-        const isUserScrollNavigation =
+        const isUserScrollReport =
           this.isScrolledFlow() &&
           this.userScrolledSinceRelocation &&
-          !isNonUserReport &&
+          (!isNonUserReport || Boolean(reportEntry?.userScroll)) &&
           !isAbortedUserReport &&
           !isInFlightNavigationReflow &&
           head === null &&
@@ -7972,7 +7999,15 @@ export class ReaderSession {
           (prevStart.cfi !== location.start.cfi ||
             prevStart.index !== location.start.index ||
             prevStart.displayed.page !== location.start.displayed.page);
-        if (isUserScrollNavigation || isUserNavigation) {
+        const nextPosition = isUserScrollReport ? this.locationPagePosition(location) : null;
+        const isExcursionAnchorMicroScroll =
+          isUserScrollReport &&
+          this.scrolledExcursionAnchor !== null &&
+          location.start.index === this.scrolledExcursionAnchor.spineIndex &&
+          nextPosition !== null &&
+          nextPosition.pageIndex === this.scrolledExcursionAnchor.pageIndex;
+        const isUserScrollNavigation = isUserScrollReport && !isExcursionAnchorMicroScroll;
+        if (isUserScrollReport || isUserNavigation) {
           this.userScrolledSinceRelocation = false;
         }
         origin =
@@ -8035,6 +8070,7 @@ export class ReaderSession {
         !matchedLink &&
         isNonUserReport &&
         !isUserNavigation &&
+        !reportEntry?.userScroll &&
         this.initialRestoreReportedCfi !== null &&
         this.initialRestoreReportedCfi === location.start.cfi;
       this.initialRestoreReportedCfi = null;
@@ -8574,6 +8610,15 @@ export class ReaderSession {
     const divisor = this.activeSpreadDivisor(location);
     const pageCount = Math.max(1, Math.ceil(start.displayed.total / divisor));
     const pageIndex = this.pageIndex(start.displayed.page, pageCount, divisor);
+    if (this.isScrolledFlow()) {
+      if (origin === 'jump' || origin === 'link') {
+        this.scrolledExcursionAnchor = { spineIndex: start.index, pageIndex };
+      } else if (origin === 'page' || origin === 'return' || origin === 'search') {
+        this.scrolledExcursionAnchor = null;
+      }
+    } else {
+      this.scrolledExcursionAnchor = null;
+    }
     const sectionProgress = pageIndex / pageCount;
     const atSectionEnd =
       pageIndex >= pageCount - 1 ||
@@ -8728,18 +8773,131 @@ export class ReaderSession {
   private scrollContinuousBy(direction: 'next' | 'previous'): boolean {
     if (!this.isScrolledFlow()) return false;
     const container = this.bindEpubContainer();
-    if (!container || container.clientHeight <= 0) return false;
-    const step = Math.max(120, Math.round(container.clientHeight * 0.85));
+    if (!container) return false;
+    const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
+      ?.manager;
+    const isHorizontalScroll = manager?.settings?.axis
+      ? manager.settings.axis === 'horizontal'
+      : this.getAxis() === 'vertical';
+    const isEink =
+      typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'eink';
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = isEink || prefersReducedMotion ? 'auto' : 'smooth';
+    const now = Date.now();
+    const activeTarget =
+      this.continuousScrollTarget &&
+      this.continuousScrollTarget.container === container &&
+      this.continuousScrollTarget.axis === (isHorizontalScroll ? 'horizontal' : 'vertical') &&
+      now - this.continuousScrollTarget.updatedAt <= 600
+        ? this.continuousScrollTarget
+        : null;
+
+    if (isHorizontalScroll) {
+      if (container.clientWidth <= 0) return false;
+      const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+      if (maxScroll <= 0) {
+        this.continuousScrollTarget = null;
+        return false;
+      }
+      const step = Math.max(120, Math.round(container.clientWidth * 0.85));
+      const isRtl = manager?.settings?.direction === 'rtl' || this.readingDirection() === 'rtl';
+      const rtlScrollType = (manager?.settings as { rtlScrollType?: string } | undefined)
+        ?.rtlScrollType;
+      const baseLeft = activeTarget ? activeTarget.offset : container.scrollLeft;
+      let nextLeft: number;
+      if (isRtl && rtlScrollType === 'negative') {
+        if (
+          (direction === 'next' && baseLeft <= -maxScroll + 1) ||
+          (direction === 'previous' && baseLeft >= -1)
+        ) {
+          this.continuousScrollTarget = null;
+          return false;
+        }
+        nextLeft =
+          direction === 'next'
+            ? Math.max(-maxScroll, baseLeft - step)
+            : Math.min(0, baseLeft + step);
+      } else if (isRtl) {
+        if (
+          (direction === 'next' && baseLeft <= 1) ||
+          (direction === 'previous' && baseLeft >= maxScroll - 1)
+        ) {
+          this.continuousScrollTarget = null;
+          return false;
+        }
+        nextLeft =
+          direction === 'next'
+            ? Math.max(0, baseLeft - step)
+            : Math.min(maxScroll, baseLeft + step);
+      } else {
+        if (
+          (direction === 'next' && baseLeft >= maxScroll - 1) ||
+          (direction === 'previous' && baseLeft <= 1)
+        ) {
+          this.continuousScrollTarget = null;
+          return false;
+        }
+        nextLeft =
+          direction === 'next'
+            ? Math.min(maxScroll, baseLeft + step)
+            : Math.max(0, baseLeft - step);
+      }
+      if (nextLeft === baseLeft) {
+        this.continuousScrollTarget = null;
+        return false;
+      }
+      if (typeof container.scrollTo === 'function') {
+        container.scrollTo({ top: container.scrollTop, left: nextLeft, behavior });
+      } else {
+        container.scrollLeft = nextLeft;
+      }
+      this.continuousScrollTarget = {
+        container,
+        axis: 'horizontal',
+        offset: nextLeft,
+        updatedAt: now,
+      };
+      this.lockedScrollLeft = nextLeft;
+      this.userScrolledSinceRelocation = true;
+      void this.rendition?.reportLocation?.();
+      return true;
+    }
+
+    if (container.clientHeight <= 0) return false;
     const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (maxTop <= 0) {
+      this.continuousScrollTarget = null;
+      return false;
+    }
+    const baseTop = activeTarget ? activeTarget.offset : container.scrollTop;
+    if (
+      (direction === 'next' && baseTop >= maxTop - 1) ||
+      (direction === 'previous' && baseTop <= 1)
+    ) {
+      this.continuousScrollTarget = null;
+      return false;
+    }
+    const step = Math.max(120, Math.round(container.clientHeight * 0.85));
     const nextTop =
-      direction === 'next'
-        ? Math.min(maxTop, container.scrollTop + step)
-        : Math.max(0, container.scrollTop - step);
+      direction === 'next' ? Math.min(maxTop, baseTop + step) : Math.max(0, baseTop - step);
+    if (nextTop === baseTop) {
+      this.continuousScrollTarget = null;
+      return false;
+    }
     if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior: 'smooth' });
+      container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior });
     } else {
       container.scrollTop = nextTop;
     }
+    this.continuousScrollTarget = {
+      container,
+      axis: 'vertical',
+      offset: nextTop,
+      updatedAt: now,
+    };
     this.lockedScrollTop = nextTop;
     this.userScrolledSinceRelocation = true;
     void this.rendition?.reportLocation?.();
@@ -10325,6 +10483,8 @@ export class ReaderSession {
     this.lockedScrollLeft = 0;
     this.lockedScrollTop = 0;
     this.userScrolledSinceRelocation = false;
+    this.scrolledExcursionAnchor = null;
+    this.continuousScrollTarget = null;
     this.displayOperationCount = 0;
     this.enqueuingAwaitedDisplay = false;
     this.currentDisplayOwnedBySession = null;
@@ -11183,14 +11343,20 @@ export class ReaderSession {
       if (typeof view.section?.href === 'string' && view.section.href) {
         matchedSection = { href: view.section.href, index: view.section.index };
       }
-      if (targetAxis === 'vertical' && view.settings?.axis !== 'vertical') {
-        view.setAxis?.('vertical');
-        manager.updateAxis?.('vertical');
-        view.setWritingMode?.(mode);
-        manager.writingMode = mode;
-        if (manager.layout) {
-          this.syncVerticalLayoutMetrics(manager.layout, manager);
-          manager.layout.format(contents, view.section, 'vertical');
+      const isScrolledView = this.isScrolledFlow() || manager.isPaginated === false;
+      if (targetAxis === 'vertical') {
+        if (isScrolledView) {
+          view.setWritingMode?.(mode);
+          manager.writingMode = mode;
+        } else if (view.settings?.axis !== 'vertical') {
+          view.setAxis?.('vertical');
+          manager.updateAxis?.('vertical');
+          view.setWritingMode?.(mode);
+          manager.writingMode = mode;
+          if (manager.layout) {
+            this.syncVerticalLayoutMetrics(manager.layout, manager);
+            manager.layout.format(contents, view.section, 'vertical');
+          }
         }
       }
       if (view.displayed) {
@@ -11218,6 +11384,35 @@ export class ReaderSession {
       }
       this.syncPaginationLayout(appearance, false, targetAxis);
     }
+  }
+
+  private findActiveManagerView(manager: EpubManagerInternal): EpubViewInternal | undefined {
+    const targetHref = this.activeJump?.targetHref ?? null;
+    const currentStart = this.current?.start ?? this.readCurrentRenditionLocation()?.start ?? null;
+    let matchedByHref: EpubViewInternal | undefined;
+    let matchedByCurrent: EpubViewInternal | undefined;
+    manager.views?.forEach?.((view) => {
+      if (!view || view.displayed === false || this.viewLiveness.get(view)?.() === false) return;
+      if (
+        targetHref &&
+        !matchedByHref &&
+        typeof view.section?.href === 'string' &&
+        this.matchesSpineHref(view.section.href, targetHref)
+      ) {
+        matchedByHref = view;
+      }
+      if (currentStart && !matchedByCurrent) {
+        const sameIndex =
+          typeof view.section?.index === 'number' && view.section.index === currentStart.index;
+        const sameHref =
+          typeof view.section?.href === 'string' &&
+          this.matchesSpineHref(view.section.href, currentStart.href);
+        if (sameIndex || sameHref) {
+          matchedByCurrent = view;
+        }
+      }
+    });
+    return matchedByHref ?? matchedByCurrent ?? manager.views?.first?.();
   }
 
   private instrumentRenditionManager(): void {
@@ -11312,6 +11507,45 @@ export class ReaderSession {
       const originalMoveTo = manager.moveTo.bind(manager);
       manager.moveTo = (offset: { left: number; top: number }, width?: number) => {
         managerMoveEpoch += 1;
+        if (manager.isPaginated === false && typeof manager.scrollTo === 'function') {
+          this.continuousScrollTarget = null;
+          const activeView = this.findActiveManagerView(manager);
+          const viewOffset = activeView?.offset?.() ?? {
+            left: activeView?.element?.offsetLeft ?? 0,
+            top: activeView?.element?.offsetTop ?? 0,
+          };
+          const container = manager.container;
+          const isVerticalAxis = manager.settings?.axis
+            ? manager.settings.axis === 'vertical'
+            : this.getAxis() !== 'vertical';
+          if (isVerticalAxis) {
+            const rawTop = viewOffset.top + (Number.isFinite(offset.top) ? offset.top : 0);
+            const maxTop =
+              container && container.scrollHeight > 0
+                ? Math.max(0, container.scrollHeight - container.clientHeight)
+                : rawTop;
+            const targetTop = Math.max(0, Math.min(maxTop, rawTop));
+            manager.scrollTo(0, targetTop, true);
+            return;
+          }
+          const rawLeft = viewOffset.left + (Number.isFinite(offset.left) ? offset.left : 0);
+          if (container && container.scrollWidth > 0) {
+            const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+            const isRtl = manager.settings?.direction === 'rtl';
+            const rtlScrollType = (manager.settings as { rtlScrollType?: string } | undefined)
+              ?.rtlScrollType;
+            if (isRtl && rtlScrollType === 'negative') {
+              const clamped = Math.max(0, Math.min(maxLeft, rawLeft));
+              manager.scrollTo(clamped - maxLeft, 0, true);
+              return;
+            }
+            const targetLeft = Math.max(0, Math.min(maxLeft, rawLeft));
+            manager.scrollTo(targetLeft, 0, true);
+            return;
+          }
+          manager.scrollTo(Math.max(0, rawLeft), 0, true);
+          return;
+        }
         if (
           manager.isPaginated &&
           manager.settings?.axis === 'vertical' &&
@@ -12919,6 +13153,8 @@ export class ReaderSession {
         }
       }
 
+      if (this.isScrolledFlow()) return;
+
       const metrics = this.getViewportMetrics(contents);
       const enclosingTable = focusTarget.closest?.('table') ?? null;
       if (
@@ -13717,6 +13953,30 @@ export class ReaderSession {
     if (this.hardeningContents.has(contents)) return;
     const doc = contents.document;
     if (!doc || typeof doc.querySelectorAll !== 'function') return;
+    if (this.isScrolledFlow()) {
+      const state = this.getOrCreateContentLinkState(contents);
+      if (!state) return;
+      const currentFallback = t('reader.imageViewer.illustrationAlt');
+      this.syncingColumnLinksDepth += 1;
+      try {
+        const fallbackChanged = state.syncedIllustrationFallback !== currentFallback;
+        state.syncedIllustrationFallback = currentFallback;
+        if (fallbackChanged || !state.hasSynced) {
+          this.syncIllustrationFallbackLabels(state, currentFallback);
+        }
+        for (let i = 0; i < state.links.length; i += 1) {
+          const link = state.links[i]!;
+          this.restoreSavedTabIndex(link);
+          state.visibleLinks.add(link);
+        }
+        state.hasSynced = true;
+        state.indexed = false;
+        this.sectionTextNodeCache.get(doc)?.drainMutations?.();
+      } finally {
+        this.syncingColumnLinksDepth = Math.max(0, this.syncingColumnLinksDepth - 1);
+      }
+      return;
+    }
     const metrics = this.getViewportMetrics(contents);
     if (!metrics) return;
 
@@ -14698,7 +14958,7 @@ export class ReaderSession {
   ): void {
     const rendition = this.rendition as InternalRendition | null;
     if (!rendition) return;
-    const spreadMode = axis === 'vertical' ? 'none' : 'auto';
+    const spreadMode = axis === 'vertical' || this.isScrolledFlow() ? 'none' : 'auto';
     if (rendition.settings) {
       rendition.settings.gap = gap;
       rendition.settings.minSpreadWidth = minSpreadWidth;
@@ -15667,11 +15927,18 @@ export class ReaderSession {
       }
     ).manager;
     const isVertical =
-      Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
-      this.getAxis() === 'vertical';
+      manager && manager.isPaginated === false
+        ? manager.settings?.axis
+          ? manager.settings.axis === 'vertical'
+          : this.getAxis() !== 'vertical'
+        : Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
+          this.getAxis() === 'vertical';
     const delta =
-      (isVertical ? manager?.layout?.delta || manager?.layout?.height : manager?.layout?.delta) ??
-      0;
+      (isVertical
+        ? manager?.isPaginated === false
+          ? manager.layout?.height || manager.layout?.delta
+          : manager?.layout?.delta || manager?.layout?.height
+        : manager?.layout?.delta) ?? 0;
     const moveTo = manager?.moveTo;
     if (delta <= 0 || typeof moveTo !== 'function') return false;
     const resizeRevision = this.resizeRevision;
@@ -16109,25 +16376,49 @@ export class ReaderSession {
                   const manager = (
                     rendition as unknown as {
                       manager?: {
-                        layout?: { delta?: number };
-                        views?: { first?: () => { width?: () => number } | undefined };
+                        isPaginated?: boolean;
+                        settings?: { axis?: string; direction?: string };
+                        layout?: { delta?: number; height?: number };
+                        views?: {
+                          first?: () => { width?: () => number; height?: () => number } | undefined;
+                        };
                         moveTo?: (offset: { left: number; top: number }, width?: number) => void;
                       };
                     }
                   ).manager;
-                  const delta = manager?.layout?.delta ?? 0;
+                  const isVertical =
+                    manager && manager.isPaginated === false
+                      ? manager.settings?.axis
+                        ? manager.settings.axis === 'vertical'
+                        : this.getAxis() !== 'vertical'
+                      : Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
+                        this.getAxis() === 'vertical';
+                  const delta =
+                    (isVertical
+                      ? manager?.isPaginated === false
+                        ? manager.layout?.height || manager.layout?.delta
+                        : manager?.layout?.delta || manager?.layout?.height
+                      : manager?.layout?.delta) ?? 0;
                   if (
                     pageCount > 1 &&
                     pageIndex < pageCount - 1 &&
                     delta > 0 &&
                     typeof manager?.moveTo === 'function'
                   ) {
-                    const viewWidth = manager.views?.first?.()?.width?.() ?? pageCount * delta;
+                    const firstView = manager.views?.first?.();
                     operation.reportQueued = false;
                     if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
                       this.pendingNavigations.unshift(operation);
                     }
-                    manager.moveTo({ left: (pageCount - 1) * delta, top: 0 }, viewWidth);
+                    if (isVertical) {
+                      const viewHeight = firstView?.height?.() ?? pageCount * delta;
+                      manager.moveTo({ left: 0, top: (pageCount - 1) * delta }, viewHeight);
+                    } else {
+                      const viewWidth = firstView?.width?.() ?? pageCount * delta;
+                      const isHorizontalRtl = manager.settings?.direction === 'rtl';
+                      const left = isHorizontalRtl ? 0 : (pageCount - 1) * delta;
+                      manager.moveTo({ left, top: 0 }, viewWidth);
+                    }
                     await rendition.reportLocation?.();
                   }
                 }
@@ -16842,16 +17133,19 @@ export class ReaderSession {
       const originalReportLocation = rendition.reportLocation.bind(rendition);
       rendition.reportLocation = () => {
         let operation: PendingNavigationOperation | null = null;
+        let userScroll = false;
         if (!this.inResizeExecution && this.suppressUserReportBindingCount === 0) {
           operation =
             this.pendingNavigations.find((item) => !item.aborted && !item.reportQueued) ?? null;
           if (operation) {
             operation.reportQueued = true;
             operation.dispatched = true;
+          } else if (this.isScrolledFlow() && this.userScrolledSinceRelocation) {
+            userScroll = true;
           }
         }
         const reportId = ++this.nextReportId;
-        this.pendingReports.push({ id: reportId, operation });
+        this.pendingReports.push({ id: reportId, operation, userScroll });
         const result = originalReportLocation();
         void Promise.resolve(result).then(() => {
           const finalize = () => {
@@ -18221,7 +18515,7 @@ export class ReaderSession {
     const family = getReaderFontStack(value.fontFamily);
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const isScrolled = value.flow === 'scrolled';
-    const touchAction = isScrolled ? 'pan-y' : axis === 'vertical' ? 'pan-x' : 'pan-y';
+    const touchAction = axis === 'vertical' ? 'pan-x' : 'pan-y';
     const bodyPaddingRules = isScrolled
       ? `padding-top: 1rem !important; padding-bottom: ${Math.max(24, value.bottomMargin)}px !important; padding-left: ${value.margin}px !important; padding-right: ${value.margin}px !important;`
       : `padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important;`;
@@ -18413,11 +18707,12 @@ export class ReaderSession {
       return findAdjacent(pivotPosition);
     }
 
-    if (beforeSection?.linear === false) {
+    if (beforeSection && (beforeSection.linear === false || this.isScrolledFlow())) {
       const atBoundary =
-        direction === 'next'
+        this.isScrolledFlow() ||
+        (direction === 'next'
           ? !beforePosition || beforePosition.pageIndex >= beforePosition.pageCount - 1
-          : !beforePosition || beforePosition.pageIndex <= 0;
+          : !beforePosition || beforePosition.pageIndex <= 0);
       const afterPosition = afterLocation?.start ? this.locationPagePosition(afterLocation) : null;
       const moved = Boolean(
         beforeLocation?.start &&
