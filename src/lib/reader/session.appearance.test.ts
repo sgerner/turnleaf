@@ -1480,4 +1480,131 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       await setLocalePreference('en');
     }
   });
+
+  it('preserves publisher display and ancestor-inherited heading fonts across all bundled presets when publisherStyles is enabled, and overrides headings when publisherStyles is disabled', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(`<!doctype html><html><head><style>
+      html { font-family: 'Palatino Linotype', Georgia, serif; }
+      h1 {
+        font-family: 'TurnleafSample', Georgia, serif;
+        letter-spacing: 0.04em;
+        border-bottom: 2px solid rgb(180, 83, 9);
+      }
+      .chapter-header {
+        font-family: 'Gill Sans', sans-serif;
+      }
+      p.lead {
+        border-left: 3px solid rgb(180, 83, 9);
+        padding-left: 0.75em;
+      }
+    </style></head><body>
+      <h1 id="display-heading"><span id="heading-span">Chapter 1</span></h1>
+      <header class="chapter-header">
+        <hgroup id="heading-group">
+          <h2 id="inherited-heading">Section Title</h2>
+          <p id="hgroup-subtitle">Subtitle</p>
+        </hgroup>
+        <h3 id="direct-inherited-heading">Subheading</h3>
+      </header>
+      <p id="lead" class="lead">Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>
+    </body></html>`);
+    doc.close();
+
+    const contents = {
+      document: doc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    const session = new ReaderSession('journey.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(contents);
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+      for (const preset of bundledPresets) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: preset,
+        });
+        const expectedFamily = getReaderFontFamilyName(preset)!;
+        const themeStyle = doc.getElementById(
+          'epubjs-inserted-css-turnleaf',
+        ) as HTMLStyleElement | null;
+        expect(themeStyle?.sheet?.cssRules).toHaveLength(19);
+
+        expect(styleOf('lead').fontFamily).toContain(expectedFamily);
+        expect(styleOf('lead').borderLeftWidth).toBe('3px');
+        expect(styleOf('lead').borderLeftColor).toBe('rgb(180, 83, 9)');
+
+        expect(styleOf('display-heading').fontFamily).toContain('TurnleafSample');
+        expect(styleOf('display-heading').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('display-heading').borderBottomWidth).toBe('2px');
+        expect(styleOf('display-heading').borderBottomColor).toBe('rgb(180, 83, 9)');
+        expect(styleOf('heading-span').fontFamily).toContain('TurnleafSample');
+        expect(styleOf('heading-span').fontFamily).not.toContain(expectedFamily);
+
+        expect(styleOf('inherited-heading').fontFamily).toContain('Gill Sans');
+        expect(styleOf('inherited-heading').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('hgroup-subtitle').fontFamily).toContain('Gill Sans');
+        expect(styleOf('hgroup-subtitle').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('direct-inherited-heading').fontFamily).toContain('Gill Sans');
+        expect(styleOf('direct-inherited-heading').fontFamily).not.toContain(expectedFamily);
+      }
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: false,
+        fontFamily: 'sans',
+      });
+      const unstyledThemeStyle = doc.getElementById(
+        'epubjs-inserted-css-turnleaf',
+      ) as HTMLStyleElement | null;
+      expect(unstyledThemeStyle?.sheet?.cssRules).toHaveLength(20);
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(styleOf('lead').fontFamily).toContain('Inter Variable');
+      expect(styleOf('display-heading').fontFamily).toContain('Inter Variable');
+      expect(styleOf('heading-span').fontFamily).toContain('Inter Variable');
+      expect(styleOf('inherited-heading').fontFamily).toContain('Inter Variable');
+      expect(styleOf('hgroup-subtitle').fontFamily).toContain('Inter Variable');
+      expect(styleOf('direct-inherited-heading').fontFamily).toContain('Inter Variable');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: true,
+        fontFamily: 'book',
+      });
+      expect(styleOf('lead').fontFamily).toContain('Literata Variable');
+      expect(styleOf('display-heading').fontFamily).toContain('TurnleafSample');
+      expect(styleOf('display-heading').fontFamily).not.toContain('Literata Variable');
+      expect(styleOf('heading-span').fontFamily).toContain('TurnleafSample');
+      expect(styleOf('inherited-heading').fontFamily).toContain('Gill Sans');
+      expect(styleOf('hgroup-subtitle').fontFamily).toContain('Gill Sans');
+      expect(styleOf('direct-inherited-heading').fontFamily).toContain('Gill Sans');
+    } finally {
+      session.destroy();
+    }
+  });
 });

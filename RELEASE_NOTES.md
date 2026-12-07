@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): preserve publisher heading fonts when publisherStyles is enabled
 - fix(reader): enforce selected prose fonts with language-aware stacks
 
 ## 0.9.0

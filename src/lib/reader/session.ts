@@ -719,6 +719,8 @@ const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
   buildProseOverrideSelector('dd'),
 ].join(', ');
 
+const HEADING_FONT_SUBTREE_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hgroup'] as const;
+
 const TECHNICAL_FONT_SUBTREE_TAGS = [
   'code',
   'pre',
@@ -730,9 +732,18 @@ const TECHNICAL_FONT_SUBTREE_TAGS = [
   'svg',
 ] as const;
 
-const TECHNICAL_FONT_ROOT_SELECTOR = TECHNICAL_FONT_SUBTREE_TAGS.join(', ');
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS = [
+  ...HEADING_FONT_SUBTREE_TAGS,
+  ...TECHNICAL_FONT_SUBTREE_TAGS,
+] as const;
+
+const PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.join(', ');
 
 const TECHNICAL_FONT_SUBTREE_EXCLUSIONS = TECHNICAL_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.map(
   (tag) => `:not(${tag}):not(${tag} *)`,
 ).join('');
 
@@ -778,12 +789,6 @@ const PROSE_FONT_TARGET_TAGS = [
   'ol',
   'ul',
   'dl',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
   'table',
   'thead',
   'tbody',
@@ -826,7 +831,9 @@ const PROSE_FONT_TARGET_TAG_SET = new Set<string>(PROSE_FONT_TARGET_TAGS);
 
 const UA_STYLED_TECHNICAL_FONT_TAGS = new Set(['code', 'pre', 'kbd', 'samp', 'tt', 'math']);
 
-const PROSE_FONT_OVERRIDE_SELECTOR = `:root:root body :is(${PROSE_FONT_TARGET_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
+const PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR = `:root:root body :is(${PROSE_FONT_TARGET_TAGS.join(', ')})${PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS}`;
+
+const UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR = `:root:root body :is(${PROSE_FONT_TARGET_TAGS.join(', ')}, ${HEADING_FONT_SUBTREE_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
 
 interface AuthorFontRule {
   selector: string;
@@ -18761,9 +18768,12 @@ export class ReaderSession {
       : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
+    const proseFontOverrideSelector = value.publisherStyles
+      ? PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR
+      : UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
-      ...(family ? [`${PROSE_FONT_OVERRIDE_SELECTOR} { font-family: ${family} !important; }`] : []),
+      ...(family ? [`${proseFontOverrideSelector} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
@@ -18933,11 +18943,11 @@ export class ReaderSession {
     if (!body?.querySelectorAll) {
       return null;
     }
-    const candidates = body.querySelectorAll(TECHNICAL_FONT_ROOT_SELECTOR);
+    const candidates = body.querySelectorAll(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR);
     if (candidates.length === 0) return '';
     const roots: Element[] = [];
     for (const candidate of candidates) {
-      if (candidate.parentElement?.closest(TECHNICAL_FONT_ROOT_SELECTOR)) continue;
+      if (candidate.parentElement?.closest(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR)) continue;
       roots.push(candidate);
     }
     if (roots.length === 0) return '';
