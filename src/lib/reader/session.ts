@@ -609,6 +609,7 @@ interface EpubViewInternal {
 interface EpubManagerInternal {
   isPaginated?: boolean;
   writingMode?: string;
+  scrollLeft?: number;
   layout?: EpubLayoutInternal;
   container?: HTMLElement;
   settings?: {
@@ -618,6 +619,7 @@ interface EpubManagerInternal {
     offset?: number;
   };
   views?: {
+    length?: number;
     find?: (section: unknown) => EpubViewInternal | undefined;
     first?: () => EpubViewInternal | undefined;
     forEach?: (callback: (view: EpubViewInternal) => void) => void;
@@ -629,6 +631,7 @@ interface EpubManagerInternal {
   updateLayout?: () => void;
   updateAxis?: (axis: string, forceUpdate?: boolean) => void;
   moveTo?: (offset: { left: number; top: number }, width?: number) => void;
+  scrollBy?: (x: number, y: number, silent?: boolean) => void;
   scrollTo?: (x: number, y: number, silent?: boolean) => void;
   display?: (
     section: { href?: string; index?: number },
@@ -11270,6 +11273,46 @@ export class ReaderSession {
       const originalNext = manager.next.bind(manager);
       manager.next = () => {
         managerStepEpoch += 1;
+        const dir = manager.settings?.direction;
+        const container = manager.container;
+        const delta = manager.layout?.delta ?? 0;
+        const hasViews = manager.views?.length === undefined || manager.views.length > 0;
+        if (
+          hasViews &&
+          manager.isPaginated &&
+          manager.settings?.axis === 'horizontal' &&
+          (!dir || dir === 'ltr') &&
+          container &&
+          delta > 0 &&
+          (typeof manager.scrollTo === 'function' || typeof manager.scrollBy === 'function')
+        ) {
+          const viewportWidth = container.clientWidth || container.offsetWidth || delta;
+          const scrollWidth = container.scrollWidth;
+          if (viewportWidth > 0 && scrollWidth > 0) {
+            const originalLeft = container.scrollLeft + container.offsetWidth + delta;
+            const maxScrollLeft = Math.max(0, scrollWidth - viewportWidth);
+            const remaining = maxScrollLeft - container.scrollLeft;
+            // epub.js advances to the next section whenever
+            // `scrollLeft + offsetWidth + delta > scrollWidth`, which skips the
+            // final page of a chapter if fractional scrollLeft, DPR rounding,
+            // or a 1px viewport/delta mismatch pushes that sum slightly past
+            // scrollWidth. If meaningful horizontal content remains, advance to
+            // the final page instead of jumping straight to the next chapter.
+            if (originalLeft > scrollWidth && remaining > Math.max(2, delta * 0.25)) {
+              manager.scrollLeft = container.scrollLeft;
+              if (typeof manager.scrollTo === 'function') {
+                manager.scrollTo(
+                  Math.min(maxScrollLeft, container.scrollLeft + delta),
+                  container.scrollTop,
+                  true,
+                );
+              } else {
+                manager.scrollBy?.(delta, 0, true);
+              }
+              return undefined;
+            }
+          }
+        }
         return originalNext();
       };
     }

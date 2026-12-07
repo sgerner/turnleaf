@@ -2248,4 +2248,127 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
 
     session.destroy();
   });
+
+  it('does not skip the final page of a chapter when fractional scrollLeft or viewport rounding pushes scrollLeft + offsetWidth + delta past scrollWidth', async () => {
+    const { book } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 50 },
+      { href: 'chapter-2.xhtml', paragraphs: 20 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: {
+            container: HTMLElement;
+            scrollTo: (x: number, y: number, silent?: boolean) => void;
+          };
+        };
+      }
+    ).rendition.manager;
+
+    // Move to the second-to-last page (page index 3 of 5, scrollLeft ~ 1200) and simulate
+    // fractional Android WebView scrollLeft drift (1200.36px) where
+    // scrollLeft + offsetWidth + delta (2000.36) > scrollWidth (2000).
+    manager.scrollTo(3 * VIEWPORT_WIDTH + 0.36, 0, true);
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+
+    const lastPageLocation = reported.at(-1)!;
+    expect(lastPageLocation.href).toBe('chapter-1.xhtml');
+    expect(lastPageLocation.pageIndex).toBe(4);
+    expect(lastPageLocation.pageCount).toBe(5);
+
+    // Turning forward from the final page advances cleanly into chapter 2.
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+
+    const nextChapterLocation = reported.at(-1)!;
+    expect(nextChapterLocation.href).toBe('chapter-2.xhtml');
+    expect(nextChapterLocation.pageIndex).toBe(0);
+
+    session.destroy();
+  });
+
+  it('does not skip the final page when container offsetWidth exceeds layout delta by 1px and does not stall on tiny trailing scrollWidth residue', async () => {
+    const { book } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 30 },
+      { href: 'chapter-2.xhtml', paragraphs: 20 },
+    ]);
+    activeBookRef.current = book;
+
+    const session = new ReaderSession('book.epub');
+    const reported: ReaderLocation[] = [];
+    await runWithFrames(
+      session.open(
+        viewport,
+        null,
+        null,
+        null,
+        defaultAppearance,
+        (location) => reported.push(location),
+        vi.fn(),
+      ),
+    );
+    await settleQueueAndFrames();
+
+    const manager = (
+      session as unknown as {
+        rendition: {
+          manager: {
+            container: HTMLElement;
+            scrollTo: (x: number, y: number, silent?: boolean) => void;
+          };
+        };
+      }
+    ).rendition.manager;
+
+    // Simulate offsetWidth rounding up by 1px relative to layout.delta (401 vs 400)
+    // on a 3-page chapter (scrollWidth = 1200).
+    Object.defineProperty(manager.container, 'offsetWidth', {
+      configurable: true,
+      get: () => VIEWPORT_WIDTH + 1,
+    });
+    Object.defineProperty(manager.container, 'clientWidth', {
+      configurable: true,
+      get: () => VIEWPORT_WIDTH,
+    });
+
+    // Move to second-to-last page (page index 1 of 3, scrollLeft = 400).
+    // Without the guard: 400 + 401 + 400 = 1201 > 1200 -> skips page 3!
+    manager.scrollTo(VIEWPORT_WIDTH, 0, true);
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+
+    const lastPageLocation = reported.at(-1)!;
+    expect(lastPageLocation.href).toBe('chapter-1.xhtml');
+    expect(lastPageLocation.pageIndex).toBe(2);
+    expect(lastPageLocation.pageCount).toBe(3);
+
+    // On the final page with 1px of residual scrollWidth, turning forward still enters chapter 2.
+    manager.scrollTo(2 * VIEWPORT_WIDTH - 1, 0, true);
+    await runWithFrames(session.next());
+    await settleQueueAndFrames();
+
+    const nextChapterLocation = reported.at(-1)!;
+    expect(nextChapterLocation.href).toBe('chapter-2.xhtml');
+    expect(nextChapterLocation.pageIndex).toBe(0);
+
+    session.destroy();
+  });
 });

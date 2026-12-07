@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): prevent skipping final chapter page on subpixel scroll
+
 ## 0.7.0
 
 - test(android): assert offline download survives rename
