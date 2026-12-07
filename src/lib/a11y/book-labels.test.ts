@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bookActionsLabel,
+  continueReadingLabel,
   downloadProgressLabel,
   downloadProgressValueText,
   openBookLabel,
@@ -192,6 +193,51 @@ describe('book accessibility labels', () => {
     expect(openBookLabel(chapterOneBook)).toBe('Open Ten Chapter Novel, 8% complete');
     expect(openBookLabel(chapterTwoJourneyBook)).toBe(
       'Open Turnleaf CI EPUB, downloaded for offline reading, 50% complete',
+    );
+  });
+
+  it('formats comma-separated continue-reading labels for online, offline, and download-to-resume states', () => {
+    const inProgress = makeBook({
+      title: 'Foundation',
+      author: 'Isaac Asimov',
+      series: 'Foundation',
+      downloadPath: 'books/foundation.epub',
+      pages: 100,
+      pagesRead: 40,
+    });
+    const offlineNextVolume = makeBook({
+      title: 'Second Foundation',
+      author: 'Isaac Asimov',
+      series: 'Foundation',
+      downloadPath: null,
+      pages: 100,
+      pagesRead: 0,
+    });
+
+    expect(
+      continueReadingLabel(inProgress, {
+        eyebrow: 'Continue reading',
+      }),
+    ).toBe(
+      'Continue reading, Foundation, by Isaac Asimov, downloaded for offline reading, 40% complete',
+    );
+
+    expect(
+      continueReadingLabel(offlineNextVolume, {
+        eyebrow: 'Continue reading · Next volume',
+        unavailableOffline: true,
+      }),
+    ).toBe(
+      'Continue reading, Next volume, Second Foundation, by Isaac Asimov, Foundation, Unavailable offline',
+    );
+
+    expect(
+      continueReadingLabel(offlineNextVolume, {
+        eyebrow: 'Continue reading · Next in list',
+        downloadToResume: true,
+      }),
+    ).toBe(
+      'Continue reading, Next in list, Second Foundation, by Isaac Asimov, Foundation, Download to resume',
     );
   });
 });

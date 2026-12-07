@@ -939,7 +939,7 @@ describe('Library card snippets', () => {
       expect(document.activeElement).toBe(actions5);
     });
 
-    // Scroll down so book-4 leaves the virtual window, then Shift+Tab from [data-book-actions] on downloading book-5 crosses back to book-4 [data-book-actions]
+    // Scroll down so book-4 leaves the virtual window, then Shift+Tab from [data-book-actions] on downloading book-5 visits [data-download-cancel] before crossing back to book-4 [data-book-actions]
     root.scrollTop = 7 * 152;
     const grid = root.querySelector<HTMLElement>('#library-results');
     grid?.dispatchEvent(new Event('focusout'));
@@ -951,14 +951,28 @@ describe('Library card snippets', () => {
     const actions5AfterScroll = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
       '[data-book-actions]',
     );
+    const cancel5AfterScroll = getCard(root, 'book-5').querySelector<HTMLButtonElement>(
+      '[data-download-cancel]',
+    );
+    expect(cancel5AfterScroll).not.toBeNull();
     actions5AfterScroll?.focus();
+    const backwardFromActions = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    actions5AfterScroll?.dispatchEvent(backwardFromActions);
+    expect(backwardFromActions.defaultPrevented).toBe(false);
+
+    cancel5AfterScroll?.focus();
     const backwardEvent = new KeyboardEvent('keydown', {
       key: 'Tab',
       shiftKey: true,
       bubbles: true,
       cancelable: true,
     });
-    actions5AfterScroll?.dispatchEvent(backwardEvent);
+    cancel5AfterScroll?.dispatchEvent(backwardEvent);
     if (!backwardEvent.defaultPrevented) {
       await tick();
       getCard(root, 'book-4').querySelector<HTMLButtonElement>('[data-book-actions]')?.focus();

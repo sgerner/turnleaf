@@ -676,6 +676,7 @@ async function mountLibrary(
     initialVerifyServerIdentity?: boolean;
     onServerDeleted?: () => void;
     onServerChange?: (server: ServerConfig, apiKey: string) => void;
+    registerBackHandler?: (handler: () => boolean) => () => void;
   } = {},
 ) {
   const Library = (await import('./Library.svelte')).default;
@@ -690,6 +691,7 @@ async function mountLibrary(
       server,
       apiKey: 'secret-key',
       initialVerifyServerIdentity: options.initialVerifyServerIdentity,
+      registerBackHandler: options.registerBackHandler,
       theme: 'fennec',
       mode: 'dark',
       onThemeChange: () => {},
@@ -3673,5 +3675,119 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     openSettings(target);
     const reopenedPanel = target.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
     expect(reopenedPanel.hidden).toBe(true);
+  });
+
+  it('restores focus to [data-continue-reading] on reader close without scrolling .app-stage to the catalog card', async () => {
+    const books = Array.from({ length: 12 }, (_, idx) => {
+      const book = createCatalogBook(idx + 1, `Novel ${String(idx + 1).padStart(2, '0')}`);
+      if (idx === 11) {
+        return {
+          ...book,
+          pages: 100,
+          pagesRead: 35,
+          lastReadAt: '2026-09-01T00:00:00.000Z',
+        };
+      }
+      return book;
+    });
+    const continueTarget = books[11]!;
+    const path = `books/${continueTarget.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, books);
+    await markDownloaded(continueTarget.id, path, validEpubBytes.byteLength);
+    harness.files.set(path, validEpubBytes);
+    installCatalogHttp(books);
+
+    const backHandlers: Array<() => boolean> = [];
+    const { target } = await mountLibrary({
+      registerBackHandler: (handler) => {
+        backHandlers.push(handler);
+        return () => {
+          const index = backHandlers.indexOf(handler);
+          if (index >= 0) backHandlers.splice(index, 1);
+        };
+      },
+    });
+    await vi.waitFor(() => expect(target.querySelector('[data-continue-reading]')).not.toBeNull());
+    target.scrollTop = 0;
+
+    const continueButton = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    continueButton.focus();
+    continueButton.click();
+
+    await vi.waitFor(
+      () => {
+        expect(target.querySelector('.reader-shell')).not.toBeNull();
+        expect(backHandlers.length).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 4_000 },
+    );
+    flushSync(() => {
+      backHandlers.at(-1)!();
+    });
+
+    await vi.waitFor(() => expect(target.querySelector('.reader-shell')).toBeNull());
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(target.querySelector('[data-continue-reading]'));
+    });
+    expect(target.scrollTop).toBe(0);
+  });
+
+  it('renders download controls in a wrapping transfer bar before [data-book-actions] and preserves Shift+Tab to [data-download-cancel]', async () => {
+    const books = Array.from({ length: 30 }, (_, idx) =>
+      createCatalogBook(idx + 1, `Catalog Book ${String(idx + 1).padStart(2, '0')}`),
+    );
+    await saveServer(server);
+    await reconcileBooks(server.id, books);
+    installCatalogHttp(books);
+
+    const transferGate = deferred<void>();
+    let partialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      partialPath = relativePath;
+      await transferGate.promise;
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-index="1"]')).not.toBeNull());
+
+    const secondCard = target.querySelector<HTMLElement>('[data-book-index="1"]')!;
+    secondCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await vi.waitFor(() => {
+      expect(secondCard.querySelector('[data-download-cancel]')).not.toBeNull();
+    });
+
+    const transferBar = secondCard.querySelector<HTMLElement>('[data-card-transfer-bar]')!;
+    const cancelBtn = secondCard.querySelector<HTMLButtonElement>('[data-download-cancel]')!;
+    const actionsBtn = secondCard.querySelector<HTMLButtonElement>('[data-book-actions]')!;
+    expect(transferBar).not.toBeNull();
+    expect(transferBar.contains(cancelBtn)).toBe(true);
+    expect(transferBar.contains(actionsBtn)).toBe(false);
+    // [data-download-cancel] precedes [data-book-actions] in DOM order so Shift+Tab visits it first
+    expect(
+      Boolean(cancelBtn.compareDocumentPosition(actionsBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Shift+Tab from [data-book-actions] must NOT preventDefault (lets focus move to [data-download-cancel])
+    const actionsShiftTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    actionsBtn.dispatchEvent(actionsShiftTab);
+    expect(actionsShiftTab.defaultPrevented).toBe(false);
+
+    // Clean up pending download
+    cancelBtn.click();
+    transferGate.resolve();
+    await vi.waitFor(() => expect(target.querySelector('[data-download-cancel]')).toBeNull());
+    if (partialPath) {
+      await vi.waitFor(() => expect(harness.files.has(partialPath)).toBe(false));
+    }
   });
 });

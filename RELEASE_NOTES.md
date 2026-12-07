@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(a11y): bound inline filter popups, continue banner, and card transfer overlays
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
