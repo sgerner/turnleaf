@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: defer inactive root views and download modules
+- feat(a11y): make overflowing modal scroll regions keyboard focusable
 - feat: confirm cross-server reading notes backup restores for matching books
 - docs: update README release notes for 0.7.0 and 0.8.0
 

@@ -6748,6 +6748,15 @@
         : null;
     if (active?.closest(DIALOG_NATIVE_PAGE_KEY_SELECTOR)) return;
 
+    if (activeIllustration && panel === imageViewerDialog) {
+      const caption = panel.querySelector<HTMLElement>('#reader-image-viewer-caption');
+      if (!caption) return;
+      const metrics = getDialogScrollableMetrics(caption);
+      if (metrics.maxScrollTop <= 0) return;
+      scrollElementByPage(caption, direction, metrics);
+      return;
+    }
+
     let scrollContainer: HTMLElement | null = null;
     let scrollMetrics: { clientHeight: number; maxScrollTop: number } | null = null;
 
@@ -8306,6 +8315,7 @@
             bind:dialogElement={tocPanel}
             bind:bodyElement={tocScrollContainer}
             labelledBy="reader-contents-title"
+            scrollableBodyFocus={false}
             onClose={closeToc}
             onDialogKeydown={handleTocDialogKeydown}
             onBodyScroll={scheduleTocVirtualWindow}

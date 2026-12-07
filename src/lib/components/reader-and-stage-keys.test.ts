@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => {
   let capturedKeyboardHandler: ((event: KeyboardEvent) => void) | null = null;
   let capturedSelectionHandler: ((selection: { cfi: string; text: string } | null) => void) | null =
     null;
+  let capturedIllustrationHandler: NonNullable<
+    Parameters<ReaderSessionModule.ReaderSession['open']>[9]
+  > | null = null;
   const nextSpy = vi.fn(async () => undefined);
   const previousSpy = vi.fn(async () => undefined);
   const clearTextSelectionSpy = vi.fn();
@@ -75,6 +78,12 @@ const mocks = vi.hoisted(() => {
       handler: ((selection: { cfi: string; text: string } | null) => void) | null,
     ) => {
       capturedSelectionHandler = handler;
+    },
+    getIllustrationHandler: () => capturedIllustrationHandler,
+    setIllustrationHandler: (
+      handler: NonNullable<Parameters<ReaderSessionModule.ReaderSession['open']>[9]> | null,
+    ) => {
+      capturedIllustrationHandler = handler;
     },
     nextSpy,
     previousSpy,
@@ -389,6 +398,7 @@ vi.mock('../reader/session', async (importOriginal) => {
       }
       mocks.setKeyboardHandler(onKeyboardNavigation ?? null);
       mocks.setSelectionHandler(onSelection ?? null);
+      mocks.setIllustrationHandler(onIllustration ?? null);
       const iframe = document.createElement('iframe');
       target.append(iframe);
       if (iframe.contentDocument) {
@@ -1475,5 +1485,72 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     resolveNext();
     await flushAll();
     expect(events).toEqual(['saveLocalProgress:epubcfi(/6/2!/4/2/9:0)', 'readerOpen:false']);
+  });
+
+  it('scrolls #reader-image-viewer-caption on turnleafPageButton hardware events when an illustration is open without turning pages', async () => {
+    mocks.setPlatform('android', true);
+
+    mounted = mount(Reader, {
+      target: host,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-image-viewer-page-btn',
+        title: 'Illustration Hardware Scroll Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await flushAll();
+
+    // Trigger ReaderSession illustration callback to open ReaderImageViewer
+    const onIllustration = mocks.getIllustrationHandler();
+    expect(onIllustration).toBeTypeOf('function');
+    onIllustration!(
+      {
+        src: 'blob:hardware-scroll-illustration',
+        alt: 'Cross-section diagram',
+        caption: Array.from(
+          { length: 18 },
+          (_, idx) =>
+            `Caption line ${idx + 1}: Detailed plate commentary for hardware page buttons.`,
+        ).join(' '),
+        naturalWidth: 1800,
+        naturalHeight: 1400,
+        revokeOnClose: false,
+      },
+      null,
+    );
+    await flushAll();
+
+    const viewer = host.querySelector<HTMLElement>('#reader-image-viewer')!;
+    expect(viewer).not.toBeNull();
+    const stage = viewer.querySelector<HTMLElement>('.viewer-stage')!;
+    const caption = viewer.querySelector<HTMLElement>('#reader-image-viewer-caption')!;
+    expect(caption).not.toBeNull();
+
+    // Simulate zoomed stage (overflow: hidden with larger scrollHeight) and overflowing caption
+    Object.defineProperty(stage, 'clientHeight', { value: 420, configurable: true });
+    Object.defineProperty(stage, 'scrollHeight', { value: 1400, configurable: true });
+    Object.defineProperty(caption, 'clientHeight', { value: 120, configurable: true });
+    Object.defineProperty(caption, 'scrollHeight', { value: 520, configurable: true });
+    caption.scrollTop = 0;
+    stage.focus();
+
+    mocks.nextSpy.mockClear();
+    mocks.previousSpy.mockClear();
+
+    const hwNext = new Event('turnleafPageButton');
+    Object.assign(hwNext, { direction: 'next' });
+    window.dispatchEvent(hwNext);
+
+    expect(mocks.nextSpy).not.toHaveBeenCalled();
+    expect(caption.scrollTop).toBe(105);
+
+    const hwPrev = new Event('turnleafPageButton');
+    Object.assign(hwPrev, { direction: 'previous' });
+    window.dispatchEvent(hwPrev);
+
+    expect(mocks.previousSpy).not.toHaveBeenCalled();
+    expect(caption.scrollTop).toBe(0);
   });
 });
