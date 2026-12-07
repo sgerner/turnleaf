@@ -1950,21 +1950,32 @@ async function run() {
           ),
           web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
           database: 'turnleaf',
-          statement: 'SELECT series_id, chapter_id, title, pages_read, download_path FROM books WHERE series_id = 1 ORDER BY chapter_id',
+          statement: 'SELECT series_id, chapter_id, title, pages_read, download_path, download_status, remote_available FROM books WHERE series_id = 1 ORDER BY chapter_id',
           values: [],
         })`),
         ]);
         const rows = Array.isArray(books?.values) ? books.values : [];
+        // A renamed catalog chapter gets a new remote row; its old EPUB remains on an offline row.
+        const revisedRemoteChapter = rows.some(
+          (book) =>
+            Number(book.chapter_id) === 1 &&
+            book.title === revisedTitle &&
+            Number(book.pages_read) === 2 &&
+            Number(book.remote_available) === 1,
+        );
+        const preservedOfflineDownload = rows.some(
+          (book) =>
+            Number(book.chapter_id) === 1 &&
+            book.title === title &&
+            Boolean(book.download_path) &&
+            book.download_status === 'available' &&
+            Number(book.remote_available) === 0,
+        );
         return (
           !hasExtraChapterCard &&
           !rows.some((book) => Number(book.chapter_id) === 3) &&
-          rows.some(
-            (book) =>
-              Number(book.chapter_id) === 1 &&
-              book.title === revisedTitle &&
-              Number(book.pages_read) === 2 &&
-              Boolean(book.download_path),
-          )
+          revisedRemoteChapter &&
+          preservedOfflineDownload
         );
       },
     );
