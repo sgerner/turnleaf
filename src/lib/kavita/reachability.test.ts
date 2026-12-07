@@ -179,6 +179,12 @@ describe('active transport detection and reachability transitions', () => {
       false,
     );
     expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, false, true))).toBe(false);
+    expect(
+      isKavitaNetworkFailure(new EpubTransferError(undefined, false, false, false, true)),
+    ).toBe(false);
+    expect(isKavitaNetworkFailure(new EpubTransferError(undefined, true, false, false, true))).toBe(
+      false,
+    );
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true))).toBe(true);
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true, true))).toBe(false);
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, false, false, true))).toBe(
@@ -187,6 +193,24 @@ describe('active transport detection and reachability transitions', () => {
     expect(isKavitaNetworkFailure(new CoverTransferError(undefined, true, false, true))).toBe(
       false,
     );
+    expect(
+      isKavitaNetworkFailure(new CoverTransferError(undefined, false, false, false, true)),
+    ).toBe(false);
+    expect(
+      isKavitaNetworkFailure(new CoverTransferError(undefined, true, false, false, true)),
+    ).toBe(false);
+    const online = createReachabilityState(
+      { connected: true, connectionType: 'wifi' },
+      { native: true },
+    );
+    expect(
+      applyKavitaFailure(online, new EpubTransferError(undefined, false, false, false, true))
+        .kavitaUnreachable,
+    ).toBe(false);
+    expect(
+      applyKavitaFailure(online, new CoverTransferError(undefined, false, false, false, true))
+        .kavitaUnreachable,
+    ).toBe(false);
     expect(isKavitaNetworkFailure(new CoverTransferError(404, false))).toBe(false);
     expect(
       isKavitaNetworkFailure(new KavitaError('No network connection.', 'network', undefined, true)),

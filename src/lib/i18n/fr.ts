@@ -265,6 +265,7 @@ export const fr: PartialMessages = {
   'library.sortAuthor': 'Auteur',
   'library.sortRecent': 'Lus récemment',
   'library.sortAdded': 'Ajoutés récemment',
+  'library.sortSize': 'Taille du fichier',
   'library.sortSequence': 'Ordre de la liste de lecture',
   'library.shelvesAriaLabel': 'Étagères de la bibliothèque',
   'library.shelfAll': 'Tous les livres',
@@ -384,6 +385,8 @@ export const fr: PartialMessages = {
     'Le fichier téléchargé n’est pas une archive EPUB valide.',
   'library.msg.downloadTransferFailed': 'Le transfert du fichier a échoué.',
   'library.msg.downloadSaveFailed': 'Turnleaf n’a pas pu enregistrer le livre sur cet appareil.',
+  'library.msg.downloadStorageFull':
+    'Espace de stockage insuffisant sur cet appareil pour enregistrer ce livre. Libérez de l’espace et réessayez.',
   'library.msg.downloadCleanupFailed':
     'Turnleaf n’a pas pu enregistrer le livre ni supprimer son fichier local. Réessayez le nettoyage.',
   'library.msg.downloadStatusUnconfirmed':
@@ -574,7 +577,10 @@ export const fr: PartialMessages = {
   'settings.clearCoverCache': 'Effacer le cache des couvertures',
   'settings.removeAllDownloads': 'Supprimer tous les livres téléchargés',
   'settings.downloadedStorage': 'Stockage téléchargé',
+  'settings.coverCacheStorage': 'Cache des couvertures',
+  'settings.totalStorage': 'Stockage local total',
   'settings.megabytes': '{value} Mo',
+  'settings.kilobytes': '{value} Ko',
   'settings.updatesTitle': 'Mises à jour de l’application',
   'settings.updatesDescription':
     'Version installée : {version}. Vérifiez sur GitHub Releases si un APK Android signé plus récent est disponible.',

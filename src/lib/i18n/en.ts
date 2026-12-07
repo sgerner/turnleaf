@@ -186,6 +186,7 @@ export const en = {
   'library.sortAuthor': 'Author',
   'library.sortRecent': 'Recently read',
   'library.sortAdded': 'Recently added',
+  'library.sortSize': 'File size',
   'library.sortSequence': 'Reading list order',
   'library.shelvesAriaLabel': 'Library shelves',
   'library.shelfAll': 'All books',
@@ -298,6 +299,8 @@ export const en = {
   'library.msg.downloadValidationFailed': 'The downloaded file is not a valid EPUB archive.',
   'library.msg.downloadTransferFailed': 'The file transfer failed.',
   'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
+  'library.msg.downloadStorageFull':
+    'Not enough storage space on this device to save this book. Free up space and try again.',
   'library.msg.downloadCleanupFailed':
     'Turnleaf could not save the book or remove its local file. Retry cleanup.',
   'library.msg.downloadStatusUnconfirmed':
@@ -481,7 +484,10 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.coverCacheStorage': 'Cover cache',
+  'settings.totalStorage': 'Total local storage',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'App updates',
   'settings.updatesDescription':
     'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',

@@ -1,5 +1,6 @@
 import type { BookRecord } from '../database/database';
 import { t } from '../i18n/index.svelte';
+import { formatBookFileSize } from '../library/book-size';
 
 export type BookLabelTarget = Pick<
   BookRecord,
@@ -14,7 +15,8 @@ export type BookLabelTarget = Pick<
   | 'downloadPath'
   | 'downloadOutdated'
   | 'remoteAvailable'
->;
+> &
+  Partial<Pick<BookRecord, 'fileSize' | 'remoteFileSize' | 'downloadedBytes'>>;
 
 export type BookMetadataTarget = Pick<BookRecord, 'title' | 'author' | 'series'>;
 
@@ -111,13 +113,20 @@ export function openBookLabel(
     parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
   }
 
+  const fileSize = formatBookFileSize(book);
+  if (fileSize) {
+    parts.push(fileSize);
+  }
+
   return parts.join(', ');
 }
 
 export function bookActionsLabel(book: BookLabelTarget, options: BookStatusOptions = {}): string {
-  return [
-    t('bookLabels.bookActionsFor', { title: book.title }),
-    ...metadataParts(book),
-    ...statusParts(book, options),
-  ].join(', ');
+  const parts = [t('bookLabels.bookActionsFor', { title: book.title }), ...metadataParts(book)];
+  parts.push(...statusParts(book, options));
+  const fileSize = formatBookFileSize(book);
+  if (fileSize) {
+    parts.push(fileSize);
+  }
+  return parts.join(', ');
 }

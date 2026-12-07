@@ -258,6 +258,7 @@ export const ja: PartialMessages = {
   'library.sortAuthor': '著者',
   'library.sortRecent': '最近読んだ順',
   'library.sortAdded': '最近追加された順',
+  'library.sortSize': 'ファイルサイズ',
   'library.sortSequence': '読書リスト順',
   'library.shelvesAriaLabel': 'ライブラリ棚',
   'library.shelfAll': 'すべての書籍',
@@ -373,6 +374,8 @@ export const ja: PartialMessages = {
     'ダウンロードされたファイルは有効な EPUB アーカイブではありません。',
   'library.msg.downloadTransferFailed': 'ファイル転送に失敗しました。',
   'library.msg.downloadSaveFailed': 'この端末に書籍を保存できませんでした。',
+  'library.msg.downloadStorageFull':
+    'この端末の空き容量が不足しているため、書籍を保存できません。空き容量を増やしてからもう一度お試しください。',
   'library.msg.downloadCleanupFailed':
     '書籍の保存およびローカルファイルの削除に失敗しました。クリーンアップを再試行してください。',
   'library.msg.downloadStatusUnconfirmed':
@@ -562,7 +565,10 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.coverCacheStorage': '表紙キャッシュ',
+  'settings.totalStorage': 'ローカルストレージ合計',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'アプリのアップデート',
   'settings.updatesDescription':
     'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',

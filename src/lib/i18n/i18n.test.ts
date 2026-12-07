@@ -415,6 +415,7 @@ describe('i18n locale resolution and fallback', () => {
       'library.msg.downloadInvalidUrl',
       'library.msg.downloadInvalidResponse',
       'library.msg.downloadValidationFailed',
+      'library.msg.downloadStorageFull',
       'settings.error.credentialSaveFailed',
       'settings.error.deleteServerCredentialFailed',
       'settings.updatesErrorRateLimited',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: classify storage-full errors and surface persisted book sizes
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

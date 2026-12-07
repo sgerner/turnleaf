@@ -163,8 +163,15 @@ function writeDataFile(path: string, data: string): Promise<WriteFileResult> {
   return Filesystem.writeFile({ path, directory: Directory.Data, data });
 }
 
-function renameDataPath(from: string, to: string): Promise<void> {
-  return Filesystem.rename({ from, to, directory: Directory.Data });
+async function renameDataPath(from: string, to: string): Promise<void> {
+  try {
+    await Filesystem.rename({ from, to, directory: Directory.Data });
+  } catch (error) {
+    if (isStorageFullError(error)) {
+      throw new EpubTransferError(undefined, false, false, false, true);
+    }
+    throw error;
+  }
 }
 
 function deleteDataFile(path: string): Promise<void> {
@@ -212,16 +219,24 @@ async function writePreparedEpub(
   bytes: Uint8Array,
   signal?: AbortSignal,
 ): Promise<void> {
-  for (let offset = 0; offset < bytes.length; offset += EPUB_WRITE_CHUNK_BYTES) {
-    throwIfAborted(signal);
-    const chunk = bytes.subarray(offset, offset + EPUB_WRITE_CHUNK_BYTES);
-    let binary = '';
-    for (let start = 0; start < chunk.length; start += 8192) {
-      binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+  try {
+    for (let offset = 0; offset < bytes.length; offset += EPUB_WRITE_CHUNK_BYTES) {
+      throwIfAborted(signal);
+      const chunk = bytes.subarray(offset, offset + EPUB_WRITE_CHUNK_BYTES);
+      let binary = '';
+      for (let start = 0; start < chunk.length; start += 8192) {
+        binary += String.fromCharCode(...chunk.subarray(start, start + 8192));
+      }
+      const data = btoa(binary);
+      if (offset === 0) await writeDataFile(path, data);
+      else await Filesystem.appendFile({ path, directory: Directory.Data, data });
     }
-    const data = btoa(binary);
-    if (offset === 0) await writeDataFile(path, data);
-    else await Filesystem.appendFile({ path, directory: Directory.Data, data });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (isStorageFullError(error)) {
+      throw new EpubTransferError(undefined, false, false, false, true);
+    }
+    throw error;
   }
 }
 
@@ -562,6 +577,57 @@ export function cleanupInterruptedEpubDownloads(): Promise<void> {
   return interruptedDownloadCleanup;
 }
 
+const STORAGE_FULL_MESSAGE_PATTERN =
+  /\b(?:OS-PLUG-FLTR-0012|ENOSPC|EDQUOT|NSFileWriteOutOfSpaceError|QuotaExceededError)\b|no space left on device|disk quota exceeded|NSCocoaErrorDomain[^\n]*\b640\b/i;
+
+function isStorageFullError(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  const queue: unknown[] = [error];
+  let inspected = 0;
+  while (queue.length > 0 && inspected < 16) {
+    const current = queue.shift();
+    if (current == null || visited.has(current)) continue;
+    visited.add(current);
+    inspected += 1;
+    if (typeof current === 'string') {
+      if (STORAGE_FULL_MESSAGE_PATTERN.test(current)) return true;
+      continue;
+    }
+    if (typeof current !== 'object') continue;
+    const record = current as Record<string, unknown>;
+    const name = typeof record.name === 'string' ? record.name : undefined;
+    if (name === 'QuotaExceededError') return true;
+    const code = typeof record.code === 'string' ? record.code : undefined;
+    if (
+      code === 'OS-PLUG-FLTR-0012' ||
+      code === 'ENOSPC' ||
+      code === 'EDQUOT' ||
+      code === 'QuotaExceededError' ||
+      code === 'NSFileWriteOutOfSpaceError'
+    ) {
+      return true;
+    }
+    const domain = typeof record.domain === 'string' ? record.domain : undefined;
+    if (domain === 'NSCocoaErrorDomain' && (record.code === 640 || record.code === '640')) {
+      return true;
+    }
+    const message = typeof record.message === 'string' ? record.message : undefined;
+    if (message && STORAGE_FULL_MESSAGE_PATTERN.test(message)) return true;
+    const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage : undefined;
+    if (errorMessage && STORAGE_FULL_MESSAGE_PATTERN.test(errorMessage)) return true;
+    const localizedDescription =
+      typeof record.localizedDescription === 'string' ? record.localizedDescription : undefined;
+    if (localizedDescription && STORAGE_FULL_MESSAGE_PATTERN.test(localizedDescription)) {
+      return true;
+    }
+    if (record.data !== undefined) queue.push(record.data);
+    if (record.cause !== undefined) queue.push(record.cause);
+    if (record.error !== undefined) queue.push(record.error);
+    if (record.underlyingError !== undefined) queue.push(record.underlyingError);
+  }
+  return false;
+}
+
 interface NativeTransferFailure {
   code?: unknown;
   data?: {
@@ -575,6 +641,7 @@ function readTransferFailure(error: unknown): {
   code: string | undefined;
   status: number | undefined;
   headers: Record<string, unknown> | null;
+  storageFull: boolean;
 } {
   const failure = error as NativeTransferFailure | null;
   const code =
@@ -595,7 +662,8 @@ function readTransferFailure(error: unknown): {
     failure?.data?.headers && typeof failure.data.headers === 'object'
       ? (failure.data.headers as Record<string, unknown>)
       : null;
-  return { code, status, headers };
+  const storageFull = code === 'OS-PLUG-FLTR-0012' || isStorageFullError(error);
+  return { code, status, headers, storageFull };
 }
 
 async function downloadFileWithRedirects(options: {
@@ -785,7 +853,10 @@ export async function downloadEpub(
               throwIfAborted(signal);
               if (error instanceof DOMException && error.name === 'AbortError') throw error;
               if (error instanceof KavitaError || error instanceof EpubTransferError) throw error;
-              const { code, status } = readTransferFailure(error);
+              const { code, status, storageFull } = readTransferFailure(error);
+              if (storageFull) {
+                throw new EpubTransferError(undefined, false, false, false, true);
+              }
               if (code === 'OS-PLUG-FLTR-0005') {
                 throw new EpubTransferError(undefined, false, false, true);
               }
@@ -1921,10 +1992,14 @@ export async function cacheCover(
                   break;
                 } catch (error) {
                   if (isAborted()) throw new DOMException('Aborted', 'AbortError');
-                  const { code, status } = readTransferFailure(error);
+                  const { code, status, storageFull } = readTransferFailure(error);
                   if (status === 404 && index + 1 < targets.length) {
                     await deleteDataFileQuietly(temporaryPath);
                     continue;
+                  }
+                  if (error instanceof DOMException && error.name === 'AbortError') throw error;
+                  if (storageFull) {
+                    throw new CoverTransferError(undefined, false, false, false, true);
                   }
                   if (error instanceof KavitaError || error instanceof DOMException) throw error;
                   if (error instanceof EpubTransferError) {
@@ -1933,6 +2008,7 @@ export async function cacheCover(
                       error.connectionFailed,
                       error.transportDenied,
                       error.invalidUrl,
+                      error.storageFull,
                     );
                   }
                   if (code === 'OS-PLUG-FLTR-0005') {
@@ -2196,6 +2272,20 @@ function resetCoverMemoryCaches(
   for (const path of coverPathVersions.keys()) {
     if (isTarget(path)) coverPathVersions.delete(path);
   }
+}
+
+export async function getCoverCacheStorageBytes(serverId: string): Promise<number> {
+  if (!Capacitor.isNativePlatform()) return 0;
+  const directory = `covers/${safeCoverNamespace(serverId)}`;
+  const index = await getCoverDirectoryIndex(directory);
+  if (!index) return 0;
+  let total = 0;
+  for (const entry of index.files.values()) {
+    if (Number.isFinite(entry.size) && entry.size > 0) {
+      total += entry.size;
+    }
+  }
+  return total;
 }
 
 export async function clearCoverCache(serverId?: string): Promise<void> {

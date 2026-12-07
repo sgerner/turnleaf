@@ -4,6 +4,7 @@ export class EpubTransferError extends Error {
     readonly connectionFailed: boolean,
     readonly transportDenied = false,
     readonly invalidUrl = false,
+    readonly storageFull = false,
   ) {
     super('The EPUB transfer failed.');
   }
@@ -15,6 +16,7 @@ export class CoverTransferError extends Error {
     readonly connectionFailed = false,
     readonly transportDenied = false,
     readonly invalidUrl = false,
+    readonly storageFull = false,
   ) {
     super(
       status === undefined

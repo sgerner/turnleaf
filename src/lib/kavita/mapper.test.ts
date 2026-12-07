@@ -569,10 +569,10 @@ it('maps the minimized volume-only payload reported in issue #51', () => {
   expect(books.map((book) => book.series)).toEqual(Array(5).fill(series.name));
   expect(distinctBookSeries(books[0]!)).toBe(series.name);
   expect(openBookLabel(books[0]!)).toBe(
-    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3), by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
+    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 3 (pg16163-images-3), by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World, 1.9 MB',
   );
   expect(openBookLabel(books[2]!)).toBe(
-    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 5, by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World',
+    'Open The Seven Great Monarchies Of The Ancient Eastern World, Vol 5, by George Rawlinson, The Seven Great Monarchies Of The Ancient Eastern World, 9.6 MB',
   );
 });
 
@@ -662,9 +662,9 @@ it('suppresses -100000 and bare Book placeholders and formats numeric volume lab
     ['primary:21:302', 'Volume 2', 'Spice and Wolf'],
     ['primary:21:303', 'Volume 1.5', 'Spice and Wolf'],
   ]);
-  expect(openBookLabel(books[0]!)).toBe('Open Volume 1, by Isuna Hasekura, Spice and Wolf');
+  expect(openBookLabel(books[0]!)).toBe('Open Volume 1, by Isuna Hasekura, Spice and Wolf, 1 KB');
   expect(bookActionsLabel(books[1]!)).toBe(
-    'Book actions for Volume 2, by Isuna Hasekura, Spice and Wolf',
+    'Book actions for Volume 2, by Isuna Hasekura, Spice and Wolf, 1 KB',
   );
 });
 
@@ -716,7 +716,7 @@ it('falls back to series.name or Book <id> for standalone untitled loose-leaf EP
   });
   expect(distinctBookSeries(namedBook!)).toBeNull();
   expect(openBookLabel({ ...namedBook!, downloadPath: 'books/primary-22-320.epub' })).toBe(
-    'Open Standalone Novel, downloaded for offline reading, 50% complete',
+    'Open Standalone Novel, downloaded for offline reading, 50% complete, 2 KB',
   );
 
   const [unnamedBook] = mapSeriesToBooks('primary', unnamedSeries, looseLeafDetail);
@@ -812,8 +812,10 @@ it('disambiguates multi-volume books when titleName repeats series.name and keep
   ]);
   expect(distinctBookSeries(books[0]!)).toBeNull();
   expect(distinctBookSeries(books[1]!)).toBe('Ascendance of a Bookworm');
-  expect(openBookLabel(books[0]!)).toBe('Open Ascendance of a Bookworm, by Miya Kazuki');
-  expect(openBookLabel(books[1]!)).toBe('Open Volume 1, by Miya Kazuki, Ascendance of a Bookworm');
+  expect(openBookLabel(books[0]!)).toBe('Open Ascendance of a Bookworm, by Miya Kazuki, 1 KB');
+  expect(openBookLabel(books[1]!)).toBe(
+    'Open Volume 1, by Miya Kazuki, Ascendance of a Bookworm, 1 KB',
+  );
 });
 
 it('keeps chapter progress and dates separate from series aggregates', () => {

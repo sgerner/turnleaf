@@ -247,6 +247,7 @@ export const hi: PartialMessages = {
   'library.sortAuthor': 'लेखक',
   'library.sortRecent': 'हाल ही में पढ़ी गई',
   'library.sortAdded': 'हाल ही में जोड़ी गई',
+  'library.sortSize': 'फ़ाइल आकार',
   'library.sortSequence': 'पठन सूची क्रम',
   'library.shelvesAriaLabel': 'लाइब्रेरी शेल्फ़',
   'library.shelfAll': 'सभी पुस्तकें',
@@ -354,6 +355,8 @@ export const hi: PartialMessages = {
   'library.msg.downloadValidationFailed': 'डाउनलोड की गई फ़ाइल एक मान्य EPUB संग्रह नहीं है।',
   'library.msg.downloadTransferFailed': 'फ़ाइल स्थानांतरण विफल रहा।',
   'library.msg.downloadSaveFailed': 'Turnleaf इस डिवाइस पर पुस्तक सहेज नहीं सका।',
+  'library.msg.downloadStorageFull':
+    'इस पुस्तक को सहेजने के लिए डिवाइस में पर्याप्त स्टोरेज नहीं है। जगह खाली करें और पुनः प्रयास करें।',
   'library.msg.downloadCleanupFailed':
     'Turnleaf पुस्तक सहेज नहीं सका और न ही स्थानीय फ़ाइल हटा सका। सफाई पुनः प्रयास करें।',
   'library.msg.downloadStatusUnconfirmed':
@@ -530,7 +533,10 @@ export const hi: PartialMessages = {
   'settings.clearCoverCache': 'कवर कैश साफ करें',
   'settings.removeAllDownloads': 'सभी डाउनलोड की गई पुस्तकें हटाएं',
   'settings.downloadedStorage': 'डाउनलोड स्टोरेज',
+  'settings.coverCacheStorage': 'कवर कैश',
+  'settings.totalStorage': 'कुल स्थानीय स्टोरेज',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'ऐप अपडेट',
   'settings.updatesDescription':
     'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',

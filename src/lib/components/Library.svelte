@@ -153,12 +153,14 @@
     deleteDownloadedEpubs,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
+    getCoverCacheStorageBytes,
     listDownloadedEpubs,
     resolveCoverCacheKey,
     verifyDownloadedEpub,
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
+  import { formatBookFileSize } from '../library/book-size';
   import type { EpubDownloadSession } from '../downloads/download-session';
   import {
     READING_NOTE_PREFERENCE_PREFIXES,
@@ -1167,6 +1169,11 @@
         ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
         : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
   );
+  let coverCacheStorageBytes = $state(0);
+  let coverCacheStorageSequence = 0;
+  let totalStorageBytes = $derived(
+    localAccessBlocked ? 0 : downloadedStorageBytes + coverCacheStorageBytes,
+  );
   let removableDownloadCount = $derived.by(() => {
     if (localAccessBlocked) return 0;
     const catalogBooks = books.length > 0 ? books : seededBooks;
@@ -1615,6 +1622,8 @@
         return t('library.sortRecent');
       case 'added':
         return t('library.sortAdded');
+      case 'size':
+        return t('library.sortSize');
       case 'sequence':
         return t('library.sortSequence');
       case 'title':
@@ -1633,7 +1642,13 @@
   function parseSortOrder(value: string | null, shelf = 'all'): LibrarySortOrder {
     const isList = shelf.startsWith('reading-list:');
     if (value === 'sequence' && isList) return 'sequence';
-    if (value === 'author' || value === 'recent' || value === 'added' || value === 'title') {
+    if (
+      value === 'author' ||
+      value === 'recent' ||
+      value === 'added' ||
+      value === 'size' ||
+      value === 'title'
+    ) {
       return value;
     }
     return isList ? 'sequence' : 'title';
@@ -7188,15 +7203,19 @@
 
       if (error instanceof EpubTransferError) {
         status = error.status;
-        detail = error.invalidUrl
-          ? 'download-invalid-url'
-          : error.connectionFailed
-            ? 'download-connection'
-            : 'download-transfer';
+        detail = error.storageFull
+          ? 'download-storage'
+          : error.invalidUrl
+            ? 'download-invalid-url'
+            : error.connectionFailed
+              ? 'download-connection'
+              : 'download-transfer';
         if (disconnectRevision === downloadDisconnectRevision && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
-        if (error.invalidUrl) {
+        if (error.storageFull) {
+          message = t('library.msg.downloadStorageFull');
+        } else if (error.invalidUrl) {
           message = t('library.msg.downloadInvalidUrl');
         } else if (status === 401) {
           message = t('library.msg.downloadAuthRejected');
@@ -9728,11 +9747,45 @@
     }
   }
 
+  async function refreshCoverCacheStorageBytes(): Promise<void> {
+    const requestId = ++coverCacheStorageSequence;
+    const serverId = activeServer.id;
+    const generation = connectionGeneration;
+    if (localAccessBlocked) {
+      coverCacheStorageBytes = 0;
+      return;
+    }
+    try {
+      const bytes = await getCoverCacheStorageBytes(serverId);
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId ||
+        localAccessBlocked
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+    } catch {
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = 0;
+    }
+  }
+
   function openSettings(): void {
     settingsSequence += 1;
     const active = activeElement();
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
+    void refreshCoverCacheStorageBytes();
     focusModal(() => settingsDialog);
   }
 
@@ -11269,6 +11322,8 @@
     if (destroyed) return;
     await clearCoverCache();
     if (destroyed) return;
+    coverCacheStorageSequence += 1;
+    coverCacheStorageBytes = 0;
     clearCovers();
     coverReloadRequest += 1;
     message = t('library.msg.coverCacheCleared');
@@ -12651,6 +12706,7 @@
                 <option value="author">{t('library.sortAuthor')}</option>
                 <option value="recent">{t('library.sortRecent')}</option>
                 <option value="added">{t('library.sortAdded')}</option>
+                <option value="size">{t('library.sortSize')}</option>
               </select>
             </label>
             <FilterCombobox
@@ -13083,6 +13139,7 @@
               {@const bookIndex = rowStart + bookOffset}
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
+              {@const bookSize = formatBookFileSize(book, getResolvedLocale())}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
@@ -13119,8 +13176,20 @@
                         <p class="mt-1 truncate text-sm text-surface-700-300">
                           {book.author ?? t('library.unknownAuthor')}
                         </p>
-                        {#if bookSeries}
+                        {#if bookSeries && bookSize}
+                          <p class="mt-1 truncate text-xs text-surface-700-300">
+                            {bookSeries} ·
+                            <span class="tabular-nums" data-book-size>{bookSize}</span>
+                          </p>
+                        {:else if bookSeries}
                           <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                        {:else if bookSize}
+                          <p
+                            class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                            data-book-size
+                          >
+                            {bookSize}
+                          </p>
                         {/if}
                         {#if book.remoteAvailable === false}
                           <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13195,8 +13264,19 @@
                       <p class="mt-1 truncate text-sm text-surface-700-300">
                         {book.author ?? t('library.unknownAuthor')}
                       </p>
-                      {#if bookSeries}
+                      {#if bookSeries && bookSize}
+                        <p class="mt-1 truncate text-xs text-surface-700-300">
+                          {bookSeries} · <span class="tabular-nums" data-book-size>{bookSize}</span>
+                        </p>
+                      {:else if bookSeries}
                         <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                      {:else if bookSize}
+                        <p
+                          class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                          data-book-size
+                        >
+                          {bookSize}
+                        </p>
                       {/if}
                       {#if book.remoteAvailable === false}
                         <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13225,6 +13305,7 @@
   {@const book = actionMenuBook}
   {@const actionMenuSeries = distinctBookSeries(book)}
   {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
+  {@const actionMenuFileSize = formatBookFileSize(book, getResolvedLocale())}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -13254,8 +13335,20 @@
           <p class="mt-0.5 truncate text-sm text-surface-700-300">
             {book.author ?? t('library.unknownAuthor')}
           </p>
-          {#if actionMenuSeries}
+          {#if actionMenuSeries && actionMenuFileSize}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">
+              {actionMenuSeries} ·
+              <span class="tabular-nums" data-book-actions-size>{actionMenuFileSize}</span>
+            </p>
+          {:else if actionMenuSeries}
             <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+          {:else if actionMenuFileSize}
+            <p
+              class="mt-0.5 truncate text-xs tabular-nums text-surface-700-300"
+              data-book-actions-size
+            >
+              {actionMenuFileSize}
+            </p>
           {/if}
         </div>
         <button
@@ -14058,12 +14151,32 @@
           {t('settings.removeAllDownloads')}
         </button>
       </div>
-      <dl class="mt-4 text-sm">
+      <dl class="mt-4 space-y-2 text-sm">
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
           <dd class="tabular-nums">
             {t('settings.megabytes', {
               value: downloadedMegabytesFormatter.format(downloadedStorageBytes / 1_048_576),
+            })}
+          </dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.coverCacheStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(
+                (localAccessBlocked ? 0 : coverCacheStorageBytes) / 1_048_576,
+              ),
+            })}
+          </dd>
+        </div>
+        <div
+          class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-surface-300-700/60 pt-2 font-medium"
+        >
+          <dt class="text-surface-900-100">{t('settings.totalStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(totalStorageBytes / 1_048_576),
             })}
           </dd>
         </div>
