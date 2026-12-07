@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci(release): gate APK signing with android-release environment
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

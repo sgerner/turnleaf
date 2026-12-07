@@ -21,6 +21,7 @@ jobs:
       group: android-apk-release
       cancel-in-progress: false
     runs-on: ubuntu-latest
+    environment: android-release
     timeout-minutes: 35
     permissions:
       contents: read
@@ -313,7 +314,7 @@ jobs:
             exit 1
           fi
           KEYSTORE_PATH="$RUNNER_TEMP/turnleaf-release.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode --ignore-garbage > "$KEYSTORE_PATH"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
           if [ ! -s "$KEYSTORE_PATH" ]; then
             echo "Decoded keystore at $KEYSTORE_PATH is empty" >&2
