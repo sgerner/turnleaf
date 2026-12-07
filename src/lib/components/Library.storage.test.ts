@@ -545,6 +545,7 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import { getServerShelves } from '../database/shelves';
 import {
   createLibraryFingerprint,
   parsePendingCleanupJournal,
@@ -671,6 +672,7 @@ const containers: HTMLElement[] = [];
 
 async function mountLibrary(
   options: {
+    initialVerifyServerIdentity?: boolean;
     onServerDeleted?: () => void;
     onServerChange?: (server: ServerConfig, apiKey: string) => void;
   } = {},
@@ -686,6 +688,7 @@ async function mountLibrary(
     props: {
       server,
       apiKey: 'secret-key',
+      initialVerifyServerIdentity: options.initialVerifyServerIdentity,
       theme: 'fennec',
       mode: 'dark',
       onThemeChange: () => {},
@@ -2120,6 +2123,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     findButton(target, 'Reset local data')!.click();
     flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
 
     await enteredOldDelete.promise;
     // Cleanup is awaited via enqueueLocalReconcileWork BEFORE confirmSettingsContinuity activates onServerChange / syncAndRefresh
@@ -2582,6 +2590,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
 
     findButton(third.target, 'Reset local data')!.click();
     flushSync();
+    expect(third.target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
+    findButton(third.target, 'Reset local data')!.click();
+    flushSync();
 
     await vi.waitFor(() => {
       expect(onServerChange).toHaveBeenCalledOnce();
@@ -2726,6 +2739,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       const dialog = target.querySelector('[role="alertdialog"]');
       expect(dialog?.textContent).toContain('Reset local library for this account?');
     });
+    findButton(target, 'Reset local data')!.click();
+    flushSync();
+    expect(target.querySelector('[role="alertdialog"]')?.textContent).toContain(
+      'Confirm local data reset?',
+    );
     findButton(target, 'Reset local data')!.click();
     flushSync();
 
@@ -2904,6 +2922,367 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       parseServerIdentityBinding(prefsAfterKeep.get('serverIdentityBinding'), server.id)?.libraries,
     ).toEqual(libraries);
     expect(harness.files.has(epubPath)).toBe(true);
+  });
+
+  it('shows a persistent Review connection banner when gate-continuity is dismissed via Cancel, Escape, or backdrop, keeps downloaded books readable while blocking remote actions, and syncs shelves + preserves multi-file EPUBs on confirmation', async () => {
+    const downloadedBook = createCatalogBook(1, 'Downloaded Edition');
+    const remoteBook = createCatalogBook(2, 'Online Edition');
+    const dlPath = `books/${downloadedBook.id.replaceAll(':', '-')}.epub`;
+    harness.files.set(dlPath, validEpubBytes);
+
+    const libraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }),
+    });
+    await reconcileBooks(server.id, [
+      { ...downloadedBook, coverKey: 'series:1' },
+      { ...remoteBook, coverKey: 'series:2' },
+    ]);
+    await markDownloaded(downloadedBook.id, dlPath, validEpubBytes.byteLength);
+    await saveLocalProgress(downloadedBook, 'epubcfi(/6/4!/4/2)', '//body/p[2]', 0.25, 1);
+
+    let accountMode: 'indeterminate' | 'different' = 'indeterminate';
+    let multiFileCatalog = false;
+    const coverRequests: string[] = [];
+    const progressUploads: string[] = [];
+
+    const pngHeader = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ url, path }) => {
+      coverRequests.push(url);
+      harness.files.set(path.replace(/^file:\/\//, ''), pngHeader);
+      return { path };
+    });
+    vi.mocked(FileTransfer.downloadFile).mockImplementation(async ({ url, path }) => {
+      coverRequests.push(url);
+      harness.files.set(path.replace(/^file:\/\//, ''), pngHeader);
+      return { path };
+    });
+
+    harness.httpHandler = async ({ url }) => {
+      const parsed = new URL(url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return { status: 200, headers: {}, data: libraries };
+      }
+      if (parsed.pathname === '/api/Account/refresh-account') {
+        if (accountMode === 'different') {
+          return { status: 200, headers: {}, data: { id: 2, username: 'bob' } };
+        }
+        return { status: 403, headers: {}, data: {} };
+      }
+      if (parsed.pathname === '/api/Reader/progress') {
+        progressUploads.push(parsed.pathname);
+        return { status: 204, headers: {}, data: '' };
+      }
+      if (parsed.pathname === '/api/want-to-read/v2') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: multiFileCatalog ? 7 : 2,
+              libraryId: 1,
+              name: multiFileCatalog ? 'Multi-Edition Anthology' : 'Online Edition',
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/ReadingList/lists') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: 11, title: 'Semester Syllabus', promoted: false }],
+        };
+      }
+      if (parsed.pathname === '/api/ReadingList/items') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: 1,
+              order: 0,
+              seriesId: multiFileCatalog ? 7 : 1,
+              chapterId: multiFileCatalog ? 70 : 10,
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Collection') {
+        return {
+          status: 200,
+          headers: {},
+          data: [{ id: 21, title: 'Core Seminar', promoted: true }],
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-by-collection') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            {
+              id: multiFileCatalog ? 7 : 1,
+              libraryId: 1,
+              name: multiFileCatalog ? 'Multi-Edition Anthology' : 'Downloaded Edition',
+            },
+          ],
+        };
+      }
+      if (parsed.pathname === '/api/Series/v2') {
+        if (multiFileCatalog) {
+          return {
+            status: 200,
+            headers: {},
+            data: [
+              {
+                id: 7,
+                libraryId: 1,
+                name: 'Multi-Edition Anthology',
+                format: 3,
+                pages: 480,
+                pagesRead: 0,
+              },
+            ],
+          };
+        }
+        return {
+          status: 200,
+          headers: {},
+          data: [downloadedBook, remoteBook].map((entry) => ({
+            id: entry.seriesId,
+            libraryId: entry.libraryId,
+            name: entry.title,
+            format: 3,
+            pages: entry.pages,
+            pagesRead: entry.pagesRead,
+            coverImage: 'cover.png',
+          })),
+        };
+      }
+      if (parsed.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(parsed.searchParams.get('seriesId'));
+        if (multiFileCatalog && seriesId === 7) {
+          return {
+            status: 200,
+            headers: {},
+            data: {
+              volumes: [
+                {
+                  id: 7,
+                  minNumber: 1,
+                  chapters: [
+                    {
+                      id: 70,
+                      volumeId: 7,
+                      title: 'Multi-Edition Anthology',
+                      titleName: 'Multi-Edition Anthology',
+                      pages: 480,
+                      pagesRead: 0,
+                      format: 3,
+                      files: [
+                        {
+                          id: 101,
+                          format: 3,
+                          extension: '.epub',
+                          bytes: 4096,
+                          filePath: '/books/anthology-annotated.epub',
+                        },
+                        {
+                          id: 102,
+                          format: 3,
+                          extension: '.epub',
+                          bytes: 4096,
+                          filePath: '/books/anthology-bilingual.epub',
+                        },
+                        {
+                          id: 103,
+                          format: 3,
+                          extension: '.epub',
+                          bytes: 4096,
+                          filePath: '/books/anthology-facsimile.epub',
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        }
+        const entry = [downloadedBook, remoteBook].find(
+          (candidate) => candidate.seriesId === seriesId,
+        )!;
+        return {
+          status: 200,
+          headers: {},
+          data: {
+            volumes: [
+              {
+                id: entry.volumeId,
+                chapters: [
+                  {
+                    id: entry.chapterId,
+                    volumeId: entry.volumeId,
+                    title: entry.title,
+                    titleName: entry.title,
+                    pages: entry.pages,
+                    pagesRead: entry.pagesRead,
+                    format: 3,
+                    coverImage: 'cover.png',
+                    files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { status: 200, headers: {}, data: {} };
+    };
+
+    const first = await mountLibrary({ initialVerifyServerIdentity: true });
+    await vi.waitFor(() => {
+      const dialog = first.target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Keep your saved library or reset local data?');
+    });
+    // Safe primary action is focused first
+    expect(document.activeElement?.textContent?.trim()).toBe('Keep saved library');
+
+    // 1. Dismiss via Cancel -> 1 inline warning banner with Review connection; downloaded book stays enabled while online book, covers, and Retry sync stay blocked
+    findButton(first.target, 'Cancel')!.click();
+    flushSync();
+
+    const gateBanners = first.target.querySelectorAll(
+      '[data-banner="continuity-gate"][role="alert"]',
+    );
+    expect(gateBanners.length).toBe(1);
+    const reviewBtn = findButton(first.target, 'Review connection')!;
+    expect(reviewBtn).not.toBeNull();
+    expect(reviewBtn.className).toContain('min-h-11');
+
+    const openDownloadedBtn = first.target.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Downloaded Edition"]',
+    )!;
+    const openRemoteBtn = first.target.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Online Edition"]',
+    )!;
+    expect(openDownloadedBtn.disabled).toBe(false);
+    expect(openRemoteBtn.disabled).toBe(true);
+    expect(findButton(first.target, 'Retry sync')?.disabled).toBe(true);
+    expect(coverRequests).toEqual([]);
+
+    // 2. Reopen via Review connection, then dismiss via Escape -> banner returns
+    reviewBtn.click();
+    flushSync();
+    expect(first.target.querySelector('[role="alertdialog"]')).not.toBeNull();
+    expect(first.target.querySelector('[data-banner="continuity-gate"]')).toBeNull();
+
+    first.target
+      .querySelector('[role="alertdialog"]')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(first.target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(first.target.querySelectorAll('[data-banner="continuity-gate"]').length).toBe(1);
+
+    // 3. Reopen via Review connection, then dismiss via backdrop click -> banner returns
+    findButton(first.target, 'Review connection')!.click();
+    flushSync();
+    const backdrop = first.target.querySelector<HTMLElement>('.confirm-dialog-backdrop')!;
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    flushSync();
+    expect(first.target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(first.target.querySelectorAll('[data-banner="continuity-gate"]').length).toBe(1);
+
+    // 4. Reopen via Review connection and confirm Keep saved library -> restores remote book opens, cover loads, Retry sync/progress flush, and shelves
+    findButton(first.target, 'Review connection')!.click();
+    flushSync();
+    findButton(first.target, 'Keep saved library')!.click();
+    flushSync();
+
+    await vi.waitFor(async () => {
+      expect(first.target.querySelector('[data-banner="continuity-gate"]')).toBeNull();
+      const refreshedRemoteBtn = first.target.querySelector<HTMLButtonElement>(
+        'button[aria-label*="Online Edition"]',
+      )!;
+      expect(refreshedRemoteBtn.disabled).toBe(false);
+      expect(coverRequests.length).toBeGreaterThan(0);
+      expect(progressUploads.length).toBeGreaterThan(0);
+      const shelves = await getServerShelves(server.id);
+      expect(shelves.wantToReadSeriesIds).toEqual([2]);
+      expect(shelves.readingLists.map((list) => list.title)).toEqual(['Semester Syllabus']);
+      expect(shelves.collections.map((col) => col.title)).toEqual(['Core Seminar']);
+    });
+    await unmount(mountedInstances.pop()!);
+
+    // 5. Gate-continuity Reset local data (two-step) preserves all 3 multi-file sibling EPUB rows and syncs shelves
+    accountMode = 'different';
+    multiFileCatalog = true;
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: serializePendingServerIdentityGate({
+        serverId: server.id,
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        createdAt: '2026-09-03T00:00:00.000Z',
+      }),
+    });
+
+    const onServerChange = vi.fn();
+    const second = await mountLibrary({ initialVerifyServerIdentity: true, onServerChange });
+    await vi.waitFor(() => {
+      const dialog = second.target.querySelector('[role="alertdialog"]');
+      expect(dialog?.textContent).toContain('Reset local library for this account?');
+    });
+    // Destructive dialog focuses Cancel first
+    expect(document.activeElement?.textContent?.trim()).toBe('Cancel');
+
+    // Step 1 -> Step 2
+    findButton(second.target, 'Reset local data')!.click();
+    flushSync();
+    const confirmStep = second.target.querySelector('[role="alertdialog"]');
+    expect(confirmStep?.textContent).toContain('Confirm local data reset?');
+    expect(confirmStep?.textContent).toContain(
+      'local books, downloads, bookmarks, highlights, notes, and unsynced progress',
+    );
+    expect(onServerChange).not.toHaveBeenCalled();
+
+    // Confirm Step 2 -> rotates server, retains all 3 multi-file sibling EPUB rows, and syncs shelves
+    findButton(second.target, 'Reset local data')!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(onServerChange).toHaveBeenCalledOnce();
+    });
+    const [rotatedServer] = onServerChange.mock.calls[0] as [ServerConfig, string];
+    await vi.waitFor(async () => {
+      const rotatedBooks = await getBooks(rotatedServer.id);
+      expect(rotatedBooks.map((item) => item.id).sort()).toEqual([
+        `${rotatedServer.id}:7:70:101`,
+        `${rotatedServer.id}:7:70:102`,
+        `${rotatedServer.id}:7:70:103`,
+      ]);
+      const rotatedShelves = await getServerShelves(rotatedServer.id);
+      expect(rotatedShelves.wantToReadSeriesIds).toEqual([7]);
+      expect(rotatedShelves.readingLists.map((list) => list.title)).toEqual(['Semester Syllabus']);
+      expect(rotatedShelves.collections.map((col) => col.title)).toEqual(['Core Seminar']);
+    });
   });
 
   it('hides and labels the notes backup file input and exposes accessible paste restore disclosure and version 2 schema instructions', async () => {

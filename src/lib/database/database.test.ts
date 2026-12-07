@@ -3514,3 +3514,103 @@ it('retains displaced local books at remoteAvailable=false without merging state
   // Retained offline book must not upload queued progress to the usurping book's chapter.
   await expect(getPendingSync('primary')).resolves.toEqual([]);
 });
+
+it('clears stale server baselines and queues a replacement chapter upload on unread rescan remaps, and persists resolvedCfi on acceptRemoteProgress', async () => {
+  const original = createTestBook({
+    id: 'primary:1:10',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 10,
+    chapterId: 10,
+    fileId: 500,
+    pages: 100,
+    pagesRead: 80,
+    lastReadAt: '2026-09-01T10:00:00.000Z',
+  });
+  await reconcileBooks('primary', [original]);
+  await saveRemoteProgress(
+    original,
+    {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 10,
+      pageNum: 80,
+      bookScrollId: '//body/DocFragment[8]/body/p[2]',
+      lastModifiedUtc: '2026-09-01T10:00:00.000Z',
+    },
+    null,
+    'epubcfi(/6/16!/4/4)',
+  );
+
+  await expect(getReadingState(original.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/16!/4/4)',
+    percentage: 0.8,
+    pendingSync: false,
+    serverPageNum: 80,
+    serverXpath: '//body/DocFragment[8]/body/p[2]',
+  });
+
+  const rescanned = createTestBook({
+    ...original,
+    id: 'primary:20:99',
+    volumeId: 20,
+    chapterId: 99,
+    fileId: 500,
+    pagesRead: 0,
+    lastReadAt: '0001-01-01T00:00:00',
+  });
+  const remaps = await reconcileBooks('primary', [rescanned]);
+  expect(remaps).toEqual(new Map([[original.id, rescanned.id]]));
+
+  const remappedState = await getReadingState(rescanned.id);
+  expect(remappedState).toMatchObject({
+    cfi: 'epubcfi(/6/16!/4/4)',
+    xpath: '//body/DocFragment[8]/body/p[2]',
+    percentage: 0.8,
+    pendingSync: true,
+    serverPageNum: null,
+    serverXpath: null,
+    serverUpdatedAt: null,
+  });
+
+  const pending = await getPendingSync('primary');
+  expect(pending).toHaveLength(1);
+  expect(pending[0]!.bookId).toBe(rescanned.id);
+  expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 20,
+    chapterId: 99,
+    pageNum: 80,
+    bookScrollId: '//body/DocFragment[8]/body/p[2]',
+  });
+
+  // acceptRemoteProgress persists resolvedCfi when local download is current
+  await expect(
+    acceptRemoteProgress(
+      rescanned,
+      {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 20,
+        chapterId: 99,
+        pageNum: 90,
+        bookScrollId: '//body/DocFragment[9]/body/p[1]',
+        lastModifiedUtc: '2026-09-02T12:00:00.000Z',
+      },
+      remappedState!.syncRevision!,
+      remappedState!.localUpdatedAt,
+      'epubcfi(/6/18!/4/2)',
+    ),
+  ).resolves.toBe(true);
+  await expect(getReadingState(rescanned.id)).resolves.toMatchObject({
+    cfi: 'epubcfi(/6/18!/4/2)',
+    xpath: '//body/DocFragment[9]/body/p[1]',
+    percentage: 0.9,
+    pendingSync: false,
+    serverPageNum: 90,
+  });
+  await expect(getPendingSync('primary')).resolves.toEqual([]);
+});

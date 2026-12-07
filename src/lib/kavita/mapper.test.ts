@@ -12,6 +12,7 @@ import {
   bookCoverKey,
   computeCoverKey,
   coverSlotKey,
+  formatMappedBookId,
   hasCompleteSeriesSummary,
   indexCoverKeysBySlot,
   mapSeriesToBooks,
@@ -19,6 +20,7 @@ import {
   mergeBooksBatch,
   parseCoverKey,
   partitionSeriesDelta,
+  remapCatalogBooksToServer,
   toSeriesFingerprint,
 } from './mapper';
 import { normalizeSeriesPage, normalizeSeriesDetail } from './normalization';
@@ -1919,4 +1921,102 @@ it('normalizes 7-tick zoneless, leap-day, and offset chapter dates to canonical 
   expect(books[0]?.remoteReadDateKnown).toBeUndefined();
   expect(books[1]?.remoteReadDateKnown).toBeUndefined();
   expect(books[2]?.remoteReadDateKnown).toBeUndefined();
+});
+
+it('preserves multi-file sibling EPUB IDs and single-file chapter IDs when remapping to a rotated server', () => {
+  const series = normalizeSeriesPage([
+    {
+      id: 7,
+      name: 'Collected Editions',
+      libraryId: 1,
+      format: 3,
+      pages: 600,
+      pagesRead: 0,
+      created: '2026-09-01T00:00:00Z',
+    },
+  ])[0]!;
+  const detail = normalizeSeriesDetail({
+    volumes: [
+      {
+        id: 70,
+        minNumber: 1,
+        chapters: [
+          {
+            id: 700,
+            volumeId: 70,
+            title: 'Omnibus',
+            pages: 600,
+            pagesRead: 0,
+            format: 3,
+            files: [
+              { id: 101, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-a.epub' },
+              { id: 102, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-b.epub' },
+              { id: 103, format: 3, extension: '.epub', bytes: 2048, filePath: '/books/ed-c.epub' },
+            ],
+          },
+          {
+            id: 701,
+            volumeId: 70,
+            title: 'Companion',
+            pages: 120,
+            pagesRead: 0,
+            format: 3,
+            files: [
+              {
+                id: 201,
+                format: 3,
+                extension: '.epub',
+                bytes: 1024,
+                filePath: '/books/companion.epub',
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+
+  const mapped = mapSeriesToBooks('primary', series, detail);
+  expect(mapped.map((book) => book.id)).toEqual([
+    'primary:7:700:101',
+    'primary:7:700:102',
+    'primary:7:700:103',
+    'primary:7:701',
+  ]);
+  expect(formatMappedBookId('rotated-1', 7, 700, 101, true)).toBe('rotated-1:7:700:101');
+  expect(formatMappedBookId('rotated-1', 7, 701, 201, false)).toBe('rotated-1:7:701');
+
+  const remapped = remapCatalogBooksToServer(mapped, 'rotated-1');
+  expect(remapped.map((book) => ({ id: book.id, serverId: book.serverId }))).toEqual([
+    { id: 'rotated-1:7:700:101', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:700:102', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:700:103', serverId: 'rotated-1' },
+    { id: 'rotated-1:7:701', serverId: 'rotated-1' },
+  ]);
+});
+it('resolves 48 active cover slots in under 1ms across a 10,000-book catalog', () => {
+  const tenThousandBooks = Array.from({ length: 10_000 }, (_, index) => {
+    const id = index + 1;
+    return {
+      seriesId: id,
+      volumeId: 1,
+      chapterId: id,
+      coverKey: `s${id}-v1-c${id}.cvs--r1`,
+    };
+  });
+  const tenThousandSlotMap = indexCoverKeysBySlot(tenThousandBooks);
+  expect(tenThousandSlotMap.size).toBe(10_000);
+
+  const targetSlots = Array.from({ length: 48 }, (_, index) => {
+    const id = 9_953 + index;
+    return `s${id}-v1-c${id}`;
+  });
+  for (const slot of targetSlots) {
+    expect(tenThousandSlotMap.get(slot)).toBe(`${slot}.cvs--r1`);
+  }
+  const start = performance.now();
+  const resolved = targetSlots.map((slot) => tenThousandSlotMap.get(slot) ?? null);
+  const elapsedMs = performance.now() - start;
+  expect(resolved).toHaveLength(48);
+  expect(elapsedMs).toBeLessThan(1);
 });

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { createSharedCoverLoader, loadCoversWithConcurrency } from './cover-loader';
+import {
+  createSharedCoverLoader,
+  loadCoversWithConcurrency,
+  OFFLINE_COVER_MISS,
+} from './cover-loader';
 
 describe('loadCoversWithConcurrency', () => {
   it('deduplicates series and limits active loads', async () => {
@@ -482,5 +486,36 @@ describe('createSharedCoverLoader', () => {
     releases.get('s1-v3-c3.cvs--r1')?.();
     await expect(offscreenB).resolves.toBe('remote:s1-v3-c3.cvs--r1');
     await shared.waitForIdle();
+  });
+
+  it('skips the remote load queue and 404 negative cache when readCached returns OFFLINE_COVER_MISS, then retries online', async () => {
+    let offline = true;
+    let remoteCalls = 0;
+    const shared = createSharedCoverLoader<string, string>(
+      async (coverKey) => {
+        remoteCalls += 1;
+        return `remote:${coverKey}`;
+      },
+      {
+        concurrency: 2,
+        readCached: (coverKey) => {
+          if (coverKey === 'sync-miss') {
+            return offline ? OFFLINE_COVER_MISS : null;
+          }
+          return Promise.resolve(offline ? OFFLINE_COVER_MISS : null);
+        },
+      },
+    );
+
+    await expect(shared.load('sync-miss')).rejects.toThrow('Offline');
+    await expect(shared.load('async-miss')).rejects.toThrow('Offline');
+    expect(remoteCalls).toBe(0);
+    expect(shared.hasMissing('sync-miss')).toBe(false);
+    expect(shared.hasMissing('async-miss')).toBe(false);
+
+    offline = false;
+    await expect(shared.load('sync-miss')).resolves.toBe('remote:sync-miss');
+    await expect(shared.load('async-miss')).resolves.toBe('remote:async-miss');
+    expect(remoteCalls).toBe(2);
   });
 });

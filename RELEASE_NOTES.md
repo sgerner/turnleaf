@@ -3,6 +3,15 @@
 ## Unreleased
 
 - fix: stage unmatched reading notes in preferences during backup restore
+- perf: index cover slots and cache cover directory entries
+- fix(reader): anchor virtualized sheets, roving TOC focus, and inline edit cancel
+- fix: verify release digests and enforce publish guards
+- ci(release): preserve runPipedCommand timeouts and snapshot rules in github-release
+- feat: add continuity recovery banner and reset guardrails
+- feat: focus chapter illustrations inline with compact viewer layout
+- fix(android): validate XML manifests, test lint, and APK badging
+- fix: derive legacy spine baselines and commit remote opens after restore
+- feat: add portable v3 reading notes backup and native file export
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0

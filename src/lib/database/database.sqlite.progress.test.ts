@@ -5155,6 +5155,132 @@ describe('native progress transactions against SQLite', () => {
     expect(versionRow.user_version).toBe(16);
   });
 
+  it('clears SQLite server baselines and queues replacement chapter uploads on unread rescan remaps, and saves resolvedCfi on acceptRemoteProgress at schema v16', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+
+    const initialBook = createTestBook({
+      id: `${server.id}:10:101`,
+      serverId: server.id,
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 10,
+      chapterId: 101,
+      fileId: 901,
+      pages: 100,
+      pagesRead: 80,
+      lastReadAt: '2026-09-05T10:00:00.000Z',
+    });
+    await database.reconcileBooks(server.id, [initialBook]);
+    expect(
+      await database.saveRemoteProgress(
+        initialBook,
+        {
+          libraryId: 1,
+          seriesId: 10,
+          volumeId: 10,
+          chapterId: 101,
+          pageNum: 80,
+          bookScrollId: '//body/DocFragment[8]/body/p[2]',
+          lastModifiedUtc: '2026-09-05T10:00:00.000Z',
+        },
+        null,
+        'epubcfi(/6/16!/4/4)',
+      ),
+    ).toBe(true);
+
+    const rescannedUnread = createTestBook({
+      ...initialBook,
+      id: `${server.id}:10:202`,
+      volumeId: 20,
+      chapterId: 202,
+      fileId: 901,
+      pagesRead: 0,
+      lastReadAt: '0001-01-01T00:00:00',
+    });
+    const remaps = await database.reconcileBooks(server.id, [rescannedUnread]);
+    expect(remaps).toEqual(new Map([[initialBook.id, rescannedUnread.id]]));
+
+    const remappedState = await database.getReadingState(rescannedUnread.id);
+    expect(remappedState).toMatchObject({
+      cfi: 'epubcfi(/6/16!/4/4)',
+      xpath: '//body/DocFragment[8]/body/p[2]',
+      percentage: 0.8,
+      pendingSync: true,
+      serverPageNum: null,
+      serverXpath: null,
+      serverUpdatedAt: null,
+    });
+
+    const pendingItems = (await database.getPendingSync(server.id)).filter(
+      (item) => item.bookId === rescannedUnread.id,
+    );
+    expect(pendingItems).toHaveLength(1);
+    expect(JSON.parse(pendingItems[0]!.payload)).toMatchObject({
+      libraryId: 1,
+      seriesId: 10,
+      volumeId: 20,
+      chapterId: 202,
+      pageNum: 80,
+      bookScrollId: '//body/DocFragment[8]/body/p[2]',
+    });
+
+    // Confirming the queued upload restores synced state on the replacement chapter
+    await database.confirmSync(
+      rescannedUnread.id,
+      '2026-09-06T08:00:00.000Z',
+      pendingItems[0]!.revision,
+      pendingItems[0]!.updatedAt,
+    );
+    expect(await database.getReadingState(rescannedUnread.id)).toMatchObject({
+      cfi: 'epubcfi(/6/16!/4/4)',
+      pendingSync: false,
+      serverPageNum: 80,
+      serverXpath: '//body/DocFragment[8]/body/p[2]',
+    });
+
+    // Queue another local update and verify acceptRemoteProgress writes resolvedCfi in SQLite
+    await database.saveLocalProgress(
+      rescannedUnread,
+      'epubcfi(/6/16!/4/8)',
+      '//body/DocFragment[8]/body/p[4]',
+      0.82,
+      7,
+    );
+    const conflictState = await database.getReadingState(rescannedUnread.id);
+    expect(
+      await database.acceptRemoteProgress(
+        rescannedUnread,
+        {
+          libraryId: 1,
+          seriesId: 10,
+          volumeId: 20,
+          chapterId: 202,
+          pageNum: 90,
+          bookScrollId: '//body/DocFragment[9]/body/p[1]',
+          lastModifiedUtc: '2026-09-06T09:00:00.000Z',
+        },
+        conflictState!.syncRevision!,
+        conflictState!.localUpdatedAt,
+        'epubcfi(/6/18!/4/2)',
+      ),
+    ).toBe(true);
+
+    expect(await database.getReadingState(rescannedUnread.id)).toMatchObject({
+      cfi: 'epubcfi(/6/18!/4/2)',
+      xpath: '//body/DocFragment[9]/body/p[1]',
+      percentage: 0.9,
+      pendingSync: false,
+      serverPageNum: 90,
+      serverXpath: '//body/DocFragment[9]/body/p[1]',
+    });
+
+    const versionRow = native.database?.prepare('PRAGMA user_version').get() as {
+      user_version: number;
+    };
+    expect(versionRow.user_version).toBe(16);
+  });
+
   it('falls back to 8-column routing queries across getPendingSync and getActivePendingSyncItem when SQLite lacks V8 book columns', async () => {
     const database = await importDatabase();
     await database.saveServer(server);

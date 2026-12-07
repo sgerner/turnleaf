@@ -8,6 +8,9 @@
   const ZOOM_STEP = 1.35;
   const KEYBOARD_PAN_STEP_PX = 64;
   const KEYBOARD_PAN_FAST_STEP_PX = 160;
+  const CAPTION_LINE_SCROLL_PX = 40;
+  const CAPTION_PAGE_SCROLL_RATIO = 0.875;
+  const MIN_STAGE_HEIGHT_PX = 120;
   const FALLBACK_STAGE_WIDTH = 390;
   const FALLBACK_STAGE_HEIGHT = 700;
 
@@ -30,17 +33,29 @@
     illustration,
     inert = false,
     onClose,
+    onOutroEnd,
     dialogElement = $bindable<HTMLElement | null>(null),
   }: {
     illustration: ReaderIllustration;
     inert?: boolean;
     onClose: () => void;
+    onOutroEnd?: () => void;
     dialogElement?: HTMLElement | null;
   } = $props();
 
   let stageElement = $state<HTMLDivElement | null>(null);
-  let stageWidth = $state(FALLBACK_STAGE_WIDTH);
-  let stageHeight = $state(FALLBACK_STAGE_HEIGHT);
+  let captionElement = $state<HTMLElement | null>(null);
+  let captionOverflowing = $state(false);
+  let stageWidth = $state(
+    typeof window !== 'undefined' && window.innerWidth > 0
+      ? window.innerWidth
+      : FALLBACK_STAGE_WIDTH,
+  );
+  let stageHeight = $state(
+    typeof window !== 'undefined' && window.innerHeight > 0
+      ? Math.max(MIN_STAGE_HEIGHT_PX, window.innerHeight - 140)
+      : FALLBACK_STAGE_HEIGHT,
+  );
   let loadedDimensions = $state<{ src: string; width: number; height: number } | null>(null);
   let userScale = $state<{ src: string; value: number } | null>(null);
   let userPan = $state<{ src: string; x: number; y: number }>({ src: '', x: 0, y: 0 });
@@ -132,18 +147,63 @@
     }
     if (typeof window !== 'undefined') {
       stageWidth = Math.max(240, window.innerWidth || FALLBACK_STAGE_WIDTH);
-      stageHeight = Math.max(240, (window.innerHeight || 844) - 140);
+      stageHeight = Math.max(MIN_STAGE_HEIGHT_PX, (window.innerHeight || 844) - 140);
     }
   }
 
-  onMount(() => {
-    measureStage();
-    if (stageElement && typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(() => measureStage());
-      observer.observe(stageElement);
-      return () => observer.disconnect();
+  function measureCaptionOverflow(): boolean {
+    const el = captionElement;
+    if (!el) {
+      captionOverflowing = false;
+      return false;
     }
-    return undefined;
+    const clientHeight = el.clientHeight;
+    const overflowing = clientHeight > 0 && el.scrollHeight - clientHeight > 1;
+    if (captionOverflowing !== overflowing) {
+      captionOverflowing = overflowing;
+    }
+    if (overflowing) {
+      if (el.getAttribute('tabindex') !== '0') {
+        el.setAttribute('tabindex', '0');
+      }
+    } else if (el.hasAttribute('tabindex')) {
+      el.removeAttribute('tabindex');
+    }
+    return overflowing;
+  }
+
+  $effect(() => {
+    void primaryCaption;
+    void secondaryDescription;
+    const currentCaption = captionElement;
+    if (!currentCaption) {
+      captionOverflowing = false;
+      return;
+    }
+    queueMicrotask(() => {
+      measureStage();
+      measureCaptionOverflow();
+    });
+  });
+
+  onMount(() => {
+    const syncMeasurements = () => {
+      measureStage();
+      measureCaptionOverflow();
+    };
+    syncMeasurements();
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncMeasurements) : null;
+    if (observer) {
+      if (dialogElement) observer.observe(dialogElement);
+      if (stageElement) observer.observe(stageElement);
+      if (captionElement) observer.observe(captionElement);
+    }
+    window.addEventListener('resize', syncMeasurements);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', syncMeasurements);
+    };
   });
 
   function handleImageLoad(event: Event): void {
@@ -157,6 +217,7 @@
       };
     }
     measureStage();
+    measureCaptionOverflow();
   }
 
   function applyScaleAtOffset(
@@ -359,13 +420,60 @@
     applyScaleAtOffset(1, offset.x, offset.y);
   }
 
+  function handleCaptionKeydown(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    ) {
+      return;
+    }
+    const el = captionElement;
+    if (!el) return;
+    measureCaptionOverflow();
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScrollTop <= 0) return;
+
+    const pageStep = Math.max(
+      CAPTION_LINE_SCROLL_PX,
+      Math.round(el.clientHeight * CAPTION_PAGE_SCROLL_RATIO),
+    );
+    let nextScrollTop: number | null = null;
+    if (event.key === 'ArrowDown') {
+      nextScrollTop = Math.min(maxScrollTop, el.scrollTop + CAPTION_LINE_SCROLL_PX);
+    } else if (event.key === 'ArrowUp') {
+      nextScrollTop = Math.max(0, el.scrollTop - CAPTION_LINE_SCROLL_PX);
+    } else if (event.key === 'PageDown') {
+      nextScrollTop = Math.min(maxScrollTop, el.scrollTop + pageStep);
+    } else if (event.key === 'PageUp') {
+      nextScrollTop = Math.max(0, el.scrollTop - pageStep);
+    } else if (event.key === 'Home') {
+      nextScrollTop = 0;
+    } else if (event.key === 'End') {
+      nextScrollTop = maxScrollTop;
+    }
+    if (nextScrollTop === null) return;
+    event.preventDefault();
+    if (el.scrollTop !== nextScrollTop) {
+      el.scrollTop = nextScrollTop;
+      el.dispatchEvent(new Event('scroll'));
+    }
+  }
+
   function handleDialogKeydown(event: KeyboardEvent): void {
+    measureCaptionOverflow();
     if (dialogElement) {
       trapModalKeydown(event, dialogElement, onClose);
     }
     if (event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
+    const inCaption =
+      captionElement !== null &&
+      event.target instanceof Node &&
+      captionElement.contains(event.target);
     const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP_PX : KEYBOARD_PAN_STEP_PX;
     if (event.key === '+' || event.key === '=') {
       event.preventDefault();
@@ -379,16 +487,22 @@
     } else if (event.key === '1') {
       event.preventDefault();
       resetToActualSize();
-    } else if (event.key === 'ArrowLeft') {
+    } else if (
+      !inCaption &&
+      !event.shiftKey &&
+      (event.key === 'PageDown' || event.key === 'PageUp')
+    ) {
+      handleCaptionKeydown(event);
+    } else if (!inCaption && canPan && event.key === 'ArrowLeft') {
       event.preventDefault();
       panBy(step, 0);
-    } else if (event.key === 'ArrowRight') {
+    } else if (!inCaption && canPan && event.key === 'ArrowRight') {
       event.preventDefault();
       panBy(-step, 0);
-    } else if (event.key === 'ArrowUp') {
+    } else if (!inCaption && canPan && event.key === 'ArrowUp') {
       event.preventDefault();
       panBy(0, step);
-    } else if (event.key === 'ArrowDown') {
+    } else if (!inCaption && canPan && event.key === 'ArrowDown') {
       event.preventDefault();
       panBy(0, -step);
     }
@@ -408,6 +522,7 @@
     : 'reader-image-viewer-help'}
   tabindex="-1"
   onkeydown={handleDialogKeydown}
+  onoutroend={onOutroEnd}
   transition:fade={{ duration: 120 }}
 >
   <h2 id="reader-image-viewer-title" class="sr-only">
@@ -420,6 +535,7 @@
   <header class="viewer-toolbar">
     <div class="viewer-controls">
       <button
+        data-viewer-action="zoom-out"
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
         class:viewer-btn-limit={!canZoomOut}
         type="button"
@@ -438,6 +554,7 @@
       </span>
 
       <button
+        data-viewer-action="zoom-in"
         class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
         class:viewer-btn-limit={!canZoomIn}
         type="button"
@@ -545,7 +662,8 @@
     </div>
 
     <button
-      class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn"
+      data-viewer-action="close"
+      class="btn preset-tonal-surface preset-outlined-surface-300-700 viewer-btn viewer-close-btn"
       type="button"
       aria-label={t('reader.imageViewer.closeAriaLabel')}
       title={t('common.close')}
@@ -590,7 +708,14 @@
   </div>
 
   {#if hasMetadataFooter}
-    <footer id="reader-image-viewer-caption" class="viewer-caption">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <footer
+      bind:this={captionElement}
+      id="reader-image-viewer-caption"
+      class="viewer-caption"
+      tabindex={captionOverflowing ? 0 : undefined}
+      onkeydown={handleCaptionKeydown}
+    >
       <p class="viewer-caption-primary">{primaryCaption}</p>
       {#if secondaryDescription}
         <p class="viewer-caption-secondary">{secondaryDescription}</p>
@@ -601,11 +726,13 @@
 
 <style>
   .reader-image-viewer {
+    box-sizing: border-box;
     position: fixed;
     inset: 0;
     z-index: 40;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
     background: var(--reader-background, var(--color-surface-50));
     color: var(--reader-text, var(--color-surface-950));
     color-scheme: inherit;
@@ -614,40 +741,45 @@
   }
 
   .viewer-toolbar {
+    box-sizing: border-box;
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.375rem;
-    padding-top: max(0.5rem, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
-    padding-bottom: 0.5rem;
-    padding-left: max(0.75rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
-    padding-right: max(0.75rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding-top: max(8px, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    padding-bottom: 8px;
+    padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     border-bottom: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     background: var(--reader-background, var(--color-surface-50));
     flex-shrink: 0;
   }
 
   .viewer-controls {
-    display: flex;
-    flex: 1 1 0%;
-    min-width: 0;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.375rem;
+    display: contents;
   }
 
   .viewer-btn {
-    flex: 0 0 auto;
-    min-width: 3rem;
-    min-height: 3rem;
-    padding-inline: 0.625rem;
+    box-sizing: border-box;
+    min-width: 48px;
+    min-height: 48px;
+    padding: 6px 10px;
+    gap: 4px;
+    border-radius: 8px;
+    font-size: clamp(13px, 0.875rem, 15px);
+    line-height: 1.2;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  .viewer-close-btn {
+    margin-inline-start: auto;
   }
 
   .viewer-text-btn {
-    font-size: 0.875rem;
     font-weight: 600;
   }
 
@@ -661,22 +793,26 @@
   }
 
   .viewer-icon {
-    width: 1.25rem;
-    height: 1.25rem;
+    width: clamp(18px, 1.25rem, 20px);
+    height: clamp(18px, 1.25rem, 20px);
     flex: 0 0 auto;
   }
 
   .viewer-zoom-readout {
-    min-width: 3.25rem;
+    min-width: 42px;
+    padding-inline: 2px;
     text-align: center;
-    font-size: 0.875rem;
+    font-size: clamp(12px, 0.875rem, 14px);
+    line-height: 1.2;
     font-weight: 600;
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
 
   .viewer-stage {
     position: relative;
-    flex: 1 1 0%;
-    min-height: 0;
+    flex: 1 1 120px;
+    min-height: 120px;
     width: 100%;
     overflow: hidden;
     touch-action: none;
@@ -704,34 +840,67 @@
   }
 
   .viewer-caption {
-    flex-shrink: 0;
-    max-height: 28dvh;
+    box-sizing: border-box;
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: clamp(64px, 24vh, 180px);
+    max-height: clamp(64px, 24dvh, 180px);
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     user-select: text;
+    outline-offset: -2px;
     border-top: 1px solid color-mix(in oklab, currentColor 18%, transparent);
     background: var(--reader-background, var(--color-surface-50));
-    padding-top: 0.625rem;
-    padding-bottom: max(
-      0.75rem,
-      env(safe-area-inset-bottom, 0px),
-      var(--safe-area-inset-bottom, 0px)
-    );
-    padding-left: max(1rem, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
-    padding-right: max(1rem, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    padding-top: 8px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
   }
 
   .viewer-caption-primary {
-    font-size: 0.875rem;
-    line-height: 1.45;
+    font-size: clamp(14px, 0.875rem, 18px);
+    line-height: 1.4;
   }
 
   .viewer-caption-secondary {
-    margin-top: 0.25rem;
-    font-size: 0.8125rem;
-    line-height: 1.4;
+    margin-top: 4px;
+    font-size: clamp(13px, 0.8125rem, 16px);
+    line-height: 1.35;
     opacity: 0.85;
+  }
+
+  @media (max-width: 380px), (max-height: 440px) {
+    .viewer-toolbar {
+      gap: 4px;
+      padding-top: max(6px, env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+      padding-bottom: 6px;
+      padding-left: max(6px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+      padding-right: max(6px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    }
+
+    .viewer-btn {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 4px 6px;
+      font-size: clamp(12px, 0.8125rem, 13px);
+    }
+
+    .viewer-zoom-readout {
+      min-width: 34px;
+      font-size: clamp(12px, 0.8125rem, 13px);
+    }
+
+    .viewer-caption {
+      padding-top: 6px;
+      padding-bottom: max(
+        8px,
+        env(safe-area-inset-bottom, 0px),
+        var(--safe-area-inset-bottom, 0px)
+      );
+      padding-left: max(10px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+      padding-right: max(10px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+    }
   }
 </style>
