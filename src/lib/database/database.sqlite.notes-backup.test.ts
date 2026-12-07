@@ -190,7 +190,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
             ],
           },
           {
-            // Book absent from SQLite `books` table — previously caused FOREIGN KEY constraint failed
+            // Book absent from SQLite `books` table — staged in `preferences` without FOREIGN KEY constraint failure
             bookId: 'primary:999:9999:9999',
             title: 'Book Not Yet Synced',
             author: 'Ursula K. Le Guin',
@@ -218,6 +218,24 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
               },
             ],
           },
+          {
+            // Foreign server entry without portable identity — skipped
+            bookId: 'other-server:77:777',
+            title: 'other-server:77:777',
+            author: null,
+            series: null,
+            bookmarks: [
+              {
+                id: 'bm-foreign',
+                cfi: 'epubcfi(/6/10!/4/2)',
+                href: 'chapter-10.xhtml',
+                percentage: 0.9,
+                label: 'Foreign bookmark',
+                savedAt: '2026-10-05T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
         ],
         'b'.repeat(64),
       ),
@@ -226,10 +244,11 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     const outcome = await database.restoreReadingNotesBackupForCatalog(backup, rotatedId);
     expect(outcome).toEqual({
       matchedBookCount: 1,
+      stagedBookCount: 1,
       skippedBookCount: 1,
     });
 
-    // Relational SQLite rows are committed for the matched book and absent for the missing book.
+    // Relational SQLite rows are committed for the matched book and absent for the staged book until synced.
     const annotationRows = native
       .database!.prepare('SELECT book_id, note, updated_at FROM annotations')
       .all();
@@ -251,7 +270,8 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       },
     ]);
 
-    // Reading back via getPreferencesByPrefix preserves updatedAt and readerNoteMeta.
+    // Reading back via getPreferencesByPrefix preserves updatedAt, readerNoteMeta, and staged preferences.
+    const stagedBookId = `${rotatedId}:999:9999:9999`;
     const notePrefs = await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
     expect(JSON.parse(notePrefs.get(annotationsPreferenceKey(syncedBook.id))!)).toEqual([
       expect.objectContaining({
@@ -266,12 +286,220 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       }),
     ]);
     expect(notePrefs.has(noteMetaPreferenceKey(syncedBook.id))).toBe(true);
+    expect(JSON.parse(notePrefs.get(annotationsPreferenceKey(stagedBookId))!)).toEqual([
+      expect.objectContaining({ note: 'Unsynced note' }),
+    ]);
+    expect(JSON.parse(notePrefs.get(bookmarksPreferenceKey(stagedBookId))!)).toEqual([
+      expect.objectContaining({ label: 'Missing book bookmark' }),
+    ]);
+    expect(notePrefs.has(noteMetaPreferenceKey(stagedBookId))).toBe(true);
 
-    // Removing the server deletes relational study rows AND readerNoteMeta preferences.
+    // Removing the server deletes relational study rows AND staged/matched readerNoteMeta preferences.
     await database.removeServer(rotatedId);
     const afterRemove = await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
     expect([...afterRemove.keys()]).toEqual([]);
     const globalPrefs = await database.getPreferences(['librarySort']);
     expect(globalPrefs.get('librarySort')).toBe('title');
+  });
+
+  it('restores unmatched v3 notes before books enter SQLite catalog and promotes them into relational study tables on reconcileBooks', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+
+    const rotatedId = createRotatedServerId('primary');
+    const rotatedServer = {
+      ...testServer,
+      id: rotatedId,
+      credentialRef: `cred_${rotatedId}`,
+    };
+    await database.saveServer(rotatedServer);
+
+    // Confirm catalog is completely empty before restore (`books` has 0 rows, `PRAGMA foreign_keys = ON`).
+    expect(
+      native.database!.prepare('SELECT COUNT(*) AS count FROM books').get() as { count: number },
+    ).toEqual({ count: 0 });
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: 'primary:10:100:500',
+            title: 'The Left Hand of Darkness',
+            author: 'Ursula K. Le Guin',
+            series: 'Hainish Cycle',
+            chapterKey: 'isbn:978-0-441-47812-5',
+            seriesId: 10,
+            chapterId: 100,
+            fileId: 500,
+            bookmarks: [
+              {
+                id: 'bm-pre-1',
+                cfi: 'epubcfi(/6/2!/4/2)',
+                href: 'chapter-1.xhtml',
+                percentage: 0.12,
+                label: 'Restored before sync',
+                savedAt: '2026-10-01T00:00:00.000Z',
+                updatedAt: '2026-11-20T09:00:00.000Z',
+              },
+            ],
+            annotations: [
+              {
+                id: 'ann-pre-1',
+                cfi: 'epubcfi(/6/4!/4/2)',
+                excerpt: 'Light is the left hand of darkness',
+                note: 'Restored note before catalog sync',
+                createdAt: '2026-10-01T00:00:00.000Z',
+                updatedAt: '2026-11-20T09:00:00.000Z',
+                chapter: 'Chapter 1',
+                percentage: 0.15,
+              },
+            ],
+          },
+          {
+            bookId: 'primary:20:200:600',
+            title: 'The Dispossessed',
+            author: 'Ursula K. Le Guin',
+            series: 'Hainish Cycle',
+            seriesId: 20,
+            chapterId: 200,
+            fileId: 600,
+            bookmarks: [
+              {
+                id: 'bm-pre-2',
+                cfi: 'epubcfi(/6/6!/4/2)',
+                href: 'chapter-3.xhtml',
+                percentage: 0.34,
+                label: 'Coordinate-matched bookmark',
+                savedAt: '2026-10-03T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+        ],
+        'c'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(backup, rotatedId);
+    expect(outcome).toEqual({
+      matchedBookCount: 0,
+      stagedBookCount: 2,
+      skippedBookCount: 0,
+    });
+
+    // Relational study tables stay empty until books enter `books`, avoiding FK violations.
+    expect(native.database!.prepare('SELECT * FROM annotations').all()).toEqual([]);
+    expect(native.database!.prepare('SELECT * FROM bookmarks').all()).toEqual([]);
+
+    // Preference flushes on unmatched book IDs also succeed cleanly with `PRAGMA foreign_keys = ON`.
+    const extraStagedBookmark = {
+      id: 'bm-pre-2b',
+      cfi: 'epubcfi(/6/6!/4/8)',
+      href: 'chapter-3.xhtml',
+      percentage: 0.36,
+      label: 'Added while staged',
+      savedAt: '2026-10-04T00:00:00.000Z',
+    };
+    await database.setPreference(
+      bookmarksPreferenceKey(`${rotatedId}:20:200:600`),
+      JSON.stringify([
+        {
+          id: 'bm-pre-2',
+          cfi: 'epubcfi(/6/6!/4/2)',
+          href: 'chapter-3.xhtml',
+          percentage: 0.34,
+          label: 'Coordinate-matched bookmark',
+          savedAt: '2026-10-03T00:00:00.000Z',
+        },
+        extraStagedBookmark,
+      ]),
+    );
+
+    // Now the catalog syncs: Book 1 arrives with re-indexed Kavita IDs (matched via ISBN),
+    // and Book 2 arrives with matching coordinates.
+    const reindexedBook1 = createTestBook({
+      id: `${rotatedId}:88:880:990`,
+      serverId: rotatedId,
+      libraryId: 2,
+      seriesId: 88,
+      volumeId: 18,
+      chapterId: 880,
+      fileId: 990,
+      title: 'The Left Hand of Darkness',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      chapterKey: 'isbn:9780441478125',
+    });
+    const exactCoordBook2 = createTestBook({
+      id: `${rotatedId}:20:200:600`,
+      serverId: rotatedId,
+      libraryId: 2,
+      seriesId: 20,
+      volumeId: 2,
+      chapterId: 200,
+      fileId: 600,
+      title: 'The Dispossessed',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      chapterKey: null,
+    });
+
+    await database.reconcileBooks(rotatedId, [reindexedBook1, exactCoordBook2]);
+
+    // Relational SQLite `annotations` and `bookmarks` tables now hold the promoted study rows!
+    const promotedAnnotations = native
+      .database!.prepare('SELECT book_id, note, updated_at FROM annotations ORDER BY book_id')
+      .all();
+    expect(promotedAnnotations).toEqual([
+      {
+        book_id: reindexedBook1.id,
+        note: 'Restored note before catalog sync',
+        updated_at: '2026-11-20T09:00:00.000Z',
+      },
+    ]);
+
+    const promotedBookmarks = native
+      .database!.prepare(
+        'SELECT book_id, label, updated_at FROM bookmarks ORDER BY book_id, saved_at DESC',
+      )
+      .all();
+    expect(promotedBookmarks).toEqual([
+      {
+        book_id: exactCoordBook2.id,
+        label: 'Added while staged',
+        updated_at: '2026-10-04T00:00:00.000Z',
+      },
+      {
+        book_id: exactCoordBook2.id,
+        label: 'Coordinate-matched bookmark',
+        updated_at: '2026-10-03T00:00:00.000Z',
+      },
+      {
+        book_id: reindexedBook1.id,
+        label: 'Restored before sync',
+        updated_at: '2026-11-20T09:00:00.000Z',
+      },
+    ]);
+
+    // Superseded staged preference keys under `${rotatedId}:10:100:500` were cleaned up.
+    const oldStagedRowCount = native
+      .database!.prepare('SELECT COUNT(*) AS count FROM preferences WHERE key LIKE ?')
+      .get(`%:${rotatedId}:10:100:500`) as { count: number };
+    expect(oldStagedRowCount).toEqual({ count: 0 });
+
+    const notePrefsAfterSync = await database.getPreferencesByPrefix(
+      READING_NOTE_PREFERENCE_PREFIXES,
+    );
+    expect(
+      JSON.parse(notePrefsAfterSync.get(annotationsPreferenceKey(reindexedBook1.id))!),
+    ).toEqual([
+      expect.objectContaining({
+        note: 'Restored note before catalog sync',
+        updatedAt: '2026-11-20T09:00:00.000Z',
+      }),
+    ]);
+    expect(
+      JSON.parse(notePrefsAfterSync.get(bookmarksPreferenceKey(exactCoordBook2.id))!),
+    ).toHaveLength(2);
   });
 });

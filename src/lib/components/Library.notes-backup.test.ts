@@ -439,13 +439,33 @@ describe('Library Settings reading notes backup and native export', () => {
           title: 'Not Synced Yet',
           author: 'Another Author',
           series: null,
+          seriesId: 99,
+          chapterId: 999,
+          fileId: 999,
           bookmarks: [
             {
               id: 'bm-2',
               cfi: 'epubcfi(/6/4!/4/2)',
               href: 'chapter-2.xhtml',
               percentage: 0.5,
-              label: 'Skipped bookmark',
+              label: 'Staged bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'other-server:77:777',
+          title: 'other-server:77:777',
+          author: null,
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-3',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'chapter-3.xhtml',
+              percentage: 0.7,
+              label: 'Foreign bookmark',
               savedAt: '2026-11-01T00:00:00.000Z',
             },
           ],
@@ -465,12 +485,18 @@ describe('Library Settings reading notes backup and native export', () => {
     findButton(dialog, 'Restore pasted JSON')?.click();
     await vi.waitFor(() => {
       expect(backupSection.querySelector('[role="status"]')?.textContent).toContain(
-        'Restored bookmarks and notes for 1 book (1 unsynced skipped).',
+        'Restored bookmarks and notes for 2 books (1 unsynced skipped).',
       );
     });
 
-    const prefs = await getPreferences([bookmarksPreferenceKey(syncedBook.id)]);
+    const prefs = await getPreferences([
+      bookmarksPreferenceKey(syncedBook.id),
+      bookmarksPreferenceKey(`${rotatedId}:99:999:999`),
+    ]);
     expect(JSON.parse(prefs.get(bookmarksPreferenceKey(syncedBook.id)) ?? '[]')).toHaveLength(1);
+    expect(
+      JSON.parse(prefs.get(bookmarksPreferenceKey(`${rotatedId}:99:999:999`)) ?? '[]'),
+    ).toHaveLength(1);
 
     // Open Delete server confirmation: warns about note deletion and offers Export backup first
     findButton(dialog, 'Delete server')?.click();
@@ -481,5 +507,134 @@ describe('Library Settings reading notes backup and native export', () => {
     await vi.waitFor(() => {
       expect(findButton(confirmDialog!, 'Export backup first')).not.toBeNull();
     });
+  });
+
+  it('restores unmatched v3 JSON backup in Settings before any book enters the catalog and promotes staged notes on sync', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const rotatedId = createRotatedServerId('primary');
+    const server = makeServer(rotatedId);
+    // Save server with zero books in catalog (restoring before initial catalog sync completes)
+    await saveServer(server);
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    await setPreference(
+      SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+      serializeServerIdentityBinding({
+        serverId: rotatedId,
+        accountKey: '7:reader',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    );
+
+    const dialog = await openSettingsDialog(server);
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:1:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:9780441478125',
+          seriesId: 1,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [
+            {
+              id: 'bm-pre-sync',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.2,
+              label: 'Restored before catalog sync',
+              savedAt: '2026-11-01T00:00:00.000Z',
+              updatedAt: '2026-11-12T08:00:00.000Z',
+            },
+          ],
+          annotations: [
+            {
+              id: 'ann-pre-sync',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Light is the left hand of darkness',
+              note: 'Restored highlight before catalog sync',
+              createdAt: '2026-11-01T00:00:00.000Z',
+              updatedAt: '2026-11-12T08:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      binding,
+    );
+
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = payload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    findButton(dialog, 'Restore pasted JSON')?.click();
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+    });
+    expect(dialog.querySelector('textarea')).toBeNull();
+
+    // Verify staged preferences exist before the book enters the catalog
+    const stagedId = `${rotatedId}:1:100:500`;
+    const stagedPrefs = await getPreferences([
+      bookmarksPreferenceKey(stagedId),
+      annotationsPreferenceKey(stagedId),
+    ]);
+    expect(JSON.parse(stagedPrefs.get(bookmarksPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
+    expect(JSON.parse(stagedPrefs.get(annotationsPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
+
+    // Book later enters the catalog with re-indexed Kavita IDs
+    const reindexedBook: BookRecord = {
+      ...makeBook(rotatedId),
+      id: `${rotatedId}:88:880:990`,
+      seriesId: 88,
+      chapterId: 880,
+      fileId: 990,
+    };
+    await reconcileBooks(rotatedId, [reindexedBook]);
+
+    const promotedPrefs = await getPreferences([
+      bookmarksPreferenceKey(reindexedBook.id),
+      annotationsPreferenceKey(reindexedBook.id),
+      bookmarksPreferenceKey(stagedId),
+      annotationsPreferenceKey(stagedId),
+    ]);
+    expect(JSON.parse(promotedPrefs.get(bookmarksPreferenceKey(reindexedBook.id)) ?? '[]')).toEqual(
+      [
+        expect.objectContaining({
+          label: 'Restored before catalog sync',
+          updatedAt: '2026-11-12T08:00:00.000Z',
+        }),
+      ],
+    );
+    expect(
+      JSON.parse(promotedPrefs.get(annotationsPreferenceKey(reindexedBook.id)) ?? '[]'),
+    ).toEqual([
+      expect.objectContaining({
+        note: 'Restored highlight before catalog sync',
+        updatedAt: '2026-11-12T08:00:00.000Z',
+      }),
+    ]);
+    expect(promotedPrefs.has(bookmarksPreferenceKey(stagedId))).toBe(false);
+    expect(promotedPrefs.has(annotationsPreferenceKey(stagedId))).toBe(false);
   });
 });

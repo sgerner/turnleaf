@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: stage unmatched reading notes in preferences during backup restore
 - test: restore PR 550 refresh regression coverage
 - fix: revalidate catalog on manual refresh and download errors
 - fix: normalize Kavita wire sync and project local progress

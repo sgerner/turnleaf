@@ -17,11 +17,14 @@ import {
   type StoredAnnotation,
 } from './annotation-records';
 import {
+  hasCustomBookmarkLabel,
   MAX_BOOKMARKS,
   parseBookmarkItems,
   parseBookmarks,
   type StoredReaderLocation,
 } from './bookmarks';
+
+export { MAX_ANNOTATIONS, MAX_BOOKMARKS };
 
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
 export const ANNOTATIONS_PREFERENCE_PREFIX = 'readerAnnotations:';
@@ -99,6 +102,7 @@ export interface CatalogNotesBook {
 export interface RemappedReadingNotesBackupResult {
   backup: ReadingNotesBackup;
   matchedBookCount: number;
+  stagedBookCount: number;
   skippedBookCount: number;
 }
 
@@ -205,7 +209,7 @@ function prefEntries(
       );
 }
 
-function parseNoteMeta(raw: string | undefined): Omit<BookNoteMetadata, 'id'> | null {
+export function parseNoteMeta(raw: string | undefined): Omit<BookNoteMetadata, 'id'> | null {
   if (!raw) return null;
   try {
     const value: unknown = JSON.parse(raw);
@@ -223,6 +227,28 @@ function parseNoteMeta(raw: string | undefined): Omit<BookNoteMetadata, 'id'> | 
   } catch {
     return null;
   }
+}
+
+export function mergeNoteMetaPreferenceValue(
+  existingRaw: string | undefined,
+  incomingRaw: string | undefined,
+): string | undefined {
+  if (existingRaw === undefined) return incomingRaw;
+  if (incomingRaw === undefined) return existingRaw;
+  const existing = parseNoteMeta(existingRaw);
+  const incoming = parseNoteMeta(incomingRaw);
+  if (!existing) return incoming ? JSON.stringify(incoming) : existingRaw;
+  if (!incoming) return JSON.stringify(existing);
+  const portableFields = mergePortableBookFields(
+    optionalPortableBookFields(existing),
+    optionalPortableBookFields(incoming),
+  );
+  return JSON.stringify({
+    title: existing.title || incoming.title,
+    author: existing.author ?? incoming.author ?? null,
+    series: existing.series ?? incoming.series ?? null,
+    ...portableFields,
+  });
 }
 
 export function hasSavedNotesInPreferences(
@@ -307,7 +333,14 @@ export function collectLibraryReadingNotes(
   }
 
   const items: ReadingNotesBookBackup[] = [];
-  for (const { bookId, bookmarks, annotations } of parsedCandidates) {
+  for (const {
+    bookId,
+    bookmarks: parsedBookmarks,
+    annotations: parsedAnnotations,
+  } of parsedCandidates) {
+    const bookmarks = capBookmarks(parsedBookmarks);
+    const annotations = capAnnotations(parsedAnnotations);
+    if (bookmarks.length === 0 && annotations.length === 0) continue;
     const known = metadataById.get(bookId);
     const saved =
       !known || !known.title || known.author == null || known.series == null
@@ -478,15 +511,15 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   };
 }
 
-interface ParsedBookIdCoordinates {
+export interface ParsedBookIdCoordinates {
   namespace: string;
   seriesId: number;
   chapterId: number;
   fileId: number | null;
 }
 
-function parseBookIdCoordinates(bookId: string): ParsedBookIdCoordinates | null {
-  const baseId = bookId.trim().replace(/:offline(?:-\d+)?$/, '');
+export function parseBookIdCoordinates(bookId: string): ParsedBookIdCoordinates | null {
+  const baseId = bookId.trim().replace(/:(?:offline|staged)(?:-\d+)?$/, '');
   const withFile = /^(.*):(\d+):(\d+):(\d+)$/.exec(baseId);
   if (withFile) {
     return {
@@ -510,6 +543,45 @@ function parseBookIdCoordinates(bookId: string): ParsedBookIdCoordinates | null 
 
 function isLocalTurnleafNamespace(namespace: string): boolean {
   return namespace === 'primary' || /^server_[a-z0-9_-]+$/i.test(namespace);
+}
+
+function allocateUnoccupiedStagedBookId(baseId: string, occupiedIds: Set<string>): string {
+  const rootId = baseId.replace(/:(?:offline|staged)(?:-\d+)?$/, '');
+  let candidate = `${rootId}:staged`;
+  let suffix = 2;
+  while (occupiedIds.has(candidate)) {
+    candidate = `${rootId}:staged-${suffix}`;
+    suffix += 1;
+  }
+  occupiedIds.add(candidate);
+  return candidate;
+}
+
+function resolveStageableBookTargetId(
+  entry: ReadingNotesBookBackup,
+  serverId: string,
+  catalogIds: ReadonlySet<string>,
+  occupiedIds: Set<string>,
+): string | null {
+  const trimmedId = entry.bookId.trim();
+  const parsed = parseBookIdCoordinates(trimmedId);
+  let candidateId: string | null = null;
+  if (trimmedId.startsWith(`${serverId}:`)) {
+    candidateId = trimmedId;
+  } else if (
+    parsed !== null &&
+    isLocalTurnleafNamespace(parsed.namespace) &&
+    isLocalTurnleafNamespace(serverId)
+  ) {
+    const suffix = trimmedId.slice(parsed.namespace.length + 1);
+    candidateId = `${serverId}:${suffix}`;
+  }
+  if (!candidateId) return null;
+  if (catalogIds.has(candidateId)) {
+    return allocateUnoccupiedStagedBookId(candidateId, occupiedIds);
+  }
+  occupiedIds.add(candidateId);
+  return candidateId;
 }
 
 function toWorkIdentityFields(entry: ReadingNotesBookBackup): WorkIdentityFields {
@@ -552,7 +624,7 @@ function matchesCatalogWork(
   return hasSameWorkIdentity(toWorkIdentityFields(entry), toCandidateWorkIdentity(candidate));
 }
 
-function findMatchingCatalogBook(
+function findCoordinateCatalogBook(
   entry: ReadingNotesBookBackup,
   serverId: string,
   catalogBooks: readonly CatalogNotesBook[],
@@ -624,27 +696,45 @@ function findMatchingCatalogBook(
     if (seriesChapterMatches.length === 1) return seriesChapterMatches[0]!;
   }
 
-  // 4. Portable work identity (ISBN chapterKey or normalized title/author/series) across library moves/ID changes.
-  if (hasPortableWorkMetadata(entry)) {
-    const entryWork = toWorkIdentityFields(entry);
-    const workMatches = catalogBooks.filter((candidate) =>
+  return null;
+}
+
+function findPortableWorkCatalogBook(
+  entry: ReadingNotesBookBackup,
+  catalogBooks: readonly CatalogNotesBook[],
+  unmatchedTitleCounts: ReadonlyMap<string, number>,
+  claimedWorkTargetIds: ReadonlySet<string>,
+): CatalogNotesBook | null {
+  if (catalogBooks.length === 0 || !hasPortableWorkMetadata(entry)) return null;
+  const parsedCoords = parseBookIdCoordinates(entry.bookId);
+  const seriesId = entry.seriesId ?? parsedCoords?.seriesId ?? null;
+  const chapterId = entry.chapterId ?? parsedCoords?.chapterId ?? null;
+  const entryWork = toWorkIdentityFields(entry);
+  const hasIsbn = Boolean(extractNormalizedWorkIsbn(entryWork.chapterKey));
+  const normalizedTitle = normalizeWorkIdentityText(entryWork.title);
+  const duplicateBackupTitle = !hasIsbn && (unmatchedTitleCounts.get(normalizedTitle) ?? 0) > 1;
+
+  const workMatches = catalogBooks.filter(
+    (candidate) =>
+      !claimedWorkTargetIds.has(candidate.id) &&
+      !hasConflictingWorkChapterKeys(entry.chapterKey ?? null, candidate.chapterKey ?? null) &&
       hasSameWorkIdentity(entryWork, toCandidateWorkIdentity(candidate)),
-    );
-    if (workMatches.length === 1) return workMatches[0]!;
-    if (workMatches.length > 1) {
-      if (chapterId !== null) {
-        const narrowedByChapter = workMatches.filter(
-          (candidate) => candidate.chapterId === chapterId,
-        );
-        if (narrowedByChapter.length === 1) return narrowedByChapter[0]!;
-      }
-      if (seriesId !== null) {
-        const narrowedBySeries = workMatches.filter((candidate) => candidate.seriesId === seriesId);
-        if (narrowedBySeries.length === 1) return narrowedBySeries[0]!;
-      }
+  );
+  if (workMatches.length === 1 && !duplicateBackupTitle) {
+    return workMatches[0]!;
+  }
+  if (workMatches.length >= 1) {
+    if (chapterId !== null) {
+      const narrowedByChapter = workMatches.filter(
+        (candidate) => candidate.chapterId === chapterId,
+      );
+      if (narrowedByChapter.length === 1) return narrowedByChapter[0]!;
+    }
+    if (seriesId !== null && !duplicateBackupTitle) {
+      const narrowedBySeries = workMatches.filter((candidate) => candidate.seriesId === seriesId);
+      if (narrowedBySeries.length === 1) return narrowedBySeries[0]!;
     }
   }
-
   return null;
 }
 
@@ -653,36 +743,118 @@ export function remapReadingNotesBackupForCatalog(
   serverId: string,
   catalogBooks: readonly CatalogNotesBook[],
 ): RemappedReadingNotesBackupResult {
+  const bookIdPrefix = `${serverId}:`;
+  const scopedCatalogBooks = catalogBooks.filter(
+    (candidate) => !candidate.id.includes(':') || candidate.id.startsWith(bookIdPrefix),
+  );
+  const catalogIds = new Set(scopedCatalogBooks.map((candidate) => candidate.id));
+  const occupiedIds = new Set(catalogIds);
+
+  const coordinateMatched = new Map<ReadingNotesBookBackup, CatalogNotesBook>();
+  const unmatchedTitleCounts = new Map<string, number>();
+  for (const entry of backup.books) {
+    const matched = findCoordinateCatalogBook(entry, serverId, scopedCatalogBooks);
+    if (matched) {
+      coordinateMatched.set(entry, matched);
+      continue;
+    }
+    const work = toWorkIdentityFields(entry);
+    if (!extractNormalizedWorkIsbn(work.chapterKey)) {
+      const normalizedTitle = normalizeWorkIdentityText(work.title);
+      if (normalizedTitle) {
+        unmatchedTitleCounts.set(
+          normalizedTitle,
+          (unmatchedTitleCounts.get(normalizedTitle) ?? 0) + 1,
+        );
+      }
+    }
+  }
+
+  const claimedWorkTargetIds = new Set<string>(
+    [...coordinateMatched.values()].map((candidate) => candidate.id),
+  );
   const byTargetId = new Map<string, ReadingNotesBookBackup>();
-  let matchedBookCount = 0;
+  const matchedTargetIds = new Set<string>();
+  const stagedTargetIds = new Set<string>();
   let skippedBookCount = 0;
 
   for (const entry of backup.books) {
-    const matched = findMatchingCatalogBook(entry, serverId, catalogBooks);
+    let matched = coordinateMatched.get(entry) ?? null;
     if (!matched) {
+      matched = findPortableWorkCatalogBook(
+        entry,
+        scopedCatalogBooks,
+        unmatchedTitleCounts,
+        claimedWorkTargetIds,
+      );
+      if (matched) {
+        claimedWorkTargetIds.add(matched.id);
+      }
+    }
+    if (matched) {
+      matchedTargetIds.add(matched.id);
+      const remappedEntry: ReadingNotesBookBackup = {
+        bookId: matched.id,
+        title: matched.title || entry.title,
+        author: matched.author ?? entry.author,
+        series: matched.series ?? entry.series,
+        ...mergePortableBookFields(optionalPortableBookFields(matched), entry),
+        bookmarks: entry.bookmarks,
+        annotations: entry.annotations,
+      };
+      const existing = byTargetId.get(matched.id);
+      byTargetId.set(
+        matched.id,
+        existing
+          ? {
+              ...remappedEntry,
+              bookmarks: mergeBookmarks(existing.bookmarks, remappedEntry.bookmarks),
+              annotations: mergeAnnotations(existing.annotations, remappedEntry.annotations),
+            }
+          : remappedEntry,
+      );
+      continue;
+    }
+
+    const stagedTargetId = resolveStageableBookTargetId(entry, serverId, catalogIds, occupiedIds);
+    if (!stagedTargetId) {
       skippedBookCount += 1;
       continue;
     }
-    matchedBookCount += 1;
-    const remappedEntry: ReadingNotesBookBackup = {
-      bookId: matched.id,
-      title: matched.title || entry.title,
-      author: matched.author ?? entry.author,
-      series: matched.series ?? entry.series,
-      ...mergePortableBookFields(optionalPortableBookFields(matched), entry),
+
+    stagedTargetIds.add(stagedTargetId);
+    const parsedCoords = parseBookIdCoordinates(entry.bookId);
+    const inferredCoords = parsedCoords
+      ? optionalPortableBookFields({
+          seriesId: parsedCoords.seriesId,
+          chapterId: parsedCoords.chapterId,
+          fileId: parsedCoords.fileId ?? undefined,
+        })
+      : {};
+    const trimmedTitle = entry.title.trim();
+    const stagedEntry: ReadingNotesBookBackup = {
+      bookId: stagedTargetId,
+      title: trimmedTitle && trimmedTitle !== entry.bookId.trim() ? entry.title : stagedTargetId,
+      author: entry.author,
+      series: entry.series,
+      ...mergePortableBookFields(optionalPortableBookFields(entry), inferredCoords),
       bookmarks: entry.bookmarks,
       annotations: entry.annotations,
     };
-    const existing = byTargetId.get(matched.id);
+    const existing = byTargetId.get(stagedTargetId);
     byTargetId.set(
-      matched.id,
+      stagedTargetId,
       existing
         ? {
-            ...remappedEntry,
-            bookmarks: mergeBookmarks(existing.bookmarks, remappedEntry.bookmarks),
-            annotations: mergeAnnotations(existing.annotations, remappedEntry.annotations),
+            bookId: stagedTargetId,
+            title: existing.title !== stagedTargetId ? existing.title : stagedEntry.title,
+            author: existing.author ?? stagedEntry.author,
+            series: existing.series ?? stagedEntry.series,
+            ...mergePortableBookFields(existing, stagedEntry),
+            bookmarks: mergeBookmarks(existing.bookmarks, stagedEntry.bookmarks),
+            annotations: mergeAnnotations(existing.annotations, stagedEntry.annotations),
           }
-        : remappedEntry,
+        : stagedEntry,
     );
   }
 
@@ -691,7 +863,8 @@ export function remapReadingNotesBackupForCatalog(
       ...backup,
       books: [...byTargetId.values()],
     },
-    matchedBookCount,
+    matchedBookCount: matchedTargetIds.size,
+    stagedBookCount: stagedTargetIds.size,
     skippedBookCount,
   };
 }
@@ -817,6 +990,38 @@ function isStrictlyNewerTimestamp(candidate: string, baseline: string): boolean 
   return candidate > baseline;
 }
 
+function capBookmarks(items: StoredReaderLocation[]): StoredReaderLocation[] {
+  const sortedNewestFirst = [...items].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  if (sortedNewestFirst.length <= MAX_BOOKMARKS) return sortedNewestFirst;
+  const prioritized = [...sortedNewestFirst].sort((a, b) => {
+    const customDiff = Number(hasCustomBookmarkLabel(b)) - Number(hasCustomBookmarkLabel(a));
+    if (customDiff !== 0) return customDiff;
+    const timeB = b.updatedAt ?? b.savedAt;
+    const timeA = a.updatedAt ?? a.savedAt;
+    if (isStrictlyNewerTimestamp(timeB, timeA)) return 1;
+    if (isStrictlyNewerTimestamp(timeA, timeB)) return -1;
+    return b.savedAt.localeCompare(a.savedAt);
+  });
+  return prioritized.slice(0, MAX_BOOKMARKS).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+function capAnnotations(items: StoredAnnotation[]): StoredAnnotation[] {
+  const sortedChronological = [...items].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (sortedChronological.length <= MAX_ANNOTATIONS) return sortedChronological;
+  const prioritized = [...sortedChronological].sort((a, b) => {
+    const noteDiff = Number(b.note.trim().length > 0) - Number(a.note.trim().length > 0);
+    if (noteDiff !== 0) return noteDiff;
+    const timeB = b.updatedAt ?? b.createdAt;
+    const timeA = a.updatedAt ?? a.createdAt;
+    if (isStrictlyNewerTimestamp(timeB, timeA)) return 1;
+    if (isStrictlyNewerTimestamp(timeA, timeB)) return -1;
+    return b.createdAt.localeCompare(a.createdAt);
+  });
+  return prioritized
+    .slice(0, MAX_ANNOTATIONS)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
 export function mergeBookmarks(
   existing: readonly StoredReaderLocation[],
   incoming: readonly StoredReaderLocation[],
@@ -843,7 +1048,7 @@ export function mergeBookmarks(
       });
     }
   }
-  return [...merged.values()].sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  return capBookmarks([...merged.values()]);
 }
 
 export function mergeAnnotations(
@@ -889,7 +1094,7 @@ export function mergeAnnotations(
       ...(percentage === undefined ? {} : { percentage }),
     });
   }
-  return [...byCfi.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  return capAnnotations([...byCfi.values()]);
 }
 
 function isSameBookmarkRecord(left: StoredReaderLocation, right: StoredReaderLocation): boolean {

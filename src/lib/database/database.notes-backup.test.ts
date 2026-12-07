@@ -110,7 +110,7 @@ const importedAnnotation = {
   createdAt: '2026-10-02T00:00:00.000Z',
 };
 
-it('reads all note preference prefixes, skips unsynced books, and merges imported notes without clearing local or unrelated data', async () => {
+it('reads all note preference prefixes, stages unsynced server books, skips foreign books, and merges imported notes without clearing local or unrelated data', async () => {
   const storage = new MemoryStorage();
   installState(storage);
   vi.resetModules();
@@ -134,6 +134,14 @@ it('reads all note preference prefixes, skips unsynced books, and merges importe
           bookmarks: [importedBookmark],
           annotations: [],
         },
+        {
+          bookId: 'other-server:7:77',
+          title: 'other-server:7:77',
+          author: null,
+          series: null,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
       ],
       'a'.repeat(64),
     ),
@@ -143,12 +151,15 @@ it('reads all note preference prefixes, skips unsynced books, and merges importe
   expect(before.has(bookmarksPreferenceKey('server:1:2'))).toBe(true);
   expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server')).toEqual({
     matchedBookCount: 1,
+    stagedBookCount: 1,
     skippedBookCount: 1,
   });
   const restored = await database.getPreferences([
     bookmarksPreferenceKey('server:1:2'),
     annotationsPreferenceKey('server:1:2'),
     bookmarksPreferenceKey('server:9:99'),
+    noteMetaPreferenceKey('server:9:99'),
+    bookmarksPreferenceKey('other-server:7:77'),
     'readerReturnStack:server:1:2',
     'librarySort',
   ]);
@@ -156,7 +167,13 @@ it('reads all note preference prefixes, skips unsynced books, and merges importe
   expect(JSON.parse(restored.get(annotationsPreferenceKey('server:1:2')) ?? '[]')).toEqual([
     importedAnnotation,
   ]);
-  expect(restored.has(bookmarksPreferenceKey('server:9:99'))).toBe(false);
+  expect(JSON.parse(restored.get(bookmarksPreferenceKey('server:9:99')) ?? '[]')).toEqual([
+    importedBookmark,
+  ]);
+  expect(JSON.parse(restored.get(noteMetaPreferenceKey('server:9:99')) ?? '{}')).toMatchObject({
+    title: 'Missing Unsynced Book',
+  });
+  expect(restored.has(bookmarksPreferenceKey('other-server:7:77'))).toBe(false);
   expect(restored.get('librarySort')).toBe('title');
   expect(restored.get('readerReturnStack:server:1:2')).toBe(
     '[{"href":"chapter.xhtml","cfi":"cfi-return"}]',
@@ -215,6 +232,7 @@ it('does not restore when the settings session has expired', async () => {
   expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server', () => false)).toEqual(
     {
       matchedBookCount: 0,
+      stagedBookCount: 0,
       skippedBookCount: 0,
     },
   );
@@ -244,6 +262,7 @@ it('does not restore entries outside the selected server namespace when work ide
   );
   expect(await database.restoreReadingNotesBackupForCatalog(backup, 'server')).toEqual({
     matchedBookCount: 0,
+    stagedBookCount: 0,
     skippedBookCount: 1,
   });
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(before);
@@ -299,6 +318,7 @@ it('skips localStorage writes and returns restoredBookCount when restoring an id
   storage.failWrites = false;
   await expect(database.restoreReadingNotesBackupForCatalog(backup, 'server')).resolves.toEqual({
     matchedBookCount: 1,
+    stagedBookCount: 0,
     skippedBookCount: 0,
   });
   const snapshotAfterCatalogRestore = storage.getItem(BROWSER_STORAGE_KEY);
@@ -307,8 +327,174 @@ it('skips localStorage writes and returns restoredBookCount when restoring an id
 
   await expect(database.restoreReadingNotesBackupForCatalog(backup, 'server')).resolves.toEqual({
     matchedBookCount: 1,
+    stagedBookCount: 0,
     skippedBookCount: 0,
   });
   expect(setItemSpy).not.toHaveBeenCalled();
   expect(storage.getItem(BROWSER_STORAGE_KEY)).toBe(snapshotAfterCatalogRestore);
+});
+
+it('stages unmatched v3 backup notes before any book enters the catalog and promotes them on reconcileBooks', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const rotatedId = 'server_1760000000000';
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: rotatedId,
+        displayName: 'Home Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: `cred_${rotatedId}`,
+        kavitaVersion: '0.8.0',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    }),
+  );
+  vi.resetModules();
+  const database = await import('./database');
+
+  const updatedBookmark = {
+    ...importedBookmark,
+    label: 'Pre-catalog bookmark',
+    updatedAt: '2026-11-10T12:00:00.000Z',
+  };
+  const updatedAnnotation = {
+    ...importedAnnotation,
+    note: 'Pre-catalog reflection',
+    updatedAt: '2026-11-10T12:00:00.000Z',
+  };
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:10:100:500',
+          title: 'The Left Hand of Darkness',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          chapterKey: 'isbn:978-0-441-47812-5',
+          seriesId: 10,
+          chapterId: 100,
+          fileId: 500,
+          bookmarks: [updatedBookmark],
+          annotations: [updatedAnnotation],
+        },
+        {
+          bookId: 'primary:20:200:600',
+          title: 'The Dispossessed',
+          author: 'Ursula K. Le Guin',
+          series: 'Hainish Cycle',
+          seriesId: 20,
+          chapterId: 200,
+          fileId: 600,
+          bookmarks: [importedBookmark],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  expect(await database.restoreReadingNotesBackupForCatalog(backup, rotatedId)).toEqual({
+    matchedBookCount: 0,
+    stagedBookCount: 2,
+    skippedBookCount: 0,
+  });
+
+  const stagedPrefs = await database.getPreferences([
+    bookmarksPreferenceKey(`${rotatedId}:10:100:500`),
+    annotationsPreferenceKey(`${rotatedId}:10:100:500`),
+    bookmarksPreferenceKey(`${rotatedId}:20:200:600`),
+  ]);
+  expect(JSON.parse(stagedPrefs.get(bookmarksPreferenceKey(`${rotatedId}:10:100:500`))!)).toEqual([
+    updatedBookmark,
+  ]);
+  expect(JSON.parse(stagedPrefs.get(annotationsPreferenceKey(`${rotatedId}:10:100:500`))!)).toEqual(
+    [updatedAnnotation],
+  );
+  expect(JSON.parse(stagedPrefs.get(bookmarksPreferenceKey(`${rotatedId}:20:200:600`))!)).toEqual([
+    importedBookmark,
+  ]);
+
+  // Now books enter the catalog (Book 1 re-indexed by Kavita, Book 2 keeping its coordinates)
+  await database.reconcileBooks(rotatedId, [
+    {
+      id: `${rotatedId}:88:880:990`,
+      serverId: rotatedId,
+      libraryId: 1,
+      seriesId: 88,
+      volumeId: 8,
+      chapterId: 880,
+      fileId: 990,
+      title: 'The Left Hand of Darkness',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      descriptionHtml: null,
+      chapterKey: 'isbn:9780441478125',
+      pages: 300,
+      pagesRead: 0,
+      format: 'epub',
+      createdAt: '2026-11-12T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+      remoteAvailable: true,
+    },
+    {
+      id: `${rotatedId}:20:200:600`,
+      serverId: rotatedId,
+      libraryId: 1,
+      seriesId: 20,
+      volumeId: 2,
+      chapterId: 200,
+      fileId: 600,
+      title: 'The Dispossessed',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      descriptionHtml: null,
+      chapterKey: null,
+      pages: 380,
+      pagesRead: 0,
+      format: 'epub',
+      createdAt: '2026-11-12T00:00:00.000Z',
+      lastReadAt: null,
+      downloadPath: null,
+      downloadStatus: 'none',
+      fileSize: null,
+      remoteAvailable: true,
+    },
+  ]);
+
+  const promotedPrefs = await database.getPreferences([
+    bookmarksPreferenceKey(`${rotatedId}:88:880:990`),
+    annotationsPreferenceKey(`${rotatedId}:88:880:990`),
+    noteMetaPreferenceKey(`${rotatedId}:88:880:990`),
+    bookmarksPreferenceKey(`${rotatedId}:10:100:500`),
+    annotationsPreferenceKey(`${rotatedId}:10:100:500`),
+    noteMetaPreferenceKey(`${rotatedId}:10:100:500`),
+    bookmarksPreferenceKey(`${rotatedId}:20:200:600`),
+  ]);
+  expect(JSON.parse(promotedPrefs.get(bookmarksPreferenceKey(`${rotatedId}:88:880:990`))!)).toEqual(
+    [updatedBookmark],
+  );
+  expect(
+    JSON.parse(promotedPrefs.get(annotationsPreferenceKey(`${rotatedId}:88:880:990`))!),
+  ).toEqual([updatedAnnotation]);
+  expect(
+    JSON.parse(promotedPrefs.get(noteMetaPreferenceKey(`${rotatedId}:88:880:990`))!),
+  ).toMatchObject({
+    title: 'The Left Hand of Darkness',
+    chapterKey: 'isbn:9780441478125',
+  });
+  expect(promotedPrefs.has(bookmarksPreferenceKey(`${rotatedId}:10:100:500`))).toBe(false);
+  expect(promotedPrefs.has(annotationsPreferenceKey(`${rotatedId}:10:100:500`))).toBe(false);
+  expect(promotedPrefs.has(noteMetaPreferenceKey(`${rotatedId}:10:100:500`))).toBe(false);
+  expect(JSON.parse(promotedPrefs.get(bookmarksPreferenceKey(`${rotatedId}:20:200:600`))!)).toEqual(
+    [importedBookmark],
+  );
 });

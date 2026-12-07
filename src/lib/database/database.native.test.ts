@@ -274,6 +274,12 @@ it('writes preferences and v11 study rows in one atomic statement set', async ()
     savedAt: '2026-01-05T00:00:00.000Z',
   };
   const writeOrder: string[] = [];
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT id FROM books WHERE id IN')) {
+      return { values: [{ id: bookId }] };
+    }
+    return { values: mocks.defaultPragmaRows(statement) };
+  });
   mocks.executeSet.mockImplementation(async () => {
     writeOrder.push('preference + study tables');
     return { changes: { changes: 1 } };
@@ -318,6 +324,9 @@ it('preserves table-only bookmarks on the first Reader edit', async () => {
     saved_at: '2026-01-05T00:00:00.000Z',
   };
   mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT id FROM books WHERE id IN')) {
+      return { values: [{ id: bookId }] };
+    }
     if (
       statement.startsWith(
         'SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks',
@@ -364,6 +373,9 @@ it('deletes legacy rows in the same v11 batch without exposing them from table f
   let savedPreference = JSON.stringify([bookmark]);
   let tableFallbackReads = 0;
   mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT id FROM books WHERE id IN')) {
+      return { values: [{ id: bookId }] };
+    }
     if (statement.startsWith('SELECT value FROM preferences')) {
       return { values: [{ value: savedPreference }] };
     }
@@ -414,7 +426,10 @@ it('mirrors a stale Reader write under the native lineage-resolved book id', asy
     mocks.setNativePlatform(true);
     mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
     mocks.db.query.mockImplementation(async (statement: string, values?: unknown[]) => {
-      if (statement.startsWith('SELECT 1 FROM books WHERE id=?')) {
+      if (
+        statement.startsWith('SELECT 1 FROM books WHERE id=?') ||
+        statement.startsWith('SELECT id FROM books WHERE id IN')
+      ) {
         return { values: values?.[0] === newBook.id ? [{ id: newBook.id }] : [] };
       }
       return { values: [] };
@@ -446,6 +461,30 @@ it('mirrors a stale Reader write under the native lineage-resolved book id', asy
     vi.unstubAllGlobals();
     store.clear();
   }
+});
+
+it('stages study preferences without emitting v11 table writes when books lacks the book id', async () => {
+  const { setPreferences } = await import('./database');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:9999';
+  const key = `readerBookmarks:${bookId}`;
+  const bookmark = {
+    id: 'bookmark-staged',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.25,
+    label: 'Staged bookmark',
+    savedAt: '2026-01-05T00:00:00.000Z',
+  };
+
+  await setPreferences(new Map([[key, JSON.stringify([bookmark])]]));
+
+  expect(mocks.executeSet).toHaveBeenCalledOnce();
+  const tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]?.statement).toContain('INSERT INTO preferences');
+  expect(tasks[0]?.values).toEqual([key, JSON.stringify([bookmark]), expect.any(String)]);
 });
 
 it('leaves v11 rows untouched when a legacy preference array contains an invalid item', async () => {
@@ -502,6 +541,9 @@ it('diffs study preferences so saving one highlight with 199 existing annotation
   const nextRaw = JSON.stringify([...existingAnnotations, addedAnnotation]);
 
   mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT id FROM books WHERE id IN')) {
+      return { values: [{ id: bookId }] };
+    }
     if (statement.startsWith('SELECT value FROM preferences')) {
       return { values: [{ value: existingRaw }] };
     }

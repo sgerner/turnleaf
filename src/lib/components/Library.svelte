@@ -10821,13 +10821,13 @@
         notesBackupError = t('notesBackup.error.noMatchingBooks');
         return;
       }
-      const { matchedBookCount, skippedBookCount } = await restoreReadingNotesBackupForCatalog(
-        backup,
-        session.serverId,
-        () => isCurrentNotesBackupSettingsSession(session),
-      );
+      const { matchedBookCount, stagedBookCount, skippedBookCount } =
+        await restoreReadingNotesBackupForCatalog(backup, session.serverId, () =>
+          isCurrentNotesBackupSettingsSession(session),
+        );
       if (!isCurrentNotesBackupSettingsSession(session)) return;
-      if (matchedBookCount === 0) {
+      const restoredBookCount = matchedBookCount + stagedBookCount;
+      if (restoredBookCount === 0) {
         notesBackupError =
           skippedBookCount > 0
             ? t('notesBackup.error.noSyncedMatchingBooks', { skipped: skippedBookCount })
@@ -10836,20 +10836,20 @@
       }
       if (skippedBookCount > 0) {
         notesBackupMessage =
-          matchedBookCount === 1
+          restoredBookCount === 1
             ? t('notesBackup.restoredWithSkippedOne', {
-                count: matchedBookCount,
+                count: restoredBookCount,
                 skipped: skippedBookCount,
               })
             : t('notesBackup.restoredWithSkippedOther', {
-                count: matchedBookCount,
+                count: restoredBookCount,
                 skipped: skippedBookCount,
               });
       } else {
         notesBackupMessage =
-          matchedBookCount === 1
-            ? t('notesBackup.restoredOne', { count: matchedBookCount })
-            : t('notesBackup.restoredOther', { count: matchedBookCount });
+          restoredBookCount === 1
+            ? t('notesBackup.restoredOne', { count: restoredBookCount })
+            : t('notesBackup.restoredOther', { count: restoredBookCount });
       }
       pasteRestoreText = '';
       showPasteRestore = false;

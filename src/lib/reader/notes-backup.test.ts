@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createRotatedServerId } from '../kavita/connection';
+import { toggleBookmark } from './bookmarks';
 import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
@@ -10,6 +11,8 @@ import {
   filterReadingNotesBackupForServer,
   isCompatibleReadingNotesBackupServer,
   libraryReadingNotesMarkdown,
+  MAX_ANNOTATIONS,
+  MAX_BOOKMARKS,
   mergeAnnotations,
   mergeBookmarks,
   NOTES_BACKUP_VERSION,
@@ -223,7 +226,7 @@ describe('reading notes backup', () => {
     ).toEqual(['server-a:1:2']);
   });
 
-  it('remaps backup books across primary and rotated server_<timestamp> namespaces and counts skipped books', () => {
+  it('remaps backup books across primary and rotated server_<timestamp> namespaces, stages unsynced books, and skips foreign books', () => {
     const rotatedId = createRotatedServerId('primary');
     const parsed = parseReadingNotesBackup(
       backup([
@@ -259,6 +262,14 @@ describe('reading notes backup', () => {
           bookmarks: [bookmark],
           annotations: [],
         },
+        {
+          bookId: 'other-server:77:777',
+          title: 'other-server:77:777',
+          author: null,
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
       ]),
     );
 
@@ -290,11 +301,124 @@ describe('reading notes backup', () => {
     ]);
 
     expect(remapped.matchedBookCount).toBe(2);
+    expect(remapped.stagedBookCount).toBe(1);
     expect(remapped.skippedBookCount).toBe(1);
     expect(remapped.backup.books.map((item) => item.bookId)).toEqual([
       `${rotatedId}:88:880:990`,
       `${rotatedId}:20:200:600`,
+      `${rotatedId}:99:999:999`,
     ]);
+  });
+
+  it('stages unmatched books before any book enters the catalog and avoids ambiguous duplicate-title collapse across chapters', () => {
+    const rotatedId = createRotatedServerId('primary');
+    const preCatalogBackup = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'primary:10:100:500',
+          title: 'Collected Essays',
+          author: 'Ursula K. Le Guin',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:10:101:501',
+          title: 'Collected Essays',
+          author: 'Ursula K. Le Guin',
+          series: null,
+          bookmarks: [],
+          annotations: [annotation],
+        },
+      ]),
+    );
+
+    // 1. Completely empty catalog (`[]`) stages both books with inferred coordinates preserved.
+    const stagedBeforeSync = remapReadingNotesBackupForCatalog(preCatalogBackup, rotatedId, []);
+    expect(stagedBeforeSync.matchedBookCount).toBe(0);
+    expect(stagedBeforeSync.stagedBookCount).toBe(2);
+    expect(stagedBeforeSync.skippedBookCount).toBe(0);
+    expect(stagedBeforeSync.backup.books).toEqual([
+      expect.objectContaining({
+        bookId: `${rotatedId}:10:100:500`,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: 500,
+      }),
+      expect.objectContaining({
+        bookId: `${rotatedId}:10:101:501`,
+        seriesId: 10,
+        chapterId: 101,
+        fileId: 501,
+      }),
+    ]);
+
+    // 2. Partial catalog with a single chapter of the same title/author does NOT collapse both
+    // duplicate-title backup chapters onto that single chapter when ISBNs are absent.
+    const partialCatalogRemap = remapReadingNotesBackupForCatalog(preCatalogBackup, rotatedId, [
+      {
+        id: `${rotatedId}:55:550:650`,
+        libraryId: 1,
+        seriesId: 55,
+        chapterId: 550,
+        fileId: 650,
+        title: 'Collected Essays',
+        author: 'Ursula K. Le Guin',
+        series: null,
+        chapterKey: null,
+      },
+    ]);
+    expect(partialCatalogRemap.matchedBookCount).toBe(0);
+    expect(partialCatalogRemap.stagedBookCount).toBe(2);
+    expect(partialCatalogRemap.backup.books.map((item) => item.bookId)).toEqual([
+      `${rotatedId}:10:100:500`,
+      `${rotatedId}:10:101:501`,
+    ]);
+  });
+
+  it('caps merged bookmarks at 100 and annotations at 200 while keeping custom labels and user notes', () => {
+    const defaultBookmarks = Array.from(
+      { length: MAX_BOOKMARKS + 10 },
+      (_, index) =>
+        toggleBookmark(
+          [],
+          {
+            cfi: `cfi-bm-${index}`,
+            href: 'chapter.xhtml',
+            percentage: 0.1,
+          },
+          new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString(),
+        )[0]!,
+    );
+    const customOlderBookmark = {
+      id: 'bm-custom',
+      cfi: 'cfi-bm-custom',
+      href: 'chapter.xhtml',
+      percentage: 0.05,
+      label: 'Key turning point',
+      savedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const mergedBm = mergeBookmarks([customOlderBookmark], defaultBookmarks);
+    expect(mergedBm).toHaveLength(MAX_BOOKMARKS);
+    expect(mergedBm.some((item) => item.cfi === 'cfi-bm-custom')).toBe(true);
+
+    const highlightOnly = Array.from({ length: MAX_ANNOTATIONS + 10 }, (_, index) => ({
+      id: `ann-${index}`,
+      cfi: `cfi-ann-${index}`,
+      excerpt: `Passage ${index}`,
+      note: '',
+      createdAt: new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString(),
+    }));
+    const olderWithUserNote = {
+      id: 'ann-with-note',
+      cfi: 'cfi-ann-with-note',
+      excerpt: 'Crucial passage',
+      note: 'Detailed reflection',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const mergedAnn = mergeAnnotations([olderWithUserNote], highlightOnly);
+    expect(mergedAnn).toHaveLength(MAX_ANNOTATIONS);
+    expect(mergedAnn.some((item) => item.cfi === 'cfi-ann-with-note')).toBe(true);
   });
 
   it('merges backup notes without replacing newer existing notes or unrelated preferences, and keeps newest updatedAt edits', () => {

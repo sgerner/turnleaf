@@ -43,7 +43,11 @@ import {
 import {
   buildRestorePreferencesUpdate,
   filterReadingNotesBackupForServer,
+  hasSavedNotesInPreferences,
+  mergeNoteMetaPreferenceValue,
   NOTE_META_PREFERENCE_PREFIX,
+  parseBookIdCoordinates,
+  parseNoteMeta,
   readingNotePreferencePrefixesForServer,
   remapReadingNotesBackupForCatalog,
   type BookNoteMetadata,
@@ -641,8 +645,248 @@ export const BROWSER_READING_STATE_STORAGE_KEY = 'turnleaf_browser_reading_state
 const LEGACY_BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 const REKEY_TEMP_PREFIX = '__turnleaf_rekey__:';
 
+const SERVER_SCOPED_READER_PREFERENCE_PREFIXES = [
+  ...READER_PREFERENCE_PREFIXES,
+  NOTE_META_PREFERENCE_PREFIX,
+] as const;
+
+type AnyReaderBookPreferencePrefix = (typeof SERVER_SCOPED_READER_PREFERENCE_PREFIXES)[number];
+
+const STAGED_NOTE_PREFERENCE_PREFIXES = [
+  'readerBookmarks:',
+  'readerAnnotations:',
+  'readerHistory:',
+  NOTE_META_PREFERENCE_PREFIX,
+] as const;
+
 function readerPreferenceKeys(bookId: string): string[] {
-  return READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${bookId}`);
+  return SERVER_SCOPED_READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${bookId}`);
+}
+
+function serializeCatalogBookNoteMeta(book: BookRecord): string {
+  return JSON.stringify({
+    title: book.title,
+    author: book.author,
+    series: book.series,
+    ...(book.chapterKey ? { chapterKey: book.chapterKey } : {}),
+    libraryId: book.libraryId,
+    seriesId: book.seriesId,
+    chapterId: book.chapterId,
+    ...(book.fileId != null ? { fileId: book.fileId } : {}),
+  });
+}
+
+function mergeAnyReaderPreferenceValue(
+  prefix: AnyReaderBookPreferencePrefix,
+  existing: string | undefined,
+  incoming: string | undefined,
+): string | undefined {
+  if (prefix === NOTE_META_PREFERENCE_PREFIX) {
+    return mergeNoteMetaPreferenceValue(existing, incoming);
+  }
+  return mergeReaderPreferenceValue(prefix, existing, incoming);
+}
+
+function matchAnyReaderBookPreferenceKey(
+  key: string,
+): { prefix: AnyReaderBookPreferencePrefix; bookId: string } | null {
+  for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
+    if (key.startsWith(prefix)) {
+      const bookId = key.slice(prefix.length);
+      if (bookId) return { prefix, bookId };
+    }
+  }
+  return null;
+}
+
+function allocateStagedBookId(oldId: string, occupiedIds: Set<string>): string {
+  const baseId = oldId.replace(/:(?:offline|staged)(?:-\d+)?$/, '');
+  let candidate = `${baseId}:staged`;
+  let suffix = 2;
+  while (occupiedIds.has(candidate)) {
+    candidate = `${baseId}:staged-${suffix}`;
+    suffix += 1;
+  }
+  occupiedIds.add(candidate);
+  return candidate;
+}
+
+interface StagedBookCandidate extends ExistingBookIdentity, LineageCandidate {
+  hasSemanticMeta: boolean;
+}
+
+interface StagedNoteReconciliationPlan {
+  matchedTargetByStagedId: Map<string, string>;
+  displacedStagedMoves: Map<string, string>;
+}
+
+function planStagedNoteReconciliation(
+  serverId: string,
+  stagedPreferences: ReadonlyMap<string, string>,
+  existingIds: ReadonlySet<string>,
+  incomingBooks: readonly BookRecord[],
+  unchangedActiveBooks: readonly LineageCandidate[],
+  alreadyClaimedIncomingIds: ReadonlySet<string>,
+  preserveMissing: boolean,
+): StagedNoteReconciliationPlan {
+  const matchedTargetByStagedId = new Map<string, string>();
+  const displacedStagedMoves = new Map<string, string>();
+  if (stagedPreferences.size === 0 || incomingBooks.length === 0) {
+    return { matchedTargetByStagedId, displacedStagedMoves };
+  }
+
+  const serverPrefix = `${serverId}:`;
+  const stagedIdsWithStudyData = new Set<string>();
+  for (const [key, value] of stagedPreferences) {
+    const matched = matchAnyReaderBookPreferenceKey(key);
+    if (
+      !matched ||
+      matched.prefix === 'readerReturnStack:' ||
+      matched.prefix === NOTE_META_PREFERENCE_PREFIX ||
+      !matched.bookId.startsWith(serverPrefix) ||
+      existingIds.has(matched.bookId) ||
+      /:offline(?:-\d+)?$/.test(matched.bookId)
+    ) {
+      continue;
+    }
+    if (hasNonEmptyReaderPreferenceValue(value)) {
+      stagedIdsWithStudyData.add(matched.bookId);
+    }
+  }
+  if (stagedIdsWithStudyData.size === 0) {
+    return { matchedTargetByStagedId, displacedStagedMoves };
+  }
+
+  const stagedCandidates: StagedBookCandidate[] = [];
+  for (const stagedId of stagedIdsWithStudyData) {
+    const coords = parseBookIdCoordinates(stagedId);
+    const meta = parseNoteMeta(stagedPreferences.get(`${NOTE_META_PREFERENCE_PREFIX}${stagedId}`));
+    const seriesId = meta?.seriesId ?? coords?.seriesId ?? 0;
+    const chapterId = meta?.chapterId ?? coords?.chapterId ?? 0;
+    const libraryId = meta?.libraryId ?? 0;
+    const fileId = meta?.fileId ?? coords?.fileId ?? null;
+    const chapterKey = meta?.chapterKey ?? null;
+    const rawTitle = meta?.title?.trim() ?? '';
+    const hasSemanticMeta = Boolean(
+      rawTitle && rawTitle !== stagedId && rawTitle !== `Book ${chapterId}`,
+    );
+    stagedCandidates.push({
+      id: stagedId,
+      libraryId,
+      seriesId,
+      chapterId,
+      fileId,
+      title: hasSemanticMeta ? rawTitle : '',
+      author: meta?.author ?? null,
+      series: meta?.series ?? null,
+      chapterKey,
+      hasSemanticMeta,
+    });
+  }
+
+  const incomingById = new Map(incomingBooks.map((book) => [book.id, book]));
+  const claimedStagedIds = new Set<string>();
+  const claimedNewIds = new Set<string>(alreadyClaimedIncomingIds);
+
+  const matchesStagedWork = (staged: StagedBookCandidate, book: BookRecord): boolean => {
+    if (!staged.hasSemanticMeta) return true;
+    return hasSameWorkIdentity(staged, book) && !hasConflictingChapterIdentity(staged, book);
+  };
+
+  for (const staged of stagedCandidates) {
+    const exact = incomingById.get(staged.id);
+    if (exact && matchesStagedWork(staged, exact)) {
+      claimedStagedIds.add(staged.id);
+      claimedNewIds.add(exact.id);
+      matchedTargetByStagedId.set(staged.id, exact.id);
+    }
+  }
+
+  for (const staged of stagedCandidates) {
+    if (claimedStagedIds.has(staged.id)) continue;
+    if (staged.fileId != null) {
+      const fileMatches = incomingBooks.filter(
+        (book) =>
+          !claimedNewIds.has(book.id) &&
+          book.fileId === staged.fileId &&
+          matchesStagedWork(staged, book),
+      );
+      if (fileMatches.length === 1) {
+        const matched = fileMatches[0]!;
+        claimedStagedIds.add(staged.id);
+        claimedNewIds.add(matched.id);
+        matchedTargetByStagedId.set(staged.id, matched.id);
+        continue;
+      }
+    }
+
+    if (staged.seriesId > 0 && staged.chapterId > 0) {
+      const coordMatches = incomingBooks.filter(
+        (book) =>
+          !claimedNewIds.has(book.id) &&
+          book.syncProgress !== false &&
+          book.seriesId === staged.seriesId &&
+          book.chapterId === staged.chapterId &&
+          (staged.libraryId === 0 || book.libraryId === staged.libraryId) &&
+          matchesStagedWork(staged, book),
+      );
+      if (coordMatches.length === 1) {
+        const matched = coordMatches[0]!;
+        claimedStagedIds.add(staged.id);
+        claimedNewIds.add(matched.id);
+        matchedTargetByStagedId.set(staged.id, matched.id);
+        continue;
+      }
+    }
+
+    const stagedIsbn = extractNormalizedIsbn(staged);
+    if (stagedIsbn) {
+      const isbnMatches = incomingBooks.filter(
+        (book) =>
+          !claimedNewIds.has(book.id) &&
+          book.syncProgress !== false &&
+          extractNormalizedIsbn(book) === stagedIsbn,
+      );
+      if (isbnMatches.length === 1) {
+        const matched = isbnMatches[0]!;
+        claimedStagedIds.add(staged.id);
+        claimedNewIds.add(matched.id);
+        matchedTargetByStagedId.set(staged.id, matched.id);
+      }
+    }
+  }
+
+  if (!preserveMissing) {
+    const semanticRemaining = stagedCandidates.filter(
+      (staged) => !claimedStagedIds.has(staged.id) && staged.hasSemanticMeta,
+    );
+    if (semanticRemaining.length > 0) {
+      const lineage = matchBookLineage(
+        semanticRemaining,
+        [...unchangedActiveBooks, ...incomingBooks],
+        claimedStagedIds,
+        claimedNewIds,
+      );
+      for (const [stagedId, targetId] of lineage.remapped) {
+        claimedStagedIds.add(stagedId);
+        claimedNewIds.add(targetId);
+        matchedTargetByStagedId.set(stagedId, targetId);
+      }
+    }
+  }
+
+  const occupiedIds = new Set<string>([
+    ...existingIds,
+    ...incomingById.keys(),
+    ...stagedIdsWithStudyData,
+  ]);
+  for (const staged of stagedCandidates) {
+    if (!claimedStagedIds.has(staged.id) && incomingById.has(staged.id)) {
+      displacedStagedMoves.set(staged.id, allocateStagedBookId(staged.id, occupiedIds));
+    }
+  }
+
+  return { matchedTargetByStagedId, displacedStagedMoves };
 }
 
 interface ExistingBookIdentity {
@@ -2862,6 +3106,36 @@ function buildReaderStudyPreferenceTasks(
   return tasks;
 }
 
+function buildPromotedStudyTasksForBook(
+  bookId: string,
+  annotationsRaw: string | undefined,
+  bookmarksRaw: string | undefined,
+  historyRaw: string | undefined,
+  studyTables: ReadonlySet<string>,
+): capTask[] {
+  if (studyTables.size === 0) return [];
+  const tasks: capTask[] = [];
+  if (studyTables.has('annotations') && annotationsRaw !== undefined) {
+    const parsed = parseStrictStudyPreference('readerAnnotations:', bookId, annotationsRaw);
+    if (parsed) {
+      tasks.push(...parsed.annotations.map(upsertLegacyAnnotationTask));
+    }
+  }
+  if (studyTables.has('bookmarks') && bookmarksRaw !== undefined) {
+    const parsed = parseStrictStudyPreference('readerBookmarks:', bookId, bookmarksRaw);
+    if (parsed) {
+      tasks.push(...parsed.bookmarks.map(upsertLegacyBookmarkTask));
+    }
+  }
+  if (studyTables.has('reading_history') && historyRaw !== undefined) {
+    const parsed = parseStrictStudyPreference('readerHistory:', bookId, historyRaw);
+    if (parsed) {
+      tasks.push(...parsed.history.map(upsertLegacyHistoryTask));
+    }
+  }
+  return tasks;
+}
+
 async function buildLegacyStudyMigrationTasks(
   db: Pick<SQLiteDBConnection, 'query'>,
 ): Promise<{ insertTasks: capTask[] }> {
@@ -3755,10 +4029,37 @@ export async function reconcileBooks(
       const clearBookLocalArtifacts = (bookId: string): void => {
         delete state.readingState[bookId];
         delete state.syncQueue[bookId];
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           delete state.preferences[`${prefix}${bookId}`];
         }
       };
+
+      const stagedPreferencesSnapshot = new Map<string, string>();
+      const serverPrefPrefix = `${serverId}:`;
+      for (const [key, value] of Object.entries(previousPreferences)) {
+        const matched = matchAnyReaderBookPreferenceKey(key);
+        if (
+          matched &&
+          matched.prefix !== 'readerReturnStack:' &&
+          matched.bookId.startsWith(serverPrefPrefix) &&
+          !existingById.has(matched.bookId)
+        ) {
+          stagedPreferencesSnapshot.set(key, value);
+        }
+      }
+      const stagedPlan = planStagedNoteReconciliation(
+        serverId,
+        stagedPreferencesSnapshot,
+        new Set(existingById.keys()),
+        incomingList,
+        unchangedActiveBooks,
+        new Set<string>([
+          ...plan.matchedOldIdByIncomingId.keys(),
+          ...sameIdMatchedIds,
+          ...remapped.values(),
+        ]),
+        preserveMissing,
+      );
 
       for (const evictedId of [...plan.evictedIds, ...displacedEvictedIds]) {
         clearBookLocalArtifacts(evictedId);
@@ -3781,7 +4082,7 @@ export async function reconcileBooks(
             bookId: retainedId,
           };
         }
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           const oldVal = previousPreferences[`${prefix}${oldId}`];
           if (oldVal !== undefined) {
             state.preferences[`${prefix}${retainedId}`] = oldVal;
@@ -3924,11 +4225,11 @@ export async function reconcileBooks(
         } else if (isDisplacedTarget) {
           delete state.syncQueue[newId];
         }
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${oldId}`;
           const newKey = `${prefix}${newId}`;
           const unclaimedTargetPref = isDisplacedTarget ? undefined : previousPreferences[newKey];
-          const mergedPref = mergeReaderPreferenceValue(
+          const mergedPref = mergeAnyReaderPreferenceValue(
             prefix,
             previousPreferences[oldKey],
             unclaimedTargetPref,
@@ -3939,6 +4240,38 @@ export async function reconcileBooks(
             delete state.preferences[newKey];
           }
         }
+      }
+
+      for (const [stagedId, displacedId] of stagedPlan.displacedStagedMoves) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
+          delete state.preferences[`${prefix}${stagedId}`];
+          const oldVal = stagedPreferencesSnapshot.get(`${prefix}${stagedId}`);
+          if (oldVal !== undefined) {
+            state.preferences[`${prefix}${displacedId}`] = oldVal;
+          }
+        }
+      }
+      for (const [stagedId, targetId] of stagedPlan.matchedTargetByStagedId) {
+        if (stagedId === targetId) continue;
+        const targetBook = incoming.get(targetId);
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
+          delete state.preferences[`${prefix}${stagedId}`];
+        }
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
+          const stagedVal = stagedPreferencesSnapshot.get(`${prefix}${stagedId}`);
+          if (stagedVal === undefined) continue;
+          const targetKey = `${prefix}${targetId}`;
+          const baselineVal =
+            state.preferences[targetKey] ??
+            (prefix === NOTE_META_PREFERENCE_PREFIX && targetBook
+              ? serializeCatalogBookNoteMeta(targetBook)
+              : undefined);
+          const mergedVal = mergeAnyReaderPreferenceValue(prefix, baselineVal, stagedVal);
+          if (mergedVal !== undefined) {
+            state.preferences[targetKey] = mergedVal;
+          }
+        }
+        remapped.set(stagedId, targetId);
       }
 
       const unmatched = existing.filter(
@@ -3960,7 +4293,7 @@ export async function reconcileBooks(
               retained.push({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false });
             } else {
               recordedInvalidatedIds.add(book.id);
-              for (const prefix of READER_PREFERENCE_PREFIXES) {
+              for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
                 delete state.preferences[`${prefix}${book.id}`];
               }
             }
@@ -3989,7 +4322,7 @@ export async function reconcileBooks(
             retained.push({ ...withoutRemoteProgressMarkers(book), remoteAvailable: false });
           } else {
             recordedInvalidatedIds.add(book.id);
-            for (const prefix of READER_PREFERENCE_PREFIXES) {
+            for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
               delete state.preferences[`${prefix}${book.id}`];
             }
           }
@@ -4479,7 +4812,7 @@ function moveBookIdentityTasks(
   const tasks: capTask[] = [];
   if (clearTargetPreferences) {
     tasks.push({
-      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?)
+      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?, ?)
         AND EXISTS (SELECT 1 FROM books WHERE id = ?)`,
       values: [...readerPreferenceKeys(targetId), sourceId],
     });
@@ -4501,7 +4834,7 @@ function moveBookIdentityTasks(
     {
       statement: `UPDATE OR REPLACE preferences
         SET key = substr(key, 1, instr(key, ':')) || ?
-        WHERE key IN (?, ?, ?, ?)`,
+        WHERE key IN (?, ?, ?, ?, ?)`,
       values: [targetId, ...readerPreferenceKeys(sourceId)],
     },
   );
@@ -4523,7 +4856,7 @@ function moveBookIdentityTasks(
 function evictBookIdentityTasks(serverId: string, bookId: string): capTask[] {
   return [
     {
-      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?)
+      statement: `DELETE FROM preferences WHERE key IN (?, ?, ?, ?, ?)
         AND EXISTS (SELECT 1 FROM books WHERE id = ? AND server_id = ?)`,
       values: [...readerPreferenceKeys(bookId), bookId, serverId],
     },
@@ -4612,6 +4945,7 @@ function sqlOnlyIdentityTasks(serverId: string, incomingBooks: readonly BookReco
               UNION ALL SELECT 'readerHistory:'
               UNION ALL SELECT 'readerAnnotations:'
               UNION ALL SELECT 'readerReturnStack:'
+              UNION ALL SELECT 'readerNoteMeta:'
             )
             JOIN (SELECT id FROM books WHERE id = ${matchSubquery}) AS matched
           )`,
@@ -4970,25 +5304,63 @@ export async function reconcileBooksInTransaction(
     >();
     const syncPayloadByBookId = new Map<string, string>();
     const readerPreferences = new Map<string, string>();
+    const stagedPreferences = new Map<string, string>();
+    let stagedPlan: StagedNoteReconciliationPlan = {
+      matchedTargetByStagedId: new Map(),
+      displacedStagedMoves: new Map(),
+    };
     const studyBookIds = new Set<string>();
 
     if (typeof db.query === 'function') {
       const queryDb = { query: db.query.bind(db) };
       if (books.length > 0) {
+        const stagedPrefixes = STAGED_NOTE_PREFERENCE_PREFIXES.map(
+          (prefix) => `${prefix}${serverId}:`,
+        );
+        const { clause: stagedPrefClause, params: stagedPrefParams } = buildPrefixRangeFilter(
+          'key',
+          stagedPrefixes,
+        );
+        const queryStagedPrefs = (): Promise<DBSQLiteValues> =>
+          stagedPrefClause
+            ? queryDb
+                .query(
+                  `SELECT key, value FROM preferences
+                 WHERE ${stagedPrefClause}
+                   AND NOT EXISTS (
+                     SELECT 1 FROM books
+                     WHERE books.id = substr(preferences.key, instr(preferences.key, ':') + 1)
+                   )`,
+                  stagedPrefParams,
+                )
+                .catch((error: unknown) => {
+                  if (
+                    isMissingTableError(error, 'preferences') ||
+                    isMissingTableError(error, 'books')
+                  ) {
+                    return { values: [] };
+                  }
+                  throw error;
+                })
+            : Promise.resolve({ values: [] });
+
         const selectColumns = `id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
                 downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image`;
         let existingRows: NonNullable<DBSQLiteValues['values']>;
+        let stagedPrefRowsResult: DBSQLiteValues;
         if (!preserveMissing) {
-          existingRows =
-            (
-              await queryDb.query(
-                `SELECT ${selectColumns}
+          const [existingRowsResult, stagedResult] = await Promise.all([
+            queryDb.query(
+              `SELECT ${selectColumns}
               FROM books WHERE server_id=?`,
-                [serverId],
-              )
-            ).values ?? [];
+              [serverId],
+            ),
+            queryStagedPrefs(),
+          ]);
+          existingRows = existingRowsResult.values ?? [];
+          stagedPrefRowsResult = stagedResult;
         } else {
           const seriesIds = new Set<number>();
           const fileIds = new Set<number>();
@@ -5071,10 +5443,15 @@ export async function reconcileBooksInTransaction(
               values: currentValues,
             });
           }
-          const bookQueryResults = await Promise.all(
-            unionQueries.map(({ statement, values }) => queryDb.query(statement, values)),
+          const bookQueryPromises = unionQueries.map(({ statement, values }) =>
+            queryDb.query(statement, values),
           );
+          const [bookQueryResults, stagedResult] = await Promise.all([
+            Promise.all(bookQueryPromises),
+            queryStagedPrefs(),
+          ]);
           existingRows = bookQueryResults.flatMap((result) => result.values ?? []);
+          stagedPrefRowsResult = stagedResult;
         }
         for (const row of existingRows) {
           const snapshot: ExistingBookSnapshot = {
@@ -5109,6 +5486,66 @@ export async function reconcileBooksInTransaction(
           };
           existingById.set(snapshot.id, snapshot);
         }
+        const confirmedStagedBookIds = new Set<string>();
+        for (const row of stagedPrefRowsResult.values ?? []) {
+          const key = String(row.key);
+          const matched = matchAnyReaderBookPreferenceKey(key);
+          if (matched && !existingById.has(matched.bookId)) {
+            confirmedStagedBookIds.add(matched.bookId);
+            stagedPreferences.set(key, String(row.value));
+          }
+        }
+        if (!resetting && reconcileGeneration === databaseResetGeneration) {
+          const pendingCandidates: Array<{
+            key: string;
+            prefix: AnyReaderBookPreferencePrefix;
+            bookId: string;
+            value: string;
+          }> = [];
+          const uncheckedBookIds = new Set<string>();
+          for (const [key, pending] of pendingNativePreferences) {
+            if (!stagedPrefixes.some((prefix) => key.startsWith(prefix))) continue;
+            const matched = matchAnyReaderBookPreferenceKey(key);
+            if (!matched || existingById.has(matched.bookId)) continue;
+            pendingCandidates.push({
+              key,
+              prefix: matched.prefix,
+              bookId: matched.bookId,
+              value: pending.value,
+            });
+            if (preserveMissing && !confirmedStagedBookIds.has(matched.bookId)) {
+              uncheckedBookIds.add(matched.bookId);
+            }
+          }
+          const existingUnscopedIds = new Set<string>();
+          for (const chunk of chunkValues(uncheckedBookIds)) {
+            try {
+              const found = await queryDb.query(
+                `SELECT id FROM books WHERE id IN (${placeholders(chunk.length)})`,
+                chunk,
+              );
+              for (const row of found.values ?? []) {
+                if (row.id != null) existingUnscopedIds.add(String(row.id));
+              }
+            } catch (error) {
+              if (!isMissingTableError(error, 'books')) throw error;
+            }
+          }
+          for (const candidate of pendingCandidates) {
+            if (existingUnscopedIds.has(candidate.bookId)) continue;
+            const existingStaged = stagedPreferences.get(candidate.key);
+            stagedPreferences.set(
+              candidate.key,
+              existingStaged !== undefined
+                ? (mergeAnyReaderPreferenceValue(
+                    candidate.prefix,
+                    existingStaged,
+                    candidate.value,
+                  ) ?? candidate.value)
+                : candidate.value,
+            );
+          }
+        }
       }
 
       const existingSnapshots = [...existingById.values()];
@@ -5134,7 +5571,13 @@ export async function reconcileBooksInTransaction(
               verifyWorkIdentity: reconcileCompleteSeries,
             })
           : null;
-      if ((plan && plan.rekeys.length > 0) || !preserveMissing || sweptSeriesIds.size > 0) {
+      if (
+        (plan && plan.rekeys.length > 0) ||
+        !preserveMissing ||
+        sweptSeriesIds.size > 0 ||
+        stagedPreferences.size > 0 ||
+        (missingSeriesIds !== undefined && missingSeriesIds.size > 0)
+      ) {
         schema = await queryIdentityMigrationSchema(queryDb);
       }
       if (plan) {
@@ -5190,15 +5633,38 @@ export async function reconcileBooksInTransaction(
                 !remapped.has(row.id),
             );
 
+        if (stagedPreferences.size > 0 && books.length > 0) {
+          stagedPlan = planStagedNoteReconciliation(
+            serverId,
+            stagedPreferences,
+            new Set(existingById.keys()),
+            books,
+            unchangedActiveBooks,
+            new Set<string>([
+              ...(plan?.matchedOldIdByIncomingId.keys() ?? []),
+              ...lineageResult.sameIdMatchedIds,
+              ...remapped.values(),
+            ]),
+            preserveMissing,
+          );
+        }
+
         const prefKeysToLoadSet = new Set<string>();
         for (const [oldId, newId] of remapped) {
-          for (const prefix of READER_PREFERENCE_PREFIXES) {
+          for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
             prefKeysToLoadSet.add(`${prefix}${oldId}`);
             prefKeysToLoadSet.add(`${prefix}${newId}`);
           }
         }
+        for (const [stagedId, targetId] of stagedPlan.matchedTargetByStagedId) {
+          if (stagedId !== targetId) {
+            for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
+              prefKeysToLoadSet.add(`${prefix}${targetId}`);
+            }
+          }
+        }
         for (const candidate of displacedCandidates) {
-          for (const prefix of READER_PREFERENCE_PREFIXES) {
+          for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
             prefKeysToLoadSet.add(`${prefix}${candidate.id}`);
           }
         }
@@ -5215,6 +5681,7 @@ export async function reconcileBooksInTransaction(
         });
         if (
           remapped.size > 0 ||
+          stagedPlan.matchedTargetByStagedId.size > 0 ||
           displacedCandidates.length > 0 ||
           hasInPlacePageChange ||
           hasSyncProgressDisable
@@ -5223,6 +5690,11 @@ export async function reconcileBooksInTransaction(
           for (const oldId of remapped.keys()) {
             if (existingById.has(oldId)) {
               stateBookIds.add(oldId);
+            }
+          }
+          for (const targetId of stagedPlan.matchedTargetByStagedId.values()) {
+            if (existingById.has(targetId)) {
+              stateBookIds.add(targetId);
             }
           }
           for (const candidate of displacedCandidates) {
@@ -5350,12 +5822,12 @@ export async function reconcileBooksInTransaction(
           for (const key of prefKeysToLoad) {
             const pending = pendingNativePreferences.get(key);
             if (pending === undefined) continue;
-            const parsed = matchReaderPreferenceKey(key);
+            const parsed = matchAnyReaderBookPreferenceKey(key);
             const existing = readerPreferences.get(key);
             readerPreferences.set(
               key,
               parsed && existing !== undefined
-                ? (mergeReaderPreferenceValue(parsed.prefix, existing, pending.value) ??
+                ? (mergeAnyReaderPreferenceValue(parsed.prefix, existing, pending.value) ??
                     pending.value)
                 : pending.value,
             );
@@ -5676,16 +6148,17 @@ export async function reconcileBooksInTransaction(
         existingById.has(targetId) &&
         (preSweepBookIds === undefined || preSweepBookIds.has(targetId));
       if (!isDisplacedTarget) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${sourceId}`;
           const newKey = `${prefix}${targetId}`;
           if (!readerPreferences.has(oldKey) || !readerPreferences.has(newKey)) continue;
-          const mergedPref = mergeReaderPreferenceValue(
+          const mergedPref = mergeAnyReaderPreferenceValue(
             prefix,
             readerPreferences.get(oldKey),
             readerPreferences.get(newKey),
           );
           if (mergedPref !== undefined) {
+            readerPreferences.set(newKey, mergedPref);
             tasks.push({
               statement: `INSERT INTO preferences (key, value, updated_at)
                 VALUES (?, ?, ?)
@@ -5852,6 +6325,112 @@ export async function reconcileBooksInTransaction(
       tasks.push(replaceBookTask(serverId, remappedBook, keepStamp, normalizedSnapshotStartedAt));
     }
 
+    const stagedRemaps = new Map<string, string>();
+    for (const [stagedId, displacedId] of stagedPlan.displacedStagedMoves) {
+      tasks.push({
+        statement: 'DELETE FROM preferences WHERE key IN (?, ?, ?, ?, ?)',
+        values: readerPreferenceKeys(stagedId),
+      });
+      for (const prefix of STAGED_NOTE_PREFERENCE_PREFIXES) {
+        const oldVal = stagedPreferences.get(`${prefix}${stagedId}`);
+        if (oldVal !== undefined) {
+          tasks.push({
+            statement: `INSERT INTO preferences (key, value, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+            values: [`${prefix}${displacedId}`, oldVal, refreshedAt],
+          });
+        }
+      }
+    }
+
+    const studyPromotionTargetIds = new Set<string>();
+    const finalTargetPreferences = new Map<string, string>();
+    for (const { sourceId, targetId, displacedRetained } of allIdentityMoves) {
+      if (displacedRetained) continue;
+      const isDisplacedTarget =
+        existingById.has(targetId) &&
+        (preSweepBookIds === undefined || preSweepBookIds.has(targetId));
+      if (isDisplacedTarget) continue;
+      let hadTargetStagedStudy = false;
+      for (const prefix of ['readerAnnotations:', 'readerBookmarks:', 'readerHistory:'] as const) {
+        const targetKey = `${prefix}${targetId}`;
+        if (stagedPreferences.has(targetKey) || readerPreferences.has(targetKey)) {
+          const effectiveVal =
+            readerPreferences.get(targetKey) ?? readerPreferences.get(`${prefix}${sourceId}`);
+          if (effectiveVal !== undefined) {
+            finalTargetPreferences.set(targetKey, effectiveVal);
+            hadTargetStagedStudy = true;
+          }
+        }
+      }
+      if (hadTargetStagedStudy) {
+        studyPromotionTargetIds.add(targetId);
+      }
+    }
+
+    for (const [stagedId, targetId] of stagedPlan.matchedTargetByStagedId) {
+      if (stagedId !== targetId) {
+        stagedRemaps.set(stagedId, targetId);
+        const targetBook = incomingById.get(targetId);
+        tasks.push({
+          statement: 'DELETE FROM preferences WHERE key IN (?, ?, ?, ?, ?)',
+          values: readerPreferenceKeys(stagedId),
+        });
+        for (const prefix of STAGED_NOTE_PREFERENCE_PREFIXES) {
+          const stagedVal = stagedPreferences.get(`${prefix}${stagedId}`);
+          if (stagedVal === undefined) continue;
+          const targetKey = `${prefix}${targetId}`;
+          const currentTargetVal =
+            finalTargetPreferences.get(targetKey) ??
+            readerPreferences.get(targetKey) ??
+            stagedPreferences.get(targetKey) ??
+            (prefix === NOTE_META_PREFERENCE_PREFIX && targetBook
+              ? serializeCatalogBookNoteMeta(targetBook)
+              : undefined);
+          const mergedVal =
+            mergeAnyReaderPreferenceValue(prefix, currentTargetVal, stagedVal) ?? stagedVal;
+          finalTargetPreferences.set(targetKey, mergedVal);
+          tasks.push({
+            statement: `INSERT INTO preferences (key, value, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+            values: [targetKey, mergedVal, refreshedAt],
+          });
+        }
+      } else {
+        for (const prefix of [
+          'readerAnnotations:',
+          'readerBookmarks:',
+          'readerHistory:',
+        ] as const) {
+          const targetKey = `${prefix}${targetId}`;
+          const effectiveVal =
+            finalTargetPreferences.get(targetKey) ??
+            readerPreferences.get(targetKey) ??
+            stagedPreferences.get(targetKey);
+          if (effectiveVal !== undefined) {
+            finalTargetPreferences.set(targetKey, effectiveVal);
+          }
+        }
+      }
+      studyPromotionTargetIds.add(targetId);
+    }
+
+    if (schema.studyTables.size > 0 && studyPromotionTargetIds.size > 0) {
+      for (const targetId of studyPromotionTargetIds) {
+        tasks.push(
+          ...buildPromotedStudyTasksForBook(
+            targetId,
+            finalTargetPreferences.get(`readerAnnotations:${targetId}`),
+            finalTargetPreferences.get(`readerBookmarks:${targetId}`),
+            finalTargetPreferences.get(`readerHistory:${targetId}`),
+            schema.studyTables,
+          ),
+        );
+      }
+    }
+
     if (!preserveMissing) {
       if (useDeltaRetention) {
         tasks.push({
@@ -5874,8 +6453,11 @@ export async function reconcileBooksInTransaction(
           UNION ALL
           SELECT 'readerReturnStack:' || id FROM books
             WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
+          UNION ALL
+          SELECT 'readerNoteMeta:' || id FROM books
+            WHERE server_id=? AND remote_available=0 AND NOT ${effectiveRetainedCondition}
         )`,
-        values: [serverId, serverId, serverId, serverId],
+        values: [serverId, serverId, serverId, serverId, serverId],
       });
       tasks.push({
         statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
@@ -5905,8 +6487,22 @@ export async function reconcileBooksInTransaction(
             UNION ALL
             SELECT 'readerReturnStack:' || id FROM books
               WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
+            UNION ALL
+            SELECT 'readerNoteMeta:' || id FROM books
+              WHERE server_id=? AND remote_available=0 AND series_id IN (${list}) AND NOT ${effectiveRetainedCondition}
           )`,
-          values: [serverId, ...chunk, serverId, ...chunk, serverId, ...chunk, serverId, ...chunk],
+          values: [
+            serverId,
+            ...chunk,
+            serverId,
+            ...chunk,
+            serverId,
+            ...chunk,
+            serverId,
+            ...chunk,
+            serverId,
+            ...chunk,
+          ],
         });
         tasks.push({
           statement: `DELETE FROM books WHERE server_id=? AND remote_available=0
@@ -5935,14 +6531,30 @@ export async function reconcileBooksInTransaction(
     if (tasks.length > 0) {
       await runNativeStatementSet(db, tasks);
     }
+    for (const [stagedId, targetId] of stagedRemaps) {
+      remapped.set(stagedId, targetId);
+    }
+    const allPendingMoves = [
+      ...allIdentityMoves,
+      ...[...stagedRemaps.entries()].map(([sourceId, targetId]) => ({
+        sourceId,
+        targetId,
+        displacedRetained: false,
+      })),
+      ...[...stagedPlan.displacedStagedMoves.entries()].map(([sourceId, targetId]) => ({
+        sourceId,
+        targetId,
+        displacedRetained: true,
+      })),
+    ];
     const epochStillActive =
       !resetting &&
       reconcileGeneration === databaseResetGeneration &&
       (targetEpoch === undefined || (connection === db && connectionGeneration === targetEpoch));
-    if (epochStillActive && allIdentityMoves.length > 0 && pendingNativePreferences.size > 0) {
+    if (epochStillActive && allPendingMoves.length > 0 && pendingNativePreferences.size > 0) {
       const stagedPending = new Map<string, PendingPreferenceEntry>();
-      for (const { sourceId } of allIdentityMoves) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+      for (const { sourceId } of allPendingMoves) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${sourceId}`;
           const pendingOld = pendingNativePreferences.get(oldKey);
           if (pendingOld) {
@@ -5951,13 +6563,13 @@ export async function reconcileBooksInTransaction(
           }
         }
       }
-      for (const { sourceId, targetId, displacedRetained } of allIdentityMoves) {
-        for (const prefix of READER_PREFERENCE_PREFIXES) {
+      for (const { sourceId, targetId, displacedRetained } of allPendingMoves) {
+        for (const prefix of SERVER_SCOPED_READER_PREFERENCE_PREFIXES) {
           const oldKey = `${prefix}${sourceId}`;
           const pendingOld = stagedPending.get(oldKey);
           if (!pendingOld) continue;
           const newKey = `${prefix}${targetId}`;
-          const movedFromOld = readerPreferences.get(oldKey);
+          const movedFromOld = readerPreferences.get(oldKey) ?? stagedPreferences.get(oldKey);
           const pendingNew =
             displacedRetained || existingById.has(targetId)
               ? undefined
@@ -5965,14 +6577,16 @@ export async function reconcileBooksInTransaction(
           const unclaimedTarget =
             displacedRetained || existingById.has(targetId)
               ? undefined
-              : (pendingNew?.value ?? readerPreferences.get(newKey));
+              : (pendingNew?.value ??
+                readerPreferences.get(newKey) ??
+                stagedPreferences.get(newKey));
           const baseTargetValue =
             movedFromOld !== undefined && unclaimedTarget !== undefined
-              ? (mergeReaderPreferenceValue(prefix, movedFromOld, unclaimedTarget) ??
+              ? (mergeAnyReaderPreferenceValue(prefix, movedFromOld, unclaimedTarget) ??
                 unclaimedTarget)
               : (unclaimedTarget ?? movedFromOld);
           const merged =
-            mergeReaderPreferenceValue(prefix, baseTargetValue, pendingOld.value) ??
+            mergeAnyReaderPreferenceValue(prefix, baseTargetValue, pendingOld.value) ??
             pendingOld.value;
           pendingNativePreferences.set(newKey, {
             value: merged,
@@ -8061,7 +8675,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         hasStudyPreference &&
         ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
       for (const [key, entry] of snapshot) {
-        const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+        const parsed = recentLineageRemaps.size > 0 ? matchAnyReaderBookPreferenceKey(key) : null;
         let resolvedKey = key;
         if (parsed && resolveRemappedBookId(parsed.bookId) !== parsed.bookId) {
           const effectiveId = await resolveNativeRemappedBookId(db, parsed.bookId);
@@ -8080,7 +8694,8 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
             resolvedKey = targetKey;
             const existingTarget = batchValues.get(targetKey) ?? previousValues.get(targetKey);
             const merged =
-              mergeReaderPreferenceValue(parsed.prefix, existingTarget, entry.value) ?? entry.value;
+              mergeAnyReaderPreferenceValue(parsed.prefix, existingTarget, entry.value) ??
+              entry.value;
             batchValues.set(targetKey, merged);
             continue;
           }
@@ -8103,7 +8718,7 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         if (existing !== undefined && parsed) {
           batchValues.set(
             resolvedKey,
-            mergeReaderPreferenceValue(parsed.prefix, existing, entry.value) ?? entry.value,
+            mergeAnyReaderPreferenceValue(parsed.prefix, existing, entry.value) ?? entry.value,
           );
         } else {
           batchValues.set(resolvedKey, entry.value);
@@ -8130,10 +8745,26 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
         values: Array.from(batchValues, ([key, value]) => [key, value, now]).flat(),
       };
       if (studyStorageEnabled) {
-        await runNativeStatementSet(db, [
-          preferenceTask,
-          ...buildReaderStudyPreferenceTasks(batchValues, previousValues, now),
-        ]);
+        const studyUpdates = await filterExistingBookStudyUpdates(db, batchValues);
+        if (generation !== databaseResetGeneration) {
+          return;
+        }
+        if (
+          resetting ||
+          retiredConnections.has(db) ||
+          connection !== db ||
+          connectionGeneration !== generation
+        ) {
+          if (pendingNativePreferences.size > 0) {
+            scheduleNativePreferenceFlush(generation);
+          }
+          return;
+        }
+        const studyTasks =
+          studyUpdates.size > 0
+            ? buildReaderStudyPreferenceTasks(studyUpdates, previousValues, now)
+            : [];
+        await runNativeStatementSet(db, [preferenceTask, ...studyTasks]);
       } else {
         await db.run(preferenceTask.statement, preferenceTask.values);
       }
@@ -8460,7 +9091,32 @@ export async function getPreferencesByPrefix(
 
 export interface RestoreReadingNotesBackupResult {
   matchedBookCount: number;
+  stagedBookCount: number;
   skippedBookCount: number;
+}
+
+function partitionRestoredNotesBooks(
+  remappedBackup: ReadingNotesBackup,
+  existingPreferences: ReadonlyMap<string, string>,
+  activeBookIds: ReadonlySet<string>,
+): { matchedBookCount: number; stagedBookCount: number } {
+  let matchedBookCount = 0;
+  let stagedBookCount = 0;
+  for (const book of remappedBackup.books) {
+    if (
+      book.bookmarks.length === 0 &&
+      book.annotations.length === 0 &&
+      !hasSavedNotesInPreferences(existingPreferences, book.bookId)
+    ) {
+      continue;
+    }
+    if (activeBookIds.has(book.bookId)) {
+      matchedBookCount += 1;
+    } else {
+      stagedBookCount += 1;
+    }
+  }
+  return { matchedBookCount, stagedBookCount };
 }
 
 async function filterExistingBookStudyUpdates(
@@ -8548,12 +9204,12 @@ export async function restoreReadingNotesBackup(
     const pendingSnapshot = new Map<string, number>();
     for (const [key, entry] of pendingNativePreferences) {
       if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-      const matched = matchReaderPreferenceKey(key);
+      const matched = matchAnyReaderBookPreferenceKey(key);
       const storedValue = existing.get(key);
       existing.set(
         key,
         matched && storedValue !== undefined
-          ? (mergeReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
+          ? (mergeAnyReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
           : entry.value,
       );
       pendingSnapshot.set(key, entry.revision);
@@ -8608,7 +9264,11 @@ export async function restoreReadingNotesBackupForCatalog(
   serverId: string,
   shouldCommit: () => boolean = () => true,
 ): Promise<RestoreReadingNotesBackupResult> {
-  const emptyResult: RestoreReadingNotesBackupResult = { matchedBookCount: 0, skippedBookCount: 0 };
+  const emptyResult: RestoreReadingNotesBackupResult = {
+    matchedBookCount: 0,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+  };
   if (backup.books.length === 0 || !shouldCommit()) return emptyResult;
   const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
   if (!Capacitor.isNativePlatform()) {
@@ -8619,10 +9279,12 @@ export async function restoreReadingNotesBackupForCatalog(
       const activeBooks: CatalogNotesBook[] = state.books.filter(
         (book) => book.serverId === serverId,
       );
+      const activeBookIds = new Set(activeBooks.map((book) => book.id));
       const remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks);
       activeSession = true;
       outcome = {
         matchedBookCount: 0,
+        stagedBookCount: 0,
         skippedBookCount: remapped.skippedBookCount,
       };
       if (remapped.backup.books.length === 0) return false;
@@ -8633,8 +9295,10 @@ export async function restoreReadingNotesBackupForCatalog(
         }
       }
       const result = buildRestorePreferencesUpdate(remapped.backup, existing);
+      const counts = partitionRestoredNotesBooks(remapped.backup, existing, activeBookIds);
       outcome = {
-        matchedBookCount: result.restoredBookCount,
+        matchedBookCount: counts.matchedBookCount,
+        stagedBookCount: counts.stagedBookCount,
         skippedBookCount: remapped.skippedBookCount,
       };
       if (result.updates.size === 0) return false;
@@ -8675,6 +9339,7 @@ export async function restoreReadingNotesBackupForCatalog(
     if (remapped.backup.books.length === 0) {
       return {
         matchedBookCount: 0,
+        stagedBookCount: 0,
         skippedBookCount: remapped.skippedBookCount,
       };
     }
@@ -8686,22 +9351,24 @@ export async function restoreReadingNotesBackupForCatalog(
     const pendingSnapshot = new Map<string, number>();
     for (const [key, entry] of pendingNativePreferences) {
       if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-      const matched = matchReaderPreferenceKey(key);
+      const matched = matchAnyReaderBookPreferenceKey(key);
       const storedValue = existing.get(key);
       existing.set(
         key,
         matched && storedValue !== undefined
-          ? (mergeReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
+          ? (mergeAnyReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
           : entry.value,
       );
       pendingSnapshot.set(key, entry.revision);
     }
 
-    const { updates, restoredBookCount } = buildRestorePreferencesUpdate(remapped.backup, existing);
+    const { updates } = buildRestorePreferencesUpdate(remapped.backup, existing);
+    const counts = partitionRestoredNotesBooks(remapped.backup, existing, activeBookIds);
     if (!isEpochActive()) return emptyResult;
     if (updates.size === 0) {
       return {
-        matchedBookCount: restoredBookCount,
+        matchedBookCount: counts.matchedBookCount,
+        stagedBookCount: counts.stagedBookCount,
         skippedBookCount: remapped.skippedBookCount,
       };
     }
@@ -8738,7 +9405,8 @@ export async function restoreReadingNotesBackupForCatalog(
       }
     }
     return {
-      matchedBookCount: restoredBookCount,
+      matchedBookCount: counts.matchedBookCount,
+      stagedBookCount: counts.stagedBookCount,
       skippedBookCount: remapped.skippedBookCount,
     };
   });
@@ -8764,7 +9432,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
     } else {
       updateBrowserState((state) => {
         for (const [key, value] of preferences) {
-          const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+          const parsed = matchAnyReaderBookPreferenceKey(key);
           if (parsed && !state.books.some((item) => item.id === parsed.bookId)) {
             const candidateId = resolveRemappedBookId(parsed.bookId);
             if (
@@ -8773,7 +9441,7 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
             ) {
               const targetKey = `${parsed.prefix}${candidateId}`;
               state.preferences[targetKey] =
-                mergeReaderPreferenceValue(parsed.prefix, state.preferences[targetKey], value) ??
+                mergeAnyReaderPreferenceValue(parsed.prefix, state.preferences[targetKey], value) ??
                 value;
               delete state.preferences[key];
               continue;
