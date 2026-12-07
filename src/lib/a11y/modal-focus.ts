@@ -14,6 +14,212 @@ const FOCUSABLE_SELECTOR = [
 
 export type FocusableTarget = HTMLElement | SVGElement;
 
+export interface ScrollableRegionOptions {
+  enabled?: boolean | undefined;
+  labelledBy?: string | undefined;
+  ariaLabel?: string | undefined;
+  role?: string | undefined;
+}
+
+export interface ScrollableRegionHandle {
+  update(nextOptions?: ScrollableRegionOptions): void;
+  sync(): boolean;
+  destroy(): void;
+}
+
+const SCROLL_OVERFLOW_TOLERANCE_PX = 1;
+const SCROLL_FADE_TOLERANCE_PX = 1;
+const SCROLLABLE_MUTATION_ATTRIBUTES = ['hidden', 'style', 'class', 'open'];
+
+const scrollableRegionSyncRegistry = new WeakMap<HTMLElement, () => boolean>();
+
+function setAttributeIfChanged(element: HTMLElement, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) {
+    element.setAttribute(name, value);
+  }
+}
+
+function removeAttributeIfPresent(element: HTMLElement, name: string): void {
+  if (element.hasAttribute(name)) {
+    element.removeAttribute(name);
+  }
+}
+
+export function syncScrollableRegions(container: ParentNode): void {
+  if (container instanceof HTMLElement && container.hasAttribute('data-scrollable-region')) {
+    scrollableRegionSyncRegistry.get(container)?.();
+  }
+  const regions = container.querySelectorAll<HTMLElement>('[data-scrollable-region]');
+  for (let index = 0; index < regions.length; index += 1) {
+    const region = regions[index];
+    if (region) {
+      scrollableRegionSyncRegistry.get(region)?.();
+    }
+  }
+}
+
+export function observeScrollableRegion(
+  node: HTMLElement,
+  initialOptions: ScrollableRegionOptions = {},
+): ScrollableRegionHandle {
+  let options: ScrollableRegionOptions = initialOptions;
+  let disposed = false;
+  let observedChildren: Element[] = [];
+
+  const clearManagedRegionState = (): void => {
+    removeAttributeIfPresent(node, 'tabindex');
+    removeAttributeIfPresent(node, 'role');
+    removeAttributeIfPresent(node, 'aria-labelledby');
+    removeAttributeIfPresent(node, 'aria-label');
+    removeAttributeIfPresent(node, 'data-scroll-fade-top');
+    removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+  };
+
+  const sync = (): boolean => {
+    if (disposed) return false;
+    const enabled = options.enabled !== false;
+    if (enabled) {
+      setAttributeIfChanged(node, 'data-scrollable-region', '');
+    } else {
+      removeAttributeIfPresent(node, 'data-scrollable-region');
+      clearManagedRegionState();
+      return false;
+    }
+
+    const clientHeight = node.clientHeight;
+    const scrollHeight = node.scrollHeight;
+    const overflowDelta = scrollHeight - clientHeight;
+    const overflowing = clientHeight > 0 && overflowDelta > SCROLL_OVERFLOW_TOLERANCE_PX;
+
+    if (!overflowing) {
+      clearManagedRegionState();
+      return false;
+    }
+
+    setAttributeIfChanged(node, 'tabindex', '0');
+    const resolvedRole = options.role?.trim() || 'region';
+    setAttributeIfChanged(node, 'role', resolvedRole);
+
+    const labelledBy = options.labelledBy?.trim() || '';
+    const ariaLabel = options.ariaLabel?.trim() || '';
+    if (labelledBy) {
+      setAttributeIfChanged(node, 'aria-labelledby', labelledBy);
+      removeAttributeIfPresent(node, 'aria-label');
+    } else if (ariaLabel) {
+      setAttributeIfChanged(node, 'aria-label', ariaLabel);
+      removeAttributeIfPresent(node, 'aria-labelledby');
+    } else {
+      removeAttributeIfPresent(node, 'aria-labelledby');
+      removeAttributeIfPresent(node, 'aria-label');
+    }
+
+    const maxScrollTop = Math.max(0, overflowDelta);
+    const scrollTop = Math.max(0, node.scrollTop);
+    if (scrollTop > SCROLL_FADE_TOLERANCE_PX) {
+      setAttributeIfChanged(node, 'data-scroll-fade-top', 'true');
+    } else {
+      removeAttributeIfPresent(node, 'data-scroll-fade-top');
+    }
+
+    if (maxScrollTop - scrollTop > SCROLL_FADE_TOLERANCE_PX) {
+      setAttributeIfChanged(node, 'data-scroll-fade-bottom', 'true');
+    } else {
+      removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+    }
+
+    return true;
+  };
+
+  scrollableRegionSyncRegistry.set(node, sync);
+
+  const resizeObserver =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          sync();
+        })
+      : null;
+
+  const syncObservedChildren = (): void => {
+    if (!resizeObserver) return;
+    const nextChildren = Array.from(node.children);
+    for (const prevChild of observedChildren) {
+      if (!nextChildren.includes(prevChild)) {
+        resizeObserver.unobserve(prevChild);
+      }
+    }
+    for (const nextChild of nextChildren) {
+      if (!observedChildren.includes(nextChild)) {
+        resizeObserver.observe(nextChild);
+      }
+    }
+    observedChildren = nextChildren;
+  };
+
+  if (resizeObserver) {
+    resizeObserver.observe(node);
+    syncObservedChildren();
+  }
+
+  const mutationObserver =
+    typeof MutationObserver !== 'undefined'
+      ? new MutationObserver((records) => {
+          if (records.some((record) => record.type === 'childList')) {
+            syncObservedChildren();
+          }
+          sync();
+        })
+      : null;
+
+  mutationObserver?.observe(node, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+    attributes: true,
+    attributeFilter: SCROLLABLE_MUTATION_ATTRIBUTES,
+  });
+
+  const handleWindowResize = (): void => {
+    sync();
+  };
+  const handleScroll = (): void => {
+    sync();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', handleWindowResize);
+  }
+  node.addEventListener('scroll', handleScroll, { passive: true });
+
+  sync();
+  queueMicrotask(() => {
+    if (!disposed) {
+      sync();
+    }
+  });
+
+  return {
+    update(nextOptions: ScrollableRegionOptions = {}): void {
+      options = nextOptions;
+      sync();
+    },
+    sync,
+    destroy(): void {
+      if (disposed) return;
+      disposed = true;
+      scrollableRegionSyncRegistry.delete(node);
+      resizeObserver?.disconnect();
+      observedChildren = [];
+      mutationObserver?.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', handleWindowResize);
+      }
+      node.removeEventListener('scroll', handleScroll);
+      removeAttributeIfPresent(node, 'data-scrollable-region');
+      clearManagedRegionState();
+    },
+  };
+}
+
 function isAriaDisabled(element: Element): boolean {
   return element.getAttribute('aria-disabled')?.trim().toLowerCase() === 'true';
 }
@@ -215,6 +421,7 @@ export function trapModalKeydown(
   }
   if (event.key !== 'Tab') return;
 
+  syncScrollableRegions(container);
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const firstMatch = findFirstFocusableElement(candidates);
   if (!firstMatch) {

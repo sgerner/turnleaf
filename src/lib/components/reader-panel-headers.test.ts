@@ -25,6 +25,9 @@ const mocks = vi.hoisted(() => {
 
   let latestHandlers: OpenHandlers | null = null;
   let tocItems: TocItem[] = [{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }];
+  let visiblePassagesItems: ReaderSelection[] = [
+    { cfi: 'epubcfi(/6/2!/4/2)', text: 'Opening passage on the current page.' },
+  ];
   const displayImpl = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
   const getPreferencesMock = vi.fn<(keys: string[]) => Promise<Map<string, string>>>(() =>
     Promise.resolve(new Map()),
@@ -73,9 +76,7 @@ const mocks = vi.hoisted(() => {
     applyAppearance = vi.fn();
     updateHighlights = vi.fn();
     clearTextSelection = vi.fn();
-    getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => [
-      { cfi: 'epubcfi(/6/2!/4/2)', text: 'Opening passage on the current page.' },
-    ]);
+    getVisiblePassages = vi.fn<() => ReaderSelection[]>(() => visiblePassagesItems);
     tableOfContents = vi.fn<() => TocItem[]>(() => tocItems);
     search = vi.fn(async () => [
       {
@@ -99,6 +100,9 @@ const mocks = vi.hoisted(() => {
     getHandlers: () => latestHandlers,
     setTocItems: (next: TocItem[]) => {
       tocItems = next;
+    },
+    setVisiblePassages: (next: ReaderSelection[]) => {
+      visiblePassagesItems = next;
     },
   };
 });
@@ -316,6 +320,9 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
       webViewUrl: `blob:${path}`,
     }));
     mocks.setTocItems([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
+    mocks.setVisiblePassages([
+      { cfi: 'epubcfi(/6/2!/4/2)', text: 'Opening passage on the current page.' },
+    ]);
     target = document.createElement('div');
     document.body.replaceChildren(target);
   });
@@ -402,6 +409,7 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
 
     const contentsShellSource = readerSource.slice(readerShells[1]!.start, readerShells[1]!.end);
     expect(contentsShellSource).toContain('bind:bodyElement={tocScrollContainer}');
+    expect(contentsShellSource).toContain('scrollableBodyFocus={false}');
     expect(contentsShellSource).toContain('onBodyScroll={scheduleTocVirtualWindow}');
     expect(contentsShellSource).not.toContain('max-h-[55dvh]');
 
@@ -1068,5 +1076,204 @@ describe('Unified DialogShell headers, scroll containers, and focus behavior', (
     await settle();
     expect(document.activeElement).toBe(feed);
     expect(document.activeElement?.id).toBe('library-results');
+  });
+
+  it('keeps #reader-contents .dialog-body non-tabbable while making empty overflowing #reader-annotations and long Book actions .dialog-body keyboard-focusable at scrollTop === 0', async () => {
+    mocks.setTocItems(
+      Array.from({ length: 40 }, (_, idx) => ({
+        label: `Chapter ${idx + 1}`,
+        href: `ch${idx + 1}.xhtml`,
+        children: [],
+      })),
+    );
+    mocks.setVisiblePassages([]);
+    mocks.getPreferencesMock.mockResolvedValue(new Map());
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-empty-notes',
+        bookId: 'book-empty-notes',
+        title: 'Overflow Modal Test Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+
+    // 1. #reader-contents keeps scrollableBodyFocus={false} so .dialog-body adds zero Tab stops
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+    const tocBody = target.querySelector<HTMLElement>('#reader-contents .dialog-body')!;
+    Object.defineProperty(tocBody, 'clientHeight', { value: 180, configurable: true });
+    Object.defineProperty(tocBody, 'scrollHeight', { value: 960, configurable: true });
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+    expect(tocBody.hasAttribute('tabindex')).toBe(false);
+    expect(tocBody.hasAttribute('role')).toBe(false);
+    target.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
+    await settle();
+
+    // 2. Empty #reader-annotations ("No highlights yet.") overflowing on a short viewport alternates Tab between Close and .dialog-body and scrolls via keyboard
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const notesDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const notesBody = notesDialog.querySelector<HTMLElement>('.dialog-body')!;
+    const closeNotesBtn = notesDialog.querySelector<HTMLButtonElement>(
+      '[aria-label="Close highlights and notes"]',
+    )!;
+    expect(
+      notesBody.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]',
+      ),
+    ).toHaveLength(0);
+
+    Object.defineProperty(notesBody, 'clientHeight', { value: 90, configurable: true });
+    Object.defineProperty(notesBody, 'scrollHeight', { value: 260, configurable: true });
+    notesBody.scrollTop = 0;
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+
+    expect(notesBody.getAttribute('tabindex')).toBe('0');
+    expect(notesBody.getAttribute('role')).toBe('region');
+    expect(notesBody.getAttribute('aria-labelledby')).toBe('reader-annotations-title');
+
+    closeNotesBtn.focus();
+    const shiftTabToBody = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    closeNotesBtn.dispatchEvent(shiftTabToBody);
+    expect(shiftTabToBody.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(notesBody);
+
+    const spaceOnBody = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    notesBody.dispatchEvent(spaceOnBody);
+    expect(spaceOnBody.defaultPrevented).toBe(true);
+    expect(notesBody.scrollTop).toBe(79);
+
+    const tabBackToClose = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    notesBody.dispatchEvent(tabBackToClose);
+    expect(tabBackToClose.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeNotesBtn);
+
+    await unmount(mounted);
+    mounted = null;
+    target.replaceChildren();
+
+    // 3. Library Book actions with a long synopsis exposes .dialog-body immediately after Close book actions at scrollTop === 0 before Open book
+    mocks.getBooksMock.mockResolvedValue([
+      {
+        id: 'server-1:1:100',
+        serverId: 'server-1',
+        libraryId: 1,
+        seriesId: 10,
+        volumeId: 10,
+        chapterId: 100,
+        title: 'Long Synopsis Volume',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        descriptionHtml: `<p>${Array.from(
+          { length: 20 },
+          (_, idx) =>
+            `Paragraph ${idx + 1}: Detailed archival synopsis text that overflows the modal body.`,
+        ).join(' ')}</p>`,
+        format: 'epub',
+        pages: 320,
+        pagesRead: 40,
+        createdAt: '2026-11-20T00:00:00.000Z',
+        downloadPath: 'books/long-synopsis.epub',
+        downloadStatus: 'available',
+        fileSize: 4096,
+        lastReadAt: '2026-11-20T00:00:00.000Z',
+        remoteAvailable: true,
+      },
+    ]);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Series/v2') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({}), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    mounted = mount(Library, {
+      target,
+      props: {
+        server: {
+          id: 'server-1',
+          displayName: 'Home Library',
+          baseUrl: 'https://kavita.example.test',
+          credentialRef: 'server_1_key',
+          kavitaVersion: '0.8.4',
+          lastConnectedAt: '2026-11-20T00:00:00.000Z',
+        },
+        apiKey: 'api-key',
+        theme: 'cerberus',
+        mode: 'light',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-book-actions]')).not.toBeNull();
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    await settle();
+
+    const bookActionsDialog = target.querySelector<HTMLElement>(
+      '[role="dialog"][aria-labelledby="book-actions-title"]',
+    )!;
+    const bookActionsBody = bookActionsDialog.querySelector<HTMLElement>('.dialog-body')!;
+    const closeBookActionsBtn = bookActionsDialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close book actions"]',
+    )!;
+    const openBookBtn = Array.from(
+      bookActionsDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.includes('Open book'))!;
+
+    Object.defineProperty(bookActionsBody, 'clientHeight', { value: 220, configurable: true });
+    Object.defineProperty(bookActionsBody, 'scrollHeight', { value: 780, configurable: true });
+    bookActionsBody.scrollTop = 0;
+    window.dispatchEvent(new Event('resize'));
+    await settle();
+
+    expect(bookActionsBody.getAttribute('tabindex')).toBe('0');
+    expect(bookActionsBody.getAttribute('role')).toBe('region');
+    expect(bookActionsBody.getAttribute('aria-labelledby')).toBe('book-actions-title');
+    expect(bookActionsBody.scrollTop).toBe(0);
+
+    const focusables = Array.from(
+      bookActionsDialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    expect(focusables[0]).toBe(closeBookActionsBtn);
+    expect(focusables[1]).toBe(bookActionsBody);
+    expect(focusables[2]).toBe(openBookBtn);
   });
 });
