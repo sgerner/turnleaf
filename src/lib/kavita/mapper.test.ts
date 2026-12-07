@@ -1247,10 +1247,31 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileName: 'Volume-One-Text.epub',
     title: 'Volume One',
     pages: 12,
-    pagesRead: 0,
+    pagesRead: 11,
+    lastReadAt: '2026-09-06T10:00:00.000Z',
     fileSize: 512000,
     multiFileChapter: true,
-    syncProgress: false,
+    syncProgress: true,
+  });
+
+  // In-progress EPUB page count is preserved verbatim while chapter.pages > file.pages
+  const epubInProgressDetail = structuredClone(detail);
+  epubInProgressDetail.volumes![0]!.chapters[0]!.pagesRead = 5;
+  const epubInProgressBooks = mapSeriesToBooks('primary', series, epubInProgressDetail);
+  expect(epubInProgressBooks[0]).toMatchObject({
+    pages: 12,
+    pagesRead: 5,
+    syncProgress: true,
+  });
+
+  // Reaching chapter.pages (320) marks the companion EPUB completed (pagesRead === pages)
+  const completedDetail = structuredClone(detail);
+  completedDetail.volumes![0]!.chapters[0]!.pagesRead = 320;
+  const completedBooks = mapSeriesToBooks('primary', series, completedDetail);
+  expect(completedBooks[0]).toMatchObject({
+    pages: 12,
+    pagesRead: 12,
+    syncProgress: true,
   });
   expect(books[1]).toMatchObject({
     id: 'primary:55:5002:9003',

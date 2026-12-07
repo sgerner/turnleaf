@@ -386,7 +386,7 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
-  'bookActions.savedOnThisDevice': '保存在本设备',
+  'bookActions.savedOnThisDevice': '包含多个 EPUB 的章节进度仅保存在本设备。',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.filterBySeries': '按系列筛选：{series}',
   'bookActions.filterByAuthor': '按作者筛选：{author}',
@@ -405,6 +405,14 @@ export const zhHans: PartialMessages = {
     '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneOverwriteProgressHideOff':
     '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
   'library.confirm.removePermanentTitle': '永久移除《{title}》？',
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
@@ -570,6 +578,7 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.searchTitle': '搜索本书',
   'reader.toolbar.search': '搜索',
   'reader.toolbar.syncTitle': '同步最新阅读位置',
+  'reader.toolbar.syncLocalOnlyTitle': '包含多个 EPUB 的章节进度仅保存在本设备',
   'reader.toolbar.sync': '同步',
   'reader.showReadingDetails': '显示阅读详情',
   'reader.hideReadingDetails': '隐藏阅读详情',

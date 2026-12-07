@@ -459,7 +459,8 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
-  'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
+  'bookActions.savedOnThisDevice':
+    'Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird auf diesem Gerät gespeichert.',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
   'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
@@ -478,6 +479,14 @@ export const de: PartialMessages = {
     'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
   'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
   'library.confirm.removePermanentBody':
     'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',
@@ -655,6 +664,8 @@ export const de: PartialMessages = {
   'reader.toolbar.searchTitle': 'In diesem Buch suchen',
   'reader.toolbar.search': 'Suche',
   'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
+  'reader.toolbar.syncLocalOnlyTitle':
+    'Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird auf diesem Gerät gespeichert',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',

@@ -1126,6 +1126,7 @@
     url: string;
     local: StoredReadingState;
     remote: KavitaProgress;
+    remoteChapterLabel?: string | null;
   } | null>(null);
   let conflictRemoteUpdatedAt = $derived(
     conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
@@ -7426,12 +7427,28 @@
 
   function markDoneDescription(book: BookRecord): string {
     const currentPercent = Math.round(progressOf(book));
+    const localOnly = book.syncProgress === false;
     if (currentPercent > 0 && currentPercent < 100) {
+      if (localOnly) {
+        return t(
+          hideCompleted
+            ? 'library.confirm.markDoneLocalReplaceProgressHideOn'
+            : 'library.confirm.markDoneLocalReplaceProgressHideOff',
+          { percent: currentPercent },
+        );
+      }
       return t(
         hideCompleted
           ? 'library.confirm.markDoneReplaceProgressHideOn'
           : 'library.confirm.markDoneReplaceProgressHideOff',
         { percent: currentPercent },
+      );
+    }
+    if (localOnly) {
+      return t(
+        hideCompleted
+          ? 'library.confirm.markDoneLocalOverwriteProgressHideOn'
+          : 'library.confirm.markDoneLocalOverwriteProgressHideOff',
       );
     }
     return t(
@@ -8202,9 +8219,18 @@
         return;
       }
       if (openProgress === 'conflict' && local && remote) {
+        const remoteChapterLabel = await resolveConflictRemoteChapterLabel(
+          resolvedBook,
+          file,
+          remote,
+        );
+        if (isOpenCancelled() || reading || conflict || deletingServer) return;
         const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
         handedOffToConflict = true;
-        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
+        openConflict(
+          { book: resolvedBook, url: file.webViewUrl, local, remote, remoteChapterLabel },
+          nextOpener,
+        );
         return;
       }
       readingSessionSeq += 1;
@@ -8433,7 +8459,46 @@
     return t('conflict.percentOnly', { percent });
   }
 
-  function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
+  function resolveConflictRemoteSpineIndex(
+    book: BookRecord,
+    remote: KavitaProgress,
+  ): number | null {
+    if (hasOutdatedLocalCopy(book)) return null;
+    const scopedRemoteXPath =
+      book.pages > 0
+        ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
+        : (remote.bookScrollId ?? null);
+    const parsed = scopedRemoteXPath ? parseKavitaXPath(scopedRemoteXPath) : null;
+    if (parsed) {
+      return Math.max(0, parsed.spineIndex);
+    }
+    if (!Number.isFinite(remote.pageNum) || remote.pageNum < 0) return null;
+    return Math.trunc(remote.pageNum);
+  }
+
+  async function resolveConflictRemoteChapterLabel(
+    book: BookRecord,
+    file: DownloadedBookFile,
+    remote: KavitaProgress,
+  ): Promise<string | null> {
+    const spineIndex = resolveConflictRemoteSpineIndex(book, remote);
+    if (spineIndex === null) {
+      return null;
+    }
+    try {
+      const { resolveDownloadedEpubChapterLabel } = await import('../downloads/epub-toc');
+      return await resolveDownloadedEpubChapterLabel(file, spineIndex);
+    } catch {
+      return null;
+    }
+  }
+
+  function formatConflictRemotePosition(
+    book: BookRecord,
+    remote: KavitaProgress,
+    remoteChapterLabel?: string | null,
+  ): string {
+    const chapter = remoteChapterLabel?.trim() || '';
     const scopedRemoteXPath =
       !hasOutdatedLocalCopy(book) && book.pages > 0
         ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
@@ -8445,6 +8510,9 @@
     if (book.pages > 0) {
       const ratio = pageRatio(book, remote.pageNum) ?? 0;
       const percent = Math.round(ratio * 100);
+      if (chapter) {
+        return t('conflict.percentWithChapter', { percent, chapter });
+      }
       const section = Math.min(book.pages, rawSection);
       return t('conflict.percentSectionOf', {
         percent,
@@ -8452,6 +8520,7 @@
         total: book.pages,
       });
     }
+    if (chapter) return chapter;
     return t('conflict.section', { section: rawSection });
   }
 
@@ -12042,6 +12111,7 @@
         localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={activeReaderCallbacks?.onRelocated ?? (() => {})}
         onSyncLatest={activeReaderCallbacks?.onSyncLatest}
+        syncProgress={reading.book.syncProgress !== false}
         onRetryDownload={activeReaderCallbacks?.onRetryDownload}
         onMountChange={onReaderOpenChange}
         registerBackHandler={effectiveRegisterBackHandler}
@@ -13565,7 +13635,11 @@
       <div>
         <dt class="font-medium">{t('conflict.kavita')}</dt>
         <dd class="break-words">
-          {formatConflictRemotePosition(conflict.book, conflict.remote)}
+          {formatConflictRemotePosition(
+            conflict.book,
+            conflict.remote,
+            conflict.remoteChapterLabel,
+          )}
           {#if conflictRemoteUpdatedAt}
             · {new Date(conflictRemoteUpdatedAt).toLocaleString(getResolvedLocale())}
           {/if}

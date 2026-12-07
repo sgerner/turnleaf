@@ -416,7 +416,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
-  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
+  'bookActions.savedOnThisDevice': 'मल्टी-EPUB अध्यायों की प्रगति केवल इस डिवाइस पर सहेजी जाती है।',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
   'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
@@ -435,6 +435,14 @@ export const hi: PartialMessages = {
     'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.removePermanentTitle': 'क्या “{title}” को स्थायी रूप से हटाएं?',
   'library.confirm.removePermanentBody':
     'Kavita अब यह पुस्तक उपलब्ध नहीं कराता, इसलिए Turnleaf इस EPUB को दोबारा डाउनलोड नहीं कर सकता। एकमात्र स्थानीय प्रति हटाने से यह पुस्तक आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
@@ -606,6 +614,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.searchTitle': 'इस पुस्तक में खोजें',
   'reader.toolbar.search': 'खोजें',
   'reader.toolbar.syncTitle': 'नवीनतम पठन स्थिति सिंक करें',
+  'reader.toolbar.syncLocalOnlyTitle': 'मल्टी-EPUB अध्यायों की प्रगति इस डिवाइस पर सहेजी जाती है',
   'reader.toolbar.sync': 'सिंक',
   'reader.showReadingDetails': 'पठन विवरण दिखाएं',
   'reader.hideReadingDetails': 'पठन विवरण छिपाएं',

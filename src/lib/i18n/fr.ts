@@ -456,7 +456,8 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
-  'bookActions.savedOnThisDevice': 'Enregistré sur cet appareil',
+  'bookActions.savedOnThisDevice':
+    'La progression des chapitres multi-EPUB est enregistrée sur cet appareil.',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',
   'bookActions.filterBySeries': 'Filtrer par série : {series}',
   'bookActions.filterByAuthor': 'Filtrer par auteur : {author}',
@@ -475,6 +476,14 @@ export const fr: PartialMessages = {
     'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
   'library.confirm.removePermanentTitle': 'Supprimer « {title} » définitivement ?',
   'library.confirm.removePermanentBody':
     'Kavita ne propose plus ce livre, Turnleaf ne peut donc pas retélécharger cet EPUB. La suppression de l’unique copie locale retire définitivement ce livre de votre bibliothèque.',
@@ -650,6 +659,8 @@ export const fr: PartialMessages = {
   'reader.toolbar.searchTitle': 'Rechercher dans ce livre',
   'reader.toolbar.search': 'Rechercher',
   'reader.toolbar.syncTitle': 'Synchroniser la dernière position de lecture',
+  'reader.toolbar.syncLocalOnlyTitle':
+    'La progression des chapitres multi-EPUB est enregistrée sur cet appareil',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Afficher les détails de lecture',
   'reader.hideReadingDetails': 'Masquer les détails de lecture',

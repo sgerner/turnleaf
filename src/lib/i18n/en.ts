@@ -363,7 +363,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
-  'bookActions.savedOnThisDevice': 'Saved on this device',
+  'bookActions.savedOnThisDevice': 'Progress for multi-EPUB chapters is saved on this device.',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
   'bookActions.filterByAuthor': 'Filter by author: {author}',
@@ -382,6 +382,14 @@ export const en = {
     'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
   'library.confirm.removePermanentTitle': 'Remove “{title}” permanently?',
   'library.confirm.removePermanentBody':
     'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
@@ -561,6 +569,7 @@ export const en = {
   'reader.toolbar.searchTitle': 'Search this book',
   'reader.toolbar.search': 'Search',
   'reader.toolbar.syncTitle': 'Sync latest reading position',
+  'reader.toolbar.syncLocalOnlyTitle': 'Progress for multi-EPUB chapters is saved on this device',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Show reading details',
   'reader.hideReadingDetails': 'Hide reading details',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: sync dual-format EPUBs and resolve conflict chapter titles
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
