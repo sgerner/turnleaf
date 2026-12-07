@@ -97,6 +97,7 @@ describe('appearance serialization', () => {
       parseAppearance(
         JSON.stringify({
           mode: 'sepia',
+          flow: 'infinite',
           fontFamily: 'cursive',
           fontSize: null,
           lineHeight: 'invalid',
@@ -163,6 +164,17 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').volumeButtons).toBe(false);
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
+  });
+
+  it('defaults reading flow to paginated and round trips continuous scroll mode', () => {
+    expect(defaultAppearance.flow).toBe('paginated');
+    expect(parseAppearance('{}').flow).toBe('paginated');
+    expect(parseAppearance('{"flow":"scrolled"}').flow).toBe('scrolled');
+    expect(parseAppearance('{"flow":"paginated"}').flow).toBe('paginated');
+    expect(parseAppearance('{"flow":"invalid"}').flow).toBe('paginated');
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })).flow,
+    ).toBe('scrolled');
   });
 });
 

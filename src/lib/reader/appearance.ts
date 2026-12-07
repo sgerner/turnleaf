@@ -1,5 +1,6 @@
 export type ReadingMode = 'light' | 'dark';
 export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
+export type ReaderFlow = 'paginated' | 'scrolled';
 
 const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'book',
@@ -15,6 +16,7 @@ export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
 
 export interface Appearance {
   mode: ReadingMode;
+  flow: ReaderFlow;
   fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
@@ -38,6 +40,7 @@ export const MAX_PAGE_MARGIN = 56;
 
 export const defaultAppearance: Appearance = {
   mode: 'light',
+  flow: 'paginated',
   fontFamily: 'book',
   fontSize: 18,
   lineHeight: 1.55,
@@ -107,6 +110,8 @@ export function parseAppearance(value: string): Appearance {
   const parsed = raw as Record<string, unknown>;
   const rawMode = readOwnField(parsed, 'mode');
   const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
+  const rawFlow = readOwnField(parsed, 'flow');
+  const flow: ReaderFlow = rawFlow === 'scrolled' ? 'scrolled' : 'paginated';
   const rawFontFamily = readOwnField(parsed, 'fontFamily');
   const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(rawFontFamily)
     ? rawFontFamily
@@ -118,6 +123,7 @@ export function parseAppearance(value: string): Appearance {
   const rawReadingShortcuts = readOwnField(parsed, 'readingShortcuts');
   return {
     mode,
+    flow,
     fontFamily,
     fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(

@@ -7841,6 +7841,9 @@
         !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
       let bookOpenMod = cachedBookOpen;
       if (!bookOpenMod) {
+        if (book.downloadPath && !cachedEpubValidation) {
+          void preloadEpubValidation().catch(() => {});
+        }
         if (!book.downloadPath) {
           pendingBookOpenPreloadBookIds = [...pendingBookOpenPreloadBookIds, book.id];
         }
