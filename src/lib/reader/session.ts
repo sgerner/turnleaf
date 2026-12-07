@@ -212,15 +212,17 @@ export function resolveReaderSwipeAction(
   deltaY: number,
   elapsedMs: number,
   direction: ReaderReadingDirection = 'ltr',
+  axis: ReaderAxis = 'horizontal',
 ): 'previous' | 'next' | null {
+  if (elapsedMs < 0 || elapsedMs > SWIPE_MAX_DURATION_MS) {
+    return null;
+  }
   const absX = Math.abs(deltaX);
   const absY = Math.abs(deltaY);
-  if (
-    absX < SWIPE_MIN_DISTANCE_PX ||
-    absX <= SWIPE_DIRECTION_RATIO * absY ||
-    elapsedMs < 0 ||
-    elapsedMs > SWIPE_MAX_DURATION_MS
-  ) {
+  if (axis === 'vertical' && absY >= SWIPE_MIN_DISTANCE_PX && absY > SWIPE_DIRECTION_RATIO * absX) {
+    return deltaY < 0 ? 'next' : 'previous';
+  }
+  if (absX < SWIPE_MIN_DISTANCE_PX || absX <= SWIPE_DIRECTION_RATIO * absY) {
     return null;
   }
   if (direction === 'rtl') {
@@ -261,6 +263,10 @@ export function resolveReaderKeyboardAction(
     return null;
   }
   const rtl = options.direction === 'rtl';
+  if (options.axis === 'vertical') {
+    if (event.key === 'ArrowDown') return 'next';
+    if (event.key === 'ArrowUp') return 'previous';
+  }
   if (event.key === 'ArrowLeft') return rtl ? 'next' : 'previous';
   if (event.key === 'ArrowRight') return rtl ? 'previous' : 'next';
   if (event.key === 'ArrowUp' || event.key === 'PageUp' || (event.key === ' ' && event.shiftKey)) {
@@ -984,6 +990,7 @@ export function resolveReaderPaginationLayout(
   viewportWidth: number,
   viewportHeight: number,
   appearance: Pick<Appearance, 'fontSize' | 'margin'>,
+  axis: ReaderAxis = 'horizontal',
 ): ReaderPaginationLayout {
   const safeFontSize =
     Number.isFinite(appearance.fontSize) && appearance.fontSize > 0
@@ -1007,6 +1014,16 @@ export function resolveReaderPaginationLayout(
       minSpreadWidth,
       stageWidth: 0,
       stageHeight: 0,
+    };
+  }
+
+  if (axis === 'vertical') {
+    return {
+      columns: 1,
+      gap,
+      minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
+      stageWidth: Math.max(1, normalizedWidth),
+      stageHeight: normalizedHeight,
     };
   }
 
@@ -3536,7 +3553,42 @@ const WRITING_MODE_DECLARATION =
   /(?:^|;)\s*(?:-(?:webkit|epub)-)?writing-mode\s*:\s*([a-z-]+)\s*(?:!important)?\s*(?=;|$)/gi;
 
 function isVerticalWritingMode(value: string): boolean {
-  return value.trim().toLowerCase().startsWith('vertical');
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized.startsWith('vertical') ||
+    normalized === '-webkit-vertical-rl' ||
+    normalized === '-epub-vertical-rl' ||
+    normalized === '-webkit-vertical-lr' ||
+    normalized === '-epub-vertical-lr' ||
+    normalized === 'tb-rl' ||
+    normalized === 'tb-lr'
+  );
+}
+
+function isVerticalRlWritingMode(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return (
+    normalized === 'vertical-rl' ||
+    normalized === '-webkit-vertical-rl' ||
+    normalized === '-epub-vertical-rl' ||
+    normalized === 'tb-rl'
+  );
+}
+
+function readExplicitDocumentDirection(
+  doc: Document | null | undefined,
+): ReaderReadingDirection | null {
+  const explicitDirs = [
+    doc?.documentElement?.getAttribute?.('dir'),
+    doc?.body?.getAttribute?.('dir'),
+    doc?.dir,
+  ];
+  for (const candidate of explicitDirs) {
+    const normalized = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
+    if (normalized === 'rtl') return 'rtl';
+    if (normalized === 'ltr') return 'ltr';
+  }
+  return null;
 }
 
 function extractInlineWritingMode(styleText: string | null): string {
@@ -3550,17 +3602,55 @@ function extractInlineWritingMode(styleText: string | null): string {
 
 const documentWritingModeCache = new WeakMap<Document, { signature: string; mode: string }>();
 
-function computeDocumentWritingModeSignature(document: Document): string {
-  const rootStyle = document.documentElement?.getAttribute('style') ?? '';
-  const bodyStyle = document.body?.getAttribute('style') ?? '';
-  const hasView = document.defaultView ? '1' : '0';
+function isEnabledAuthorStyleElement(styleEl: Element): boolean {
+  if (isInternalReaderStyleElement(styleEl)) return false;
+  if ((styleEl as HTMLStyleElement).disabled) return false;
+  return (styleEl.getAttribute('media') ?? '').trim().toLowerCase() !== 'not all';
+}
+
+function hasAuthorWritingModeStylesheet(document: Document | null | undefined): boolean {
+  if (!document) return false;
   const styles = document.getElementsByTagName('style');
-  let stylePart = String(styles.length);
   for (let i = 0; i < styles.length; i += 1) {
     const styleEl = styles[i]!;
-    stylePart += `:${styleEl.getAttribute('media') ?? ''}:${styleEl.textContent?.length ?? 0}`;
+    if (!isEnabledAuthorStyleElement(styleEl)) continue;
+    if ((styleEl.textContent ?? '').toLowerCase().includes('writing-mode')) {
+      return true;
+    }
   }
-  return `${hasView}|${rootStyle}|${bodyStyle}|${stylePart}`;
+  const links = document.getElementsByTagName('link');
+  for (let i = 0; i < links.length; i += 1) {
+    const linkEl = links[i]!;
+    if (!isStylesheetLink(linkEl) || linkEl.disabled) continue;
+    if ((linkEl.getAttribute('media') ?? '').trim().toLowerCase() !== 'not all') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function computeDocumentWritingModeSignature(document: Document): string {
+  const rootMode = extractInlineWritingMode(document.documentElement?.getAttribute('style'));
+  const bodyMode = extractInlineWritingMode(document.body?.getAttribute('style'));
+  const hasView = document.defaultView ? '1' : '0';
+  const styles = document.getElementsByTagName('style');
+  let stylePart = '';
+  for (let i = 0; i < styles.length; i += 1) {
+    const styleEl = styles[i]!;
+    if (!isEnabledAuthorStyleElement(styleEl)) continue;
+    const cssText = styleEl.textContent ?? '';
+    if (!cssText.toLowerCase().includes('writing-mode')) continue;
+    stylePart += `|s:${i}:${styleEl.getAttribute('media') ?? ''}:${cssText.length}`;
+  }
+  const links = document.getElementsByTagName('link');
+  for (let i = 0; i < links.length; i += 1) {
+    const linkEl = links[i]!;
+    if (!isStylesheetLink(linkEl) || linkEl.disabled) continue;
+    const media = linkEl.getAttribute('media') ?? '';
+    if (media.trim().toLowerCase() === 'not all') continue;
+    stylePart += `|l:${linkEl.getAttribute('href') ?? ''}:${media}`;
+  }
+  return `${hasView}|${rootMode}|${bodyMode}${stylePart}`;
 }
 
 function extractStylesheetWritingMode(document: Document, element: Element): string {
@@ -3568,6 +3658,7 @@ function extractStylesheetWritingMode(document: Document, element: Element): str
   const styles = document.getElementsByTagName('style');
   for (let i = 0; i < styles.length; i += 1) {
     const styleEl = styles[i]!;
+    if (!isEnabledAuthorStyleElement(styleEl)) continue;
     const cssText = styleEl.textContent ?? '';
     if (!cssText.toLowerCase().includes('writing-mode')) continue;
     for (const blockMatch of cssText.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -3594,7 +3685,9 @@ function extractStylesheetWritingMode(document: Document, element: Element): str
 
 function readElementWritingMode(element: Element | null | undefined): string {
   if (!element) return '';
-  const view = element.ownerDocument?.defaultView;
+  const doc = element.ownerDocument;
+  const checkStylesheets = hasAuthorWritingModeStylesheet(doc);
+  const view = checkStylesheets ? doc?.defaultView : null;
   if (view && typeof view.getComputedStyle === 'function') {
     try {
       const computed = view.getComputedStyle(element);
@@ -3618,7 +3711,7 @@ function readElementWritingMode(element: Element | null | undefined): string {
     extractInlineWritingMode(element.getAttribute('style'));
   const normalizedInline = inlineStyle.trim().toLowerCase();
   if (normalizedInline) return normalizedInline;
-  return element.ownerDocument ? extractStylesheetWritingMode(element.ownerDocument, element) : '';
+  return checkStylesheets && doc ? extractStylesheetWritingMode(doc, element) : '';
 }
 
 function setElementWritingMode(element: Element, mode: string): void {
@@ -7062,6 +7155,7 @@ export class ReaderSession {
   private resizeObserver: ResizeObserver | null = null;
   private viewportSize: { width: number; height: number } | null = null;
   private appliedStageSize: { width: number; height: number } | null = null;
+  private appliedStageAxis: ReaderAxis = 'horizontal';
   private pendingManagerResize: { width?: number | undefined; height?: number | undefined } | null =
     null;
   private renditionStarted = false;
@@ -7488,6 +7582,7 @@ export class ReaderSession {
       this.appliedStageSize = hasInitialBounds
         ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
         : null;
+      this.appliedStageAxis = 'horizontal';
       type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
         gap?: number;
       };
@@ -8138,6 +8233,7 @@ export class ReaderSession {
         deltaY,
         Math.max(wallElapsed, eventElapsed),
         this.readingDirection(contents),
+        this.contentAxis(contents),
       );
       if (action) {
         this.illustrationGeneration += 1;
@@ -8485,24 +8581,84 @@ export class ReaderSession {
     }
   }
 
-  getDirection(): ReaderDirection {
+  private getExplicitPackageDirection(): ReaderDirection | null {
     const bookWithMeta = this.book as typeof this.book & {
       packaging?: { metadata?: { direction?: string | null } };
       package?: { metadata?: { direction?: string | null } };
     };
+    const packageRaw =
+      bookWithMeta.packaging?.metadata?.direction ??
+      bookWithMeta.package?.metadata?.direction ??
+      null;
+    if (typeof packageRaw === 'string') {
+      const normalized = packageRaw.trim().toLowerCase();
+      if (normalized === 'rtl') return 'rtl';
+      if (normalized === 'ltr') return 'ltr';
+    }
+    const hasPackageMetadata =
+      bookWithMeta.packaging?.metadata !== undefined ||
+      bookWithMeta.package?.metadata !== undefined;
+    if (!hasPackageMetadata) {
+      const renditionWithSettings = this.rendition as
+        | (Rendition & {
+            settings?: { direction?: string | null };
+            manager?: EpubManagerInternal;
+          })
+        | null;
+      const fallbackRaw =
+        renditionWithSettings?.settings?.direction ??
+        renditionWithSettings?.manager?.settings?.direction ??
+        null;
+      if (typeof fallbackRaw === 'string' && fallbackRaw.trim().toLowerCase() === 'rtl') {
+        return 'rtl';
+      }
+    }
+    return null;
+  }
+
+  private contentAxis(contents?: Contents): ReaderAxis {
+    if (contents?.document) {
+      return isVerticalWritingMode(syncDocumentWritingMode(contents.document))
+        ? 'vertical'
+        : 'horizontal';
+    }
+    return this.getAxis();
+  }
+
+  getDirection(): ReaderDirection {
+    const explicitPackageDir = this.getExplicitPackageDirection();
+    if (explicitPackageDir) return explicitPackageDir;
+
     const renditionWithSettings = this.rendition as
       | (Rendition & {
           settings?: { direction?: string | null };
           manager?: EpubManagerInternal;
         })
       | null;
-    const raw =
-      bookWithMeta.packaging?.metadata?.direction ??
-      bookWithMeta.package?.metadata?.direction ??
-      renditionWithSettings?.settings?.direction ??
-      renditionWithSettings?.manager?.settings?.direction ??
-      null;
-    return typeof raw === 'string' && raw.trim().toLowerCase() === 'rtl' ? 'rtl' : 'ltr';
+    if (
+      renditionWithSettings?.settings?.direction?.trim().toLowerCase() === 'rtl' ||
+      renditionWithSettings?.manager?.settings?.direction?.trim().toLowerCase() === 'rtl'
+    ) {
+      return 'rtl';
+    }
+
+    const activeContents = this.getActiveContents();
+    let inspectedDocument = false;
+    for (const contents of activeContents) {
+      if (!contents?.document) continue;
+      inspectedDocument = true;
+      const explicitDocDir = readExplicitDocumentDirection(contents.document);
+      if (explicitDocDir === 'ltr') return 'ltr';
+      const mode = syncDocumentWritingMode(contents.document);
+      if (isVerticalRlWritingMode(mode)) return 'rtl';
+    }
+    if (inspectedDocument) return 'ltr';
+
+    const managerWritingMode = renditionWithSettings?.manager?.writingMode;
+    if (managerWritingMode && isVerticalRlWritingMode(managerWritingMode)) {
+      return 'rtl';
+    }
+    return 'ltr';
   }
 
   getAxis(): ReaderAxis {
@@ -8537,20 +8693,35 @@ export class ReaderSession {
   }
 
   readingDirection(contents?: Contents): ReaderReadingDirection {
-    if (this.getDirection() === 'rtl') return 'rtl';
+    const explicitPackageDir = this.getExplicitPackageDirection();
+    if (explicitPackageDir === 'rtl') return 'rtl';
+
+    const renditionWithSettings = this.rendition as
+      | (Rendition & {
+          settings?: { direction?: string | null };
+          manager?: EpubManagerInternal;
+        })
+      | null;
+    if (
+      renditionWithSettings?.settings?.direction?.trim().toLowerCase() === 'rtl' ||
+      renditionWithSettings?.manager?.settings?.direction?.trim().toLowerCase() === 'rtl'
+    ) {
+      return 'rtl';
+    }
+
     const candidateContents = contents ?? this.getActiveContents()[0];
     const doc = candidateContents?.document;
-    const explicitDirs = [
-      doc?.documentElement?.getAttribute?.('dir'),
-      doc?.body?.getAttribute?.('dir'),
-      doc?.dir,
-    ];
-    for (const candidate of explicitDirs) {
-      const normalized = typeof candidate === 'string' ? candidate.trim().toLowerCase() : '';
-      if (normalized === 'rtl') return 'rtl';
-      if (normalized === 'ltr') return 'ltr';
+    const explicitDocDir = readExplicitDocumentDirection(doc);
+    if (explicitDocDir) return explicitDocDir;
+
+    if (explicitPackageDir === 'ltr') return 'ltr';
+
+    if (doc) {
+      const mode = syncDocumentWritingMode(doc);
+      return isVerticalRlWritingMode(mode) ? 'rtl' : 'ltr';
     }
-    return 'ltr';
+
+    return this.getDirection();
   }
 
   tableOfContents(): TocItem[] {
@@ -9771,7 +9942,10 @@ export class ReaderSession {
         previous.publisherStyles !== value.publisherStyles ||
         previous.hyphenation !== value.hyphenation);
     const tokensChanged = this.appliedThemeKey !== null && this.appliedThemeKey !== nextThemeKey;
-    const nextCss = this.buildThemeCss(value, palette);
+    const needsAxisCheck =
+      !previous || previous.mode !== value.mode || tokensChanged || layoutChanged;
+    const currentAxis = needsAxisCheck ? this.getAxis() : this.appliedStageAxis;
+    const nextCss = this.buildThemeCss(value, palette, currentAxis);
     const nextHighlightStyleKey = JSON.stringify({
       highlight: palette.highlight,
       searchHighlight: palette.searchHighlight,
@@ -10079,6 +10253,7 @@ export class ReaderSession {
     this.resizeObserver = null;
     this.viewportSize = null;
     this.appliedStageSize = null;
+    this.appliedStageAxis = 'horizontal';
     this.pendingManagerResize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
@@ -10602,6 +10777,7 @@ export class ReaderSession {
       if (!this.isContentsAlive(contents)) return;
       this.wrapContentsColumns(contents);
       this.syncRenderedViewWritingMode(contents);
+      if (!this.isContentsAlive(contents)) return;
       this.refreshViewForContents(contents);
       this.prepareContentIllustrations(contents);
       this.registerContentFocusAndLinks(contents);
@@ -10701,16 +10877,21 @@ export class ReaderSession {
     } else {
       applyFallbackDocumentLanguage(doc, fallbackLanguage);
     }
-    if (this.themeCss) {
-      this.applyThemeCssToDocument(doc, this.themeCss);
-    }
     const publisherStyles = this.appearance?.publisherStyles !== false;
     const activeMode = this.appearance?.mode ?? 'light';
     const lightPalette =
       activeMode === 'light' && publisherStyles ? this.resolvePalette('light') : null;
-    if (!lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
+    const needsSurfaceSync =
+      !lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette);
+    if (needsSurfaceSync) {
       this.restoreLightPublisherSurfaces(doc);
       this.syncPublisherStyles(doc, publisherStyles);
+    }
+    syncDocumentWritingMode(doc);
+    if (this.themeCss) {
+      this.applyThemeCssToDocument(doc, this.themeCssForDocument(doc));
+    }
+    if (needsSurfaceSync) {
       if (lightPalette) {
         this.syncLightPublisherSurfaces(doc, lightPalette);
       } else if (activeMode === 'dark') {
@@ -10722,7 +10903,6 @@ export class ReaderSession {
         );
       }
     }
-    syncDocumentWritingMode(doc);
     if (!publisherStyles) {
       (contents as unknown as { expand?: () => void }).expand?.();
     }
@@ -10822,15 +11002,18 @@ export class ReaderSession {
     if (typeof layout.format === 'function') {
       const originalFormat = layout.format.bind(layout);
       layout.format = (contents: Contents, section?: unknown, axis?: string) => {
+        const mode = syncDocumentWritingMode(contents?.document);
         if (
           this.themeCss &&
           contents?.document &&
           !contents.document.getElementById(TURNLEAF_STYLE_ID)
         ) {
-          this.applyThemeCssToDocument(contents.document, this.themeCss);
+          this.applyThemeCssToDocument(
+            contents.document,
+            this.themeCssForDocument(contents.document),
+          );
         }
         this.wrapContentsColumns(contents);
-        const mode = syncDocumentWritingMode(contents?.document);
         const isVertical =
           isVerticalWritingMode(mode) ||
           axis === 'vertical' ||
@@ -10909,6 +11092,18 @@ export class ReaderSession {
       ?.manager;
     if (!manager?.views?.forEach) return;
     const mode = syncDocumentWritingMode(contents.document);
+    const targetAxis: ReaderAxis = isVerticalWritingMode(mode) ? 'vertical' : 'horizontal';
+    if (this.themeCss && contents.document) {
+      const docCss = this.themeCssForDocument(contents.document);
+      if (docCss !== this.themeCss || targetAxis === 'vertical') {
+        this.applyThemeCssToDocument(contents.document, docCss);
+      }
+      if (targetAxis === 'vertical') {
+        this.themeCss = docCss;
+      }
+    }
+    let matchedLiveView = false;
+    let matchedSection: { href: string; index?: number | undefined } | null = null;
     manager.views.forEach((view) => {
       if (
         view?.contents !== contents ||
@@ -10917,7 +11112,11 @@ export class ReaderSession {
       ) {
         return;
       }
-      if (isVerticalWritingMode(mode) && view.settings?.axis !== 'vertical') {
+      matchedLiveView = true;
+      if (typeof view.section?.href === 'string' && view.section.href) {
+        matchedSection = { href: view.section.href, index: view.section.index };
+      }
+      if (targetAxis === 'vertical' && view.settings?.axis !== 'vertical') {
         view.setAxis?.('vertical');
         manager.updateAxis?.('vertical');
         view.setWritingMode?.(mode);
@@ -10931,6 +11130,27 @@ export class ReaderSession {
         view.expand?.();
       }
     });
+    if (!matchedLiveView) return;
+    if (targetAxis !== this.appliedStageAxis) {
+      const appearance = this.appearance ?? defaultAppearance;
+      const viewportWidth = this.viewportSize?.width ?? 0;
+      const viewportHeight = this.viewportSize?.height ?? 0;
+      const nextLayout = resolveReaderPaginationLayout(
+        viewportWidth,
+        viewportHeight,
+        appearance,
+        targetAxis,
+      );
+      const stageSizeMismatch =
+        nextLayout.stageWidth > 0 &&
+        nextLayout.stageHeight > 0 &&
+        (this.appliedStageSize?.width !== nextLayout.stageWidth ||
+          this.appliedStageSize.height !== nextLayout.stageHeight);
+      if (stageSizeMismatch && this.activeTurn && matchedSection) {
+        this.activeTurn.abortedSection = matchedSection;
+      }
+      this.syncPaginationLayout(appearance, false, targetAxis);
+    }
   }
 
   private instrumentRenditionManager(): void {
@@ -14270,13 +14490,39 @@ export class ReaderSession {
     this.resizeObserver.observe(target);
   }
 
-  private applyPreDisplayStageSettings(appearance: Appearance): void {
+  syncViewportLayout(): void {
+    const target = this.viewportTarget;
+    if (!target || !this.rendition) return;
+    const measure = (rectSize: number, clientSize: number): number =>
+      clientSize > 0 && Math.abs(clientSize - rectSize) < 1 ? clientSize : Math.floor(rectSize);
+    const rect = target.getBoundingClientRect();
+    const width = measure(rect.width, target.clientWidth);
+    const height = measure(rect.height, target.clientHeight);
+    if (!width || !height) return;
+    if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+    this.viewportSize = { width, height };
+    if (!this.isRenditionManagerReady()) {
+      this.pendingLayoutSync = true;
+      this.applyPreDisplayStageSettings(this.appearance ?? defaultAppearance);
+      return;
+    }
+    this.pendingLayoutSync = false;
+    this.syncPaginationLayout(this.appearance ?? defaultAppearance, true);
+  }
+
+  private applyPreDisplayStageSettings(appearance: Appearance, axisOverride?: ReaderAxis): void {
     if (!this.pendingLayoutSync || !this.rendition) return;
+    const axis = axisOverride ?? this.getAxis();
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
-    const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
+    const nextLayout = resolveReaderPaginationLayout(
+      viewportWidth,
+      viewportHeight,
+      appearance,
+      axis,
+    );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth);
+      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
     }
     if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
     const rendition = this.rendition as InternalRendition;
@@ -14292,30 +14538,42 @@ export class ReaderSession {
     }
   }
 
-  private syncPaginationLayout(appearance: Appearance, ignorePendingPageTurn = false): void {
+  private syncPaginationLayout(
+    appearance: Appearance,
+    ignorePendingPageTurn = false,
+    axisOverride?: ReaderAxis,
+  ): void {
+    const axis = axisOverride ?? this.getAxis();
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
-    const nextLayout = resolveReaderPaginationLayout(viewportWidth, viewportHeight, appearance);
+    const nextLayout = resolveReaderPaginationLayout(
+      viewportWidth,
+      viewportHeight,
+      appearance,
+      axis,
+    );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth);
+      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
     }
     if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
     if (
       this.appliedStageSize?.width === nextLayout.stageWidth &&
       this.appliedStageSize.height === nextLayout.stageHeight
     ) {
+      this.appliedStageAxis = axis;
       this.pendingLayoutSync = false;
       return;
     }
     if (!this.isRenditionManagerReady()) {
       this.pendingLayoutSync = true;
-      this.applyPreDisplayStageSettings(appearance);
+      this.applyPreDisplayStageSettings(appearance, axis);
       return;
     }
     if (this.shouldDeferViewportResize(ignorePendingPageTurn)) {
       this.pendingLayoutSync = true;
       return;
     }
+    this.appliedStageAxis = axis;
     this.pendingLayoutSync = false;
     this.resizeStage(nextLayout.stageWidth, nextLayout.stageHeight);
   }
@@ -14325,21 +14583,26 @@ export class ReaderSession {
     this.syncPaginationLayout(this.appearance ?? defaultAppearance, ignorePendingPageTurn);
   }
 
-  private applyRenditionGapAndSpread(gap: number, minSpreadWidth: number): void {
+  private applyRenditionGapAndSpread(
+    gap: number,
+    minSpreadWidth: number,
+    axis: ReaderAxis = this.getAxis(),
+  ): void {
     const rendition = this.rendition as InternalRendition | null;
     if (!rendition) return;
+    const spreadMode = axis === 'vertical' ? 'none' : 'auto';
     if (rendition.settings) {
       rendition.settings.gap = gap;
       rendition.settings.minSpreadWidth = minSpreadWidth;
-      rendition.settings.spread = 'auto';
+      rendition.settings.spread = spreadMode;
     }
     if (rendition.manager?.settings) {
       rendition.manager.settings.gap = gap;
       rendition.manager.settings.minSpreadWidth = minSpreadWidth;
-      rendition.manager.settings.spread = 'auto';
+      rendition.manager.settings.spread = spreadMode;
     }
     if (typeof rendition.spread === 'function') {
-      rendition.spread('auto', minSpreadWidth);
+      rendition.spread(spreadMode, minSpreadWidth);
     }
   }
 
@@ -17827,9 +18090,29 @@ export class ReaderSession {
     return bySection;
   }
 
-  private buildThemeCss(value: Appearance, palette: ResolvedReaderPalette): string {
+  private themeCssForDocument(
+    doc: Document | null | undefined,
+    fallbackCss = this.themeCss,
+  ): string {
+    if (!doc || !fallbackCss) return fallbackCss;
+    const docAxis: ReaderAxis = isVerticalWritingMode(syncDocumentWritingMode(doc))
+      ? 'vertical'
+      : 'horizontal';
+    const expectedTouchAction =
+      docAxis === 'vertical' ? 'touch-action: pan-x;' : 'touch-action: pan-y;';
+    if (fallbackCss.includes(expectedTouchAction)) return fallbackCss;
+    const appearance = this.appearance ?? defaultAppearance;
+    return this.buildThemeCss(appearance, this.resolvePalette(appearance.mode), docAxis);
+  }
+
+  private buildThemeCss(
+    value: Appearance,
+    palette: ResolvedReaderPalette,
+    axis: ReaderAxis = this.appliedStageAxis,
+  ): string {
     const family = getReaderFontStack(value.fontFamily);
     const hyphens = value.hyphenation ? 'auto' : 'none';
+    const touchAction = axis === 'vertical' ? 'pan-x' : 'pan-y';
     const shouldResetDescendantColors = value.mode === 'dark' || !value.publisherStyles;
     const darkCalloutTint =
       value.mode === 'dark' && value.publisherStyles ? palette.calloutTint : null;
@@ -17845,9 +18128,9 @@ export class ReaderSession {
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const rules = [
-      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: pan-y; }`,
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
       ...(family ? [`:where(html) { font-family: ${family}; }`] : []),
-      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: pan-y; }`,
+      `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; padding-top: 0.5rem !important; padding-bottom: ${value.bottomMargin}px !important; box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
     if (shouldResetDescendantColors) {
@@ -17907,14 +18190,17 @@ export class ReaderSession {
       if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
       if (doc && !documents.has(doc)) {
         documents.add(doc);
-        this.applyThemeCssToDocument(doc, css);
-        if (
+        const needsSurfaceSync =
           !shouldNormalizeLightSurfaces ||
           !lightPalette ||
-          !this.isLightPublisherSurfaceStateFresh(doc, lightPalette)
-        ) {
+          !this.isLightPublisherSurfaceStateFresh(doc, lightPalette);
+        if (needsSurfaceSync) {
           this.restoreLightPublisherSurfaces(doc);
           this.syncPublisherStyles(doc, publisherStyles);
+        }
+        syncDocumentWritingMode(doc);
+        this.applyThemeCssToDocument(doc, this.themeCssForDocument(doc, css));
+        if (needsSurfaceSync) {
           if (shouldNormalizeLightSurfaces && lightPalette) {
             this.syncLightPublisherSurfaces(doc, lightPalette);
           } else if (darkPalette && lightPalette) {

@@ -28,7 +28,9 @@ import {
   measureClampedContentsTextWidth,
   normalizeEpubLanguageTag,
   ReaderSession,
+  resolveReaderKeyboardAction,
   resolveReaderPaginationLayout,
+  resolveReaderSwipeAction,
   sanitizeEpubDocument,
 } from './session';
 
@@ -5764,6 +5766,272 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
         pageIndex: 0,
         pageCount: 3,
       });
+    } finally {
+      session.destroy();
+      dom.cleanup();
+    }
+  });
+
+  it('infers rtl from vertical-rl without OPF page-progression-direction, preserves ltr for vertical-lr and <html dir="ltr">, and unlocks full 768px tablet stage width', async () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queueMicrotask(() => cb(0));
+      return 0;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        return new Response(new Uint8Array([0]), {
+          status: 200,
+          headers: { 'content-type': 'font/woff2' },
+        });
+      }),
+    );
+
+    expect(resolveReaderPaginationLayout(768, 1024, defaultAppearance, 'horizontal')).toMatchObject(
+      {
+        columns: 1,
+        stageWidth: 588,
+        stageHeight: 1024,
+      },
+    );
+    expect(resolveReaderPaginationLayout(768, 1024, defaultAppearance, 'vertical')).toMatchObject({
+      columns: 1,
+      stageWidth: 768,
+      stageHeight: 1024,
+    });
+    expect(
+      resolveReaderPaginationLayout(768, 1024, defaultAppearance, 'vertical').minSpreadWidth,
+    ).toBeGreaterThan(768);
+    expect(resolveReaderPaginationLayout(1280, 900, defaultAppearance, 'vertical')).toMatchObject({
+      columns: 1,
+      stageWidth: 1280,
+      stageHeight: 900,
+    });
+    expect(
+      resolveReaderPaginationLayout(1280, 900, defaultAppearance, 'vertical').minSpreadWidth,
+    ).toBeGreaterThan(1280);
+
+    expect(resolveReaderSwipeAction(8, -64, 120, 'rtl', 'vertical')).toBe('next');
+    expect(resolveReaderSwipeAction(-6, 64, 120, 'rtl', 'vertical')).toBe('previous');
+    expect(resolveReaderSwipeAction(-60, -55, 120, 'rtl', 'vertical')).toBeNull();
+    expect(resolveReaderSwipeAction(0, -10, 120, 'rtl', 'vertical')).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowLeft' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('next');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
+        direction: 'rtl',
+        axis: 'vertical',
+      }),
+    ).toBe('previous');
+
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(768);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(1024);
+    const dom = installRealEpubDomGeometry({ width: 768, height: 1024 });
+    let capturedRendition: Rendition | null = null;
+
+    const files: Record<string, { type: DOMParserSupportedType; body: string }> = {
+      'http://localhost/book-no-ppd/content.opf': {
+        type: 'text/xml',
+        body: `<?xml version="1.0" encoding="utf-8"?>
+          <package xmlns="http://www.idpf.org/2007/opf" unique-identifier="bookid" version="3.0">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+              <dc:identifier id="bookid">urn:uuid:vertical-no-ppd</dc:identifier>
+              <dc:title>Vertical Without OPF PPD</dc:title>
+              <dc:language>ja</dc:language>
+            </metadata>
+            <manifest>
+              <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav" />
+              <item id="ch-vrl" href="vrl.xhtml" media-type="application/xhtml+xml" />
+              <item id="ch-vlr" href="vlr.xhtml" media-type="application/xhtml+xml" />
+              <item id="ch-dir-ltr" href="vrl-dir-ltr.xhtml" media-type="application/xhtml+xml" />
+              <item id="ch-horiz" href="horiz.xhtml" media-type="application/xhtml+xml" />
+            </manifest>
+            <spine>
+              <itemref idref="ch-vrl" />
+              <itemref idref="ch-vlr" />
+              <itemref idref="ch-dir-ltr" />
+              <itemref idref="ch-horiz" />
+            </spine>
+          </package>`,
+      },
+      'http://localhost/book-no-ppd/nav.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+          <body><nav epub:type="toc"><ol>
+            <li><a href="vrl.xhtml">Vertical RL</a></li>
+            <li><a href="vlr.xhtml">Vertical LR</a></li>
+            <li><a href="vrl-dir-ltr.xhtml">Vertical RL Explicit LTR</a></li>
+            <li><a href="horiz.xhtml">Horizontal</a></li>
+          </ol></nav></body></html>`,
+      },
+      'http://localhost/book-no-ppd/vrl.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head><style>body { writing-mode: vertical-rl; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="p1" data-page="0">縦書き一ページ</p>
+              <p id="p2" data-page="1">縦書き二ページ</p>
+              <p id="p3" data-page="2">縦書き三ページ</p>
+            </section>
+          </body></html>`,
+      },
+      'http://localhost/book-no-ppd/vlr.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head><style>body { writing-mode: vertical-lr; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="m1" data-page="0">Vertical LR page 1</p>
+            </section>
+          </body></html>`,
+      },
+      'http://localhost/book-no-ppd/vrl-dir-ltr.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml" dir="ltr">
+          <head><style>html { writing-mode: vertical-rl; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="d1" data-page="0">Explicit HTML dir ltr</p>
+            </section>
+          </body></html>`,
+      },
+      'http://localhost/book-no-ppd/horiz.xhtml': {
+        type: 'application/xhtml+xml',
+        body: `<html xmlns="http://www.w3.org/1999/xhtml">
+          <head><style>body { writing-mode: horizontal-tb; }</style></head>
+          <body>
+            <section id="sec">
+              <p id="h1" data-page="0">Horizontal chapter</p>
+            </section>
+          </body></html>`,
+      },
+    };
+
+    const book = new Book('http://localhost/book-no-ppd/content.opf', {
+      requestMethod: async (url: string) => {
+        const entry = files[url];
+        if (!entry) throw new Error(`Unexpected EPUB request: ${url}`);
+        return new DOMParser().parseFromString(entry.body, entry.type);
+      },
+    } as Record<string, unknown>);
+    const originalRenderTo = book.renderTo.bind(book);
+    book.renderTo = ((element: Element | string, renderOptions?: Record<string, unknown>) => {
+      const mergedOptions = { ...renderOptions, method: 'write' } as Parameters<
+        typeof originalRenderTo
+      >[1];
+      const rendition =
+        typeof element === 'string'
+          ? originalRenderTo(element, mergedOptions)
+          : originalRenderTo(element, mergedOptions);
+      rendition.hooks.render.register((view: { document?: Document }) => {
+        if (view?.document) dom.patchDocumentRealm(view.document);
+      });
+      rendition.hooks.content.register((contents: Contents) => {
+        if (contents?.document) dom.patchDocumentRealm(contents.document);
+      });
+      const rq = (rendition as unknown as { q?: { tick?: unknown } }).q;
+      if (rq) {
+        rq.tick = (cb: FrameRequestCallback) => {
+          queueMicrotask(() => cb(0));
+          return 0;
+        };
+      }
+      capturedRendition = rendition;
+      return rendition;
+    }) as typeof book.renderTo;
+    createBookMock.mockImplementation(() => book);
+
+    const onLocation = vi.fn();
+    const session = new ReaderSession('http://localhost/book-no-ppd/content.opf');
+    try {
+      await session.open(dom.viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+      await vi.waitFor(() => expect(onLocation).toHaveBeenCalled());
+
+      const manager = (
+        capturedRendition as unknown as {
+          manager: {
+            container: HTMLElement;
+            settings: { axis: string; spread?: string; width?: number };
+            views: { first: () => { contents?: Contents } | undefined };
+          };
+        }
+      ).manager;
+
+      expect(session.getAxis()).toBe('vertical');
+      expect(session.getDirection()).toBe('rtl');
+      expect(session.readingDirection()).toBe('rtl');
+      expect(manager.settings.spread).toBe('none');
+      expect(Number.parseFloat(manager.container.style.width)).toBe(768);
+      const vrlDoc = manager.views.first()?.contents?.document;
+      const vrlThemeCss = vrlDoc?.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+      expect(vrlThemeCss).toContain('touch-action: pan-x;');
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vrl.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 0,
+        pageCount: 3,
+      });
+
+      // Advance and return in vertical-rl chapter across full 768x1024 stage
+      onLocation.mockClear();
+      await session.next();
+      expect(manager.container.scrollTop).toBe(1024);
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vrl.xhtml',
+        axis: 'vertical',
+        direction: 'rtl',
+        pageIndex: 1,
+      });
+      await session.previous();
+      expect(manager.container.scrollTop).toBe(0);
+
+      // Chapter with writing-mode: vertical-lr keeps 'ltr' progression
+      onLocation.mockClear();
+      await session.display('vlr.xhtml');
+      expect(session.getAxis()).toBe('vertical');
+      expect(session.getDirection()).toBe('ltr');
+      expect(session.readingDirection()).toBe('ltr');
+      expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+        href: 'vlr.xhtml',
+        axis: 'vertical',
+        direction: 'ltr',
+      });
+
+      // Chapter with explicit <html dir="ltr"> and no OPF rtl keeps 'ltr' progression
+      onLocation.mockClear();
+      await session.display('vrl-dir-ltr.xhtml');
+      expect(session.getAxis()).toBe('vertical');
+      expect(session.getDirection()).toBe('ltr');
+      expect(session.readingDirection()).toBe('ltr');
+
+      // Switching back to horizontal chapter restores capped 588px stage width and pan-y touch-action
+      onLocation.mockClear();
+      await session.display('horiz.xhtml');
+      expect(session.getAxis()).toBe('horizontal');
+      expect(session.getDirection()).toBe('ltr');
+      expect(Number.parseFloat(manager.container.style.width)).toBe(588);
+      const horizDoc = manager.views.first()?.contents?.document;
+      const horizThemeCss =
+        horizDoc?.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+      expect(horizThemeCss).toContain('touch-action: pan-y;');
     } finally {
       session.destroy();
       dom.cleanup();

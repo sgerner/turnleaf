@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): dock search match bar and align vertical/RTL direction
 - test(android): keep offline force-stop journey in reader
 - test: diagnose offline progress journey state
 - fix: stage unmatched reading notes in preferences during backup restore

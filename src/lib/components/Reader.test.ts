@@ -93,6 +93,7 @@ const {
   stepSearchMock,
   streamSearchMock,
   setSearchHighlightMock,
+  syncViewportLayoutMock,
   appAddListenerMock,
   getHandlers,
   resetHandlers,
@@ -135,6 +136,7 @@ const {
     }),
   );
   const setSearchHighlightMock = vi.fn<(cfi: string | null) => void>();
+  const syncViewportLayoutMock = vi.fn();
   const tocMock = vi.fn<() => TocItem[]>(() => [
     { label: 'Chapter 1', href: 'ch1.xhtml', children: [] },
   ]);
@@ -213,6 +215,7 @@ const {
     stepSearch = stepSearchMock;
     streamSearch = streamSearchMock;
     setSearchHighlight = setSearchHighlightMock;
+    syncViewportLayout = syncViewportLayoutMock;
     destroy = destroySessionMock;
   }
 
@@ -252,6 +255,7 @@ const {
     stepSearchMock,
     streamSearchMock,
     setSearchHighlightMock,
+    syncViewportLayoutMock,
     appAddListenerMock: vi.fn(async () => ({ remove: async () => {} })),
     getHandlers: () => latestHandlers,
     resetHandlers: () => {
@@ -437,6 +441,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     readingDirectionMock.mockReturnValue('ltr');
     displayMock.mockResolvedValue(undefined);
     displayCfiMock.mockResolvedValue(true);
+    syncViewportLayoutMock.mockReset();
     displayServerLocationMock.mockResolvedValue(true);
     displayServerPercentageMock.mockResolvedValue(true);
     searchMock.mockResolvedValue([]);
@@ -5757,6 +5762,10 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     visiblePassagesMock.mockReturnValue([]);
     sessionHooks.onLocation = null;
     sessionHooks.onSelection = null;
+    readingDirectionMock.mockReturnValue('ltr');
+    tocMock.mockReturnValue([{ label: 'Chapter 1', href: 'ch1.xhtml', children: [] }]);
+    syncViewportLayoutMock.mockReset();
+    displayCfiMock.mockResolvedValue(true);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
         const anim = {
@@ -7353,5 +7362,318 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(finalSearchCard).not.toBeNull();
     expect(finalSearchCard?.getAttribute('aria-posinset')).toBe('3000');
     expect(document.activeElement).toBe(finalSearchCard!.querySelector('button'));
+  });
+
+  it('mounts #reader-search-match-bar outside .reader-viewport before displayCfi and rolls back when displayCfi fails', async () => {
+    const callLog: string[] = [];
+    syncViewportLayoutMock.mockImplementation(() => {
+      const dock = target.querySelector('#reader-search-match-bar');
+      const viewport = target.querySelector('.reader-viewport');
+      callLog.push(
+        `syncViewportLayout:dock=${Boolean(dock)}:outside=${Boolean(dock && viewport && !viewport.contains(dock))}`,
+      );
+    });
+    displayCfiMock.mockImplementationOnce(async () => {
+      const dock = target.querySelector('#reader-search-match-bar');
+      const viewport = target.querySelector('.reader-viewport');
+      callLog.push(
+        `displayCfi:dock=${Boolean(dock)}:outside=${Boolean(dock && viewport && !viewport.contains(dock))}`,
+      );
+      return true;
+    });
+    stepSearchMock.mockResolvedValueOnce({
+      match: {
+        cfi: 'epubcfi(/6/2!/4/2/10:0)',
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        excerpt: 'Bottom match excerpt',
+        segments: [{ text: 'Bottom match excerpt', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 2,
+      scannedChapters: 1,
+      totalChapters: 1,
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:search-dock',
+        bookId: 'book-search-dock',
+        title: 'Search Dock Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/2:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.1,
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 3,
+      },
+      'restore',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const searchInput = target.querySelector<HTMLInputElement>(
+      '#reader-search input[type="search"]',
+    )!;
+    searchInput.value = 'Bottom match';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    target
+      .querySelector<HTMLFormElement>('#reader-search form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+
+    expect(callLog).toEqual([
+      'syncViewportLayout:dock=true:outside=true',
+      'displayCfi:dock=true:outside=true',
+    ]);
+    const searchDock = target.querySelector<HTMLElement>('#reader-search-match-bar');
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
+    expect(searchDock).not.toBeNull();
+    expect(viewport.contains(searchDock)).toBe(false);
+
+    // Close dock and verify rollback when displayCfi returns false
+    [...searchDock!.querySelectorAll<HTMLButtonElement>('.reader-search-bar-actions > button')]
+      .at(-1)!
+      .click();
+    await settle();
+    expect(target.querySelector('#reader-search-match-bar')).toBeNull();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+      ?.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    const retryInput = target.querySelector<HTMLInputElement>(
+      '#reader-search input[type="search"]',
+    )!;
+    retryInput.value = 'Unavailable match';
+    retryInput.dispatchEvent(new Event('input', { bubbles: true }));
+    stepSearchMock.mockResolvedValueOnce({
+      match: {
+        cfi: 'epubcfi(/6/2!/4/2/99:0)',
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        excerpt: 'Unavailable match',
+        segments: [{ text: 'Unavailable match', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 1,
+      scannedChapters: 1,
+      totalChapters: 1,
+    });
+    displayCfiMock.mockResolvedValueOnce(false);
+    target
+      .querySelector<HTMLFormElement>('#reader-search form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+
+    expect(target.querySelector('#reader-search-match-bar')).toBeNull();
+    expect(target.querySelector('#reader-search')?.textContent).toContain(
+      'This search result is no longer available in the current EPUB.',
+    );
+  });
+
+  it('mirrors RTL chrome metadata, jump controls, link return, and search dock while isolating LTR UI strings and vertical swipes', async () => {
+    readingDirectionMock.mockReturnValue('rtl');
+    tocMock.mockReturnValue([{ label: '第一章 縦書き', href: 'ch1.xhtml', children: [] }]);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:rtl-vertical',
+        bookId: 'book-rtl-vertical',
+        title: '縦書きテスト',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/2:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0,
+        href: 'ch1.xhtml',
+        spineIndex: 0,
+        pageIndex: 0,
+        pageCount: 5,
+        direction: 'rtl',
+        axis: 'vertical',
+      },
+      'restore',
+    );
+    await settle();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.direction).toBe('rtl');
+    expect(shell.dataset.axis).toBe('vertical');
+
+    const emitPointer = (
+      el: Element,
+      type: string,
+      pointerId: number,
+      clientX: number,
+      clientY: number,
+    ) => {
+      el.dispatchEvent(
+        Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY }), {
+          pointerId,
+          pointerType: 'touch',
+          isPrimary: true,
+        }),
+      );
+    };
+
+    // Top reveal forwards vertical swipes in vertical axis mode (upward -> next, downward -> previous)
+    const topReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    emitPointer(topReveal, 'pointerdown', 11, 160, 36);
+    emitPointer(topReveal, 'pointermove', 11, 156, -28);
+    emitPointer(topReveal, 'pointerup', 11, 156, -28);
+    await settle();
+    expect(nextSessionMock).toHaveBeenCalledOnce();
+    emitPointer(topReveal, 'pointerdown', 13, 160, 10);
+    emitPointer(topReveal, 'pointermove', 13, 160, 74);
+    emitPointer(topReveal, 'pointerup', 13, 160, 74);
+    await settle();
+    expect(previousSessionMock).toHaveBeenCalledOnce();
+
+    // Bottom reveal preserves upward swipe footer reveal in vertical mode
+    const bottomReveal = target.querySelector<HTMLButtonElement>('.reader-bottom-reveal')!;
+    emitPointer(bottomReveal, 'pointerdown', 12, 160, 560);
+    emitPointer(bottomReveal, 'pointermove', 12, 160, 510);
+    emitPointer(bottomReveal, 'pointerup', 12, 160, 510);
+    await settle();
+    const revealedFooter = target.querySelector<HTMLElement>(
+      'footer.reader-bottom:not(.reader-controls-bottom)',
+    );
+    expect(revealedFooter).not.toBeNull();
+    expect(revealedFooter?.querySelector('span[dir="ltr"]')?.textContent?.trim()).toBe(
+      'Page 1 of 5 · 0%',
+    );
+
+    // Show reading controls and verify .reader-scrubber-meta + #reader-jump RTL alignment
+    getHandlers()?.onZoneTap('center');
+    await settle();
+
+    const scrubberMeta = target.querySelector<HTMLElement>('.reader-scrubber-meta')!;
+    expect(scrubberMeta).not.toBeNull();
+    const scrubberJumpSpan = scrubberMeta.querySelector<HTMLElement>(
+      'button[aria-controls="reader-jump"] > span[dir="ltr"]',
+    );
+    expect(scrubberJumpSpan?.textContent?.trim()).toBe('Page 1 of 5 · 0%');
+    expect(
+      target.querySelector<HTMLInputElement>('.reader-scrubber-range')?.getAttribute('dir'),
+    ).toBe('rtl');
+
+    // Open #reader-jump via scrubber jump button and verify LTR-isolated labels + RTL range
+    scrubberMeta.querySelector<HTMLButtonElement>('button[aria-controls="reader-jump"]')!.click();
+    await settle();
+    const jumpDialog = target.querySelector<HTMLElement>('#reader-jump')!;
+    expect(jumpDialog).not.toBeNull();
+    expect(
+      jumpDialog.querySelector<HTMLElement>('.reader-jump-location span[dir="ltr"] > bdi')
+        ?.textContent,
+    ).toBe('第一章 縦書き');
+    expect(
+      jumpDialog.querySelector<HTMLElement>('.reader-jump-location span[dir="ltr"]')?.textContent,
+    ).toContain('Page 1 of 5');
+    expect(
+      jumpDialog
+        .querySelector<HTMLElement>('.reader-jump-progress-header > span[dir="ltr"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim(),
+    ).toBe('Book progress: 0%');
+    expect(
+      jumpDialog.querySelector<HTMLInputElement>('input[type="range"]')?.getAttribute('dir'),
+    ).toBe('rtl');
+    jumpDialog
+      .querySelector<HTMLButtonElement>('button[aria-label="Close go to page or percentage"]')!
+      .click();
+    await settle();
+
+    // Link excursion return banner isolates localized strings with dir="ltr"
+    sessionHooks.onLocation?.(
+      {
+        cfi: 'epubcfi(/6/4!/4/2/2:0)',
+        xpath: '//body/DocFragment[2]/body/p[1]',
+        percentage: 0.5,
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        pageIndex: 0,
+        pageCount: 2,
+        direction: 'rtl',
+        axis: 'vertical',
+      },
+      'link',
+    );
+    await settle();
+    const linkReturnSpans = [
+      ...target.querySelectorAll<HTMLElement>('.reader-link-return button > span[dir="ltr"]'),
+    ].map((el) => el.textContent?.trim());
+    expect(linkReturnSpans).toEqual(['Return', 'Stay']);
+
+    // Search dock preserves accessible DOM order while isolating status and button text with dir="ltr"
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+      ?.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    stepSearchMock.mockResolvedValueOnce({
+      match: {
+        cfi: 'epubcfi(/6/4!/4/2/4:0)',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        excerpt: '縦書きマッチ',
+        segments: [{ text: '縦書きマッチ', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 3,
+      scannedChapters: 1,
+      totalChapters: 2,
+    });
+    const input = target.querySelector<HTMLInputElement>('#reader-search input[type="search"]')!;
+    input.value = '縦書き';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    target
+      .querySelector<HTMLFormElement>('#reader-search form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+
+    const searchDock = target.querySelector<HTMLElement>('#reader-search-match-bar')!;
+    expect(searchDock).not.toBeNull();
+    expect(
+      [
+        ...searchDock.querySelectorAll<HTMLButtonElement>('.reader-search-bar-actions > button'),
+      ].map((btn) => btn.textContent?.trim()),
+    ).toEqual(['Previous', 'All results', 'Next', 'Return', 'Close']);
+    expect(
+      searchDock.querySelectorAll('.reader-search-bar-actions > button > span[dir="ltr"]').length,
+    ).toBe(5);
+    expect(searchDock.querySelector('.reader-search-bar-meta[dir="ltr"]')).not.toBeNull();
   });
 });
