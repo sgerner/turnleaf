@@ -776,6 +776,9 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
   'reader.bookmarks.markdownHeading': 'Lesezeichen zu {title}',
+  'reader.bookmarks.searchLabel': 'Lesezeichen durchsuchen',
+  'reader.bookmarks.searchPlaceholder': 'Lesezeichen, Auszüge oder Kapitel durchsuchen',
+  'reader.bookmarks.noMatches': 'Keine Lesezeichen entsprechen deinen Filtern.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',

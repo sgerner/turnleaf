@@ -757,6 +757,9 @@ export const ja: PartialMessages = {
   'reader.bookmarks.recentEmpty': '最近のページ移動がここに表示されます。',
   'reader.bookmarks.currentPage': '現在のページ',
   'reader.bookmarks.markdownHeading': '{title} のしおり',
+  'reader.bookmarks.searchLabel': 'しおりを検索',
+  'reader.bookmarks.searchPlaceholder': 'しおり、抜粋、または章を検索',
+  'reader.bookmarks.noMatches': 'フィルターに一致するしおりがありません。',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'ハイライトとメモ',

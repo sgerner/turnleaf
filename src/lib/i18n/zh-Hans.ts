@@ -685,6 +685,9 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
   'reader.bookmarks.currentPage': '当前页',
   'reader.bookmarks.markdownHeading': '《{title}》的书签',
+  'reader.bookmarks.searchLabel': '搜索书签',
+  'reader.bookmarks.searchPlaceholder': '搜索书签、摘录或章节',
+  'reader.bookmarks.noMatches': '没有符合筛选条件的书签。',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',

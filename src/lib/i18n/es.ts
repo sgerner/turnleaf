@@ -759,6 +759,9 @@ export const es: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
   'reader.bookmarks.currentPage': 'página actual',
   'reader.bookmarks.markdownHeading': 'Marcadores de {title}',
+  'reader.bookmarks.searchLabel': 'Buscar marcadores',
+  'reader.bookmarks.searchPlaceholder': 'Buscar marcadores, fragmentos o capítulos',
+  'reader.bookmarks.noMatches': 'Ningún marcador coincide con tus filtros.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Resaltados y notas',

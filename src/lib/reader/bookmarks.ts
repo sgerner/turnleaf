@@ -8,6 +8,8 @@ export interface StoredReaderLocation {
   label: string;
   savedAt: string;
   updatedAt?: string;
+  chapter?: string;
+  excerpt?: string;
 }
 
 export interface StoredReturnLocation {
@@ -18,6 +20,23 @@ export interface StoredReturnLocation {
 export const MAX_BOOKMARKS = 100;
 const MAX_HISTORY = 12;
 export const MAX_RETURN_STACK = 12;
+export const MAX_BOOKMARK_EXCERPT_CODE_POINTS = 280;
+
+export function normalizeBookmarkChapter(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  return cleaned || undefined;
+}
+
+export function normalizeBookmarkExcerpt(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  const codePoints = Array.from(cleaned);
+  if (codePoints.length <= MAX_BOOKMARK_EXCERPT_CODE_POINTS) return cleaned;
+  const clipped = codePoints.slice(0, MAX_BOOKMARK_EXCERPT_CODE_POINTS).join('').trimEnd();
+  return clipped || undefined;
+}
 
 export function returnStackPreferenceKey(bookId: string): string {
   return `readerReturnStack:${bookId}`;
@@ -139,7 +158,27 @@ export function mergeReaderPreferenceValue(
         : typeof record.savedAt === 'string'
           ? record.savedAt
           : '';
-    if (nextSaved > existingSaved) merged.set(key, record);
+    const existingChapter = normalizeBookmarkChapter(existing.chapter);
+    const nextChapter = normalizeBookmarkChapter(record.chapter);
+    const existingExcerpt = normalizeBookmarkExcerpt(existing.excerpt);
+    const nextExcerpt = normalizeBookmarkExcerpt(record.excerpt);
+    if (nextSaved > existingSaved) {
+      const chapter = nextChapter ?? existingChapter;
+      const excerpt = nextExcerpt ?? existingExcerpt;
+      merged.set(key, {
+        ...record,
+        ...(chapter ? { chapter } : {}),
+        ...(excerpt ? { excerpt } : {}),
+      });
+    } else if ((!existingChapter && nextChapter) || (!existingExcerpt && nextExcerpt)) {
+      const chapter = existingChapter ?? nextChapter;
+      const excerpt = existingExcerpt ?? nextExcerpt;
+      merged.set(key, {
+        ...existing,
+        ...(chapter ? { chapter } : {}),
+        ...(excerpt ? { excerpt } : {}),
+      });
+    }
   }
   const values = [...merged.values()];
   if (prefix === 'readerHistory:') {
@@ -175,6 +214,8 @@ function normalizeLocation(location: StoredReaderLocation): StoredReaderLocation
   const rawUpdatedAt = (location as { updatedAt?: unknown }).updatedAt;
   const updatedAt =
     typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim() ? rawUpdatedAt.trim() : undefined;
+  const chapter = normalizeBookmarkChapter((location as { chapter?: unknown }).chapter);
+  const excerpt = normalizeBookmarkExcerpt((location as { excerpt?: unknown }).excerpt);
   return {
     id: location.id,
     cfi: location.cfi,
@@ -183,6 +224,8 @@ function normalizeLocation(location: StoredReaderLocation): StoredReaderLocation
     label: location.label,
     savedAt: location.savedAt,
     ...(updatedAt ? { updatedAt } : {}),
+    ...(chapter ? { chapter } : {}),
+    ...(excerpt ? { excerpt } : {}),
   };
 }
 
@@ -202,14 +245,18 @@ function locationId(location: Pick<StoredReaderLocation, 'cfi' | 'href'>): strin
   return `${location.cfi}|${location.href}`;
 }
 
-function locationLabel(
+export function locationLabel(
   percentage: number,
   href: string,
   currentPageLabel = 'current page',
+  chapter?: string,
 ): string {
   const percent = Math.round(Math.max(0, Math.min(1, percentage)) * 100);
-  const chapter = href.split('#', 1)[0]?.split('/').pop() || currentPageLabel;
-  return `${percent}% · ${chapter}`;
+  const resolvedChapter =
+    normalizeBookmarkChapter(chapter) ||
+    href.split('#', 1)[0]?.split('/').pop() ||
+    currentPageLabel;
+  return `${percent}% · ${resolvedChapter}`;
 }
 
 function bookmarkLocation(
@@ -217,11 +264,17 @@ function bookmarkLocation(
   savedAt = new Date().toISOString(),
   currentPageLabel = 'current page',
 ): StoredReaderLocation {
+  const chapter = normalizeBookmarkChapter(current.chapter);
+  const excerpt = normalizeBookmarkExcerpt(current.excerpt);
   return {
-    ...current,
     id: locationId(current),
-    label: locationLabel(current.percentage, current.href, currentPageLabel),
+    cfi: current.cfi,
+    href: current.href,
+    percentage: current.percentage,
+    label: locationLabel(current.percentage, current.href, currentPageLabel, chapter),
     savedAt,
+    ...(chapter ? { chapter } : {}),
+    ...(excerpt ? { excerpt } : {}),
   };
 }
 
@@ -250,6 +303,13 @@ export function hasCustomBookmarkLabel(
   bookmark: StoredReaderLocation,
   currentPageLabel = 'current page',
 ): boolean {
+  const chapter = normalizeBookmarkChapter(bookmark.chapter);
+  if (
+    chapter &&
+    bookmark.label === locationLabel(bookmark.percentage, bookmark.href, currentPageLabel, chapter)
+  ) {
+    return false;
+  }
   return (
     bookmark.label !== locationLabel(bookmark.percentage, bookmark.href, currentPageLabel) &&
     bookmark.label !== locationLabel(bookmark.percentage, bookmark.href)

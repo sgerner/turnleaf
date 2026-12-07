@@ -682,6 +682,9 @@ export const en = {
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
   'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
+  'reader.bookmarks.searchLabel': 'Search bookmarks',
+  'reader.bookmarks.searchPlaceholder': 'Search bookmarks, snippets, or chapters',
+  'reader.bookmarks.noMatches': 'No bookmarks match your filters.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',

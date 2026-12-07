@@ -771,6 +771,9 @@ export const fr: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
   'reader.bookmarks.currentPage': 'page actuelle',
   'reader.bookmarks.markdownHeading': 'Marque-pages pour {title}',
+  'reader.bookmarks.searchLabel': 'Rechercher des marque-pages',
+  'reader.bookmarks.searchPlaceholder': 'Rechercher des marque-pages, extraits ou chapitres',
+  'reader.bookmarks.noMatches': 'Aucun marque-page ne correspond à vos filtres.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',

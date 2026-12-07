@@ -18,7 +18,10 @@ import {
 } from './annotation-records';
 import {
   hasCustomBookmarkLabel,
+  locationLabel,
   MAX_BOOKMARKS,
+  normalizeBookmarkChapter,
+  normalizeBookmarkExcerpt,
   parseBookmarkItems,
   parseBookmarks,
   type StoredReaderLocation,
@@ -927,8 +930,15 @@ export function mergeBookmarks(
     }
     const existingTime = previous.updatedAt ?? previous.savedAt;
     const incomingTime = item.updatedAt ?? item.savedAt;
-    if (isStrictlyNewerTimestamp(incomingTime, existingTime)) {
+    const incomingNewer = isStrictlyNewerTimestamp(incomingTime, existingTime);
+    const existingChapter = normalizeBookmarkChapter(previous.chapter);
+    const incomingChapter = normalizeBookmarkChapter(item.chapter);
+    const existingExcerpt = normalizeBookmarkExcerpt(previous.excerpt);
+    const incomingExcerpt = normalizeBookmarkExcerpt(item.excerpt);
+    if (incomingNewer) {
       const updatedAt = item.updatedAt ?? previous.updatedAt;
+      const chapter = incomingChapter ?? existingChapter;
+      const excerpt = incomingExcerpt ?? existingExcerpt;
       merged.set(item.id, {
         id: previous.id,
         cfi: item.cfi || previous.cfi,
@@ -937,6 +947,21 @@ export function mergeBookmarks(
         label: item.label,
         savedAt: previous.savedAt,
         ...(updatedAt ? { updatedAt } : {}),
+        ...(chapter ? { chapter } : {}),
+        ...(excerpt ? { excerpt } : {}),
+      });
+    } else if ((!existingChapter && incomingChapter) || (!existingExcerpt && incomingExcerpt)) {
+      const chapter = existingChapter ?? incomingChapter;
+      const excerpt = existingExcerpt ?? incomingExcerpt;
+      const label =
+        !hasCustomBookmarkLabel(previous) && chapter
+          ? locationLabel(previous.percentage, previous.href, 'current page', chapter)
+          : previous.label;
+      merged.set(item.id, {
+        ...previous,
+        label,
+        ...(chapter ? { chapter } : {}),
+        ...(excerpt ? { excerpt } : {}),
       });
     }
   }
@@ -997,7 +1022,9 @@ function isSameBookmarkRecord(left: StoredReaderLocation, right: StoredReaderLoc
     left.percentage === right.percentage &&
     left.label === right.label &&
     left.savedAt === right.savedAt &&
-    left.updatedAt === right.updatedAt
+    left.updatedAt === right.updatedAt &&
+    left.chapter === right.chapter &&
+    left.excerpt === right.excerpt
   );
 }
 
@@ -1152,9 +1179,31 @@ export function libraryReadingNotesMarkdown(
         (a, b) => a.percentage - b.percentage || a.savedAt.localeCompare(b.savedAt),
       );
       for (const item of sortedBookmarks) {
-        const cleanLabel = item.label.replace(/\s+/g, ' ').trim();
+        const chapter = normalizeBookmarkChapter(item.chapter);
+        const rawLabel =
+          !hasCustomBookmarkLabel(item) && chapter
+            ? locationLabel(item.percentage, item.href, 'current page', chapter)
+            : item.label;
+        const cleanLabel = rawLabel.replace(/\s+/g, ' ').trim();
+        const metaParts: string[] = [];
+        if (chapter && !cleanLabel.toLowerCase().includes(chapter.toLowerCase())) {
+          metaParts.push(chapter);
+        }
+        const progress = formatAnnotationPercentage(item.percentage);
+        if (progress && !cleanLabel.includes(progress)) {
+          metaParts.push(progress);
+        }
         const dateLabel = formatAnnotationDate(item.updatedAt ?? item.savedAt, options.locale);
-        lines.push(dateLabel ? `- **${cleanLabel}** *(${dateLabel})*` : `- **${cleanLabel}**`);
+        if (dateLabel) metaParts.push(dateLabel);
+        lines.push(
+          metaParts.length > 0
+            ? `- **${cleanLabel}** *(${metaParts.join(' · ')})*`
+            : `- **${cleanLabel}**`,
+        );
+        const cleanExcerpt = normalizeBookmarkExcerpt(item.excerpt);
+        if (cleanExcerpt) {
+          lines.push(`  > ${cleanExcerpt}`);
+        }
       }
       lines.push('');
     }

@@ -725,6 +725,9 @@ export const hi: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
   'reader.bookmarks.currentPage': 'वर्तमान पृष्ठ',
   'reader.bookmarks.markdownHeading': '{title} के बुकमार्क',
+  'reader.bookmarks.searchLabel': 'बुकमार्क खोजें',
+  'reader.bookmarks.searchPlaceholder': 'बुकमार्क, अंश या अध्याय खोजें',
+  'reader.bookmarks.noMatches': 'आपके फ़िल्टर से कोई बुकमार्क मेल नहीं खाता।',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(reader): enrich bookmark metadata and add Marks sheet filters
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
