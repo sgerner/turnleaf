@@ -10,6 +10,7 @@ import { Capacitor } from '@capacitor/core';
 import * as databaseModule from './database';
 import {
   migrateDatabase,
+  planBookFileReconciliation,
   queryPreferencesByPrefixOnConnection,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
@@ -5799,6 +5800,219 @@ describe('populated v11-to-v12 shelf migration', () => {
       { shelf_id: 'primary:reading-list:7', series_id: 42 },
     ]);
     expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+});
+
+describe('indexed book reconciliation and scoped preserveMissing SQLite queries', () => {
+  let activeDb: DatabaseSync | null = null;
+
+  afterEach(() => {
+    activeDb?.close();
+    activeDb = null;
+  });
+
+  it('reconciles 10,000 incoming EPUBs in O(N) time while preserving fileId, legacy chapter, and ISBN conflict rules', () => {
+    const existing: BookRecord[] = [];
+    const incoming: BookRecord[] = [];
+
+    for (let i = 1; i <= 9_997; i += 1) {
+      const isLegacy = i % 10 === 0;
+      const existingRow = createTestBook({
+        id: `server:${i}:${i * 10}`,
+        serverId: 'server',
+        seriesId: i,
+        volumeId: i,
+        chapterId: i * 10,
+        ...(isLegacy ? {} : { fileId: i * 100 }),
+        title: `Book ${i}`,
+        chapterKey: `number:${i}`,
+      });
+      if (isLegacy) delete existingRow.fileId;
+      existing.push(existingRow);
+      incoming.push(
+        createTestBook({
+          id: `server:${i}:${i * 10}`,
+          serverId: 'server',
+          seriesId: i,
+          volumeId: i,
+          chapterId: i * 10,
+          fileId: i * 100,
+          title: `Book ${i}`,
+          chapterKey: `number:${i}`,
+        }),
+      );
+    }
+
+    // Legacy chapter row promoted into a multi-file chapter pair + ISBN conflict candidate
+    existing.push(
+      (() => {
+        const legacyMulti = createTestBook({
+          id: 'server:9998:99980',
+          serverId: 'server',
+          seriesId: 9998,
+          volumeId: 9998,
+          chapterId: 99980,
+          title: 'Anthology Part 1',
+          author: 'Editor',
+          series: 'Anthology',
+        });
+        delete legacyMulti.fileId;
+        return legacyMulti;
+      })(),
+      createTestBook({
+        id: 'server:9998:99980:file:999802',
+        serverId: 'server',
+        seriesId: 9998,
+        volumeId: 9998,
+        chapterId: 99980,
+        fileId: 999802,
+        multiFileChapter: true,
+        chapterEpubIndex: 1,
+        title: 'Anthology Part 2',
+        author: 'Editor',
+        series: 'Anthology',
+      }),
+      (() => {
+        const isbnRow = createTestBook({
+          id: 'server:9999:99990',
+          serverId: 'server',
+          seriesId: 9999,
+          volumeId: 9999,
+          chapterId: 99990,
+          title: 'Original ISBN Work',
+          chapterKey: 'isbn:9780000000001',
+        });
+        delete isbnRow.fileId;
+        return isbnRow;
+      })(),
+    );
+
+    incoming.push(
+      createTestBook({
+        id: 'server:9998:99980:file:999801',
+        serverId: 'server',
+        seriesId: 9998,
+        volumeId: 9998,
+        chapterId: 99980,
+        fileId: 999801,
+        multiFileChapter: true,
+        chapterEpubIndex: 0,
+        title: 'Anthology Part 1',
+        author: 'Editor',
+        series: 'Anthology',
+      }),
+      createTestBook({
+        id: 'server:9998:99980:file:999802',
+        serverId: 'server',
+        seriesId: 9998,
+        volumeId: 9998,
+        chapterId: 99980,
+        fileId: 999802,
+        multiFileChapter: true,
+        chapterEpubIndex: 1,
+        title: 'Anthology Part 2',
+        author: 'Editor',
+        series: 'Anthology',
+      }),
+      createTestBook({
+        id: 'server:9999:99990',
+        serverId: 'server',
+        seriesId: 9999,
+        volumeId: 9999,
+        chapterId: 99990,
+        fileId: 999900,
+        title: 'Conflicting ISBN Work',
+        chapterKey: 'isbn:9780000000999',
+      }),
+    );
+
+    const startedAt = performance.now();
+    const plan = planBookFileReconciliation('server', existing, incoming);
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(500);
+    expect(plan.matchedOldIdByIncomingId.size).toBe(9_999);
+    expect(plan.matchedOldIdByIncomingId.get('server:10:100')).toBe('server:10:100');
+    expect(plan.matchedOldIdByIncomingId.get('server:9998:99980:file:999801')).toBe(
+      'server:9998:99980',
+    );
+    expect(plan.rekeys).toEqual([
+      {
+        oldId: 'server:9998:99980',
+        newId: 'server:9998:99980:file:999801',
+      },
+    ]);
+    expect(plan.matchedOldIdByIncomingId.has('server:9999:99990')).toBe(false);
+    expect(plan.claimedExistingIds.has('server:9999:99990')).toBe(false);
+  });
+
+  it('scopes preserveMissing SQLite book reads to incoming IDs and file_ids in bounded parameter chunks', async () => {
+    const opened = await createMemorySqliteDatabase();
+    activeDb = opened.db;
+    const { db, adapter } = opened;
+
+    const seededBooks = Array.from({ length: 700 }, (_, idx) => {
+      const n = idx + 1;
+      return createTestBook({
+        id: `server:${n}:${n * 10}:file:${n * 100}`,
+        serverId: 'server',
+        seriesId: n,
+        volumeId: n,
+        chapterId: n * 10,
+        fileId: n * 100,
+        title: `Initial ${n}`,
+      });
+    });
+    await replaceBooksInTransaction(adapter, 'server', seededBooks, '2026-09-01T00:00:00.000Z');
+
+    const querySpy = vi.spyOn(adapter, 'query');
+
+    // Small progressive batch (2 books) uses a single scoped query without full-table scan
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [
+        { ...seededBooks[0]!, title: 'Updated 1' },
+        { ...seededBooks[1]!, title: 'Updated 2' },
+      ],
+      '2026-09-02T00:00:00.000Z',
+      true,
+    );
+
+    const smallBatchBookQueries = querySpy.mock.calls.filter(([sql]) =>
+      sql.includes('FROM books WHERE'),
+    );
+    expect(smallBatchBookQueries).toHaveLength(1);
+    expect(smallBatchBookQueries[0]![0]).toContain('id IN (');
+    expect(smallBatchBookQueries[0]![0]).toContain('file_id IN (');
+
+    // Larger progressive batch (600 books -> >500 IDs + >500 fileIds) chunks parameters safely below 999
+    querySpy.mockClear();
+    const largeBatch = seededBooks.slice(0, 600).map((book, idx) => ({
+      ...book,
+      title: `Chunked ${idx + 1}`,
+    }));
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      largeBatch,
+      '2026-09-03T00:00:00.000Z',
+      true,
+    );
+
+    const largeBatchBookQueries = querySpy.mock.calls.filter(([sql]) =>
+      sql.includes('FROM books WHERE'),
+    );
+    expect(largeBatchBookQueries.length).toBeGreaterThanOrEqual(4);
+    for (const [sql, params] of querySpy.mock.calls) {
+      expect(sql).not.toMatch(/FROM books WHERE server_id=\?\s*$/);
+      expect((params ?? []).length).toBeLessThanOrEqual(501);
+    }
+
+    const totalCount = db.prepare('SELECT COUNT(*) AS count FROM books').get() as { count: number };
+    expect(totalCount.count).toBe(700);
+    expect(readBook(db, seededBooks[0]!.id)?.title).toBe('Chunked 1');
+    expect(readBook(db, seededBooks[699]!.id)?.title).toBe('Initial 700');
   });
 });
 

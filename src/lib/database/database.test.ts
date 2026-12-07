@@ -5,6 +5,10 @@ import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite
 import {
   acceptRemoteProgress,
   bootstrapReadingBaseline,
+  BROWSER_BOOKS_STORAGE_KEY,
+  BROWSER_FINGERPRINTS_STORAGE_KEY,
+  BROWSER_READING_STATE_STORAGE_KEY,
+  BROWSER_SHELVES_STORAGE_KEY,
   confirmSync,
   getActivePendingSyncItem,
   getBookById,
@@ -251,7 +255,7 @@ it('looks up single books by id in browser storage with optional description omi
 
   await expect(getBookById(existingBook.id)).resolves.toMatchObject({
     id: existingBook.id,
-    descriptionHtml: existingBook.descriptionHtml,
+    descriptionHtml: null,
   });
   await expect(getBookById(existingBook.id, { includeDescription: false })).resolves.toMatchObject({
     id: existingBook.id,
@@ -289,13 +293,15 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  let savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  let savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}')
+    .books as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
     title: 'Updated with incomplete progress',
     pagesRead: 30,
     lastReadAt: existingBook.lastReadAt,
   });
   expect(savedBooks[0]).not.toHaveProperty('remoteProgressKnown');
+  expect(savedBooks[0]).not.toHaveProperty('descriptionHtml');
 
   await reconcileBooks('server', [
     {
@@ -307,12 +313,18 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}').books as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
-    pagesRead: 0,
     lastReadAt: '2026-02-02T00:00:00.000Z',
   });
+  expect(savedBooks[0]).not.toHaveProperty('pagesRead');
   expect(savedBooks[0]).not.toHaveProperty('remoteProgressKnown');
+  await expect(getBooks('server')).resolves.toMatchObject([
+    {
+      pagesRead: 0,
+      lastReadAt: '2026-02-02T00:00:00.000Z',
+    },
+  ]);
 
   await reconcileBooks('server', [
     {
@@ -325,7 +337,7 @@ it('preserves browser progress when a remote snapshot omits it and applies a kno
     },
   ]);
 
-  savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}').books as BookRecord[];
   expect(savedBooks[0]).toMatchObject({
     pagesRead: 7,
     lastReadAt: '2026-02-02T00:00:00.000Z',
@@ -389,12 +401,15 @@ it('keeps pending browser progress ahead of a remote metadata refresh', async ()
     },
   ]);
 
-  const savedState = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
-    books: BookRecord[];
+  const savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}')
+    .books as BookRecord[];
+  const savedReadingState = JSON.parse(
+    storage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}',
+  ) as {
     syncQueue: Record<string, unknown>;
   };
-  expect(savedState.books[0]).toMatchObject({ pagesRead: 54, lastReadAt: updatedAt });
-  expect(savedState.syncQueue[existingBook.id]).toBeDefined();
+  expect(savedBooks[0]).toMatchObject({ pagesRead: 54, lastReadAt: updatedAt });
+  expect(savedReadingState.syncQueue[existingBook.id]).toBeDefined();
 });
 
 it('retains a vanished browser book with synced CFI but marks it unavailable', async () => {
@@ -438,7 +453,7 @@ it('retains a vanished browser book with synced CFI but marks it unavailable', a
   ]);
   expect(
     (
-      JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+      JSON.parse(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}') as {
         readingState: Record<string, { cfi: string }>;
       }
     ).readingState[existingBook.id]?.cfi,
@@ -476,13 +491,19 @@ it('updates incoming browser books while preserving unmatched rows from a partia
     preserveMissing: true,
   });
 
-  const savedBooks = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}').books as BookRecord[];
+  const savedBooks = JSON.parse(storage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}')
+    .books as BookRecord[];
   expect(savedBooks).toHaveLength(2);
-  expect(savedBooks.find((book) => book.id === existingBook.id)).toMatchObject({
+  const hydratedBooks = await getBooks('server');
+  expect(hydratedBooks).toHaveLength(2);
+  expect(hydratedBooks.find((book) => book.id === existingBook.id)).toMatchObject({
     title: 'Updated from partial snapshot',
     remoteAvailable: true,
   });
-  expect(savedBooks.find((book) => book.id === unmatched.id)).toEqual(unmatched);
+  expect(hydratedBooks.find((book) => book.id === unmatched.id)).toMatchObject({
+    ...unmatched,
+    descriptionHtml: null,
+  });
 });
 
 it('preserves every browser row when a partial snapshot contains no books', async () => {
@@ -599,15 +620,17 @@ it('records the uploaded local revision as the acknowledged baseline', async () 
 
   await confirmSync('book-1', '2026-09-07T00:00:02.000Z', 4, updatedAt);
 
-  expect(JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}')).toMatchObject({
-    readingState: {
-      'book-1': {
-        pendingSync: false,
-        syncedLocalUpdatedAt: updatedAt,
+  expect(JSON.parse(localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}')).toMatchObject(
+    {
+      readingState: {
+        'book-1': {
+          pendingSync: false,
+          syncedLocalUpdatedAt: updatedAt,
+        },
       },
+      syncQueue: {},
     },
-    syncQueue: {},
-  });
+  );
 });
 
 it('keeps browser progress and its retryable queue row together when storage fails', async () => {
@@ -702,7 +725,7 @@ it('keeps a browser queue item retryable when acknowledgement storage fails', as
 
   storage.failWrites = false;
   await confirmSync(existingBook.id, '2026-09-07T00:00:02.000Z', 3, updatedAt);
-  expect(JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}')).toMatchObject({
+  expect(JSON.parse(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}')).toMatchObject({
     readingState: {
       [existingBook.id]: {
         pendingSync: false,
@@ -873,7 +896,7 @@ it('clears retry errors when a new browser progress revision replaces the failed
 
   await saveLocalProgress(existingBook, 'new-cfi', '/new', 0.8);
 
-  const state = JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+  const state = JSON.parse(localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}') as {
     syncQueue: Record<
       string,
       {
@@ -1036,17 +1059,22 @@ it('accepts the selected browser server progress and drops only the displayed lo
     lastModifiedUtc: '2026-09-07T00:00:05.000Z',
   };
   await expect(acceptRemoteProgress(existingBook, remote, 2, updatedAt)).resolves.toBe(true);
-  expect(JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}')).toMatchObject({
-    readingState: {
-      [existingBook.id]: {
-        cfi: '',
-        xpath: '/remote',
-        percentage: 0.8,
-        pendingSync: false,
+  expect(JSON.parse(localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}')).toMatchObject(
+    {
+      readingState: {
+        [existingBook.id]: {
+          cfi: '',
+          xpath: '/remote',
+          percentage: 0.8,
+          pendingSync: false,
+        },
       },
+      syncQueue: {},
     },
-    syncQueue: {},
-    books: [{ id: existingBook.id, pagesRead: 80 }],
+  );
+  expect(JSON.parse(localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY) ?? '{}')).toMatchObject({
+    serverId: 'server',
+    books: [{ seriesId: 1, chapterId: 10, pagesRead: 80 }],
   });
 
   await saveLocalProgress(existingBook, 'newer-cfi', '/newer', 0.9);
@@ -1160,8 +1188,8 @@ it('preserves primary downloads and keeps sibling EPUB progress local across bro
     remoteFileSize: 2169759,
     syncProgress: false,
   });
-  expect(storage.getItem(BROWSER_STORAGE_KEY)).not.toContain('/private/server');
-  expect(storage.getItem(BROWSER_STORAGE_KEY)).not.toContain('secret\\dir');
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).not.toContain('/private/server');
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).not.toContain('secret\\dir');
 
   await saveLocalProgress(savedSibling, 'epubcfi(/6/4)', '/body/p[2]', 0.75, 2);
   await expect(getPendingSync('server')).resolves.toEqual([
@@ -1448,7 +1476,7 @@ it('remaps browser lineage across chapter and series replacements and flags outd
     bookScrollId: null,
   });
   const rawPrefs = (
-    JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+    JSON.parse(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}') as {
       preferences: Record<string, string>;
     }
   ).preferences;
@@ -1583,7 +1611,7 @@ it('keeps same-title browser editions with different nonempty ISBNs separate wit
   });
   await expect(getPendingSync('primary')).resolves.toEqual([]);
 
-  const saved = JSON.parse(storage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+  const saved = JSON.parse(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}') as {
     syncQueue: Record<string, unknown>;
     preferences: Record<string, string>;
   };
@@ -1694,12 +1722,14 @@ it('round-trips library filter preferences in browser storage and clears them on
   const saved = await getPreferences(['libraryDownloadedOnly', 'libraryHideCompleted']);
   expect(saved.get('libraryDownloadedOnly')).toBe('true');
   expect(saved.get('libraryHideCompleted')).toBe('false');
-  expect(JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}')).toMatchObject({
-    preferences: {
-      libraryDownloadedOnly: 'true',
-      libraryHideCompleted: 'false',
+  expect(JSON.parse(localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}')).toMatchObject(
+    {
+      preferences: {
+        libraryDownloadedOnly: 'true',
+        libraryHideCompleted: 'false',
+      },
     },
-  });
+  );
 
   await setPreference('libraryDownloadedOnly', 'false');
   await setPreference('libraryHideCompleted', 'false');
@@ -2844,12 +2874,14 @@ it('bootstraps a legacy browser baseline only while the probed reading revision 
   };
   await saveRemoteProgress(existingBook, remote, null, 'epubcfi(/6/4!/4/2/1:12)');
 
-  const legacySnapshot = JSON.parse(localStorage.getItem(BROWSER_STORAGE_KEY) ?? '{}') as {
+  const legacySnapshot = JSON.parse(
+    localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}',
+  ) as {
     readingState: Record<string, Record<string, unknown>>;
   };
   delete legacySnapshot.readingState[existingBook.id]!.serverPageNum;
   delete legacySnapshot.readingState[existingBook.id]!.serverXpath;
-  localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(legacySnapshot));
+  localStorage.setItem(BROWSER_READING_STATE_STORAGE_KEY, JSON.stringify(legacySnapshot));
 
   const legacy = await getReadingState(existingBook.id);
   expect(legacy).toMatchObject({ serverPageNum: null, serverXpath: null, pendingSync: false });
@@ -3064,7 +3096,7 @@ it('syncs live download baselines, preserves recovery catalog baselines, scales 
       inPlacePending[0]!.updatedAt,
     ),
   ).resolves.toEqual(inPlacePending[0]);
-  // Subsequent lineage remap at 25 pages must not scale pageNum 10 again
+  // Subsequent lineage remap at 25 pages must not double-scale 13 -> 33
   await reconcileBooks('primary', [
     {
       ...inProgressTen,
@@ -3517,6 +3549,178 @@ it('retains displaced local books at remoteAvailable=false without merging state
   await expect(getPendingSync('primary')).resolves.toEqual([]);
 });
 
+it('splits browser state across compact keys and omits synopses and default fields', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await saveServer(testServer);
+  const compactCandidate = createTestBook({
+    id: `${testServer.id}:10:100`,
+    serverId: testServer.id,
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 10,
+    chapterId: 100,
+    fileId: 1000,
+    title: 'Compact Book',
+    author: 'Ursula K. Le Guin',
+    writers: ['Ursula K. Le Guin'],
+    series: 'Hainish Cycle',
+    descriptionHtml: '<p>Very long HTML synopsis that should not be persisted in Web Storage</p>',
+    format: 'epub',
+    pages: 320,
+    pagesRead: 0,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 524288,
+    remoteFileSize: 524288,
+    chapterEpubIndex: 0,
+    multiFileChapter: false,
+    syncProgress: true,
+    remoteAvailable: true,
+  });
+  const fingerprint: SeriesFingerprint = {
+    seriesId: 10,
+    libraryId: 1,
+    name: 'Hainish Cycle',
+    format: 3,
+    pages: 320,
+    pagesRead: 0,
+    created: '2026-01-01T00:00:00Z',
+    latestReadDate: '0001-01-01T00:00:00',
+    lastChapterAddedUtc: '2026-01-02T00:00:00Z',
+  };
+
+  await reconcileBooks(testServer.id, [compactCandidate], {
+    seriesFingerprints: [fingerprint],
+  });
+
+  const rawBooksBeforeProgress = storage.getItem(BROWSER_BOOKS_STORAGE_KEY);
+  expect(rawBooksBeforeProgress).not.toBeNull();
+  const parsedBooksPayload = JSON.parse(rawBooksBeforeProgress!) as {
+    serverId?: string;
+    books: Array<Record<string, unknown>>;
+  };
+  expect(parsedBooksPayload.serverId).toBe(testServer.id);
+  const storedRawBook = parsedBooksPayload.books[0]!;
+  expect(storedRawBook.descriptionHtml).toBeUndefined();
+  expect(storedRawBook.id).toBeUndefined();
+  expect(storedRawBook.serverId).toBeUndefined();
+  expect(storedRawBook.writers).toBeUndefined();
+  expect(storedRawBook.format).toBeUndefined();
+  expect(storedRawBook.pagesRead).toBeUndefined();
+  expect(storedRawBook.downloadStatus).toBeUndefined();
+  expect(storedRawBook.downloadPath).toBeUndefined();
+  expect(storedRawBook.remoteFileSize).toBeUndefined();
+  expect(storedRawBook.chapterEpubIndex).toBeUndefined();
+  expect(storedRawBook.multiFileChapter).toBeUndefined();
+  expect(storedRawBook.syncProgress).toBeUndefined();
+  expect(storedRawBook.remoteAvailable).toBeUndefined();
+
+  await saveLocalProgress(compactCandidate, 'epubcfi(/6/2!/4/2)', '//body/p[1]', 0.25, 1);
+
+  expect(storage.getItem(BROWSER_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_SHELVES_STORAGE_KEY)).toBeNull();
+  expect(storage.getItem(BROWSER_FINGERPRINTS_STORAGE_KEY)).not.toBeNull();
+  expect(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY)).not.toBeNull();
+
+  const hydratedBooks = await getBooks(testServer.id);
+  expect(hydratedBooks).toHaveLength(1);
+  expect(hydratedBooks[0]).toMatchObject({
+    id: compactCandidate.id,
+    serverId: testServer.id,
+    fileId: 1000,
+    title: 'Compact Book',
+    author: 'Ursula K. Le Guin',
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 320,
+    pagesRead: 1,
+    downloadStatus: 'none',
+    fileSize: 524288,
+    remoteFileSize: 524288,
+    chapterEpubIndex: 0,
+    multiFileChapter: false,
+    syncProgress: true,
+    remoteAvailable: true,
+  });
+  const syncState = await getSeriesSyncState(testServer.id);
+  expect(syncState.fingerprints.get(10)?.latestReadDate).toBe('0001-01-01T00:00:00');
+});
+
+it('rolls back earlier browser storage keys atomically when a later key exceeds quota', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await saveServer(testServer);
+  const initialBook = createTestBook({
+    id: `${testServer.id}:1:10`,
+    serverId: testServer.id,
+    seriesId: 1,
+    chapterId: 10,
+    title: 'Initial Safe Title',
+  });
+  await reconcileBooks(testServer.id, [initialBook], {
+    seriesFingerprints: [
+      {
+        seriesId: 1,
+        libraryId: 1,
+        name: 'Series 1',
+        format: 3,
+        pages: 100,
+        pagesRead: 0,
+        created: '2026-01-01T00:00:00Z',
+        latestReadDate: '0001-01-01T00:00:00',
+        lastChapterAddedUtc: '2026-01-01T00:00:00Z',
+      },
+    ],
+  });
+  await saveLocalProgress(initialBook, 'epubcfi(/6/2!/4/2)', '//body/p[1]', 0.4, 1);
+
+  const booksSnapshotBefore = storage.getItem(BROWSER_BOOKS_STORAGE_KEY);
+  const fingerprintsSnapshotBefore = storage.getItem(BROWSER_FINGERPRINTS_STORAGE_KEY);
+  const readingSnapshotBefore = storage.getItem(BROWSER_READING_STATE_STORAGE_KEY);
+
+  let setItemAttempt = 0;
+  const originalSetItem = storage.setItem.bind(storage);
+  vi.spyOn(storage, 'setItem').mockImplementation((key: string, value: string) => {
+    setItemAttempt += 1;
+    if (setItemAttempt === 2) {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    }
+    originalSetItem(key, value);
+  });
+
+  await expect(
+    reconcileBooks(testServer.id, [{ ...initialBook, title: 'Mutated Title' }], {
+      seriesFingerprints: [
+        {
+          seriesId: 1,
+          libraryId: 1,
+          name: 'Mutated Series',
+          format: 3,
+          pages: 200,
+          pagesRead: 0,
+          created: '2026-01-01T00:00:00Z',
+          latestReadDate: '0001-01-01T00:00:00',
+          lastChapterAddedUtc: '2026-01-02T00:00:00Z',
+        },
+      ],
+    }),
+  ).rejects.toThrow('Quota exceeded');
+
+  expect(storage.getItem(BROWSER_BOOKS_STORAGE_KEY)).toBe(booksSnapshotBefore);
+  expect(storage.getItem(BROWSER_FINGERPRINTS_STORAGE_KEY)).toBe(fingerprintsSnapshotBefore);
+  expect(storage.getItem(BROWSER_READING_STATE_STORAGE_KEY)).toBe(readingSnapshotBefore);
+  await expect(getPendingSync(testServer.id)).resolves.toHaveLength(1);
+});
+
 it('clears stale server baselines and queues a replacement chapter upload on unread rescan remaps, and persists resolvedCfi on acceptRemoteProgress', async () => {
   const original = createTestBook({
     id: 'primary:1:10',
@@ -3960,7 +4164,15 @@ it('reconciles complete progressive batches atomically in browser storage, guard
 
   // Simulate app restart (new Storage instance hydrated with persisted JSON) + subsequent Kavita edit
   const restartedStorage = new MemoryStorage();
-  restartedStorage.setItem(BROWSER_STORAGE_KEY, storage.getItem(BROWSER_STORAGE_KEY)!);
+  for (const key of [
+    BROWSER_BOOKS_STORAGE_KEY,
+    BROWSER_FINGERPRINTS_STORAGE_KEY,
+    BROWSER_READING_STATE_STORAGE_KEY,
+    BROWSER_SHELVES_STORAGE_KEY,
+  ]) {
+    const value = storage.getItem(key);
+    if (value !== null) restartedStorage.setItem(key, value);
+  }
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
     value: restartedStorage,

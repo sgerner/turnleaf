@@ -27,6 +27,7 @@
 - feat(reader): complete linear EPUBs automatically on final linear pages
 - test: extend Vitest timeout for full-component compiler and workflow gate checks
 - fix: reconcile complete series batches atomically before saving fingerprints
+- perf: coalesce progressive sync batches and compact web storage
 - ci: harden AST checks in workflow linters
 
 ## 0.6.0

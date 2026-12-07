@@ -634,7 +634,11 @@ interface BrowserSyncQueueRow {
   revision: number;
 }
 
-const BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
+export const BROWSER_BOOKS_STORAGE_KEY = 'turnleaf_browser_books_v1';
+export const BROWSER_FINGERPRINTS_STORAGE_KEY = 'turnleaf_browser_fingerprints_v1';
+export const BROWSER_SHELVES_STORAGE_KEY = 'turnleaf_browser_shelves_v1';
+export const BROWSER_READING_STATE_STORAGE_KEY = 'turnleaf_browser_reading_state_v1';
+const LEGACY_BROWSER_STORAGE_KEY = 'turnleaf_browser_database_v1';
 const REKEY_TEMP_PREFIX = '__turnleaf_rekey__:';
 
 function readerPreferenceKeys(bookId: string): string[] {
@@ -670,82 +674,104 @@ function legacyChapterBookId(
 
 function findMatchingExistingBook<T extends ExistingBookIdentity>(
   serverId: string,
-  existingRows: readonly T[],
+  existingByFileId: ReadonlyMap<number, readonly T[]>,
+  existingById: ReadonlyMap<string, readonly T[]>,
   claimedExistingIds: ReadonlySet<string>,
   book: BookRecord,
   verifyWorkIdentity: boolean,
 ): T | undefined {
-  const candidates = existingRows.filter((row) => !claimedExistingIds.has(row.id));
   if (book.fileId != null) {
-    const exactMatches = candidates.filter((row) => {
-      if (row.fileId !== book.fileId) return false;
-      if (!verifyWorkIdentity) return true;
-      if (
-        (row.multiFileChapter || book.multiFileChapter) &&
-        row.libraryId === book.libraryId &&
-        row.seriesId === book.seriesId &&
-        row.chapterId === book.chapterId
-      ) {
-        return true;
-      }
-      return hasSameWorkIdentity(row, book);
-    });
-    if (exactMatches.length > 0) {
-      return [...exactMatches].sort((left, right) => {
-        const leftChapter = left.chapterId === book.chapterId ? 0 : 1;
-        const rightChapter = right.chapterId === book.chapterId ? 0 : 1;
-        if (leftChapter !== rightChapter) return leftChapter - rightChapter;
-        const leftId = left.id === book.id ? 0 : 1;
-        const rightId = right.id === book.id ? 0 : 1;
-        return leftId - rightId;
-      })[0];
-    }
-    if ((book.chapterEpubIndex ?? 0) === 0) {
-      const legacyId = legacyChapterBookId(serverId, book);
-      const nullMatches = candidates.filter((row) => {
-        if (row.fileId != null) return false;
-        if (!verifyWorkIdentity) {
-          return row.id === book.id || row.id === legacyId;
+    const fileCandidates = existingByFileId.get(book.fileId);
+    if (fileCandidates && fileCandidates.length > 0) {
+      const exactMatches = fileCandidates.filter((row) => {
+        if (claimedExistingIds.has(row.id)) return false;
+        if (!verifyWorkIdentity) return true;
+        if (
+          (row.multiFileChapter || book.multiFileChapter) &&
+          row.libraryId === book.libraryId &&
+          row.seriesId === book.seriesId &&
+          row.chapterId === book.chapterId
+        ) {
+          return true;
         }
-        if (book.multiFileChapter && (book.chapterEpubIndex ?? 0) === 0) {
-          if (row.id !== book.id && row.id !== legacyId) return false;
-          if (hasConflictingWorkChapterKeys(row.chapterKey, book.chapterKey)) return false;
-          const rowAuthor = normalizeLineageText(row.author);
-          const bookAuthor = normalizeLineageText(book.author);
-          if (rowAuthor && bookAuthor && rowAuthor !== bookAuthor) return false;
-          const rowSeries = normalizeLineageText(row.series);
-          const bookSeries = normalizeLineageText(book.series);
-          if (!rowSeries || !bookSeries || rowSeries === bookSeries) return true;
-          const rowTitle = normalizeLineageText(row.title);
-          const bookTitle = normalizeLineageText(book.title);
-          return Boolean(
-            rowTitle &&
-            (bookTitle === rowTitle ||
-              bookTitle.startsWith(`${rowTitle} (`) ||
-              bookSeries === rowTitle),
-          );
-        }
-        return row.id === book.id && hasSameWorkIdentity(row, book);
+        return hasSameWorkIdentity(row, book);
       });
-      if (nullMatches.length > 0) {
-        return [...nullMatches].sort((left, right) => {
+      if (exactMatches.length > 0) {
+        return [...exactMatches].sort((left, right) => {
+          const leftChapter = left.chapterId === book.chapterId ? 0 : 1;
+          const rightChapter = right.chapterId === book.chapterId ? 0 : 1;
+          if (leftChapter !== rightChapter) return leftChapter - rightChapter;
           const leftId = left.id === book.id ? 0 : 1;
           const rightId = right.id === book.id ? 0 : 1;
           return leftId - rightId;
         })[0];
       }
     }
+    if ((book.chapterEpubIndex ?? 0) === 0) {
+      const legacyId = legacyChapterBookId(serverId, book);
+      const idCandidates: T[] = [];
+      const directRows = existingById.get(book.id);
+      if (directRows) {
+        for (const row of directRows) {
+          if (!claimedExistingIds.has(row.id)) idCandidates.push(row);
+        }
+      }
+      if (legacyId !== book.id) {
+        const legacyRows = existingById.get(legacyId);
+        if (legacyRows) {
+          for (const row of legacyRows) {
+            if (!claimedExistingIds.has(row.id)) idCandidates.push(row);
+          }
+        }
+      }
+      if (idCandidates.length > 0) {
+        const nullMatches = idCandidates.filter((row) => {
+          if (row.fileId != null) return false;
+          if (!verifyWorkIdentity) {
+            return row.id === book.id || row.id === legacyId;
+          }
+          if (book.multiFileChapter && (book.chapterEpubIndex ?? 0) === 0) {
+            if (row.id !== book.id && row.id !== legacyId) return false;
+            if (hasConflictingWorkChapterKeys(row.chapterKey, book.chapterKey)) return false;
+            const rowAuthor = normalizeLineageText(row.author);
+            const bookAuthor = normalizeLineageText(book.author);
+            if (rowAuthor && bookAuthor && rowAuthor !== bookAuthor) return false;
+            const rowSeries = normalizeLineageText(row.series);
+            const bookSeries = normalizeLineageText(book.series);
+            if (!rowSeries || !bookSeries || rowSeries === bookSeries) return true;
+            const rowTitle = normalizeLineageText(row.title);
+            const bookTitle = normalizeLineageText(book.title);
+            return Boolean(
+              rowTitle &&
+              (bookTitle === rowTitle ||
+                bookTitle.startsWith(`${rowTitle} (`) ||
+                bookSeries === rowTitle),
+            );
+          }
+          return row.id === book.id && hasSameWorkIdentity(row, book);
+        });
+        if (nullMatches.length > 0) {
+          return [...nullMatches].sort((left, right) => {
+            const leftId = left.id === book.id ? 0 : 1;
+            const rightId = right.id === book.id ? 0 : 1;
+            return leftId - rightId;
+          })[0];
+        }
+      }
+    }
     return undefined;
   }
-  return candidates.find(
+  const directRows = existingById.get(book.id);
+  if (!directRows) return undefined;
+  return directRows.find(
     (row) =>
-      row.id === book.id &&
+      !claimedExistingIds.has(row.id) &&
       row.fileId == null &&
       (!verifyWorkIdentity || hasSameWorkIdentity(row, book)),
   );
 }
 
-function planBookFileReconciliation<T extends ExistingBookIdentity>(
+export function planBookFileReconciliation<T extends ExistingBookIdentity>(
   serverId: string,
   existingRows: readonly T[],
   incomingBooks: readonly BookRecord[],
@@ -753,6 +779,24 @@ function planBookFileReconciliation<T extends ExistingBookIdentity>(
 ): BookReconciliationPlan {
   const verifyWorkIdentity = options?.verifyWorkIdentity ?? true;
   const incomingById = new Map(incomingBooks.map((book) => [book.id, book]));
+  const existingByFileId = new Map<number, T[]>();
+  const existingById = new Map<string, T[]>();
+  for (const row of existingRows) {
+    const byId = existingById.get(row.id);
+    if (byId) {
+      byId.push(row);
+    } else {
+      existingById.set(row.id, [row]);
+    }
+    if (row.fileId != null) {
+      const byFileId = existingByFileId.get(row.fileId);
+      if (byFileId) {
+        byFileId.push(row);
+      } else {
+        existingByFileId.set(row.fileId, [row]);
+      }
+    }
+  }
   const matchedOldIdByIncomingId = new Map<string, string>();
   const claimedExistingIds = new Set<string>();
   const rekeys: Array<{ oldId: string; newId: string }> = [];
@@ -760,7 +804,8 @@ function planBookFileReconciliation<T extends ExistingBookIdentity>(
   for (const book of incomingById.values()) {
     const matched = findMatchingExistingBook(
       serverId,
-      existingRows,
+      existingByFileId,
+      existingById,
       claimedExistingIds,
       book,
       verifyWorkIdentity,
@@ -875,6 +920,82 @@ async function queryNativeReadingState(
   return parseReadingStateRow(result.values?.[0] as Record<string, unknown> | undefined);
 }
 
+interface BrowserReadingStateSlice {
+  serverConfig: ServerConfig | null;
+  readingState: Record<string, StoredReadingState>;
+  syncQueue: Record<string, BrowserSyncQueueRow>;
+  preferences: Record<string, string>;
+}
+
+interface BrowserShelvesSlice {
+  serverLibraries: Record<string, BrowserStoredLibraryRow[]>;
+  shelves: Record<string, BrowserStoredShelfRow[]>;
+}
+
+interface CompactBrowserBookRow {
+  id?: string;
+  serverId?: string;
+  libraryId?: number;
+  seriesId: number;
+  volumeId?: number;
+  chapterId: number;
+  fileId?: number;
+  fileName?: string;
+  title: string;
+  author?: string;
+  writers?: string[];
+  series?: string;
+  coverKey?: string;
+  hasCoverImage?: boolean;
+  format?: string;
+  pages: number;
+  pagesRead?: number;
+  createdAt: string;
+  lastReadAt?: string;
+  downloadPath?: string;
+  downloadStatus?: string;
+  fileSize?: number;
+  remoteFileSize?: number | null;
+  downloadedBytes?: number | null;
+  downloadedPages?: number | null;
+  chapterEpubIndex?: number;
+  multiFileChapter?: boolean;
+  syncProgress?: boolean;
+  sortOrder?: number;
+  minNumber?: number;
+  volumeNumber?: number;
+  chapterKey?: string;
+  remoteAvailable?: boolean;
+}
+
+interface BrowserBooksPayload {
+  serverId?: string;
+  libraryId?: number;
+  books: CompactBrowserBookRow[];
+}
+
+interface CompactBrowserFingerprintRow {
+  serverId?: string;
+  seriesId: number;
+  libraryId?: number;
+  name?: string;
+  format?: number;
+  pages?: number;
+  pagesRead?: number | null;
+  created?: string;
+  latestReadDate?: string;
+  lastChapterAddedUtc?: string;
+  coverToken?: string;
+}
+
+interface BrowserFingerprintsPayload {
+  serverId?: string;
+  libraryId?: number;
+  fingerprints: CompactBrowserFingerprintRow[];
+}
+
+const KAVITA_EMPTY_READ_DATE = '0001-01-01T00:00:00';
+
 function createBrowserState(): BrowserDatabaseState {
   return {
     serverConfig: null,
@@ -888,90 +1009,506 @@ function createBrowserState(): BrowserDatabaseState {
   };
 }
 
+function parseJsonObject<T>(raw: string | null): T | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readLegacyBrowserState(): Partial<BrowserDatabaseState> | null {
+  if (typeof window === 'undefined') return null;
+  return parseJsonObject<Partial<BrowserDatabaseState>>(
+    window.localStorage.getItem(LEGACY_BROWSER_STORAGE_KEY),
+  );
+}
+
+function serializeCompactBrowserBook(
+  book: BookRecord,
+  defaultServerId: string | undefined,
+  defaultLibraryId: number | undefined,
+): CompactBrowserBookRow {
+  const serverId = book.serverId;
+  const defaultId = `${serverId}:${book.seriesId}:${book.chapterId}`;
+  const fileName = book.fileName !== undefined ? sanitizeEpubFileName(book.fileName) : null;
+  const lastReadAt = normalizeKavitaUtcTimestamp(book.lastReadAt);
+  const fileSize = book.fileSize ?? null;
+  const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
+  const defaultDownloadedPages = book.pages > 0 ? book.pages : null;
+  const omitRedundantSingleWriter =
+    Array.isArray(book.writers) &&
+    book.writers.length === 1 &&
+    book.writers[0] === book.author &&
+    typeof book.author === 'string' &&
+    !book.author.includes(',');
+
+  const compact: CompactBrowserBookRow = {
+    ...(book.id !== defaultId ? { id: book.id } : {}),
+    ...(serverId !== defaultServerId ? { serverId } : {}),
+    ...(book.libraryId !== defaultLibraryId ? { libraryId: book.libraryId } : {}),
+    seriesId: book.seriesId,
+    ...(book.volumeId !== book.seriesId ? { volumeId: book.volumeId } : {}),
+    chapterId: book.chapterId,
+    ...(book.fileId != null ? { fileId: book.fileId } : {}),
+    ...(fileName != null ? { fileName } : {}),
+    title: book.title,
+    ...(book.author != null ? { author: book.author } : {}),
+    ...(Array.isArray(book.writers) && book.writers.length > 0 && !omitRedundantSingleWriter
+      ? { writers: book.writers }
+      : {}),
+    ...(book.series != null ? { series: book.series } : {}),
+    ...(book.coverKey != null ? { coverKey: book.coverKey } : {}),
+    ...(typeof book.hasCoverImage === 'boolean' ? { hasCoverImage: book.hasCoverImage } : {}),
+    ...(book.format && book.format !== 'epub' ? { format: book.format } : {}),
+    pages: book.pages,
+    ...(book.pagesRead !== 0 ? { pagesRead: book.pagesRead } : {}),
+    createdAt: book.createdAt,
+    ...(lastReadAt !== null ? { lastReadAt } : {}),
+    ...(book.downloadPath != null ? { downloadPath: book.downloadPath } : {}),
+    ...(book.downloadStatus && book.downloadStatus !== 'none'
+      ? { downloadStatus: book.downloadStatus }
+      : {}),
+    ...(fileSize !== null ? { fileSize } : {}),
+    ...(book.remoteFileSize !== undefined && book.remoteFileSize !== fileSize
+      ? { remoteFileSize: book.remoteFileSize }
+      : {}),
+    ...(hasDownload && book.downloadedBytes !== undefined && book.downloadedBytes !== fileSize
+      ? { downloadedBytes: book.downloadedBytes }
+      : {}),
+    ...(hasDownload &&
+    book.downloadedPages !== undefined &&
+    book.downloadedPages !== defaultDownloadedPages
+      ? { downloadedPages: book.downloadedPages }
+      : {}),
+    ...(book.chapterEpubIndex !== undefined && book.chapterEpubIndex !== 0
+      ? { chapterEpubIndex: book.chapterEpubIndex }
+      : {}),
+    ...(book.multiFileChapter === true ? { multiFileChapter: true } : {}),
+    ...(book.syncProgress === false ? { syncProgress: false } : {}),
+    ...(book.sortOrder != null ? { sortOrder: book.sortOrder } : {}),
+    ...(book.minNumber != null ? { minNumber: book.minNumber } : {}),
+    ...(book.volumeNumber != null ? { volumeNumber: book.volumeNumber } : {}),
+    ...(book.chapterKey != null ? { chapterKey: book.chapterKey } : {}),
+    ...(book.remoteAvailable === false ? { remoteAvailable: false } : {}),
+  };
+  return compact;
+}
+
+function parseCompactBrowserBook(
+  raw: { [K in keyof BookRecord]?: BookRecord[K] | null | undefined },
+  defaultServerId: string | undefined,
+  defaultLibraryId: number | undefined,
+): BookRecord {
+  const serverId = typeof raw.serverId === 'string' ? raw.serverId : (defaultServerId ?? '');
+  const seriesId = Number(raw.seriesId ?? 0);
+  const chapterId = Number(raw.chapterId ?? 0);
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : `${serverId}:${seriesId}:${chapterId}`;
+  const sanitizedFileName =
+    raw.fileName !== undefined ? sanitizeEpubFileName(raw.fileName) : undefined;
+  const hasFileId = raw.fileId != null;
+  const fileSize = typeof raw.fileSize === 'number' ? raw.fileSize : null;
+  const remoteFileSize =
+    raw.remoteFileSize !== undefined
+      ? typeof raw.remoteFileSize === 'number'
+        ? raw.remoteFileSize
+        : null
+      : fileSize;
+  const normalized: BookRecord = {
+    id,
+    serverId,
+    libraryId: raw.libraryId !== undefined ? Number(raw.libraryId ?? 0) : (defaultLibraryId ?? 0),
+    seriesId,
+    volumeId: raw.volumeId !== undefined ? Number(raw.volumeId ?? 0) : seriesId,
+    chapterId,
+    ...(hasFileId ? { fileId: Number(raw.fileId) } : {}),
+    ...(sanitizedFileName != null ? { fileName: sanitizedFileName } : {}),
+    title: String(raw.title ?? ''),
+    author: raw.author ?? null,
+    ...(Array.isArray(raw.writers) && raw.writers.length > 0
+      ? { writers: raw.writers.map(String) }
+      : {}),
+    series: raw.series ?? null,
+    descriptionHtml: null,
+    ...(raw.coverKey != null ? { coverKey: String(raw.coverKey) } : {}),
+    ...(typeof raw.hasCoverImage === 'boolean' ? { hasCoverImage: raw.hasCoverImage } : {}),
+    format: typeof raw.format === 'string' && raw.format ? raw.format : 'epub',
+    pages: Number(raw.pages ?? 0),
+    pagesRead: Number(raw.pagesRead ?? 0),
+    createdAt: String(raw.createdAt ?? ''),
+    lastReadAt: normalizeKavitaUtcTimestamp(raw.lastReadAt ?? null),
+    downloadPath: raw.downloadPath ?? null,
+    downloadStatus:
+      typeof raw.downloadStatus === 'string' && raw.downloadStatus ? raw.downloadStatus : 'none',
+    fileSize,
+    ...(remoteFileSize !== null || raw.remoteFileSize === null ? { remoteFileSize } : {}),
+    ...(raw.downloadedBytes !== undefined ? { downloadedBytes: raw.downloadedBytes } : {}),
+    ...(raw.downloadedPages !== undefined ? { downloadedPages: raw.downloadedPages } : {}),
+    ...(raw.chapterEpubIndex !== undefined
+      ? { chapterEpubIndex: Number(raw.chapterEpubIndex) }
+      : hasFileId
+        ? { chapterEpubIndex: 0 }
+        : {}),
+    ...(raw.multiFileChapter !== undefined
+      ? { multiFileChapter: Boolean(raw.multiFileChapter) }
+      : hasFileId
+        ? { multiFileChapter: false }
+        : {}),
+    ...(raw.syncProgress !== undefined || hasFileId
+      ? { syncProgress: raw.syncProgress !== false }
+      : {}),
+    ...(raw.sortOrder != null ? { sortOrder: Number(raw.sortOrder) } : {}),
+    ...(raw.minNumber != null ? { minNumber: Number(raw.minNumber) } : {}),
+    ...(raw.volumeNumber != null ? { volumeNumber: Number(raw.volumeNumber) } : {}),
+    ...(raw.chapterKey != null ? { chapterKey: String(raw.chapterKey) } : {}),
+    remoteAvailable: raw.remoteAvailable !== false,
+  };
+  return normalized;
+}
+
+function serializeBrowserBooksPayload(books: readonly BookRecord[]): string | null {
+  if (books.length === 0) return null;
+  const defaultServerId = books[0]?.serverId;
+  const defaultLibraryId = books[0]?.libraryId;
+  const payload: BrowserBooksPayload = {
+    ...(defaultServerId ? { serverId: defaultServerId } : {}),
+    ...(defaultLibraryId !== undefined ? { libraryId: defaultLibraryId } : {}),
+    books: books.map((book) =>
+      serializeCompactBrowserBook(book, defaultServerId, defaultLibraryId),
+    ),
+  };
+  return JSON.stringify(payload);
+}
+
+function readBrowserBooksSlice(legacy?: Partial<BrowserDatabaseState> | null): BookRecord[] {
+  if (typeof window === 'undefined') return [];
+  const rawBooks = window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY);
+  if (rawBooks !== null) {
+    const parsed = parseJsonObject<Partial<BrowserBooksPayload>>(rawBooks);
+    if (!parsed || !Array.isArray(parsed.books)) return [];
+    const defaultServerId = typeof parsed.serverId === 'string' ? parsed.serverId : undefined;
+    const defaultLibraryId = typeof parsed.libraryId === 'number' ? parsed.libraryId : undefined;
+    return parsed.books.map((row) =>
+      parseCompactBrowserBook(row, defaultServerId, defaultLibraryId),
+    );
+  }
+  const resolvedLegacy = legacy === undefined ? readLegacyBrowserState() : legacy;
+  if (!resolvedLegacy || !Array.isArray(resolvedLegacy.books)) return [];
+  return (resolvedLegacy.books as BookRecord[]).map((row) =>
+    parseCompactBrowserBook(row, undefined, undefined),
+  );
+}
+
+function serializeBrowserFingerprintsPayload(
+  fingerprints: Record<string, BrowserSeriesFingerprintRow> | undefined,
+): string | null {
+  const rows = Object.values(fingerprints ?? {});
+  if (rows.length === 0) return null;
+  const defaultServerId = rows[0]?.serverId;
+  const defaultLibraryId = rows[0]?.libraryId;
+  const compactRows: CompactBrowserFingerprintRow[] = rows.map((row) => ({
+    ...(row.serverId !== defaultServerId ? { serverId: row.serverId } : {}),
+    seriesId: row.seriesId,
+    ...(row.libraryId !== defaultLibraryId ? { libraryId: row.libraryId } : {}),
+    ...(row.name != null ? { name: row.name } : {}),
+    ...(row.format !== 3 ? { format: row.format } : {}),
+    ...(row.pages !== 0 ? { pages: row.pages } : {}),
+    ...(row.pagesRead !== 0 ? { pagesRead: row.pagesRead } : {}),
+    ...(row.created ? { created: row.created } : {}),
+    ...(row.latestReadDate !== KAVITA_EMPTY_READ_DATE
+      ? { latestReadDate: row.latestReadDate }
+      : {}),
+    ...(row.lastChapterAddedUtc !== row.created
+      ? { lastChapterAddedUtc: row.lastChapterAddedUtc }
+      : {}),
+    ...(row.coverToken ? { coverToken: row.coverToken } : {}),
+  }));
+  const payload: BrowserFingerprintsPayload = {
+    ...(defaultServerId ? { serverId: defaultServerId } : {}),
+    ...(defaultLibraryId !== undefined ? { libraryId: defaultLibraryId } : {}),
+    fingerprints: compactRows,
+  };
+  return JSON.stringify(payload);
+}
+
+function readBrowserFingerprintsSlice(
+  legacy?: Partial<BrowserDatabaseState> | null,
+): Record<string, BrowserSeriesFingerprintRow> {
+  if (typeof window === 'undefined') return {};
+  const raw = window.localStorage.getItem(BROWSER_FINGERPRINTS_STORAGE_KEY);
+  if (raw !== null) {
+    const parsed = parseJsonObject<
+      Partial<BrowserFingerprintsPayload> & Record<string, BrowserSeriesFingerprintRow>
+    >(raw);
+    if (!parsed) return {};
+    if (Array.isArray(parsed.fingerprints)) {
+      const defaultServerId = typeof parsed.serverId === 'string' ? parsed.serverId : '';
+      const defaultLibraryId = typeof parsed.libraryId === 'number' ? parsed.libraryId : 0;
+      const result: Record<string, BrowserSeriesFingerprintRow> = {};
+      for (const row of parsed.fingerprints) {
+        if (!row) continue;
+        const serverId = typeof row.serverId === 'string' ? row.serverId : defaultServerId;
+        const seriesId = Number(row.seriesId);
+        const created = String(row.created ?? '');
+        result[`${serverId}:${seriesId}`] = {
+          serverId,
+          seriesId,
+          libraryId: row.libraryId !== undefined ? Number(row.libraryId) : defaultLibraryId,
+          name: row.name ?? null,
+          format: row.format === undefined ? 3 : Number(row.format),
+          pages: Number(row.pages ?? 0),
+          pagesRead: row.pagesRead === undefined ? 0 : row.pagesRead,
+          created,
+          latestReadDate:
+            row.latestReadDate === undefined ? KAVITA_EMPTY_READ_DATE : String(row.latestReadDate),
+          lastChapterAddedUtc:
+            row.lastChapterAddedUtc === undefined ? created : String(row.lastChapterAddedUtc),
+          ...(row.coverToken ? { coverToken: String(row.coverToken) } : {}),
+        };
+      }
+      return result;
+    }
+    return parsed as Record<string, BrowserSeriesFingerprintRow>;
+  }
+  const resolvedLegacy = legacy === undefined ? readLegacyBrowserState() : legacy;
+  return resolvedLegacy?.seriesFingerprints ?? {};
+}
+
+function serializeBrowserShelvesPayload(
+  serverLibraries: Record<string, BrowserStoredLibraryRow[]>,
+  shelves: Record<string, BrowserStoredShelfRow[]>,
+): string | null {
+  const hasLibraries = Object.keys(serverLibraries).length > 0;
+  const hasShelves = Object.keys(shelves).length > 0;
+  if (!hasLibraries && !hasShelves) return null;
+  return JSON.stringify({ serverLibraries, shelves });
+}
+
+function readBrowserShelvesSlice(
+  legacy?: Partial<BrowserDatabaseState> | null,
+): BrowserShelvesSlice {
+  if (typeof window === 'undefined') return { serverLibraries: {}, shelves: {} };
+  const raw = window.localStorage.getItem(BROWSER_SHELVES_STORAGE_KEY);
+  if (raw !== null) {
+    const parsed = parseJsonObject<Partial<BrowserShelvesSlice>>(raw);
+    return {
+      serverLibraries: parsed?.serverLibraries ?? {},
+      shelves: parsed?.shelves ?? {},
+    };
+  }
+  const resolvedLegacy = legacy === undefined ? readLegacyBrowserState() : legacy;
+  return {
+    serverLibraries: resolvedLegacy?.serverLibraries ?? {},
+    shelves: resolvedLegacy?.shelves ?? {},
+  };
+}
+
+function normalizeBrowserReadingStateSlice(
+  parsed: Partial<BrowserReadingStateSlice> | null,
+  booksForServerIdFallback?: readonly BookRecord[],
+): BrowserReadingStateSlice {
+  if (!parsed) {
+    return {
+      serverConfig: null,
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+    };
+  }
+  const readingState = Object.fromEntries(
+    Object.entries(parsed.readingState ?? {}).flatMap(([bookId, row]) =>
+      row
+        ? [
+            [
+              bookId,
+              {
+                ...row,
+                chapterLabel: normalizeChapterLabel(row.chapterLabel),
+                serverPageNum: parseNullableInteger(row.serverPageNum),
+                serverXpath:
+                  typeof row.serverXpath === 'string' && row.serverXpath ? row.serverXpath : null,
+                serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
+              },
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+  const rawQueueEntries = Object.entries(parsed.syncQueue ?? {});
+  let booksById: Map<string, BookRecord> | null = null;
+  if (rawQueueEntries.some(([, row]) => !row?.serverId)) {
+    const resolvedBooks = booksForServerIdFallback ?? readBrowserBooksSlice();
+    booksById = new Map(resolvedBooks.map((book) => [book.id, book]));
+  }
+  const syncQueue = Object.fromEntries(
+    rawQueueEntries.map(([bookId, row]) => [
+      bookId,
+      {
+        ...row,
+        serverId: row.serverId ?? booksById?.get(bookId)?.serverId ?? '',
+        revision: Number(row.revision ?? 0),
+      },
+    ]),
+  );
+  return {
+    serverConfig: parsed.serverConfig ?? null,
+    readingState,
+    syncQueue,
+    preferences: parsed.preferences ?? {},
+  };
+}
+
+function readBrowserReadingStateSlice(
+  legacy?: Partial<BrowserDatabaseState> | null,
+  booksForServerIdFallback?: readonly BookRecord[],
+): BrowserReadingStateSlice {
+  if (typeof window === 'undefined') {
+    return { serverConfig: null, readingState: {}, syncQueue: {}, preferences: {} };
+  }
+  const raw = window.localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY);
+  if (raw !== null) {
+    return normalizeBrowserReadingStateSlice(
+      parseJsonObject<Partial<BrowserReadingStateSlice>>(raw),
+      booksForServerIdFallback,
+    );
+  }
+  const resolvedLegacy = legacy === undefined ? readLegacyBrowserState() : legacy;
+  return normalizeBrowserReadingStateSlice(resolvedLegacy, booksForServerIdFallback);
+}
+
+function serializeBrowserReadingStatePayload(slice: BrowserReadingStateSlice): string {
+  return JSON.stringify({
+    serverConfig: slice.serverConfig,
+    readingState: slice.readingState,
+    syncQueue: slice.syncQueue,
+    preferences: slice.preferences,
+  });
+}
+
+function commitBrowserStorageEntries(
+  entries: ReadonlyArray<readonly [string, string | null]>,
+): boolean {
+  if (typeof window === 'undefined') return false;
+  const previous = new Map<string, string | null>();
+  for (const [key] of entries) {
+    previous.set(key, window.localStorage.getItem(key));
+  }
+  const written: string[] = [];
+  try {
+    for (const [key, nextValue] of entries) {
+      const prevValue = previous.get(key) ?? null;
+      if (nextValue === prevValue) continue;
+      if (nextValue === null) {
+        window.localStorage.removeItem(key);
+      } else {
+        window.localStorage.setItem(key, nextValue);
+      }
+      written.push(key);
+    }
+    return written.length > 0;
+  } catch (error) {
+    for (let index = written.length - 1; index >= 0; index -= 1) {
+      const key = written[index]!;
+      const prevValue = previous.get(key) ?? null;
+      try {
+        if (prevValue === null) {
+          window.localStorage.removeItem(key);
+        } else {
+          window.localStorage.setItem(key, prevValue);
+        }
+      } catch {
+        // Ignore rollback failures so the original storage error surfaces cleanly.
+      }
+    }
+    throw error;
+  }
+}
+
 function readBrowserState(): BrowserDatabaseState {
   if (typeof window === 'undefined') return createBrowserState();
-  const raw = window.localStorage.getItem(BROWSER_STORAGE_KEY);
-  if (!raw) return createBrowserState();
-  try {
-    const parsed = JSON.parse(raw) as Partial<BrowserDatabaseState>;
-    const books = Array.isArray(parsed.books)
-      ? (parsed.books as BookRecord[]).map((book) => {
-          const normalized: BookRecord = {
-            ...book,
-            ...(book.fileName !== undefined
-              ? { fileName: sanitizeEpubFileName(book.fileName) }
-              : {}),
-            ...(book.syncProgress !== undefined
-              ? { syncProgress: book.syncProgress !== false }
-              : {}),
-            lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
-            remoteAvailable: book.remoteAvailable !== false,
-          };
-          if (typeof normalized.hasCoverImage !== 'boolean') {
-            delete normalized.hasCoverImage;
-          }
-          return normalized;
-        })
-      : [];
-    const booksById = new Map(books.map((book) => [book.id, book]));
-    const readingState = Object.fromEntries(
-      Object.entries(parsed.readingState ?? {}).flatMap(([bookId, row]) =>
-        row
-          ? [
-              [
-                bookId,
-                {
-                  ...row,
-                  chapterLabel: normalizeChapterLabel(row.chapterLabel),
-                  serverPageNum: parseNullableInteger(row.serverPageNum),
-                  serverXpath:
-                    typeof row.serverXpath === 'string' && row.serverXpath ? row.serverXpath : null,
-                  serverUpdatedAt: normalizeKavitaUtcTimestamp(row.serverUpdatedAt),
-                },
-              ] as const,
-            ]
-          : [],
-      ),
-    );
-    return {
-      serverConfig: parsed.serverConfig ?? null,
-      books,
-      readingState,
-      syncQueue: Object.fromEntries(
-        Object.entries(parsed.syncQueue ?? {}).map(([bookId, row]) => [
-          bookId,
-          {
-            ...row,
-            serverId: row.serverId ?? booksById.get(bookId)?.serverId ?? '',
-            revision: Number(row.revision ?? 0),
-          },
-        ]),
-      ),
-      preferences: parsed.preferences ?? {},
-      seriesFingerprints: parsed.seriesFingerprints ?? {},
-      serverLibraries: parsed.serverLibraries ?? {},
-      shelves: parsed.shelves ?? {},
-    };
-  } catch {
-    return createBrowserState();
-  }
+  const hasAnySplitKey =
+    window.localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) !== null ||
+    window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY) !== null ||
+    window.localStorage.getItem(BROWSER_FINGERPRINTS_STORAGE_KEY) !== null ||
+    window.localStorage.getItem(BROWSER_SHELVES_STORAGE_KEY) !== null;
+  const legacy = readLegacyBrowserState();
+  if (!hasAnySplitKey && !legacy) return createBrowserState();
+  const books = readBrowserBooksSlice(legacy);
+  const readingSlice = readBrowserReadingStateSlice(legacy, books);
+  const seriesFingerprints = readBrowserFingerprintsSlice(legacy);
+  const shelvesSlice = readBrowserShelvesSlice(legacy);
+  return {
+    serverConfig: readingSlice.serverConfig,
+    books,
+    readingState: readingSlice.readingState,
+    syncQueue: readingSlice.syncQueue,
+    preferences: readingSlice.preferences,
+    seriesFingerprints,
+    serverLibraries: shelvesSlice.serverLibraries,
+    shelves: shelvesSlice.shelves,
+  };
+}
+
+function isQuotaExceededError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return (
+    error.name === 'QuotaExceededError' ||
+    error.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    /quota/i.test(error.message)
+  );
 }
 
 function writeBrowserState(state: BrowserDatabaseState): void {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(state));
+  const booksPayload = serializeBrowserBooksPayload(state.books);
+  const fingerprintsPayload = serializeBrowserFingerprintsPayload(state.seriesFingerprints);
+  const shelvesPayload = serializeBrowserShelvesPayload(state.serverLibraries, state.shelves);
+  const readingPayload = serializeBrowserReadingStatePayload(state);
+  const splitEntries: ReadonlyArray<readonly [string, string | null]> = [
+    [BROWSER_BOOKS_STORAGE_KEY, booksPayload],
+    [BROWSER_FINGERPRINTS_STORAGE_KEY, fingerprintsPayload],
+    [BROWSER_SHELVES_STORAGE_KEY, shelvesPayload],
+    [BROWSER_READING_STATE_STORAGE_KEY, readingPayload],
+    [LEGACY_BROWSER_STORAGE_KEY, null],
+  ];
+  try {
+    commitBrowserStorageEntries(splitEntries);
+  } catch (error) {
+    const previousLegacy = window.localStorage.getItem(LEGACY_BROWSER_STORAGE_KEY);
+    if (!previousLegacy || !isQuotaExceededError(error)) {
+      throw error;
+    }
+    commitBrowserStorageEntries([
+      [LEGACY_BROWSER_STORAGE_KEY, null],
+      [BROWSER_BOOKS_STORAGE_KEY, booksPayload],
+      [BROWSER_FINGERPRINTS_STORAGE_KEY, fingerprintsPayload],
+      [BROWSER_SHELVES_STORAGE_KEY, shelvesPayload],
+      [BROWSER_READING_STATE_STORAGE_KEY, readingPayload],
+    ]);
+  }
 }
 
 /**
- * Browser preview commits the complete local snapshot in one storage write.
- * Keeping the read/modify/write boundary here mirrors a native transaction:
- * if setItem fails, the previous serialized snapshot remains available for a
- * retry instead of leaving progress and its queue row out of sync.
+ * Browser preview commits domain slices atomically with rollback if setItem
+ * throws (such as QuotaExceededError), keeping readingState, syncQueue, and
+ * books consistent without leaving partial updates behind.
  */
 function updateBrowserState(mutate: (state: BrowserDatabaseState) => boolean | void): boolean {
   const state = readBrowserState();
   if (mutate(state) === false) return false;
   writeBrowserState(state);
+  return true;
+}
+
+function updateBrowserReadingStateSlice(
+  mutate: (slice: BrowserReadingStateSlice) => boolean | void,
+): boolean {
+  const slice = readBrowserReadingStateSlice();
+  if (mutate(slice) === false) return false;
+  const payload = serializeBrowserReadingStatePayload(slice);
+  commitBrowserStorageEntries([[BROWSER_READING_STATE_STORAGE_KEY, payload]]);
   return true;
 }
 
@@ -2921,7 +3458,7 @@ export async function removeServer(serverId: string): Promise<void> {
 
 export async function getServer(): Promise<ServerConfig | null> {
   if (!Capacitor.isNativePlatform()) {
-    return readBrowserState().serverConfig;
+    return readBrowserReadingStateSlice().serverConfig;
   }
   const db = await openDatabase();
   const result = await executeNativeQuery(
@@ -2958,9 +3495,11 @@ function placeholders(count: number): string {
 
 export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncState> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
+    const legacy = readLegacyBrowserState();
+    const seriesFingerprints = readBrowserFingerprintsSlice(legacy);
+    const books = readBrowserBooksSlice(legacy);
     const fingerprints = new Map<number, SeriesFingerprint>();
-    for (const row of Object.values(state.seriesFingerprints ?? {})) {
+    for (const row of Object.values(seriesFingerprints)) {
       if (row.serverId !== serverId) continue;
       const coverToken = String(row.coverToken ?? '');
       fingerprints.set(row.seriesId, {
@@ -2977,7 +3516,7 @@ export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncSt
       });
     }
     const seriesIdsWithBooks = new Set<number>();
-    for (const book of state.books) {
+    for (const book of books) {
       if (book.serverId === serverId && book.remoteAvailable !== false) {
         seriesIdsWithBooks.add(book.seriesId);
       }
@@ -3058,6 +3597,7 @@ export async function reconcileBooks(
     const sameChapterRekeys = new Map<string, string>();
     const staleJournalIds = new Set<string>();
     const remappedSnapshotJournalCleanupIds: string[] = [];
+    const offlineRetainedIds: string[] = [];
     updateBrowserState((state) => {
       const nextFingerprints: Record<string, BrowserSeriesFingerprintRow> = {
         ...(state.seriesFingerprints ?? {}),
@@ -3073,6 +3613,7 @@ export async function reconcileBooks(
           book.id,
           {
             ...withoutRemoteProgressMarkers(book),
+            descriptionHtml: null,
             lastReadAt: normalizeKavitaUtcTimestamp(book.lastReadAt),
             serverId,
           },
@@ -3611,6 +4152,11 @@ export async function reconcileBooks(
         ...merged,
         ...retained,
       ];
+      for (const book of retained) {
+        if (book.remoteAvailable === false && book.id.includes(':offline')) {
+          offlineRetainedIds.push(book.id);
+        }
+      }
       state.seriesFingerprints = nextFingerprints;
       recordLineageRemaps(
         serverId,
@@ -3664,6 +4210,9 @@ export async function reconcileBooks(
           staleJournalIds.add(displacedSourceId);
         }
       }
+    }
+    for (const retainedId of offlineRetainedIds) {
+      staleJournalIds.add(retainedId.replace(/:offline(?:-\d+)?$/, ''));
     }
     await rekeyUnconfirmedUploads(serverId, sameChapterRekeys, {
       deleteBookIds: staleJournalIds,
@@ -5903,7 +6452,7 @@ function createSyncQueueTask(
 
 export async function getReadingState(bookId: string): Promise<StoredReadingState | null> {
   if (!Capacitor.isNativePlatform()) {
-    const state = readBrowserState();
+    const state = readBrowserReadingStateSlice();
     const readingState = state.readingState[bookId];
     if (!readingState) return null;
     return {
@@ -7127,7 +7676,7 @@ export async function confirmSync(
   const localSyncedAt = new Date().toISOString();
   const normalizedServerUpdatedAt = normalizeKavitaUtcTimestamp(serverUpdatedAt) ?? localSyncedAt;
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    updateBrowserReadingStateSlice((state) => {
       const queued = state.syncQueue[bookId];
       if (queued?.revision !== expectedRevision || queued?.updatedAt !== expectedUpdatedAt) {
         return false;
@@ -7212,7 +7761,7 @@ export async function markSyncFailure(
   const errorKey = descriptor?.key ?? null;
   const errorParams = descriptor?.params ? JSON.stringify(descriptor.params) : null;
   if (!Capacitor.isNativePlatform()) {
-    updateBrowserState((state) => {
+    updateBrowserReadingStateSlice((state) => {
       const row = state.syncQueue[bookId];
       if (row?.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) return false;
       row.attemptCount += 1;
@@ -7638,7 +8187,7 @@ function scheduleNativePreferenceFlush(generation: number): void {
 export async function getPreferences(keys: readonly string[]): Promise<Map<string, string>> {
   if (keys.length === 0) return new Map();
   if (!Capacitor.isNativePlatform()) {
-    const { preferences } = readBrowserState();
+    const { preferences } = readBrowserReadingStateSlice();
     const values = new Map<string, string>();
     for (const key of keys) {
       const value = preferences[key];
@@ -7856,7 +8405,7 @@ export async function getPreferencesByPrefix(
 ): Promise<Map<string, string>> {
   if (prefixes.length === 0) return new Map();
   if (!Capacitor.isNativePlatform()) {
-    const { preferences } = readBrowserState();
+    const { preferences } = readBrowserReadingStateSlice();
     return new Map(
       Object.entries(preferences).filter(
         ([key, value]) =>
@@ -7937,7 +8486,7 @@ export async function restoreReadingNotesBackup(
   if (!Capacitor.isNativePlatform()) {
     let restoredBookCount = 0;
     let activeSession = false;
-    updateBrowserState((state) => {
+    updateBrowserReadingStateSlice((state) => {
       if (!shouldCommit()) return false;
       activeSession = true;
       const existing = new Map<string, string>();
@@ -8176,28 +8725,38 @@ export async function setPreferences(preferences: ReadonlyMap<string, string>): 
   if (!Capacitor.isNativePlatform()) {
     let nextTheme: string | undefined;
     let nextMode: string | undefined;
-    updateBrowserState((state) => {
-      for (const [key, value] of preferences) {
-        const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
-        if (parsed && !state.books.some((item) => item.id === parsed.bookId)) {
-          const candidateId = resolveRemappedBookId(parsed.bookId);
-          if (
-            candidateId !== parsed.bookId &&
-            state.books.some((item) => item.id === candidateId)
-          ) {
-            const targetKey = `${parsed.prefix}${candidateId}`;
-            state.preferences[targetKey] =
-              mergeReaderPreferenceValue(parsed.prefix, state.preferences[targetKey], value) ??
-              value;
-            delete state.preferences[key];
-            continue;
-          }
+    if (recentLineageRemaps.size === 0) {
+      updateBrowserReadingStateSlice((state) => {
+        for (const [key, value] of preferences) {
+          state.preferences[key] = value;
         }
-        state.preferences[key] = value;
-      }
-      nextTheme = state.preferences.uiTheme;
-      nextMode = state.preferences.uiMode;
-    });
+        nextTheme = state.preferences.uiTheme;
+        nextMode = state.preferences.uiMode;
+      });
+    } else {
+      updateBrowserState((state) => {
+        for (const [key, value] of preferences) {
+          const parsed = recentLineageRemaps.size > 0 ? matchReaderPreferenceKey(key) : null;
+          if (parsed && !state.books.some((item) => item.id === parsed.bookId)) {
+            const candidateId = resolveRemappedBookId(parsed.bookId);
+            if (
+              candidateId !== parsed.bookId &&
+              state.books.some((item) => item.id === candidateId)
+            ) {
+              const targetKey = `${parsed.prefix}${candidateId}`;
+              state.preferences[targetKey] =
+                mergeReaderPreferenceValue(parsed.prefix, state.preferences[targetKey], value) ??
+                value;
+              delete state.preferences[key];
+              continue;
+            }
+          }
+          state.preferences[key] = value;
+        }
+        nextTheme = state.preferences.uiTheme;
+        nextMode = state.preferences.uiMode;
+      });
+    }
     mirrorBootThemePreferences(preferences, {
       theme: nextTheme,
       mode: nextMode,
@@ -8232,10 +8791,10 @@ export function readBrowserShelfData(serverId: string): {
   libraries: BrowserStoredLibraryRow[];
   shelves: BrowserStoredShelfRow[];
 } {
-  const state = readBrowserState();
+  const slice = readBrowserShelvesSlice();
   return {
-    libraries: state.serverLibraries[serverId] ?? [],
-    shelves: state.shelves[serverId] ?? [],
+    libraries: slice.serverLibraries[serverId] ?? [],
+    shelves: slice.shelves[serverId] ?? [],
   };
 }
 
@@ -8245,16 +8804,21 @@ export function updateBrowserShelfData(
     libraries?: BrowserStoredLibraryRow[];
     shelves?: BrowserStoredShelfRow[];
   } | void,
-): void {
-  updateBrowserState((state) => {
-    if (state.serverConfig?.id !== serverId) return false;
-    const next = mutate({
-      libraries: state.serverLibraries[serverId] ?? [],
-      shelves: state.shelves[serverId] ?? [],
-    });
-    if (next?.libraries !== undefined) state.serverLibraries[serverId] = next.libraries;
-    if (next?.shelves !== undefined) state.shelves[serverId] = next.shelves;
+): boolean {
+  const { serverConfig } = readBrowserReadingStateSlice();
+  if (serverConfig?.id !== serverId) return false;
+  const slice = readBrowserShelvesSlice();
+  const next = mutate({
+    libraries: slice.serverLibraries[serverId] ?? [],
+    shelves: slice.shelves[serverId] ?? [],
   });
+  if (!next || (next.libraries === undefined && next.shelves === undefined)) return false;
+  const nextServerLibraries = { ...slice.serverLibraries };
+  const nextShelves = { ...slice.shelves };
+  if (next.libraries !== undefined) nextServerLibraries[serverId] = next.libraries;
+  if (next.shelves !== undefined) nextShelves[serverId] = next.shelves;
+  const payload = serializeBrowserShelvesPayload(nextServerLibraries, nextShelves);
+  return commitBrowserStorageEntries([[BROWSER_SHELVES_STORAGE_KEY, payload]]);
 }
 
 export async function runNativeShelfTransaction(tasks: capTask[]): Promise<void> {
