@@ -7384,44 +7384,46 @@
       ></button>
     {/if}
 
-    <button
-      bind:this={cornerBookmarkButton}
-      type="button"
-      class="reader-bookmark-corner"
-      class:controls-open={controlsVisible}
-      class:is-bookmarked={pageBookmarked}
-      data-pressed-indicator
-      data-bookmarked={pageBookmarked ? 'true' : undefined}
-      inert={hasOpenReaderPanel()}
-      disabled={!location}
-      aria-pressed={pageBookmarked}
-      aria-label={t('reader.bookmarks.addCurrent')}
-      title={pageBookmarked
-        ? t('reader.bookmarks.removeCurrent')
-        : t('reader.bookmarks.addCurrent')}
-      onclick={toggleCurrentBookmark}
-    >
-      {#if pageBookmarked}
-        <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
-          <path
-            fill="currentColor"
-            fill-rule="evenodd"
-            clip-rule="evenodd"
-            d="M6 3h12a1 1 0 0 1 1 1v17l-7-3.5L5 21V4a1 1 0 0 1 1-1Zm4.5 10.8L7.7 11l1.4-1.4 1.4 1.4 3.8-3.8 1.4 1.4-5.2 5.2Z"
-          />
-        </svg>
-      {:else}
-        <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
-          <path
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.75"
-            stroke-linejoin="round"
-            d="M6 3.75h12c.41 0 .75.34.75.75v15.65L12 16.75l-6.75 3.4V4.5c0-.41.34-.75.75-.75Z"
-          />
-        </svg>
-      {/if}
-    </button>
+    {#if appearance.readingShortcuts}
+      <button
+        bind:this={cornerBookmarkButton}
+        type="button"
+        class="reader-bookmark-corner"
+        class:controls-open={controlsVisible}
+        class:is-bookmarked={pageBookmarked}
+        data-pressed-indicator
+        data-bookmarked={pageBookmarked ? 'true' : undefined}
+        inert={hasOpenReaderPanel()}
+        disabled={!location}
+        aria-pressed={pageBookmarked}
+        aria-label={t('reader.bookmarks.addCurrent')}
+        title={pageBookmarked
+          ? t('reader.bookmarks.removeCurrent')
+          : t('reader.bookmarks.addCurrent')}
+        onclick={toggleCurrentBookmark}
+      >
+        {#if pageBookmarked}
+          <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path
+              fill="currentColor"
+              fill-rule="evenodd"
+              clip-rule="evenodd"
+              d="M6 3h12a1 1 0 0 1 1 1v17l-7-3.5L5 21V4a1 1 0 0 1 1-1Zm4.5 10.8L7.7 11l1.4-1.4 1.4 1.4 3.8-3.8 1.4 1.4-5.2 5.2Z"
+            />
+          </svg>
+        {:else}
+          <svg class="reader-bookmark-corner-icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+              stroke-linejoin="round"
+              d="M6 3.75h12c.41 0 .75.34.75.75v15.65L12 16.75l-6.75 3.4V4.5c0-.41.34-.75.75-.75Z"
+            />
+          </svg>
+        {/if}
+      </button>
+    {/if}
 
     {#if controlsVisible}
       <div
@@ -8162,6 +8164,16 @@
                 onchange={(event) => updateAppearance({ progressBar: event.currentTarget.checked })}
               />
               {t('reader.appearance.progressBar')}
+            </label>
+            <label class="mt-4 flex min-h-12 items-center gap-3">
+              <input
+                class="checkbox shrink-0"
+                type="checkbox"
+                checked={appearance.readingShortcuts}
+                onchange={(event) =>
+                  updateAppearance({ readingShortcuts: event.currentTarget.checked })}
+              />
+              {t('reader.appearance.readingShortcuts')}
             </label>
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
@@ -9237,21 +9249,23 @@
       {/if}
     </div>
 
-    <button
-      class="reader-progress-reveal btn btn-sm preset-tonal-surface"
-      class:opacity-0={controlsVisible}
-      class:pointer-events-none={controlsVisible}
-      type="button"
-      inert={controlsVisible || hasOpenReaderPanel()}
-      aria-label={footerVisible
-        ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
-        : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
-      aria-pressed={footerVisible}
-      title={footerVisible ? t('reader.hideReadingDetails') : t('reader.showReadingDetails')}
-      onclick={toggleFooter}
-    >
-      <span dir="ltr">{currentProgressLabel()}</span>
-    </button>
+    {#if appearance.readingShortcuts}
+      <button
+        class="reader-progress-reveal btn btn-sm preset-tonal-surface"
+        class:opacity-0={controlsVisible}
+        class:pointer-events-none={controlsVisible}
+        type="button"
+        inert={controlsVisible || hasOpenReaderPanel()}
+        aria-label={footerVisible
+          ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
+          : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
+        aria-pressed={footerVisible}
+        title={footerVisible ? t('reader.hideReadingDetails') : t('reader.showReadingDetails')}
+        onclick={toggleFooter}
+      >
+        <span dir="ltr">{currentProgressLabel()}</span>
+      </button>
+    {/if}
 
     <div
       class="reader-bottom-reveal"

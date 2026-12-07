@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: defer inactive root views and download modules
+- feat(reader): add setting to hide floating reading shortcuts
 - fix(reader): prevent skipping final chapter page on subpixel scroll
 
 ## 0.7.0

@@ -7676,4 +7676,50 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     ).toBe(5);
     expect(searchDock.querySelector('.reader-search-bar-meta[dir="ltr"]')).not.toBeNull();
   });
+
+  it('hides the corner bookmark button and floating progress pill when Show reading shortcuts is turned off', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:reading-shortcuts',
+        bookId: 'book-reading-shortcuts',
+        title: 'Reading Shortcuts Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).not.toBeNull();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    const shortcutsCheckbox = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Show reading shortcuts'))
+      ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    expect(shortcutsCheckbox).not.toBeNull();
+    expect(shortcutsCheckbox?.checked).toBe(true);
+
+    shortcutsCheckbox!.checked = false;
+    shortcutsCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).toBeNull();
+
+    shortcutsCheckbox!.checked = true;
+    shortcutsCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+
+    expect(target.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(target.querySelector('.reader-progress-reveal')).not.toBeNull();
+  });
 });

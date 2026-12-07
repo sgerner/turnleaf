@@ -107,6 +107,7 @@ describe('appearance serialization', () => {
           publisherStyles: 'no',
           hyphenation: 'yes',
           progressBar: null,
+          readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',
         }),
@@ -135,6 +136,13 @@ describe('appearance serialization', () => {
   it('defaults the progress bar on', () => {
     expect(parseAppearance('{}').progressBar).toBe(true);
     expect(parseAppearance('{"progressBar":false}').progressBar).toBe(false);
+  });
+
+  it('defaults reading shortcuts on while preserving an explicit opt-out', () => {
+    expect(defaultAppearance.readingShortcuts).toBe(true);
+    expect(parseAppearance('{}').readingShortcuts).toBe(true);
+    expect(parseAppearance('{"readingShortcuts":null}').readingShortcuts).toBe(true);
+    expect(parseAppearance('{"readingShortcuts":false}').readingShortcuts).toBe(false);
   });
 
   it('defaults keeping the screen awake off', () => {
