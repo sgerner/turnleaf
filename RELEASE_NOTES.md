@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align workflow Node.js runtimes and validators with .nvmrc
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

@@ -1,4 +1,4 @@
-import { lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { lstat, readdir, readFile, readlink, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,6 +65,50 @@ const EXPECTED_PR_CONCURRENCY_GROUP =
   "${{ github.workflow }}-${{ (github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) && github.event.pull_request.number) || github.run_id }}";
 const EXPECTED_PR_CANCEL_IN_PROGRESS =
   "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
+const NVMRC_VERSION_PATTERN = /^v?(\d+(?:\.\d+(?:\.\d+)?)?)$/;
+const NODE_RUNTIME_COMMAND_PATTERN =
+  /(?:^|[;&|(\n`]|&&|\|\||\$\()\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*(?:node|npm|npx)(?=\s|$|[;&|)`])/m;
+
+function parseNvmrcPin(rawContent) {
+  const nonEmptyLines = String(rawContent ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (nonEmptyLines.length !== 1) {
+    return null;
+  }
+  const value = nonEmptyLines[0];
+  return NVMRC_VERSION_PATTERN.test(value) ? value : null;
+}
+
+function readNvmrcPinFromDir(dir) {
+  if (!dir) {
+    return { exists: false, version: null, valid: true };
+  }
+  const nvmrcPath = join(dir, '.nvmrc');
+  if (!existsSync(nvmrcPath)) {
+    return { exists: false, version: null, valid: true };
+  }
+  try {
+    const version = parseNvmrcPin(readFileSync(nvmrcPath, 'utf8'));
+    return { exists: true, version, valid: version !== null };
+  } catch {
+    return { exists: true, version: null, valid: false };
+  }
+}
+
+function stepInvokesNodeRuntime(scriptText) {
+  if (typeof scriptText !== 'string' || !scriptText.trim()) {
+    return false;
+  }
+  const withoutComments = scriptText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  return NODE_RUNTIME_COMMAND_PATTERN.test(withoutComments);
+}
 
 function readAnyScalarString(entry, aliasCtx) {
   const rawValueNode = entry?.valueWrapper?.children?.[0] ?? null;
@@ -862,9 +906,20 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     pinRegistry = new Map(),
     referencedManifests = null,
     dockerfile = false,
+    nvmrcVersion = undefined,
   } = options;
   if (dockerfile || isDockerfilePath(filePath)) {
     return auditDockerfileContent(content, filePath, { pinRegistry });
+  }
+
+  let expectedNodeVersion = null;
+  if (typeof nvmrcVersion === 'string' && nvmrcVersion.trim() !== '') {
+    expectedNodeVersion = nvmrcVersion.trim();
+  } else if (nvmrcVersion === undefined && cwd) {
+    const nvmrcInfo = readNvmrcPinFromDir(cwd);
+    if (nvmrcInfo.exists && nvmrcInfo.valid) {
+      expectedNodeVersion = nvmrcInfo.version;
+    }
   }
 
   const violations = [];
@@ -1167,6 +1222,84 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       return false;
     }
     return /^actions\/checkout(?:@|\/|$)/i.test(resolvedValueNode.value.trim());
+  }
+
+  function isActionsSetupNodeUses(entry, aliasCtx) {
+    const rawValueNode = entry.valueWrapper?.children?.[0] ?? null;
+    if (!rawValueNode || isMultilineScalar(rawValueNode)) return false;
+    const { node: resolvedValueNode, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+    if (invalidAlias || !resolvedValueNode || isMultilineScalar(resolvedValueNode)) return false;
+    if (
+      !INLINE_SCALAR_NODE_TYPES.has(resolvedValueNode.type) ||
+      typeof resolvedValueNode.value !== 'string'
+    ) {
+      return false;
+    }
+    return /^actions\/setup-node(?:@|\/|$)/i.test(resolvedValueNode.value.trim());
+  }
+
+  function readStepWithEntries(stepEntries, aliasCtx) {
+    const withMap = new Map();
+    for (const withEntry of stepEntries) {
+      if (withEntry.keyName !== 'with') continue;
+      const rawWithNode = withEntry.valueWrapper?.children?.[0] ?? null;
+      if (!rawWithNode) continue;
+      const unwrappedWith = unwrapNode(rawWithNode, aliasCtx);
+      if (unwrappedWith.invalidAlias || !isMappingNode(unwrappedWith.node)) continue;
+      const withLine = getEntryLine(withEntry);
+      const withOriginLine = rawWithNode.type === 'alias' ? withLine : withEntry.originLine;
+      for (const field of collectMappingEntries(unwrappedWith.node, aliasCtx, withOriginLine)) {
+        const scalar = readAnyScalarString(field, aliasCtx);
+        withMap.set(field.keyName, {
+          value: scalar?.value ?? null,
+          line: scalar?.line ?? getEntryLine(field, withLine),
+        });
+      }
+    }
+    return withMap;
+  }
+
+  function auditSetupNodeStep(stepEntries, usesEntry, aliasCtx, { jobId, hasCheckout }) {
+    const usesLine = getEntryLine(usesEntry);
+    const withMap = readStepWithEntries(stepEntries, aliasCtx);
+    const nodeVersionFile = withMap.get('node-version-file') ?? null;
+    const nodeVersion = withMap.get('node-version') ?? null;
+
+    if (hasCheckout) {
+      if (nodeVersion) {
+        violations.push({
+          filePath,
+          line: nodeVersion.line,
+          reason: `actions/setup-node in checked-out job "${jobId}" must use with.node-version-file: .nvmrc instead of hardcoded with.node-version`,
+        });
+      }
+      if (!nodeVersionFile || (nodeVersionFile.value ?? '').trim() !== '.nvmrc') {
+        violations.push({
+          filePath,
+          line: nodeVersionFile?.line ?? usesLine,
+          reason: `actions/setup-node in checked-out job "${jobId}" must set with.node-version-file: .nvmrc`,
+        });
+      }
+      return;
+    }
+
+    if (nodeVersionFile) {
+      violations.push({
+        filePath,
+        line: nodeVersionFile.line,
+        reason: `actions/setup-node in checkout-free job "${jobId}" must pin with.node-version to "${expectedNodeVersion}" from .nvmrc instead of node-version-file`,
+      });
+      return;
+    }
+
+    const pinnedVersion = (nodeVersion?.value ?? '').trim();
+    if (!nodeVersion || pinnedVersion !== expectedNodeVersion) {
+      violations.push({
+        filePath,
+        line: nodeVersion?.line ?? usesLine,
+        reason: `actions/setup-node in checkout-free job "${jobId}" must pin with.node-version to "${expectedNodeVersion}" from .nvmrc (got "${pinnedVersion || 'missing'}")`,
+      });
+    }
   }
 
   function auditCheckoutPersistCredentials(stepEntries, usesEntry, aliasCtx) {
@@ -1675,7 +1808,11 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     }
   }
 
-  function auditStepsSequence(stepsEntry, aliasCtx) {
+  function auditStepsSequence(
+    stepsEntry,
+    aliasCtx,
+    { isWorkflowJob = false, jobId = null, hasContainer = false } = {},
+  ) {
     const rawStepsNode = stepsEntry.valueWrapper?.children?.[0] ?? null;
     if (!rawStepsNode) return;
 
@@ -1686,6 +1823,9 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       rawStepsNode.type === 'alias'
         ? (stepsEntry.originLine ?? getNodeLine(rawStepsNode))
         : stepsEntry.originLine;
+
+    let hasCheckout = false;
+    let hasSetupNode = false;
 
     for (const seqItemNode of resolvedStepsNode.children ?? []) {
       const rawStepNode = seqItemNode.children?.[0] ?? null;
@@ -1708,6 +1848,34 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
           });
           if (usesValid && isActionsCheckoutUses(entry, aliasCtx)) {
             auditCheckoutPersistCredentials(stepEntries, entry, aliasCtx);
+            hasCheckout = true;
+          } else if (usesValid && isActionsSetupNodeUses(entry, aliasCtx)) {
+            if (isWorkflowJob && expectedNodeVersion !== null) {
+              auditSetupNodeStep(stepEntries, entry, aliasCtx, { jobId, hasCheckout });
+            }
+            hasSetupNode = true;
+          }
+        }
+      }
+
+      if (isWorkflowJob && !hasContainer && expectedNodeVersion !== null && !hasSetupNode) {
+        const runEntry = stepEntries.find((candidate) => candidate.keyName === 'run');
+        const runScalar = readAnyScalarString(runEntry, aliasCtx);
+        if (runScalar && stepInvokesNodeRuntime(runScalar.value)) {
+          violations.push({
+            filePath,
+            line: runScalar.line,
+            reason: `step in job "${jobId}" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime`,
+          });
+        } else {
+          const withMap = readStepWithEntries(stepEntries, aliasCtx);
+          const scriptEntry = withMap.get('script');
+          if (scriptEntry?.value && stepInvokesNodeRuntime(scriptEntry.value)) {
+            violations.push({
+              filePath,
+              line: scriptEntry.line,
+              reason: `step in job "${jobId}" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime`,
+            });
           }
         }
       }
@@ -2099,6 +2267,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
           auditJobTimeoutMinutes(jobEntry, jobFields, aliasCtx, filePath, violations, { jobLine });
 
+          const hasContainer = jobFields.some((candidate) => candidate.keyName === 'container');
           for (const jobField of jobFields) {
             if (jobField.keyName === 'uses') {
               auditUsesEntry(jobField, aliasCtx, 'reusable-workflow');
@@ -2107,7 +2276,11 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
             } else if (jobField.keyName === 'services') {
               auditJobServicesEntry(jobField, aliasCtx);
             } else if (jobField.keyName === 'steps') {
-              auditStepsSequence(jobField, aliasCtx);
+              auditStepsSequence(jobField, aliasCtx, {
+                isWorkflowJob: true,
+                jobId: jobEntry.keyName,
+                hasContainer,
+              });
             }
           }
         }
@@ -2462,6 +2635,15 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
 
   let totalChecked = 0;
   const pinRegistry = new Map();
+  const nvmrcInfo = readNvmrcPinFromDir(resolvedCwd);
+  if (nvmrcInfo.exists && !nvmrcInfo.valid) {
+    violations.push({
+      filePath: '.nvmrc',
+      line: 1,
+      reason: '.nvmrc must pin a valid single-line Node.js version',
+    });
+  }
+  const resolvedNvmrcVersion = nvmrcInfo.exists && nvmrcInfo.valid ? nvmrcInfo.version : null;
 
   for (let index = 0; index < workflowQueue.length; index += 1) {
     const current = workflowQueue[index];
@@ -2473,6 +2655,7 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
       pinRegistry,
       referencedManifests,
       dockerfile: current.kind === 'dockerfile',
+      nvmrcVersion: resolvedNvmrcVersion,
     });
     totalChecked += result.checkedCount;
     violations.push(...result.violations);

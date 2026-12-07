@@ -691,6 +691,80 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
+  const buildSetupNodeIndex = buildSteps.findIndex((step) =>
+    Boolean(step.uses && /^actions\/setup-node(?:@|\/|$)/i.test(step.uses)),
+  );
+  const buildPreflightIndex = buildSteps.findIndex((step) =>
+    Boolean(
+      step.run && /\bnode\s+(?:\.\/)?scripts\/github-release\.mjs\s+preflight\b/.test(step.run),
+    ),
+  );
+  const firstBuildNodeStepIndex = buildSteps.findIndex((step) =>
+    Boolean(
+      (step.run && /\b(?:node|npm|npx)\b/.test(step.run)) ||
+      (step.with.get('script') && /\b(?:node|npm|npx)\b/.test(step.with.get('script'))),
+    ),
+  );
+
+  if (firstBuildNodeStepIndex !== -1 || buildPreflightIndex !== -1 || buildSetupNodeIndex !== -1) {
+    if (
+      buildSetupNodeIndex === -1 ||
+      (earlyMasterIndex !== -1 && buildSetupNodeIndex <= earlyMasterIndex) ||
+      (buildPreflightIndex !== -1 && buildSetupNodeIndex >= buildPreflightIndex) ||
+      (firstBuildNodeStepIndex !== -1 && buildSetupNodeIndex > firstBuildNodeStepIndex)
+    ) {
+      violations.push({
+        filePath,
+        line:
+          buildSetupNodeIndex !== -1
+            ? buildSteps[buildSetupNodeIndex].line
+            : firstBuildNodeStepIndex !== -1
+              ? buildSteps[firstBuildNodeStepIndex].line
+              : buildJobLine,
+        reason:
+          'build-release-apk must run actions/setup-node after confirm_current_master and before github-release.mjs preflight or any node/npm/npx step',
+      });
+    } else {
+      const buildSetupNodeStep = buildSteps[buildSetupNodeIndex];
+      if (
+        buildSetupNodeStep.with.get('node-version-file') !== '.nvmrc' ||
+        buildSetupNodeStep.with.has('node-version')
+      ) {
+        violations.push({
+          filePath,
+          line: buildSetupNodeStep.line,
+          reason:
+            'actions/setup-node in build-release-apk must set with.node-version-file: .nvmrc instead of hardcoded with.node-version',
+        });
+      }
+      const earlyMasterUsesSkipOutput =
+        earlyMasterIndex !== -1 &&
+        /\bis_current=false\b/.test(buildSteps[earlyMasterIndex].run ?? '');
+      if (earlyMasterUsesSkipOutput) {
+        const setupOrClauses = buildSetupNodeStep.ifCondition
+          ? splitTopLevelOrClauses(buildSetupNodeStep.ifCondition)
+          : null;
+        if (
+          !buildSetupNodeStep.ifCondition ||
+          !setupOrClauses ||
+          setupOrClauses.length !== 1 ||
+          /\balways\s*\(\s*\)/.test(buildSetupNodeStep.ifCondition) ||
+          !/steps\.confirm_current_master\.outputs\.is_current\s*==\s*'true'/.test(
+            buildSetupNodeStep.ifCondition,
+          ) ||
+          /already_released/.test(buildSetupNodeStep.ifCondition)
+        ) {
+          violations.push({
+            filePath,
+            line: buildSetupNodeStep.ifLine ?? buildSetupNodeStep.line,
+            reason:
+              "actions/setup-node in build-release-apk must guard execution on steps.confirm_current_master.outputs.is_current == 'true'",
+          });
+        }
+      }
+    }
+  }
+
   for (const step of buildSteps) {
     if (step.uses?.startsWith('actions/attest-build-provenance@')) {
       violations.push({
@@ -1237,6 +1311,70 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
             'actions/checkout in publish-github-release must run unconditionally and pin ref to ${{ needs.build-release-apk.outputs.tested_revision }}',
         });
       }
+      if (step.with.has('sparse-checkout')) {
+        const sparseEntries = (step.with.get('sparse-checkout') ?? '')
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+        if (!sparseEntries.includes('.nvmrc')) {
+          violations.push({
+            filePath,
+            line: step.line,
+            reason:
+              'actions/checkout sparse-checkout in publish-github-release must include .nvmrc',
+          });
+        }
+      }
+    }
+  }
+
+  const publishSetupNodeIndex = publishSteps.findIndex((step) =>
+    Boolean(step.uses && /^actions\/setup-node(?:@|\/|$)/i.test(step.uses)),
+  );
+  if (
+    publishSetupNodeIndex === -1 ||
+    (checkoutSteps.length > 0 && publishSetupNodeIndex <= checkoutSteps[0].index) ||
+    (firstPublishScriptIndex !== -1 && publishSetupNodeIndex > firstPublishScriptIndex) ||
+    publishSetupNodeIndex >= firstVerifyIndex
+  ) {
+    violations.push({
+      filePath,
+      line:
+        publishSetupNodeIndex !== -1
+          ? publishSteps[publishSetupNodeIndex].line
+          : firstPublishScriptIndex !== -1
+            ? publishSteps[firstPublishScriptIndex].line
+            : publishJobLine,
+      reason:
+        'publish-github-release must run actions/setup-node after actions/checkout and before verify-release-apk.mjs or any node/npm/npx step',
+    });
+  } else {
+    const publishSetupNodeStep = publishSteps[publishSetupNodeIndex];
+    if (publishSetupNodeStep.ifCondition !== null) {
+      violations.push({
+        filePath,
+        line: publishSetupNodeStep.ifLine ?? publishSetupNodeStep.line,
+        reason: 'actions/setup-node in publish-github-release must run unconditionally',
+      });
+    }
+    if (
+      publishSetupNodeStep.with.get('node-version-file') !== '.nvmrc' ||
+      publishSetupNodeStep.with.has('node-version')
+    ) {
+      violations.push({
+        filePath,
+        line: publishSetupNodeStep.line,
+        reason:
+          'actions/setup-node in publish-github-release must set with.node-version-file: .nvmrc instead of hardcoded with.node-version',
+      });
+    }
+    if (publishSetupNodeStep.with.has('cache')) {
+      violations.push({
+        filePath,
+        line: publishSetupNodeStep.line,
+        reason:
+          'actions/setup-node in publish-github-release must omit cache because sparse-checkout excludes package-lock.json',
+      });
     }
   }
 

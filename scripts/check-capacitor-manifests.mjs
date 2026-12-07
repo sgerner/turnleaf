@@ -1087,6 +1087,9 @@ export function validateCapacitorManifests(rootDir = projectRoot) {
   const iosState = readIosManifestState(rootDir);
   const iosResult = validateIosManifests({
     ...iosState,
+    packageNodeEngines: iosState.packageNodeEngines ?? null,
+    nvmrcExists: Boolean(iosState.nvmrcExists),
+    nvmrcContent: iosState.nvmrcContent ?? '',
     packageLockExists: Boolean(iosState.packageLockExists),
     packageLockContent: iosState.packageLockContent ?? '',
   });

@@ -32,11 +32,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 53 pinned uses steps', async () => {
+  it('passes on all repository workflows with 57 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(5);
-    expect(result.checkedCount).toBe(53);
+    expect(result.checkedCount).toBe(57);
     expect(result.violations).toEqual([]);
   });
 
@@ -169,7 +169,10 @@ describe('workflow SHA pin verification', () => {
       const stepsSeq = gateJob.children.find(
         (item) => item.children[0].children[0].value === 'steps',
       ).children[1].children[0];
-      return stepsSeq.children[0].children[0].children.find(
+      const runStep = stepsSeq.children.find((stepItem) =>
+        stepItem.children[0].children.some((item) => item.children[0].children[0].value === 'run'),
+      );
+      return runStep.children[0].children.find(
         (item) => item.children[0].children[0].value === 'run',
       ).children[1].children[0].value;
     };
@@ -1227,8 +1230,16 @@ describe('workflow SHA pin verification', () => {
                 (stepField) => stepField.children[0].children[0].value === 'uses',
               ),
             )
-            .filter(Boolean);
-          expect(stepUses, `${fileName} gate "${jobId}" must remain checkout-free`).toEqual([]);
+            .filter(Boolean)
+            .map((usesItem) => usesItem.children[1].children[0].value);
+          expect(
+            stepUses.filter((uses) => /^actions\/checkout(?:@|\/|$)/i.test(uses)),
+            `${fileName} gate "${jobId}" must remain checkout-free`,
+          ).toEqual([]);
+          expect(
+            stepUses,
+            `${fileName} gate "${jobId}" must only use pinned actions/setup-node`,
+          ).toEqual([expect.stringMatching(/^actions\/setup-node@[0-9a-f]{40}$/)]);
         }
         if (fileName === 'dependency-review.yml' && jobId === 'scan-dependencies') {
           expect(jobPermEntries).toEqual([['contents', 'read']]);
@@ -1990,5 +2001,135 @@ describe('workflow SHA pin verification', () => {
         reason: 'job "duplicate" timeout-minutes must be an integer between 1 and 360',
       },
     ]);
+  });
+
+  it('enforces .nvmrc Node.js runtime alignment, setup-node ordering, and gate node-version parity', async () => {
+    // 1. Checked-out job running node before actions/setup-node fails with file and line diagnostics
+    const unpinnedBeforeSetup = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with: { persist-credentials: false }',
+      '      - run: node scripts/detect-ios-changes.mjs',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      '          node-version-file: .nvmrc',
+    ].join('\n');
+    const beforeSetupResult = auditWorkflowContent(
+      unpinnedBeforeSetup,
+      '.github/workflows/ci.yml',
+      {
+        nvmrcVersion: '22',
+      },
+    );
+    expect(beforeSetupResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'step in job "build" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+    ]);
+
+    // 2. Checked-out job hardcoding node-version instead of node-version-file: .nvmrc fails
+    const hardcodedNode = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with: { persist-credentials: false }',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      '          node-version: 22',
+      '      - run: npm ci',
+    ].join('\n');
+    const hardcodedResult = auditWorkflowContent(hardcodedNode, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    expect(hardcodedResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 12,
+        reason:
+          'actions/setup-node in checked-out job "build" must use with.node-version-file: .nvmrc instead of hardcoded with.node-version',
+      },
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'actions/setup-node in checked-out job "build" must set with.node-version-file: .nvmrc',
+      },
+    ]);
+
+    // 3. Checkout-free gate job drifting from .nvmrc fails with exact line number
+    const driftedGate = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  ci-gate:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { actions: read }',
+      '    steps:',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      "          node-version: '20'",
+      '      - run: node -e "console.log(process.version)"',
+    ].join('\n');
+    const driftedGateResult = auditWorkflowContent(driftedGate, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    expect(driftedGateResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'actions/setup-node in checkout-free job "ci-gate" must pin with.node-version to "22" from .nvmrc (got "20")',
+      },
+    ]);
+
+    // 4. Temp repo with .nvmrc catches gate drift via checkWorkflowPins()
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-nvmrc-pins-'));
+    try {
+      const tempWorkflowsDir = join(tempRepo, '.github', 'workflows');
+      await mkdir(tempWorkflowsDir, { recursive: true });
+      await writeFile(join(tempRepo, '.nvmrc'), '24\n');
+      await writeFile(
+        join(tempWorkflowsDir, 'gate.yml'),
+        [
+          'concurrency: { group: gate, cancel-in-progress: false }',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
+          '    permissions: { actions: read }',
+          '    steps:',
+          '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+          '        with:',
+          "          node-version: '22'",
+          '      - run: node -v',
+        ].join('\n'),
+      );
+      const repoResult = await checkWorkflowPins({ workflowsDir: tempWorkflowsDir, cwd: tempRepo });
+      expect(repoResult.ok).toBe(false);
+      expect(repoResult.violations).toEqual([
+        {
+          filePath: '.github/workflows/gate.yml',
+          line: 10,
+          reason:
+            'actions/setup-node in checkout-free job "gate" must pin with.node-version to "24" from .nvmrc (got "22")',
+        },
+      ]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
   });
 });

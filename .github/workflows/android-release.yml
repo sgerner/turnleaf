@@ -102,6 +102,13 @@ jobs:
           fi
           echo "is_current=true" >> "$GITHUB_OUTPUT"
 
+      - name: Set up Node.js
+        if: steps.confirm_current_master.outputs.is_current == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
       - name: Check for existing release
         if: steps.confirm_current_master.outputs.is_current == 'true'
         id: release_preflight
@@ -109,13 +116,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TESTED_REVISION: ${{ env.TESTED_REVISION }}
         run: node scripts/github-release.mjs preflight
-
-      - name: Set up Node.js
-        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
 
       - name: Check shipping release inputs
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'
@@ -596,6 +596,7 @@ jobs:
           ref: ${{ needs.build-release-apk.outputs.tested_revision }}
           persist-credentials: false
           sparse-checkout: |
+            .nvmrc
             scripts/github-release.mjs
             scripts/verify-release-apk.mjs
             scripts/android-build.mjs
@@ -607,6 +608,11 @@ jobs:
             android/variables.gradle
             package.json
           sparse-checkout-cone-mode: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
 
       - name: Download tested release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

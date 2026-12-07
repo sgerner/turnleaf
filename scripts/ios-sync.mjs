@@ -1095,8 +1095,130 @@ function validateCapacitorLockstep({
   }
 }
 
+const MIN_NODE_SQLITE_VERSION = [22, 5, 0];
+
+function compareSemverTriples(left, right) {
+  for (let i = 0; i < 3; i += 1) {
+    if (left[i] !== right[i]) {
+      return left[i] - right[i];
+    }
+  }
+  return 0;
+}
+
+function parseNvmrcVersion(rawContent) {
+  const nonEmptyLines = String(rawContent ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (nonEmptyLines.length !== 1) {
+    return null;
+  }
+  const match = /^v?(\d+)(?:\.(\d+)(?:\.(\d+))?)?$/.exec(nonEmptyLines[0]);
+  if (!match) {
+    return null;
+  }
+  return {
+    raw: nonEmptyLines[0],
+    major: Number(match[1]),
+    minor: match[2] !== undefined ? Number(match[2]) : null,
+    patch: match[3] !== undefined ? Number(match[3]) : null,
+  };
+}
+
+function parseNodeEngineRange(rangeSpec) {
+  if (typeof rangeSpec !== 'string') {
+    return null;
+  }
+  const normalized = rangeSpec.trim().replace(/\s+/g, ' ');
+  const caretMatch = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(normalized);
+  if (caretMatch) {
+    const major = Number(caretMatch[1]);
+    return {
+      min: [major, Number(caretMatch[2]), Number(caretMatch[3])],
+      maxExclusive: [major + 1, 0, 0],
+    };
+  }
+  const boundedMatch = /^>=(\d+)\.(\d+)\.(\d+)\s+<(\d+)(?:\.(\d+)(?:\.(\d+))?)?$/.exec(normalized);
+  if (boundedMatch) {
+    return {
+      min: [Number(boundedMatch[1]), Number(boundedMatch[2]), Number(boundedMatch[3])],
+      maxExclusive: [
+        Number(boundedMatch[4]),
+        boundedMatch[5] !== undefined ? Number(boundedMatch[5]) : 0,
+        boundedMatch[6] !== undefined ? Number(boundedMatch[6]) : 0,
+      ],
+    };
+  }
+  return null;
+}
+
+export function validateNodeEngineParity({
+  nvmrcExists,
+  nvmrcContent = '',
+  packageNodeEngines = null,
+  errors,
+}) {
+  if (!nvmrcExists) {
+    errors.push('Missing Node.js runtime pin at .nvmrc.');
+    return;
+  }
+
+  const nvmrc = parseNvmrcVersion(nvmrcContent);
+  if (!nvmrc) {
+    errors.push('.nvmrc must declare a single-line Node.js version (for example "22").');
+    return;
+  }
+
+  if (typeof packageNodeEngines !== 'string' || packageNodeEngines.trim() === '') {
+    errors.push(
+      `package.json must declare engines.node within the .nvmrc major range (${nvmrc.major}.x) requiring >=22.5.0.`,
+    );
+    return;
+  }
+
+  const parsedRange = parseNodeEngineRange(packageNodeEngines);
+  if (!parsedRange) {
+    errors.push(
+      `package.json engines.node ("${packageNodeEngines}") must declare a bounded major range (for example ">=22.5.0 <23.0.0" or "^22.5.0") matching .nvmrc (${nvmrc.raw}).`,
+    );
+    return;
+  }
+
+  if (
+    parsedRange.min[0] !== nvmrc.major ||
+    compareSemverTriples(parsedRange.maxExclusive, [nvmrc.major + 1, 0, 0]) !== 0
+  ) {
+    errors.push(
+      `package.json engines.node ("${packageNodeEngines}") does not stay within .nvmrc (${nvmrc.raw}) major range ${nvmrc.major}.x.`,
+    );
+    return;
+  }
+
+  if (compareSemverTriples(parsedRange.min, MIN_NODE_SQLITE_VERSION) < 0) {
+    errors.push(
+      `package.json engines.node ("${packageNodeEngines}") must require at least Node.js >=22.5.0 for node:sqlite.`,
+    );
+    return;
+  }
+
+  if (nvmrc.minor !== null) {
+    const nvmrcTriple = [nvmrc.major, nvmrc.minor, nvmrc.patch ?? 0];
+    if (
+      compareSemverTriples(nvmrcTriple, parsedRange.min) < 0 ||
+      compareSemverTriples(nvmrcTriple, parsedRange.maxExclusive) >= 0
+    ) {
+      errors.push(
+        `.nvmrc (${nvmrc.raw}) does not satisfy package.json engines.node ("${packageNodeEngines}").`,
+      );
+    }
+  }
+}
+
 function validatePackageLockVersionParity({
   packageVersion,
+  packageNodeEngines,
   packageLockExists,
   packageLockContent = '',
   errors,
@@ -1150,10 +1272,26 @@ function validatePackageLockVersionParity({
       `package-lock.json packages[""].version (${rootPackageVersion ?? 'missing'}) does not match package.json version ${packageVersion}.`,
     );
   }
+
+  if (packageNodeEngines !== undefined) {
+    const rootPackageNodeEngines =
+      typeof rootPackageEntry.engines?.node === 'string' &&
+      rootPackageEntry.engines.node.trim() !== ''
+        ? rootPackageEntry.engines.node.trim()
+        : null;
+    if (rootPackageNodeEngines !== packageNodeEngines) {
+      errors.push(
+        `package-lock.json packages[""].engines.node (${rootPackageNodeEngines ?? 'missing'}) does not match package.json engines.node (${packageNodeEngines ?? 'missing'}).`,
+      );
+    }
+  }
 }
 
 export function validateIosManifests({
   packageVersion,
+  packageNodeEngines,
+  nvmrcExists,
+  nvmrcContent,
   capacitorIosVersion,
   capacitorDeclaredVersions,
   capacitorInstalledVersions,
@@ -1179,9 +1317,18 @@ export function validateIosManifests({
     capacitorInstalledVersions,
     errors,
   });
+  if (nvmrcExists !== undefined || nvmrcContent !== undefined || packageNodeEngines !== undefined) {
+    validateNodeEngineParity({
+      nvmrcExists: nvmrcExists ?? true,
+      nvmrcContent: nvmrcContent ?? '',
+      packageNodeEngines: packageNodeEngines ?? null,
+      errors,
+    });
+  }
   if (packageLockExists !== undefined || packageLockContent !== undefined) {
     validatePackageLockVersionParity({
       packageVersion,
+      packageNodeEngines,
       packageLockExists: packageLockExists ?? true,
       packageLockContent: packageLockContent ?? '',
       errors,
@@ -1500,6 +1647,13 @@ export function readIosManifestState(rootDir = projectRoot) {
   const packageLockPath = join(rootDir, 'package-lock.json');
   const hasPackageLock = existsSync(packageLockPath);
   const shouldCheckPackageLock = hasPackageLock || hasCapacitorConfig || hasPackageDependencies;
+  const nvmrcPath = join(rootDir, '.nvmrc');
+  const hasNvmrc = existsSync(nvmrcPath);
+  const shouldCheckNvmrc = hasNvmrc || hasCapacitorConfig || hasPackageDependencies;
+  const packageNodeEngines =
+    typeof packageJson.engines?.node === 'string' && packageJson.engines.node.trim() !== ''
+      ? packageJson.engines.node.trim()
+      : null;
   const packageSwiftPath = join(rootDir, 'ios', 'App', 'CapApp-SPM', 'Package.swift');
   const packageSwiftContent = readFileSync(packageSwiftPath, 'utf8');
   const pbxprojPath = join(rootDir, 'ios', 'App', 'App.xcodeproj', 'project.pbxproj');
@@ -1525,6 +1679,10 @@ export function readIosManifestState(rootDir = projectRoot) {
 
   return {
     packageVersion: resolvedPlugins ? resolvedPlugins.packageVersion : packageJson.version,
+    packageNodeEngines: shouldCheckNvmrc ? packageNodeEngines : undefined,
+    nvmrcPath,
+    nvmrcExists: shouldCheckNvmrc ? hasNvmrc : undefined,
+    nvmrcContent: hasNvmrc ? readFileSync(nvmrcPath, 'utf8') : shouldCheckNvmrc ? '' : undefined,
     capacitorIosVersion,
     capacitorDeclaredVersions,
     capacitorInstalledVersions,

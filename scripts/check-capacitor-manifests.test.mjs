@@ -457,6 +457,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-manifests-'));
     try {
       symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, '.nvmrc'), join(tempRoot, '.nvmrc'));
       symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
       symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
       symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
@@ -497,6 +498,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-lockfile-'));
     try {
       symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, '.nvmrc'), join(tempRoot, '.nvmrc'));
       symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
       symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
       symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
@@ -876,6 +878,7 @@ describe('Android Capacitor Gradle manifest validation', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-cli-mutations-'));
     try {
       symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, '.nvmrc'), join(tempRoot, '.nvmrc'));
       symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
       symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
       symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
@@ -1046,6 +1049,86 @@ describe('Android Capacitor Gradle manifest validation', () => {
       }
 
       expect(runTempCli().status).toBe(0);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing .nvmrc, mismatched package.json engines.node, and drifted package-lock.json engines.node', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-nvmrc-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
+      symlinkSync(join(projectRoot, 'android'), join(tempRoot, 'android'), 'dir');
+
+      const basePkg = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'));
+      const baseLock = JSON.parse(readFileSync(join(projectRoot, 'package-lock.json'), 'utf8'));
+
+      writeFileSync(join(tempRoot, 'package.json'), `${JSON.stringify(basePkg, null, 2)}\n`);
+      writeFileSync(join(tempRoot, 'package-lock.json'), `${JSON.stringify(baseLock, null, 2)}\n`);
+
+      // 1. Missing .nvmrc fails cap:check
+      const missingNvmrc = validateCapacitorManifests(tempRoot);
+      expect(missingNvmrc.ok).toBe(false);
+      expect(missingNvmrc.errors).toContain('Missing Node.js runtime pin at .nvmrc.');
+
+      // 2. .nvmrc mismatch with package.json engines.node fails
+      writeFileSync(join(tempRoot, '.nvmrc'), '24\n');
+      const majorDrift = validateCapacitorManifests(tempRoot);
+      expect(majorDrift.ok).toBe(false);
+      expect(majorDrift.errors).toContain(
+        'package.json engines.node (">=22.5.0 <23.0.0") does not stay within .nvmrc (24) major range 24.x.',
+      );
+
+      // 3. Lower bound below >=22.5.0 fails node:sqlite requirement
+      writeFileSync(join(tempRoot, '.nvmrc'), '22\n');
+      const lowEnginePkg = { ...basePkg, engines: { node: '>=22.0.0 <23.0.0' } };
+      const lowEngineLock = {
+        ...baseLock,
+        packages: {
+          ...baseLock.packages,
+          '': { ...baseLock.packages[''], engines: { node: '>=22.0.0 <23.0.0' } },
+        },
+      };
+      writeFileSync(join(tempRoot, 'package.json'), `${JSON.stringify(lowEnginePkg, null, 2)}\n`);
+      writeFileSync(
+        join(tempRoot, 'package-lock.json'),
+        `${JSON.stringify(lowEngineLock, null, 2)}\n`,
+      );
+      const lowEngine = validateCapacitorManifests(tempRoot);
+      expect(lowEngine.ok).toBe(false);
+      expect(lowEngine.errors).toContain(
+        'package.json engines.node (">=22.0.0 <23.0.0") must require at least Node.js >=22.5.0 for node:sqlite.',
+      );
+
+      // 4. package-lock.json packages[""].engines.node drift fails
+      writeFileSync(join(tempRoot, 'package.json'), `${JSON.stringify(basePkg, null, 2)}\n`);
+      const driftedLock = {
+        ...baseLock,
+        packages: {
+          ...baseLock.packages,
+          '': { ...baseLock.packages[''], engines: { node: '>=20.0.0 <21.0.0' } },
+        },
+      };
+      writeFileSync(
+        join(tempRoot, 'package-lock.json'),
+        `${JSON.stringify(driftedLock, null, 2)}\n`,
+      );
+      const lockDrift = validateCapacitorManifests(tempRoot);
+      expect(lockDrift.ok).toBe(false);
+      expect(lockDrift.errors).toContain(
+        'package-lock.json packages[""].engines.node (>=20.0.0 <21.0.0) does not match package.json engines.node (>=22.5.0 <23.0.0).',
+      );
+
+      // 5. Aligned .nvmrc, package.json, and package-lock.json passes
+      writeFileSync(join(tempRoot, 'package-lock.json'), `${JSON.stringify(baseLock, null, 2)}\n`);
+      expect(validateCapacitorManifests(tempRoot)).toEqual({
+        ok: true,
+        iosOk: true,
+        androidOk: true,
+        errors: [],
+      });
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }
