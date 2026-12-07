@@ -9697,10 +9697,18 @@
   }
 
   .reader-shell[data-flow='scrolled'] .reader-viewport :global(.epub-container) {
-    overflow-x: hidden !important;
+    overflow-x: auto !important;
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
-    overscroll-behavior-y: contain;
+    overscroll-behavior: contain;
+  }
+
+  .reader-shell[data-flow='scrolled'][data-axis='vertical']
+    .reader-viewport
+    :global(.epub-container) {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    overscroll-behavior-x: contain;
   }
 
   .reader-shell[data-flow='scrolled'] .reader-viewport :global(.epub-view + .epub-view) {

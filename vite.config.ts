@@ -73,7 +73,7 @@ const APP_CORE_CHUNK_PATTERN =
   /(?:[\\/]node_modules[\\/]svelte[\\/]|src[\\/]lib[\\/](?:a11y[\\/]|themes[\\/]color\.ts$|reader[\\/](?:kavita-xpath|bookmarks|annotation-records|preferences)\.ts$|i18n[\\/](?:index\.svelte|en)\.ts$))/;
 
 const READER_CORE_CHUNK_PATTERN =
-  /(?:src[\\/]lib[\\/]reader[\\/](?:session|search|annotations|bookmark-range)\.ts$|[\\/]node_modules[\\/](?:epubjs|@xmldom[\\/]xmldom|localforage)[\\/]|turnleaf:epubjs-stub:)/;
+  /(?:src[\\/]lib[\\/]reader[\\/](?:session|continuous-view-manager|search|annotations|bookmark-range)\.ts$|[\\/]node_modules[\\/](?:epubjs|@xmldom[\\/]xmldom|localforage)[\\/]|turnleaf:epubjs-stub:)/;
 
 const READER_VENDOR_CHUNK_PATTERN =
   /(?:[\\/]node_modules[\\/](?:jszip|pako|setimmediate|readable-stream|core-util-is|inherits|isarray|process-nextick-args|string_decoder|util-deprecate|marks-pane|path-webpack|lodash|es5-ext|event-emitter|d|type|es6-symbol|es6-iterator|ext|next-tick)[\\/]|src[\\/]lib[\\/](?:reader[\\/](?:appearance|color-contrast|toc|fonts|panel-virtualization|interactive-focus)\.ts$|components[\\/]ReaderImageViewer\.svelte))/;

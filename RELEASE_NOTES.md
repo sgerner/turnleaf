@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): add Turnleaf continuous scroll view manager and separate scroll axis
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

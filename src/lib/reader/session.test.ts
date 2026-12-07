@@ -24,6 +24,7 @@ import {
   createMockSpineContentHook,
   stubResizeObserver,
 } from './fixtures/session-test-helpers';
+import { TurnleafContinuousViewManager } from './continuous-view-manager';
 import {
   measureClampedContentsTextWidth,
   normalizeEpubLanguageTag,
@@ -1564,7 +1565,7 @@ describe('ReaderSession XPath restoration', () => {
       expect(mockBook.renderTo).toHaveBeenCalledWith(
         host,
         expect.objectContaining({
-          manager: 'continuous',
+          manager: TurnleafContinuousViewManager,
           flow: 'scrolled',
           spread: 'none',
         }),
