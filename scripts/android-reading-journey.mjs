@@ -421,6 +421,7 @@ export async function startFixture({
   let inFlightRequests = 0;
   let seriesListRequests = 0;
   let seriesDetailRequests = 0;
+  let seriesMetadataRequests = 0;
   let offline = false;
   let redirectCrossOrigin = crossOriginRedirects;
   let redirectSameOrigin = sameOriginRedirects;
@@ -428,6 +429,7 @@ export async function startFixture({
   let secondaryBook = false;
   let chapterTitle = title;
   let includeExtraChapter = false;
+  let seriesMetadata = { summary: '', writers: [] };
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
   const seriesCreatedUtc = '2026-09-01T00:00:00Z';
@@ -636,6 +638,25 @@ export async function startFixture({
               }
               return { volumes };
             })();
+        break;
+      }
+      case '/api/Series/metadata': {
+        seriesMetadataRequests += 1;
+        const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
+        if (!Number.isInteger(seriesId) || seriesId <= 0) {
+          response.writeHead(400).end();
+          return;
+        }
+        if (seriesId !== 1 && !(secondaryBook && seriesId === 2)) {
+          response.writeHead(404).end();
+          return;
+        }
+        body = {
+          id: seriesId,
+          seriesId,
+          summary: seriesMetadata.summary ?? '',
+          writers: Array.isArray(seriesMetadata.writers) ? seriesMetadata.writers : [],
+        };
         break;
       }
       case '/api/Image/chapter-cover':
@@ -858,6 +879,9 @@ export async function startFixture({
     get seriesDetailRequests() {
       return seriesDetailRequests;
     },
+    get seriesMetadataRequests() {
+      return seriesMetadataRequests;
+    },
     offlineRequests,
     hostileRequests,
     notFoundPaths,
@@ -885,6 +909,12 @@ export async function startFixture({
     },
     setExtraChapter(enabled) {
       includeExtraChapter = Boolean(enabled);
+    },
+    setSeriesMetadata(nextMetadata = { summary: '', writers: [] }) {
+      seriesMetadata = {
+        summary: typeof nextMetadata.summary === 'string' ? nextMetadata.summary : '',
+        writers: Array.isArray(nextMetadata.writers) ? nextMetadata.writers : [],
+      };
     },
     close() {
       for (const gate of [...pendingDownloadGates]) gate.abort();

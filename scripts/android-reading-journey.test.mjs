@@ -1283,4 +1283,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       dom.window.close();
     }
   });
+
+  it('serves /api/Series/metadata in startFixture with zero unexpected notFoundPaths', async () => {
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    const baseUrl = `http://127.0.0.1:${fixture.port}`;
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const unauth = await fetch(`${baseUrl}/api/Series/metadata?seriesId=1`);
+    expect(unauth.status).toBe(401);
+
+    const defaultRes = await fetch(`${baseUrl}/api/Series/metadata?seriesId=1`, { headers });
+    expect(defaultRes.status).toBe(200);
+    await expect(defaultRes.json()).resolves.toEqual({
+      id: 1,
+      seriesId: 1,
+      summary: '',
+      writers: [],
+    });
+
+    fixture.setSeriesMetadata({
+      summary: '<p>Journey curated synopsis.</p>',
+      writers: [{ name: 'Turnleaf Author' }],
+    });
+    fixture.setSecondaryBook(true);
+
+    const secondaryRes = await fetch(`${baseUrl}/api/Series/metadata?seriesId=2`, { headers });
+    expect(secondaryRes.status).toBe(200);
+    await expect(secondaryRes.json()).resolves.toEqual({
+      id: 2,
+      seriesId: 2,
+      summary: '<p>Journey curated synopsis.</p>',
+      writers: [{ name: 'Turnleaf Author' }],
+    });
+
+    const invalidRes = await fetch(`${baseUrl}/api/Series/metadata?seriesId=0`, { headers });
+    expect(invalidRes.status).toBe(400);
+
+    const unknownSeriesRes = await fetch(`${baseUrl}/api/Series/metadata?seriesId=99`, { headers });
+    expect(unknownSeriesRes.status).toBe(404);
+
+    expect(fixture.seriesMetadataRequests).toBe(4);
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
 });
