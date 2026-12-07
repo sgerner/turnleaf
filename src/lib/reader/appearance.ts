@@ -28,6 +28,7 @@ export interface Appearance {
   publisherStyles: boolean;
   hyphenation: boolean;
   progressBar: boolean;
+  readingShortcuts: boolean;
   keepAwake: boolean;
   volumeButtons: boolean;
 }
@@ -50,6 +51,7 @@ export const defaultAppearance: Appearance = {
   publisherStyles: true,
   hyphenation: false,
   progressBar: true,
+  readingShortcuts: true,
   keepAwake: false,
   volumeButtons: false,
 };
@@ -113,6 +115,7 @@ export function parseAppearance(value: string): Appearance {
   const alignment: Appearance['alignment'] = rawAlignment === 'justify' ? 'justify' : 'start';
   const rawPublisherStyles = readOwnField(parsed, 'publisherStyles');
   const rawProgressBar = readOwnField(parsed, 'progressBar');
+  const rawReadingShortcuts = readOwnField(parsed, 'readingShortcuts');
   return {
     mode,
     fontFamily,
@@ -157,6 +160,10 @@ export function parseAppearance(value: string): Appearance {
     hyphenation: readOwnField(parsed, 'hyphenation') === true,
     progressBar:
       typeof rawProgressBar === 'boolean' ? rawProgressBar : defaultAppearance.progressBar,
+    readingShortcuts:
+      typeof rawReadingShortcuts === 'boolean'
+        ? rawReadingShortcuts
+        : defaultAppearance.readingShortcuts,
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
   };
