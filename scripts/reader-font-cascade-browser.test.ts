@@ -1,16 +1,18 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { createServer, type ViteDevServer } from 'vite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const repoRoot = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 interface CdpEvaluator {
   evaluate(expression: string): Promise<unknown>;
+  closeBrowser(closeTimeoutMs?: number): Promise<void>;
   close(): void;
 }
 
@@ -100,6 +102,31 @@ function createCdpEvaluator(socket: WebSocket, timeoutMs = 25_000): CdpEvaluator
         );
       }
       return result?.result?.value;
+    },
+
+    async closeBrowser(closeTimeoutMs = 2_000): Promise<void> {
+      if (!closed && socket.readyState === WebSocket.OPEN) {
+        const id = nextId++;
+        try {
+          await new Promise<Record<string, unknown>>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              pending.delete(id);
+              reject(new Error('Timed out waiting for CDP Browser.close response.'));
+            }, closeTimeoutMs);
+            pending.set(id, { resolve, reject, timer });
+            try {
+              socket.send(JSON.stringify({ id, method: 'Browser.close' }));
+            } catch (error) {
+              clearTimeout(timer);
+              pending.delete(id);
+              reject(error instanceof Error ? error : new Error(String(error)));
+            }
+          });
+        } catch {
+          // Expected when Chrome closes the WebSocket immediately while shutting down.
+        }
+      }
+      this.close();
     },
 
     close() {
@@ -403,27 +430,118 @@ async function openWebSocket(wsUrl: string, timeoutMs = 10_000): Promise<WebSock
   });
 }
 
-async function terminateProcess(child: ChildProcess | null): Promise<void> {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  await new Promise<void>((resolve) => {
-    const killTimer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // Ignore already-terminated child.
-      }
-    }, 2_000);
-    child.once('exit', () => {
-      clearTimeout(killTimer);
-      resolve();
-    });
+const TRANSIENT_RM_ERROR_CODES = new Set(['ENOTEMPTY', 'EBUSY', 'EPERM', 'EMFILE', 'ENFILE']);
+
+function isProcessGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    return code === 'EPERM';
+  }
+}
+
+async function terminateProcess(
+  child: ChildProcess | null,
+  gracefulCloseRequested = false,
+): Promise<void> {
+  if (!child) return;
+  const pid = child.pid;
+  const useProcessGroup = process.platform !== 'win32' && typeof pid === 'number' && pid > 0;
+
+  const signalMainProcess = (signal: NodeJS.Signals) => {
     try {
-      child.kill('SIGTERM');
+      child.kill(signal);
     } catch {
-      clearTimeout(killTimer);
-      resolve();
+      // Ignore already-terminated child.
     }
-  });
+  };
+
+  const signalProcessGroup = (signal: NodeJS.Signals) => {
+    if (useProcessGroup) {
+      try {
+        process.kill(-pid, signal);
+        return;
+      } catch {
+        // Fall back to direct child signal if process group already exited.
+      }
+    }
+    signalMainProcess(signal);
+  };
+
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (termTimer !== null) clearTimeout(termTimer);
+        clearTimeout(killTimer);
+        clearTimeout(hardCapTimer);
+        child.off('close', finish);
+        resolve();
+      };
+
+      const termTimer = gracefulCloseRequested
+        ? setTimeout(() => {
+            signalMainProcess('SIGTERM');
+          }, 1_500)
+        : null;
+
+      const killTimer = setTimeout(() => {
+        signalProcessGroup('SIGKILL');
+      }, 3_500);
+
+      const hardCapTimer = setTimeout(() => {
+        child.stderr?.destroy();
+        finish();
+      }, 6_000);
+
+      child.once('close', finish);
+      if (!gracefulCloseRequested) {
+        signalMainProcess('SIGTERM');
+      }
+    });
+  }
+
+  if (useProcessGroup) {
+    const gracefulGroupDeadline = Date.now() + 2_000;
+    while (Date.now() < gracefulGroupDeadline && isProcessGroupAlive(pid)) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (isProcessGroupAlive(pid)) {
+      signalProcessGroup('SIGKILL');
+      const forceGroupDeadline = Date.now() + 1_000;
+      while (Date.now() < forceGroupDeadline && isProcessGroupAlive(pid)) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+  }
+}
+
+async function removeUserDataDir(dirPath: string, rmImpl: typeof rm = rm): Promise<void> {
+  const maxAttempts = 8;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await rmImpl(dirPath, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 50,
+      });
+      if (!existsSync(dirPath)) {
+        return;
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      const isTransient = typeof code === 'string' && TRANSIENT_RM_ERROR_CODES.has(code);
+      if (!isTransient || attempt === maxAttempts - 1) {
+        throw error;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+  }
 }
 
 interface CascadeProbeSnapshot {
@@ -499,7 +617,10 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
             '--remote-debugging-port=0',
             pageUrl,
           ],
-          { stdio: ['ignore', 'ignore', 'pipe'] },
+          {
+            detached: process.platform !== 'win32',
+            stdio: ['ignore', 'ignore', 'pipe'],
+          },
         );
 
         const browserWsUrl = await waitForDevToolsWsUrl(chrome);
@@ -732,12 +853,113 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
         expect(snapshot.unstyledSans.fonts['loud-svg-text']).toContain('Inter Variable');
         expect(snapshot.unstyledSans.fonts['layered-code']).toContain('monospace');
       } finally {
-        cdp?.close();
-        await terminateProcess(chrome);
-        await server?.close();
-        rmSync(userDataDir, { recursive: true, force: true });
+        let gracefulCloseRequested = false;
+        if (cdp) {
+          await cdp.closeBrowser();
+          gracefulCloseRequested = true;
+        }
+        try {
+          await terminateProcess(chrome, gracefulCloseRequested);
+        } finally {
+          try {
+            await server?.close();
+          } finally {
+            await removeUserDataDir(userDataDir);
+          }
+        }
       }
     },
-    30_000,
+    60_000,
+  );
+
+  it('retries transient ENOTEMPTY and EBUSY errors when cleaning up Chromium userDataDir', async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'turnleaf-cascade-rm-retry-'));
+    const defaultProfileDir = path.join(tempDir, 'Default');
+    await mkdir(defaultProfileDir, { recursive: true });
+    await writeFile(path.join(defaultProfileDir, 'Preferences'), '{}', 'utf8');
+
+    let calls = 0;
+    const flakyRm: typeof rm = vi.fn(async (target, options) => {
+      calls += 1;
+      if (calls === 1) {
+        const err = Object.assign(
+          new Error(`ENOTEMPTY: directory not empty, rmdir '${defaultProfileDir}'`),
+          { code: 'ENOTEMPTY' },
+        );
+        throw err;
+      }
+      if (calls === 2) {
+        const err = Object.assign(new Error(`EBUSY: resource busy or locked, rmdir '${tempDir}'`), {
+          code: 'EBUSY',
+        });
+        throw err;
+      }
+      await rm(target, options);
+    });
+
+    await removeUserDataDir(tempDir, flakyRm);
+    expect(calls).toBe(3);
+    expect(existsSync(tempDir)).toBe(false);
+
+    const fatalRm: typeof rm = vi.fn(async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    });
+    await expect(removeUserDataDir(tempDir, fatalRm)).rejects.toThrow('EACCES');
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'waits for lingering child processes in the browser process group before removing userDataDir',
+    async () => {
+      const tempDir = mkdtempSync(path.join(os.tmpdir(), 'turnleaf-cascade-pgid-'));
+      const defaultProfileDir = path.join(tempDir, 'Default');
+      await mkdir(defaultProfileDir, { recursive: true });
+
+      // Simulate a browser wrapper whose main PID exits while a utility child flushes files into Default/.
+      const parent = spawn(
+        process.execPath,
+        [
+          '-e',
+          `
+            const { spawn } = require('node:child_process');
+            const { writeFileSync } = require('node:fs');
+            const path = require('node:path');
+            const dir = process.argv[1];
+            process.on('SIGTERM', () => {
+              spawn(
+                process.execPath,
+                [
+                  '-e',
+                  'const fs = require("node:fs"); const p = process.argv[1]; setTimeout(() => { fs.writeFileSync(p, "flush"); }, 80); setTimeout(() => process.exit(0), 180);',
+                  path.join(dir, 'NetworkPersistentState'),
+                ],
+                { stdio: 'ignore' },
+              );
+              process.exit(0);
+            });
+            process.stderr.write('ready\\n');
+            setInterval(() => {}, 1000);
+          `,
+          defaultProfileDir,
+        ],
+        {
+          detached: true,
+          stdio: ['ignore', 'ignore', 'pipe'],
+        },
+      );
+
+      try {
+        await new Promise<void>((resolve, reject) => {
+          parent.once('error', reject);
+          parent.stderr?.once('data', () => resolve());
+        });
+
+        const pid = parent.pid!;
+        await terminateProcess(parent);
+        expect(isProcessGroupAlive(pid)).toBe(false);
+      } finally {
+        await removeUserDataDir(tempDir);
+      }
+      expect(existsSync(tempDir)).toBe(false);
+    },
   );
 });
