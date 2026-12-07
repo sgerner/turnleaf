@@ -21,7 +21,7 @@
   import { saveServerLibraries } from '../database/shelves';
   import type { KavitaAccountIdentity, KavitaLibrary } from '../kavita/types';
   import { getDiagnosticCount, recordDiagnostic, subscribeDiagnostics } from '../diagnostics/log';
-  import { isServerBookDownloadPath, listDownloadedEpubs } from '../downloads/native-download';
+  import { isServerBookDownloadPath } from '../downloads/book-paths';
   import {
     getLocalePreference,
     hasMessageDescriptor,
@@ -113,7 +113,7 @@
       cleanupWarning?: string | null,
       verifyServerIdentity?: boolean,
       pendingCleanupJournal?: PendingCleanupJournal,
-    ) => void;
+    ) => void | Promise<void>;
   } = $props();
 
   let formElement = $state<HTMLFormElement | null>(null);
@@ -351,7 +351,7 @@
     if (!verifyServerIdentity) {
       await saveServerLibraries(rotation.server.id, pending.bookLibraries).catch(() => {});
     }
-    onConnected(
+    await onConnected(
       rotation.server,
       pending.key,
       rotation.staleCredentialRefs,
@@ -526,7 +526,9 @@
             PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
           ]),
           getSyncStatus(savedServer.id),
-          listDownloadedEpubs(),
+          import('../downloads/native-download').then(({ listDownloadedEpubs }) =>
+            listDownloadedEpubs(),
+          ),
         ]);
 
         if (booksResult.status === 'fulfilled' && Array.isArray(booksResult.value)) {
@@ -740,7 +742,7 @@
       serverUrl = normalized.baseUrl;
       apiKey = '';
       unsubscribe();
-      onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
+      await onConnected(server, key, nextStaleRefs, nextCleanupWarning, false, nextJournal);
     } catch (cause) {
       if (cause instanceof ServerUrlError) {
         recordDiagnostic({

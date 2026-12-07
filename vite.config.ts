@@ -69,8 +69,63 @@ function kavitaDevProxy(): Plugin {
   };
 }
 
+const APP_CORE_CHUNK_PATTERN =
+  /(?:[\\/]node_modules[\\/]svelte[\\/]|src[\\/]lib[\\/](?:a11y[\\/]|themes[\\/]color\.ts$|reader[\\/](?:kavita-xpath|bookmarks|annotation-records|preferences)\.ts$|i18n[\\/](?:index\.svelte|en)\.ts$))/;
+
+const READER_CORE_CHUNK_PATTERN =
+  /(?:src[\\/]lib[\\/]reader[\\/](?:session|search|annotations|bookmark-range)\.ts$|[\\/]node_modules[\\/](?:epubjs|@xmldom[\\/]xmldom|localforage)[\\/]|turnleaf:epubjs-stub:)/;
+
+const READER_VENDOR_CHUNK_PATTERN =
+  /(?:[\\/]node_modules[\\/](?:jszip|pako|setimmediate|readable-stream|core-util-is|inherits|isarray|process-nextick-args|string_decoder|util-deprecate|marks-pane|path-webpack|lodash|es5-ext|event-emitter|d|type|es6-symbol|es6-iterator|ext|next-tick)[\\/]|src[\\/]lib[\\/](?:reader[\\/](?:appearance|color-contrast|toc|fonts|panel-virtualization|interactive-focus)\.ts$|components[\\/]ReaderImageViewer\.svelte))/;
+
+function readerVendorChunk(): Plugin {
+  return {
+    name: 'turnleaf-reader-vendor-chunk',
+    apply: 'build',
+    config() {
+      return {
+        build: {
+          rolldownOptions: {
+            output: {
+              chunkFileNames(chunkInfo) {
+                if (
+                  chunkInfo.facadeModuleId
+                    ?.replace(/\\/g, '/')
+                    .endsWith('/src/lib/components/Reader.svelte')
+                ) {
+                  return 'assets/reader-shell-[hash].js';
+                }
+                return 'assets/[name]-[hash].js';
+              },
+              codeSplitting: {
+                groups: [
+                  {
+                    name: 'app-core',
+                    priority: 20,
+                    test: APP_CORE_CHUNK_PATTERN,
+                  },
+                  {
+                    name: 'reader-vendor',
+                    priority: 18,
+                    test: READER_VENDOR_CHUNK_PATTERN,
+                  },
+                  {
+                    name: 'Reader',
+                    priority: 15,
+                    test: READER_CORE_CHUNK_PATTERN,
+                  },
+                ],
+              },
+            },
+          },
+        },
+      };
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [tailwindcss(), svelte(), kavitaDevProxy(), epubjsBundleStubs()],
+  plugins: [tailwindcss(), svelte(), kavitaDevProxy(), epubjsBundleStubs(), readerVendorChunk()],
   ...(process.env.VITEST ? { resolve: { conditions: ['browser'] } } : {}),
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),

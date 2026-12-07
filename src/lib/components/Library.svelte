@@ -1,3 +1,90 @@
+<script module lang="ts">
+  import type * as DownloadSessionModule from '../downloads/download-session';
+  import type * as EpubValidationModule from '../downloads/epub-validation';
+  import type * as DocumentExportModule from '../native/document-export';
+  import type * as NotesBackupModule from '../reader/notes-backup';
+  import type * as BookOpenModule from './book-open';
+
+  let cachedDownloadSession: typeof DownloadSessionModule | null = null;
+  let cachedEpubValidation: typeof EpubValidationModule | null = null;
+  let cachedBookOpen: typeof BookOpenModule | null = null;
+  let downloadSessionPromise: Promise<typeof DownloadSessionModule> | null = null;
+  let epubValidationPromise: Promise<typeof EpubValidationModule> | null = null;
+  let bookOpenPromise: Promise<typeof BookOpenModule> | null = null;
+  let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
+  let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
+
+  function preloadDownloadSession(): Promise<typeof DownloadSessionModule> {
+    if (!downloadSessionPromise) {
+      const loading = import('../downloads/download-session')
+        .then((module) => {
+          cachedDownloadSession = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (downloadSessionPromise === loading) downloadSessionPromise = null;
+          throw error;
+        });
+      downloadSessionPromise = loading;
+    }
+    return downloadSessionPromise;
+  }
+
+  function preloadEpubValidation(): Promise<typeof EpubValidationModule> {
+    if (!epubValidationPromise) {
+      const loading = import('../downloads/epub-validation')
+        .then((module) => {
+          cachedEpubValidation = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (epubValidationPromise === loading) epubValidationPromise = null;
+          throw error;
+        });
+      epubValidationPromise = loading;
+    }
+    return epubValidationPromise;
+  }
+
+  function preloadBookOpen(): Promise<typeof BookOpenModule> {
+    if (!bookOpenPromise) {
+      const loading = import('./book-open')
+        .then((module) => {
+          cachedBookOpen = module;
+          return module;
+        })
+        .catch((error: unknown) => {
+          if (bookOpenPromise === loading) bookOpenPromise = null;
+          throw error;
+        });
+      bookOpenPromise = loading;
+    }
+    return bookOpenPromise;
+  }
+
+  function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
+    if (!notesBackupPromise) {
+      const loading = import('../reader/notes-backup').catch((error: unknown) => {
+        if (notesBackupPromise === loading) notesBackupPromise = null;
+        throw error;
+      });
+      notesBackupPromise = loading;
+    }
+    return notesBackupPromise;
+  }
+
+  function preloadDocumentExport(): Promise<typeof DocumentExportModule> {
+    if (!documentExportPromise) {
+      const loading = import('../native/document-export').catch((error: unknown) => {
+        if (documentExportPromise === loading) documentExportPromise = null;
+        throw error;
+      });
+      documentExportPromise = loading;
+    }
+    return documentExportPromise;
+  }
+</script>
+
 <script lang="ts">
   import FilterCombobox from './FilterCombobox.svelte';
   import { sanitizeSynopsisToPlainText } from './book-synopsis';
@@ -72,32 +159,18 @@
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
+  import type { EpubDownloadSession } from '../downloads/download-session';
   import {
-    beginEpubDownloadSession,
-    type EpubDownloadSession,
-  } from '../downloads/download-session';
-  import { buildBookArchiveTarget, EpubValidationError } from '../downloads/epub-validation';
-  import {
-    bookIdsWithSavedNotes,
-    candidateReadingNoteBookIds,
-    collectLibraryReadingNotes,
-    copyTextWithExecFallback,
-    createNotesExportFileName,
-    createReadingNotesServerBinding,
-    hasPotentialServerNotesBooks,
-    isCompatibleReadingNotesBackupServer,
-    libraryReadingNotesMarkdown,
-    parseReadingNotesBackup,
     READING_NOTE_PREFERENCE_PREFIXES,
     READING_NOTES_BACKUP_PLACEHOLDER,
     readingNotePreferencePrefixesForServer,
-    serializeReadingNotesBackup,
     type BookNoteMetadata,
-    type ReadingNotesBackup,
-    type ReadingNotesBookBackup,
-    type ReadingNotesServerBinding,
+  } from '../reader/note-meta';
+  import type {
+    ReadingNotesBackup,
+    ReadingNotesBookBackup,
+    ReadingNotesServerBinding,
   } from '../reader/notes-backup';
-  import { exportTextDocument } from '../native/document-export';
   import {
     createSharedCoverLoader,
     loadCoversWithConcurrency,
@@ -167,6 +240,7 @@
     mergeBooksBatch,
     partitionSeriesDelta,
     remapCatalogBooksToServer,
+    seriesDetailNeedsMetadata,
     toSeriesFingerprint,
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
@@ -178,6 +252,7 @@
     KavitaProgress,
     KavitaSeries,
     KavitaSeriesDetail,
+    KavitaSeriesMetadata,
   } from '../kavita/types';
   import { extractPastedOpdsUrl, normalizeServerUrl, ServerUrlError } from '../kavita/url';
   import { returnStackPreferenceKey } from '../reader/bookmarks';
@@ -227,11 +302,7 @@
   import TurnleafLogo from './TurnleafLogo.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import ContinuitySummary from './ContinuitySummary.svelte';
-  import {
-    prepareBookOpen,
-    type DownloadedBookResult,
-    type OpenProgressCheckResult,
-  } from './book-open';
+  import type { DownloadedBookResult, OpenProgressCheckResult } from './book-open';
   import {
     calculateVirtualWindow,
     columnsForLibraryWidth,
@@ -426,6 +497,12 @@
       readerPromise = loading;
     }
     return readerPromise;
+  }
+
+  let pendingBookOpenPreloadBookIds = $state<string[]>([]);
+
+  function isEpubValidationError(error: unknown): boolean {
+    return error instanceof Error && error.name === 'EpubValidationError';
   }
 
   let activeServer = $derived(server);
@@ -1060,8 +1137,8 @@
   let refreshing = $state(false);
   let refreshWork: Promise<boolean> | null = null;
   let refreshController: AbortController | null = null;
-  let activeRefreshBypassedDeltaCache = false;
-  let pendingBypassRefresh: {
+  let activeRefreshForcedFull = false;
+  let pendingForceFullRefresh: {
     preserveMessage: boolean;
     requestedRevision: number;
     requestedMessage: string;
@@ -2209,7 +2286,10 @@
     const openDisabled =
       currentBook?.id === downloadingBookId ||
       (!currentBook?.downloadPath &&
-        (offline || serverTransferBlocked || currentBook?.remoteAvailable === false));
+        ((currentBook ? pendingBookOpenPreloadBookIds.includes(currentBook.id) : false) ||
+          offline ||
+          serverTransferBlocked ||
+          currentBook?.remoteAvailable === false));
     const crossesCard = backwards ? control === 'open' || openDisabled : control === 'actions';
     if (!crossesCard) return;
     const nextIsVisible =
@@ -4465,7 +4545,9 @@
     if (!resolvingOpenProgress || !openingBookId) return false;
     if (excludingBookId !== undefined && openingBookId === excludingBookId) return false;
     const openWaitingOnDownloadProbe =
-      !openingBookStartedDownloaded && !downloadingBookId && downloadProbeBookIds.length > 0;
+      !openingBookStartedDownloaded &&
+      !downloadingBookId &&
+      (downloadProbeBookIds.length > 0 || pendingBookOpenPreloadBookIds.length > 0);
     if (openWaitingOnDownloadProbe) return true;
     return (
       downloadingBookId !== null &&
@@ -4570,7 +4652,7 @@
   }
 
   async function refresh(): Promise<void> {
-    await startRefresh(false, messageRevision, message, { bypassDeltaCache: true });
+    await startRefresh(false, messageRevision, message, { forceFull: true });
   }
 
   async function refreshConnectionBeforeSync(): Promise<void> {
@@ -4585,9 +4667,9 @@
     preserveMessage: boolean,
     requestedRevision = messageRevision,
     requestedMessage = message,
-    options: { bypassDeltaCache?: boolean } = {},
+    options: { forceFull?: boolean } = {},
   ): Promise<boolean> {
-    const bypassDeltaCache = options.bypassDeltaCache === true;
+    const forceFull = options.forceFull === true;
     const callerGeneration = connectionGeneration;
     const callerServerId = activeServer.id;
     const callerCredentialRef = activeServer.credentialRef;
@@ -4608,10 +4690,10 @@
       );
     }
     if (refreshWork) {
-      if (bypassDeltaCache && !activeRefreshBypassedDeltaCache) {
-        pendingBypassRefresh = {
-          preserveMessage: pendingBypassRefresh
-            ? pendingBypassRefresh.preserveMessage && preserveMessage
+      if (forceFull && !activeRefreshForcedFull) {
+        pendingForceFullRefresh = {
+          preserveMessage: pendingForceFullRefresh
+            ? pendingForceFullRefresh.preserveMessage && preserveMessage
             : preserveMessage,
           requestedRevision,
           requestedMessage,
@@ -4622,14 +4704,14 @@
       }
       return refreshWork;
     }
-    activeRefreshBypassedDeltaCache = bypassDeltaCache;
+    activeRefreshForcedFull = forceFull;
     const work = (async () => {
       let result = await refreshCatalog(preserveMessage, requestedRevision, requestedMessage, {
-        bypassDeltaCache,
+        forceFull,
       });
-      while (pendingBypassRefresh !== null) {
-        const next = pendingBypassRefresh;
-        pendingBypassRefresh = null;
+      while (pendingForceFullRefresh !== null) {
+        const next = pendingForceFullRefresh;
+        pendingForceFullRefresh = null;
         if (
           destroyed ||
           transitioningConnection ||
@@ -4641,12 +4723,12 @@
           result = false;
           break;
         }
-        activeRefreshBypassedDeltaCache = true;
+        activeRefreshForcedFull = true;
         result = await refreshCatalog(
           next.preserveMessage,
           next.requestedRevision,
           next.requestedMessage,
-          { bypassDeltaCache: true },
+          { forceFull: true },
         );
       }
       return result;
@@ -4655,8 +4737,8 @@
         initialRefreshPending = false;
         refreshController = null;
         refreshWork = null;
-        activeRefreshBypassedDeltaCache = false;
-        pendingBypassRefresh = null;
+        activeRefreshForcedFull = false;
+        pendingForceFullRefresh = null;
         refreshing = false;
       }
     });
@@ -4683,9 +4765,9 @@
     preserveMessage: boolean,
     initialRevision: number,
     initialMessage: string,
-    options: { bypassDeltaCache?: boolean } = {},
+    options: { forceFull?: boolean } = {},
   ): Promise<boolean> {
-    const bypassDeltaCache = options.bypassDeltaCache === true;
+    const forceFull = options.forceFull === true;
     let refreshGeneration = connectionGeneration;
     let targetServerId = activeServer.id;
     const refreshCredentialRef = activeServer.credentialRef;
@@ -4742,7 +4824,7 @@
       }
       diagnosticEndpoint = '/api/Series/v2';
       const gateActiveAtStart = pendingServerIdentityVerification;
-      const skipDeltaCache = gateActiveAtStart || bypassDeltaCache;
+      const skipDeltaCache = gateActiveAtStart || forceFull;
       const [remoteSeries, syncState] = await Promise.all([
         refreshClient.getBookSeries(controller.signal),
         gateActiveAtStart
@@ -4825,15 +4907,9 @@
         try {
           const batchResults = await Promise.all(
             batch.map(async (item) => {
+              let detail: KavitaSeriesDetail;
               try {
-                const detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
-                const mappedBooks = mapSeriesToBooks(targetServerId, item, detail);
-                return {
-                  kind: 'ok' as const,
-                  item,
-                  incomplete: Boolean(detail.incomplete),
-                  books: mappedBooks,
-                };
+                detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
               } catch (cause) {
                 if (
                   controller.signal.aborted ||
@@ -4878,6 +4954,68 @@
                 recordRefreshDiagnostic('/api/Series/series-detail', cause);
                 return { kind: 'failed' as const, seriesId: item.id };
               }
+
+              let metadata: KavitaSeriesMetadata | null = null;
+              let metadataFailed = false;
+              if (seriesDetailNeedsMetadata(detail)) {
+                try {
+                  metadata = await refreshClient.getSeriesMetadata(item.id, batchController.signal);
+                } catch (metadataCause) {
+                  metadataFailed = true;
+                  if (
+                    controller.signal.aborted ||
+                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    return { kind: 'aborted' as const };
+                  }
+                  if (metadataCause instanceof KavitaError && metadataCause.transportDenied) {
+                    batchController.abort();
+                    throw metadataCause;
+                  }
+                  if (batchController.signal.aborted) {
+                    return { kind: 'aborted' as const };
+                  }
+                  if (
+                    !(await refreshTransportGuard(batchController.signal)) ||
+                    controller.signal.aborted ||
+                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    if (
+                      !controller.signal.aborted &&
+                      !batchController.signal.aborted &&
+                      isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                    ) {
+                      batchController.abort();
+                      throw new KavitaError('No network connection.', 'network', undefined, true);
+                    }
+                    return { kind: 'aborted' as const };
+                  }
+                  if (!(
+                    metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
+                  )) {
+                    recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
+                  }
+                }
+              }
+
+              const mappedBooks = mapSeriesToBooks(targetServerId, item, detail, metadata);
+              if (!Capacitor.isNativePlatform()) {
+                for (const mappedBook of mappedBooks) {
+                  const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
+                  if (synopsis || !metadataFailed) {
+                    setCachedBookSynopsis(
+                      `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
+                      synopsis,
+                    );
+                  }
+                }
+              }
+              return {
+                kind: 'ok' as const,
+                item,
+                incomplete: Boolean(detail.incomplete),
+                books: mappedBooks,
+              };
             }),
           );
 
@@ -5463,7 +5601,7 @@
       const completeSweep = !incomplete && sweep.failedSeriesIds.size === 0;
       const unchangedCatalog =
         !gateActiveAtStart &&
-        !bypassDeltaCache &&
+        !forceFull &&
         completeSweep &&
         allLocalSeriesUnchanged &&
         unchangedSeriesIds.size > 0;
@@ -5549,7 +5687,7 @@
                 ...(allFetchedFingerprints.length > 0
                   ? { seriesFingerprints: allFetchedFingerprints }
                   : {}),
-                ...(!bypassDeltaCache ? { retainedSeriesIds: finalRetainedSeriesIds } : {}),
+                ...(!forceFull ? { retainedSeriesIds: finalRetainedSeriesIds } : {}),
                 keptFingerprintSeriesIds: sweep.activeFingerprintSeriesIds(unchangedSeriesIds),
               });
             }
@@ -6003,6 +6141,41 @@
           ) {
             return;
           }
+          let metadata: KavitaSeriesMetadata | null = null;
+          let metadataFailed = false;
+          if (seriesDetailNeedsMetadata(detail)) {
+            try {
+              metadata = await recoveryClient.getSeriesMetadata(book.seriesId, controller.signal);
+            } catch (metadataCause) {
+              metadataFailed = true;
+              if (
+                controller.signal.aborted ||
+                destroyed ||
+                !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+              ) {
+                return;
+              }
+              if (
+                !(metadataCause instanceof KavitaError && metadataCause.transportDenied) &&
+                !(
+                  metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
+                ) &&
+                (await ensureRecoveryTransport(controller.signal)) &&
+                !controller.signal.aborted &&
+                !destroyed &&
+                isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+              ) {
+                recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
+              }
+            }
+          }
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(expectedGeneration, targetServerId, expectedCredentialRef)
+          ) {
+            return;
+          }
           const seriesPeers = books.filter((item) => item.seriesId === book.seriesId);
           const inferredSeriesName =
             priorFingerprint?.name ??
@@ -6027,7 +6200,18 @@
               : {}),
             ...(allPeersCoverless ? { hasCoverImage: false } : {}),
           };
-          const mappedBooks = mapSeriesToBooks(targetServerId, seriesSummary, detail);
+          const mappedBooks = mapSeriesToBooks(targetServerId, seriesSummary, detail, metadata);
+          if (!Capacitor.isNativePlatform()) {
+            for (const mappedBook of mappedBooks) {
+              const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
+              if (synopsis || !metadataFailed) {
+                setCachedBookSynopsis(
+                  `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
+                  synopsis,
+                );
+              }
+            }
+          }
           if (detail.incomplete) {
             if (mappedBooks.length > 0) {
               await applyFetchedCatalog({
@@ -6588,7 +6772,7 @@
       !isActiveOpenDownload &&
       (openingBookStartedDownloaded ||
         Boolean(downloadingBookId) ||
-        downloadProbeBookIds.length === 0);
+        (downloadProbeBookIds.length === 0 && pendingBookOpenPreloadBookIds.length === 0));
     if (
       downloadingBookId ||
       cleanupInProgress ||
@@ -6601,10 +6785,22 @@
     }
     downloadProbeBookIds = [...downloadProbeBookIds, book.id];
     let available: boolean;
+    let downloadSessionMod = cachedDownloadSession;
+    let epubValidationMod = cachedEpubValidation;
     try {
-      available = Capacitor.isNativePlatform()
-        ? await probeDownloadTransport()
-        : webNetworkAvailable({ manual: true });
+      if (Capacitor.isNativePlatform()) {
+        if (!downloadSessionMod || !epubValidationMod) {
+          [available, downloadSessionMod, epubValidationMod] = await Promise.all([
+            probeDownloadTransport(),
+            preloadDownloadSession(),
+            preloadEpubValidation(),
+          ]);
+        } else {
+          available = await probeDownloadTransport();
+        }
+      } else {
+        available = webNetworkAvailable({ manual: true });
+      }
     } finally {
       if (connectionGeneration === downloadGeneration) {
         const probeIndex = downloadProbeBookIds.indexOf(book.id);
@@ -6708,6 +6904,18 @@
       ensureDownloadTransport,
     );
     try {
+      if (!downloadSessionMod || !epubValidationMod) {
+        [downloadSessionMod, epubValidationMod] = await Promise.all([
+          preloadDownloadSession(),
+          preloadEpubValidation(),
+        ]);
+        if (isCancelled()) {
+          clearCancelledMessage();
+          return null;
+        }
+      }
+      const { beginEpubDownloadSession } = downloadSessionMod;
+      const { buildBookArchiveTarget } = epubValidationMod;
       const session = beginEpubDownloadSession({
         downloadUrl: downloadClient.downloadUrl(book.chapterId),
         apiKey: downloadApiKey,
@@ -7031,7 +7239,7 @@
             message = t('library.msg.downloadInvalidResponse');
             break;
         }
-      } else if (error instanceof EpubValidationError) {
+      } else if (isEpubValidationError(error)) {
         detail = 'download-validation';
         message = t('library.msg.downloadValidationFailed');
       } else if (hasMessageDescriptor(error)) {
@@ -7665,25 +7873,28 @@
     const openServerId = activeServer.id;
     const openCredentialRef = activeServer.credentialRef;
     try {
-      const openWaitingOnDownloadProbe =
-        resolvingOpenProgress &&
-        !openingBookStartedDownloaded &&
-        !downloadingBookId &&
-        downloadProbeBookIds.length > 0;
-      const canPreemptUncommittedOpenDownload =
+      const canPreemptUncommittedOpenDownload = () =>
         Boolean(book.downloadPath) && hasUncommittedOpenDownload(book.id);
-      if (
-        destroyed ||
-        reading ||
-        conflict ||
-        (resolvingOpenProgress &&
-          !canPreemptUncommittedOpenDownload &&
-          (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
-        deletingServer ||
-        localAccessBlocked ||
-        !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
-        book.serverId !== openServerId
-      ) {
+      const canEnterOpen = () => {
+        const openWaitingOnDownloadProbe =
+          resolvingOpenProgress &&
+          !openingBookStartedDownloaded &&
+          !downloadingBookId &&
+          (downloadProbeBookIds.length > 0 || pendingBookOpenPreloadBookIds.length > 0);
+        return !(
+          destroyed ||
+          reading ||
+          conflict ||
+          (resolvingOpenProgress &&
+            !canPreemptUncommittedOpenDownload() &&
+            (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
+          deletingServer ||
+          localAccessBlocked ||
+          !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef) ||
+          book.serverId !== openServerId
+        );
+      };
+      if (!canEnterOpen()) {
         return;
       }
       if (!book.downloadPath) {
@@ -7691,7 +7902,23 @@
           message = t('library.msg.removedNotesRetained', { title: book.title });
           return;
         }
-        if (downloadActive || cleanupInProgress) {
+        if (downloadActive || cleanupInProgress || pendingBookOpenPreloadBookIds.length > 0) {
+          if (pendingBookOpenPreloadBookIds.length > 0 && !cachedBookOpen) {
+            pendingBookOpenPreloadBookIds = [...pendingBookOpenPreloadBookIds, book.id];
+            try {
+              await preloadBookOpen().catch(() => {});
+            } finally {
+              const pendingIndex = pendingBookOpenPreloadBookIds.indexOf(book.id);
+              if (pendingIndex >= 0) {
+                pendingBookOpenPreloadBookIds = pendingBookOpenPreloadBookIds.filter(
+                  (_, index) => index !== pendingIndex,
+                );
+              }
+            }
+            if (!canEnterOpen()) {
+              return;
+            }
+          }
           const refreshed = await download(book);
           if (refreshed) {
             delegatedHandoff = true;
@@ -7707,7 +7934,7 @@
       } else if (cleanupInProgress) {
         return;
       }
-      if (canPreemptUncommittedOpenDownload) {
+      if (canPreemptUncommittedOpenDownload()) {
         activeDownloadController?.abort();
         cancelActiveOpen();
       }
@@ -7726,7 +7953,31 @@
         currentOpenGeneration !== openGeneration ||
         localAccessBlocked ||
         !isCurrentConnection(openConnGeneration, openServerId, openCredentialRef);
-      const prepared = await prepareBookOpen(book, {
+      let bookOpenMod = cachedBookOpen;
+      if (!bookOpenMod) {
+        if (book.downloadPath && !cachedEpubValidation) {
+          void preloadEpubValidation().catch(() => {});
+        }
+        if (!book.downloadPath) {
+          pendingBookOpenPreloadBookIds = [...pendingBookOpenPreloadBookIds, book.id];
+        }
+        try {
+          bookOpenMod = await preloadBookOpen();
+        } finally {
+          if (!book.downloadPath) {
+            const pendingIndex = pendingBookOpenPreloadBookIds.indexOf(book.id);
+            if (pendingIndex >= 0) {
+              pendingBookOpenPreloadBookIds = pendingBookOpenPreloadBookIds.filter(
+                (_, index) => index !== pendingIndex,
+              );
+            }
+          }
+        }
+        if (isOpenCancelled() || reading || conflict || deletingServer || cleanupInProgress) {
+          return;
+        }
+      }
+      const prepared = await bookOpenMod.prepareBookOpen(book, {
         preferFurthest: options.preferFurthest,
         signal: controller.signal,
         downloadBook: (targetBook, signal) => downloadBookFile(targetBook, signal),
@@ -9144,13 +9395,38 @@
           ) {
             return;
           }
-          for (const chapter of collectSeriesDetailChapters(detail)) {
-            setCachedBookSynopsis(
-              `${book.serverId}:${book.seriesId}:${chapter.id}`,
-              sanitizeSynopsisToPlainText(chapter.summary),
-            );
+          const chapters = collectSeriesDetailChapters(detail);
+          let metadata: KavitaSeriesMetadata | null = null;
+          let metadataFailed = false;
+          if (chapters.some((chapter) => chapter.summary.trim().length === 0)) {
+            try {
+              metadata = await client.getSeriesMetadata(book.seriesId, controller.signal);
+            } catch {
+              metadataFailed = true;
+            }
+            if (
+              destroyed ||
+              controller.signal.aborted ||
+              actionMenuSequence !== sequence ||
+              actionMenuBook?.id !== book.id
+            ) {
+              return;
+            }
           }
-          actionMenuSynopsis = cachedBookSynopses.get(cacheKey) ?? '';
+          const seriesSynopsis = sanitizeSynopsisToPlainText(metadata?.summary);
+          for (const chapter of chapters) {
+            const chapterSynopsis = sanitizeSynopsisToPlainText(chapter.summary);
+            const resolvedSynopsis = chapterSynopsis || seriesSynopsis;
+            if (resolvedSynopsis || !metadataFailed) {
+              setCachedBookSynopsis(
+                `${book.serverId}:${book.seriesId}:${chapter.id}`,
+                resolvedSynopsis,
+              );
+            }
+          }
+          actionMenuSynopsis =
+            cachedBookSynopses.get(cacheKey) ??
+            (chapters.some((chapter) => chapter.id === book.chapterId) ? seriesSynopsis : '');
         } finally {
           if (actionMenuSynopsisController === controller) {
             actionMenuSynopsisController = null;
@@ -10536,6 +10812,8 @@
       binding && (binding.accountKey || binding.libraryFingerprint.trim())
         ? { accountKey: binding.accountKey, libraryFingerprint: binding.libraryFingerprint }
         : undefined;
+    const { createReadingNotesServerBinding } = await preloadNotesBackup();
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const serverBinding = await createReadingNotesServerBinding(session.baseUrl, identity);
     return isCurrentNotesBackupSettingsSession(session)
       ? { binding: serverBinding, identity }
@@ -10545,6 +10823,8 @@
   async function loadLibraryNotesBackupItems(
     session: NotesBackupSettingsSession,
   ): Promise<ReadingNotesBookBackup[] | null> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return null;
+    const { candidateReadingNoteBookIds, collectLibraryReadingNotes } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const preferences = await getPreferencesByPrefix(
       readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
@@ -10584,6 +10864,15 @@
       if (
         destroyed ||
         libraryConfirm?.id !== confirmId ||
+        libraryConfirm.kind !== 'delete-server' ||
+        preferences.size === 0
+      ) {
+        return;
+      }
+      const { bookIdsWithSavedNotes } = await preloadNotesBackup();
+      if (
+        destroyed ||
+        libraryConfirm?.id !== confirmId ||
         libraryConfirm.kind !== 'delete-server'
       ) {
         return;
@@ -10613,6 +10902,10 @@
       };
     }
     try {
+      const [
+        { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
+        { exportTextDocument },
+      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || items.length === 0) {
         if (
@@ -10686,6 +10979,14 @@
     notesBackupFallback = '';
     pendingNotesBackupConfirm = null;
     try {
+      const [
+        { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
+        documentExportMod,
+      ] = await Promise.all([
+        preloadNotesBackup(),
+        copy ? Promise.resolve(null) : preloadDocumentExport(),
+      ]);
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
       if (items.length === 0) {
@@ -10707,7 +11008,7 @@
         return;
       }
       try {
-        const outcome = await exportTextDocument({
+        const outcome = await documentExportMod!.exportTextDocument({
           fileName: createNotesExportFileName('json'),
           content,
           mimeType: 'application/json',
@@ -10751,6 +11052,11 @@
     notesBackupFallback = '';
     pendingNotesBackupConfirm = null;
     try {
+      const [
+        { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
+        { exportTextDocument },
+      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
       if (items.length === 0) {
@@ -10837,6 +11143,8 @@
     session: NotesBackupSettingsSession,
     options: { stageUnmatchedBooks: boolean },
   ): Promise<void> {
+    const { hasPotentialServerNotesBooks } = await preloadNotesBackup();
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
     if (options.stageUnmatchedBooks && !hasPotentialServerNotesBooks(backup, session.serverId)) {
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
@@ -10907,6 +11215,9 @@
     notesBackupError = '';
     pendingNotesBackupConfirm = null;
     try {
+      const { isCompatibleReadingNotesBackupServer, parseReadingNotesBackup } =
+        await preloadNotesBackup();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
       const backup = parseReadingNotesBackup(raw);
       if (backup.books.length === 0) {
         notesBackupMessage = t('notesBackup.emptyBackup');
@@ -11828,7 +12139,10 @@
         aria-label={openLabel}
         disabled={downloadingBookId === book.id ||
           (!book.downloadPath &&
-            (offline || serverTransferBlocked || book.remoteAvailable === false))}
+            (pendingBookOpenPreloadBookIds.includes(book.id) ||
+              offline ||
+              serverTransferBlocked ||
+              book.remoteAvailable === false))}
       >
         <span class="sr-only">{openLabel}</span>
       </button>

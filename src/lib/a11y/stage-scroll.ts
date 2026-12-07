@@ -117,7 +117,10 @@ export function forwardDialogScrollKey(event: KeyboardEvent, body: HTMLElement |
   if (!body || !body.isConnected || event.defaultPrevented || event.isComposing) {
     return false;
   }
-  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+  if (event.ctrlKey || event.metaKey || event.altKey) {
+    return false;
+  }
+  if (event.shiftKey && event.key !== ' ') {
     return false;
   }
   if (isInertSubtree(body)) {
@@ -150,6 +153,12 @@ export function forwardDialogScrollKey(event: KeyboardEvent, body: HTMLElement |
       break;
     case 'PageUp':
       delta = -pageStep;
+      break;
+    case ' ':
+      if (target !== body) {
+        return false;
+      }
+      delta = event.shiftKey ? -pageStep : pageStep;
       break;
     case 'Home':
       absoluteTop = 0;

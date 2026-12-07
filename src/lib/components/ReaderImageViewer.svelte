@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
-  import { trapModalKeydown } from '../a11y/modal-focus';
+  import { observeScrollableRegion, trapModalKeydown } from '../a11y/modal-focus';
   import { t } from '../i18n/index.svelte';
   import type { ReaderIllustration } from '../reader/session';
 
@@ -59,7 +59,6 @@
 
   let stageElement = $state<HTMLDivElement | null>(null);
   let captionElement = $state<HTMLElement | null>(null);
-  let captionOverflowing = $state(false);
   let imageElement = $state<HTMLImageElement | null>(null);
   let zoomOutButton = $state<HTMLButtonElement | null>(null);
   let zoomInButton = $state<HTMLButtonElement | null>(null);
@@ -233,45 +232,20 @@
     }
   }
 
-  function measureCaptionOverflow(): boolean {
-    const el = captionElement;
-    if (!el) {
-      captionOverflowing = false;
-      return false;
-    }
-    const clientHeight = el.clientHeight;
-    const overflowing = clientHeight > 0 && el.scrollHeight - clientHeight > 1;
-    if (captionOverflowing !== overflowing) {
-      captionOverflowing = overflowing;
-    }
-    if (overflowing) {
-      if (el.getAttribute('tabindex') !== '0') {
-        el.setAttribute('tabindex', '0');
-      }
-    } else if (el.hasAttribute('tabindex')) {
-      el.removeAttribute('tabindex');
-    }
-    return overflowing;
-  }
-
   $effect(() => {
     void primaryCaption;
     void secondaryDescription;
-    const currentCaption = captionElement;
-    if (!currentCaption) {
-      captionOverflowing = false;
+    if (!captionElement) {
       return;
     }
     queueMicrotask(() => {
       measureStage();
-      measureCaptionOverflow();
     });
   });
 
   onMount(() => {
     const syncMeasurements = () => {
       measureStage();
-      measureCaptionOverflow();
     };
     syncMeasurements();
     const el = stageElement;
@@ -302,7 +276,6 @@
       };
     }
     measureStage();
-    measureCaptionOverflow();
   }
 
   function captureZoomButtonFocus(): { outFocused: boolean; inFocused: boolean } {
@@ -696,21 +669,30 @@
     toggleStageZoomAt(event.clientX, event.clientY);
   }
 
+  function isCaptionEventOrFocus(event: KeyboardEvent): boolean {
+    if (!captionElement) return false;
+    if (event.target instanceof Node && captionElement.contains(event.target)) {
+      return true;
+    }
+    return (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Node &&
+      captionElement.contains(document.activeElement)
+    );
+  }
+
   function handleCaptionKeydown(event: KeyboardEvent): void {
-    if (
-      event.defaultPrevented ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.shiftKey
-    ) {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+    if (event.shiftKey && event.key !== ' ') {
       return;
     }
     const el = captionElement;
     if (!el) return;
-    measureCaptionOverflow();
-    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (maxScrollTop <= 0) return;
+    const overflowDelta = el.scrollHeight - el.clientHeight;
+    if (el.clientHeight <= 0 || overflowDelta <= 1) return;
+    const maxScrollTop = Math.max(0, overflowDelta);
 
     const pageStep = Math.max(
       CAPTION_LINE_SCROLL_PX,
@@ -725,6 +707,10 @@
       nextScrollTop = Math.min(maxScrollTop, el.scrollTop + pageStep);
     } else if (event.key === 'PageUp') {
       nextScrollTop = Math.max(0, el.scrollTop - pageStep);
+    } else if (event.key === ' ') {
+      nextScrollTop = event.shiftKey
+        ? Math.max(0, el.scrollTop - pageStep)
+        : Math.min(maxScrollTop, el.scrollTop + pageStep);
     } else if (event.key === 'Home') {
       nextScrollTop = 0;
     } else if (event.key === 'End') {
@@ -739,17 +725,13 @@
   }
 
   function handleDialogKeydown(event: KeyboardEvent): void {
-    measureCaptionOverflow();
     if (dialogElement) {
       trapModalKeydown(event, dialogElement, onClose);
     }
     if (event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-    const inCaption =
-      captionElement !== null &&
-      event.target instanceof Node &&
-      captionElement.contains(event.target);
+    const inCaption = isCaptionEventOrFocus(event);
     const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP_PX : KEYBOARD_PAN_STEP_PX;
     if (event.key === '+' || event.key === '=') {
       event.preventDefault();
@@ -763,12 +745,6 @@
     } else if (event.key === '1') {
       event.preventDefault();
       resetToActualSize();
-    } else if (
-      !inCaption &&
-      !event.shiftKey &&
-      (event.key === 'PageDown' || event.key === 'PageUp')
-    ) {
-      handleCaptionKeydown(event);
     } else if (!inCaption && canPan && event.key === 'ArrowLeft') {
       event.preventDefault();
       panBy(step, 0);
@@ -1008,12 +984,12 @@
   </div>
 
   {#if hasMetadataFooter}
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <footer
       bind:this={captionElement}
       id="reader-image-viewer-caption"
       class="viewer-caption"
-      tabindex={captionOverflowing ? 0 : undefined}
+      use:observeScrollableRegion={{ ariaLabel: t('reader.imageViewer.captionAriaLabel') }}
       onkeydown={handleCaptionKeydown}
     >
       <p class="viewer-caption-primary" {...primaryCaptionAttrs}>
@@ -1037,8 +1013,8 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    background: var(--reader-background, var(--color-surface-50));
-    color: var(--reader-text, var(--color-surface-950));
+    background: var(--reader-background, var(--color-surface-50-950));
+    color: var(--reader-text, var(--turnleaf-text-strong));
     color-scheme: inherit;
     user-select: none;
     touch-action: none;
@@ -1055,7 +1031,7 @@
     padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
     padding-right: max(12px, env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
     border-bottom: 1px solid color-mix(in oklab, currentColor 18%, transparent);
-    background: var(--reader-background, var(--color-surface-50));
+    background: var(--reader-background, var(--color-surface-50-950));
     flex-shrink: 0;
   }
 
@@ -1156,9 +1132,8 @@
     -webkit-overflow-scrolling: touch;
     touch-action: pan-y;
     user-select: text;
-    outline-offset: -2px;
     border-top: 1px solid color-mix(in oklab, currentColor 18%, transparent);
-    background: var(--reader-background, var(--color-surface-50));
+    background: var(--reader-background, var(--color-surface-50-950));
     padding-top: 8px;
     padding-bottom: max(10px, env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
     padding-left: max(12px, env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));

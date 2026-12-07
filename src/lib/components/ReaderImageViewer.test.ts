@@ -1302,4 +1302,170 @@ describe('ReaderImageViewer', () => {
     expect(img.hasAttribute('dir')).toBe(false);
     expect(target.querySelector('#reader-image-viewer-caption')).toBeNull();
   });
+
+  it('exposes localized role="region" and aria-label on overflowing captions across all 8 locales, leaves non-panning keys uncancelled, and scrolls captions from 0 to maxScrollTop without panning when zoomed', async () => {
+    const longCaption = Array.from(
+      { length: 24 },
+      (_, idx) => `Segment ${idx + 1}: Extended archival plate transcription for keyboard review.`,
+    ).join(' ');
+    const illustration: ReaderIllustration = {
+      src: 'blob:caption-landmark-locales',
+      alt: 'Archival plate diagram',
+      caption: longCaption,
+      naturalWidth: 1600,
+      naturalHeight: 1200,
+      revokeOnClose: false,
+    };
+
+    const captionClientH = 120;
+    let captionScrollH = 120; // Initially non-overflowing
+    vi.restoreAllMocks();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList?.contains('viewer-stage')) {
+        return new DOMRect(0, 56, 390, 560);
+      }
+      return new DOMRect(0, 0, 390, 844);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'reader-image-viewer-caption') return captionClientH;
+      if (this.classList?.contains('viewer-stage')) return 560;
+      return 48;
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'reader-image-viewer-caption') return captionScrollH;
+      return 48;
+    });
+
+    mounted = mount(ReaderImageViewer, {
+      target,
+      props: {
+        illustration,
+        onClose: vi.fn(),
+      },
+    });
+    await tick();
+    flushSync();
+
+    const stage = target.querySelector<HTMLElement>('.viewer-stage')!;
+    const caption = target.querySelector<HTMLElement>('#reader-image-viewer-caption')!;
+    const img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+    const zoomInBtn = target.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-in"]')!;
+
+    // Short caption omits tabindex, role, and aria-label
+    expect(caption.hasAttribute('tabindex')).toBe(false);
+    expect(caption.hasAttribute('role')).toBe(false);
+    expect(caption.hasAttribute('aria-label')).toBe(false);
+
+    // At fit zoom (canPan === false), ArrowUp, ArrowDown, PageUp, PageDown, and Space on stage are not cancelled
+    stage.focus();
+    for (const key of ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', ' ']) {
+      const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      stage.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+    }
+    expect(parsePanTransform(img.style.transform)).toEqual({ x: 0, y: 0 });
+
+    // Overflowing caption sets tabindex="0", role="region", and localized aria-label across all 8 locales
+    captionScrollH = 520;
+    window.dispatchEvent(new Event('resize'));
+    await tick();
+    flushSync();
+
+    for (const locale of SUPPORTED_LOCALES) {
+      await setLocalePreference(locale.code);
+      await tick();
+      flushSync();
+      expect(caption.getAttribute('tabindex')).toBe('0');
+      expect(caption.getAttribute('role')).toBe('region');
+      expect(caption.getAttribute('aria-label')).toBe(t('reader.imageViewer.captionAriaLabel'));
+      expect(caption.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0);
+    }
+    await setLocalePreference('en');
+    await tick();
+    flushSync();
+
+    // Sequential order places .viewer-stage directly before #reader-image-viewer-caption, which wraps to zoomInBtn
+    expect(Boolean(stage.compareDocumentPosition(caption) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+    stage.focus();
+    const tabFromStage = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    stage.dispatchEvent(tabFromStage);
+    expect(tabFromStage.defaultPrevented).toBe(false);
+
+    caption.focus();
+    const tabFromCaption = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    caption.dispatchEvent(tabFromCaption);
+    expect(tabFromCaption.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(zoomInBtn);
+
+    // Zoom in so canPan is true, pan slightly, then focus caption and verify Arrow/Page/Space/Home/End scroll caption from 0 to maxScrollTop without panning
+    zoomInBtn.click();
+    zoomInBtn.click();
+    flushSync();
+    stage.focus();
+    const panRightKey = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    });
+    stage.dispatchEvent(panRightKey);
+    expect(panRightKey.defaultPrevented).toBe(true);
+    const panBeforeCaptionKeys = parsePanTransform(img.style.transform);
+
+    const maxScrollTop = captionScrollH - captionClientH;
+    caption.scrollTop = 0;
+    caption.focus();
+
+    const dispatchCaptionKey = (key: string, shiftKey = false): KeyboardEvent => {
+      const ev = new KeyboardEvent('keydown', {
+        key,
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      caption.dispatchEvent(ev);
+      return ev;
+    };
+
+    expect(dispatchCaptionKey('ArrowDown').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(40);
+
+    expect(dispatchCaptionKey('ArrowUp').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(0);
+
+    expect(dispatchCaptionKey(' ').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(105);
+
+    expect(dispatchCaptionKey(' ', true).defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(0);
+
+    expect(dispatchCaptionKey('PageDown').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(105);
+
+    expect(dispatchCaptionKey('PageUp').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(0);
+
+    expect(dispatchCaptionKey('End').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(maxScrollTop);
+
+    expect(dispatchCaptionKey('Home').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(0);
+
+    expect(parsePanTransform(img.style.transform)).toEqual(panBeforeCaptionKeys);
+  });
 });

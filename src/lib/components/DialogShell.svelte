@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { trapModalKeydown } from '../a11y/modal-focus';
+  import { observeScrollableRegion, trapModalKeydown } from '../a11y/modal-focus';
   import { forwardDialogScrollKey } from '../a11y/stage-scroll';
 
   type DialogWidth = 'sm' | 'md' | 'lg';
@@ -21,6 +21,7 @@
     variant = 'center',
     onClose,
     inert = false,
+    scrollableBodyFocus = true,
     onDialogFocusIn,
     onDialogKeydown,
     onBodyScroll,
@@ -37,6 +38,7 @@
     variant?: DialogVariant | undefined;
     onClose: () => void;
     inert?: boolean | undefined;
+    scrollableBodyFocus?: boolean | undefined;
     onDialogFocusIn?: ((event: FocusEvent) => void) | undefined;
     onDialogKeydown?: ((event: KeyboardEvent) => void) | undefined;
     onBodyScroll?:
@@ -92,6 +94,7 @@
       class="dialog-body relative min-w-0 flex-1 min-h-0 overflow-x-hidden overflow-y-auto {isReaderSheet
         ? 'px-5 pb-5'
         : 'px-6 pb-6'}"
+      use:observeScrollableRegion={{ enabled: scrollableBodyFocus, labelledBy }}
       onscroll={onBodyScroll}
     >
       {@render children()}
@@ -159,6 +162,8 @@
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
     scroll-padding-block: 8px;
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
   }
 
   .dialog-body :global(.btn:not(.w-11)) {

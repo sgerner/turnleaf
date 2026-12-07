@@ -41,19 +41,18 @@ import {
   type ReaderPreferencePrefix,
 } from '../reader/bookmarks';
 import {
-  buildRestorePreferencesUpdate,
-  filterReadingNotesBackupForServer,
-  hasSavedNotesInPreferences,
   mergeNoteMetaPreferenceValue,
   NOTE_META_PREFERENCE_PREFIX,
   parseBookIdCoordinates,
   parseNoteMeta,
   readingNotePreferencePrefixesForServer,
-  remapReadingNotesBackupForCatalog,
   type BookNoteMetadata,
-  type CatalogNotesBook,
-  type ReadingNotesBackup,
-  type RemapReadingNotesBackupOptions,
+} from '../reader/note-meta';
+import type * as NotesBackupModule from '../reader/notes-backup';
+import type {
+  CatalogNotesBook,
+  ReadingNotesBackup,
+  RemapReadingNotesBackupOptions,
 } from '../reader/notes-backup';
 import { clearBootThemeCache, mirrorBootThemePreferences } from '../themes/themes';
 import {
@@ -9096,10 +9095,24 @@ export interface RestoreReadingNotesBackupResult {
   skippedBookCount: number;
 }
 
+let notesBackupModulePromise: Promise<typeof NotesBackupModule> | null = null;
+
+function loadNotesBackupModule(): Promise<typeof NotesBackupModule> {
+  if (!notesBackupModulePromise) {
+    const loading = import('../reader/notes-backup').catch((error: unknown) => {
+      if (notesBackupModulePromise === loading) notesBackupModulePromise = null;
+      throw error;
+    });
+    notesBackupModulePromise = loading;
+  }
+  return notesBackupModulePromise;
+}
+
 function partitionRestoredNotesBooks(
   remappedBackup: ReadingNotesBackup,
   existingPreferences: ReadonlyMap<string, string>,
   activeBookIds: ReadonlySet<string>,
+  hasSavedNotes: typeof NotesBackupModule.hasSavedNotesInPreferences,
 ): { matchedBookCount: number; stagedBookCount: number } {
   let matchedBookCount = 0;
   let stagedBookCount = 0;
@@ -9107,7 +9120,7 @@ function partitionRestoredNotesBooks(
     if (
       book.bookmarks.length === 0 &&
       book.annotations.length === 0 &&
-      !hasSavedNotesInPreferences(existingPreferences, book.bookId)
+      !hasSavedNotes(existingPreferences, book.bookId)
     ) {
       continue;
     }
@@ -9165,6 +9178,9 @@ export async function restoreReadingNotesBackup(
   serverId: string,
   shouldCommit: () => boolean = () => true,
 ): Promise<number> {
+  if (backup.books.length === 0 || !shouldCommit()) return 0;
+  const { buildRestorePreferencesUpdate, filterReadingNotesBackupForServer } =
+    await loadNotesBackupModule();
   const serverBackup = filterReadingNotesBackupForServer(backup, serverId);
   if (serverBackup.books.length === 0 || !shouldCommit()) return 0;
   const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
@@ -9272,6 +9288,12 @@ export async function restoreReadingNotesBackupForCatalog(
     skippedBookCount: 0,
   };
   if (backup.books.length === 0 || !shouldCommit()) return emptyResult;
+  const {
+    buildRestorePreferencesUpdate,
+    hasSavedNotesInPreferences,
+    remapReadingNotesBackupForCatalog,
+  } = await loadNotesBackupModule();
+  if (!shouldCommit()) return emptyResult;
   const serverPrefixes = readingNotePreferencePrefixesForServer(serverId);
   if (!Capacitor.isNativePlatform()) {
     let outcome: RestoreReadingNotesBackupResult = emptyResult;
@@ -9297,7 +9319,12 @@ export async function restoreReadingNotesBackupForCatalog(
         }
       }
       const result = buildRestorePreferencesUpdate(remapped.backup, existing);
-      const counts = partitionRestoredNotesBooks(remapped.backup, existing, activeBookIds);
+      const counts = partitionRestoredNotesBooks(
+        remapped.backup,
+        existing,
+        activeBookIds,
+        hasSavedNotesInPreferences,
+      );
       outcome = {
         matchedBookCount: counts.matchedBookCount,
         stagedBookCount: counts.stagedBookCount,
@@ -9365,7 +9392,12 @@ export async function restoreReadingNotesBackupForCatalog(
     }
 
     const { updates } = buildRestorePreferencesUpdate(remapped.backup, existing);
-    const counts = partitionRestoredNotesBooks(remapped.backup, existing, activeBookIds);
+    const counts = partitionRestoredNotesBooks(
+      remapped.backup,
+      existing,
+      activeBookIds,
+      hasSavedNotesInPreferences,
+    );
     if (!isEpochActive()) return emptyResult;
     if (updates.size === 0) {
       return {
