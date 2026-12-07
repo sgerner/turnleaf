@@ -712,6 +712,7 @@
     activeSession: ReaderSession | null,
     targetUrl: string,
   ): void {
+    if (!targetUrl) return;
     const buffer = activeSession?.getArchiveBuffer?.() ?? null;
     if (buffer && buffer.byteLength > 0) {
       cachedBookArchive = { url: targetUrl, buffer };
@@ -803,7 +804,11 @@
     readingDirection = 'ltr';
     const targetBookUrl = bookUrl;
     const archiveSource =
-      cachedBookArchive?.url === targetBookUrl ? cachedBookArchive.buffer : targetBookUrl;
+      Boolean(targetBookUrl) &&
+      cachedBookArchive !== null &&
+      cachedBookArchive.url === targetBookUrl
+        ? cachedBookArchive.buffer
+        : targetBookUrl;
     const nextSession = new ReaderSession(archiveSource, title);
     session = nextSession;
     spineHrefs = [];
