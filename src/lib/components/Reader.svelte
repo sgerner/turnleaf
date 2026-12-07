@@ -691,7 +691,11 @@
     await Promise.all([chromeEnabling, listenForReaderResume()]);
   });
 
-  async function openReaderSession(): Promise<void> {
+  async function openReaderSession(restoreOverride?: {
+    cfi?: string | null;
+    xpath?: string | null;
+    percentage?: number | null;
+  }): Promise<void> {
     linkReturnRevision += 1;
     navigationGeneration += 1;
     turnInFlight = false;
@@ -718,11 +722,16 @@
     let restoredPosition = false;
     const pendingInitialRemoteAdoption = initialRemoteAdoption;
     nextSession.setInitialRestoreFallback?.(pendingInitialRemoteAdoption?.fallback ?? null);
+    const restoreCfi = restoreOverride ? (restoreOverride.cfi ?? null) : initialCfi;
+    const restoreXPath = restoreOverride ? (restoreOverride.xpath ?? null) : initialXPath;
+    const restorePercentage = restoreOverride
+      ? (restoreOverride.percentage ?? null)
+      : initialPercentage;
     const restored = await nextSession.open(
       viewport,
-      initialCfi,
-      initialXPath,
-      initialPercentage,
+      restoreCfi,
+      restoreXPath,
+      restorePercentage,
       readerAppearance(),
       (next, origin, returnTarget) => {
         if (destroyed || session !== nextSession) return;
@@ -4115,14 +4124,48 @@
     if (!hasCustomFontSize) session?.applyAppearance(readerAppearance());
   }
 
+  async function reopenSessionForFlowChange(): Promise<void> {
+    if (destroyed || !viewport) return;
+    const preservedCfi = location?.cfi ?? initialCfi;
+    const preservedXPath = location?.xpath ?? initialXPath;
+    const preservedPercentage = location?.percentage ?? initialPercentage;
+    const prior = session;
+    session = null;
+    prior?.destroy();
+    try {
+      await openReaderSession({
+        cfi: preservedCfi,
+        xpath: preservedXPath,
+        percentage: preservedPercentage,
+      });
+    } catch {
+      if (!destroyed) {
+        startupOpenFailed = true;
+        const failedSession = session as ReaderSession | null;
+        failedSession?.destroy();
+        session = null;
+        sessionReady = false;
+        openReaderError(t('reader.error.epubOpenFailed'));
+      }
+    }
+  }
+
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
+    const previousFlow = appearance.flow;
     if (patch.fontSize !== undefined) hasCustomFontSize = true;
     appearance = {
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
     };
-    if (deferSessionUpdate && typeof window.requestAnimationFrame === 'function') {
+    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
+    if (flowChanged) {
+      if (appearanceFrame !== null) {
+        window.cancelAnimationFrame(appearanceFrame);
+        appearanceFrame = null;
+      }
+      void reopenSessionForFlowChange();
+    } else if (deferSessionUpdate && typeof window.requestAnimationFrame === 'function') {
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
           appearanceFrame = null;
@@ -7288,6 +7331,7 @@
   use:focusViewEntry
   data-reader-shell-tap="managed"
   data-mode={appearance.mode}
+  data-flow={appearance.flow}
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
@@ -8135,6 +8179,20 @@
               >
                 <option value="start">{t('reader.appearance.alignmentNatural')}</option>
                 <option value="justify">{t('reader.appearance.alignmentJustified')}</option>
+              </select>
+            </label>
+            <label class="label mt-4">
+              <span class="label-text">{t('reader.appearance.readingMode')}</span>
+              <select
+                class="select"
+                value={appearance.flow}
+                onchange={(event) =>
+                  updateAppearance({
+                    flow: event.currentTarget.value as Appearance['flow'],
+                  })}
+              >
+                <option value="paginated">{t('reader.appearance.readingModePaginated')}</option>
+                <option value="scrolled">{t('reader.appearance.readingModeScrolled')}</option>
               </select>
             </label>
             <label class="mt-4 flex min-h-12 items-center gap-3">
@@ -9626,6 +9684,19 @@
     height: 100% !important;
     max-width: 100% !important;
     overflow: hidden !important;
+  }
+
+  .reader-shell[data-flow='scrolled'] .reader-viewport :global(.epub-container) {
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  .reader-shell[data-flow='scrolled'] .reader-viewport :global(.epub-view + .epub-view) {
+    border-top: 1px solid color-mix(in oklab, var(--reader-text) 14%, transparent);
+    margin-top: 1.5rem;
+    padding-top: 1.5rem;
   }
 
   .reader-viewport :global(.epub-view > svg) {
