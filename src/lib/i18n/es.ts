@@ -863,6 +863,7 @@ export const es: PartialMessages = {
   'reader.imageViewer.panDown': 'Desplazar hacia abajo',
   'reader.imageViewer.panRight': 'Desplazar a la derecha',
   'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
+  'reader.imageViewer.captionAriaLabel': 'Pie de ilustración',
   'reader.imageViewer.keyboardHelp':
     'Usa más y menos o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
   'reader.imageViewer.illustrationAlt': 'Ilustración del libro',

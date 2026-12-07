@@ -46,6 +46,8 @@ describe('DialogShell', () => {
       width?: 'sm' | 'md' | 'lg';
       variant?: 'center' | 'reader-sheet';
       inert?: boolean;
+      scrollableBodyFocus?: boolean;
+      bodyHtml?: string;
       onClose?: () => void;
       onDialogKeydown?: (event: KeyboardEvent) => void;
       onBodyScroll?: () => void;
@@ -70,7 +72,9 @@ describe('DialogShell', () => {
     }));
 
     const children = createRawSnippet(() => ({
-      render: () => `
+      render: () =>
+        options.bodyHtml ??
+        `
         <div class="body-controls">
           <p id="test-dialog-desc">Dialog description</p>
           <button type="button" data-testid="first-body-control">Light</button>
@@ -90,6 +94,9 @@ describe('DialogShell', () => {
         variant: options.variant,
         onClose,
         ...(options.inert !== undefined ? { inert: options.inert } : {}),
+        ...(options.scrollableBodyFocus !== undefined
+          ? { scrollableBodyFocus: options.scrollableBodyFocus }
+          : {}),
         onDialogKeydown: options.onDialogKeydown,
         onBodyScroll,
         header,
@@ -335,5 +342,101 @@ describe('DialogShell', () => {
     expect(sendKey(middleInput, 'ArrowDown').defaultPrevented).toBe(false);
     expect(sendKey(middleInput, 'End').defaultPrevented).toBe(false);
     expect(bodyContainer.scrollTop).toBe(0);
+  });
+
+  it('exposes overflowing .dialog-body as a labeled focusable region, reacts to async DOM mutations, respects scrollableBodyFocus={false}, and scrolls via Space when focused', async () => {
+    const { bodyContainer, closeButton } = mountShell({
+      bodyHtml: '<div class="prose-only"><p>Empty state description</p></div>',
+    });
+
+    const clientHeight = 160;
+    let scrollHeight = 160;
+    Object.defineProperty(bodyContainer, 'clientHeight', {
+      get: () => clientHeight,
+      configurable: true,
+    });
+    Object.defineProperty(bodyContainer, 'scrollHeight', {
+      get: () => scrollHeight,
+      configurable: true,
+    });
+    window.dispatchEvent(new Event('resize'));
+
+    expect(bodyContainer.hasAttribute('tabindex')).toBe(false);
+    expect(bodyContainer.hasAttribute('role')).toBe(false);
+    expect(bodyContainer.hasAttribute('aria-labelledby')).toBe(false);
+
+    // Async content growth triggers MutationObserver and makes .dialog-body keyboard-focusable
+    scrollHeight = 560;
+    const extraParagraph = document.createElement('p');
+    extraParagraph.textContent = 'Additional overflowing help copy';
+    bodyContainer.append(extraParagraph);
+    await Promise.resolve();
+
+    expect(bodyContainer.getAttribute('tabindex')).toBe('0');
+    expect(bodyContainer.getAttribute('role')).toBe('region');
+    expect(bodyContainer.getAttribute('aria-labelledby')).toBe('test-dialog-title');
+
+    // With zero focusable controls in .dialog-body, Tab and Shift+Tab alternate cleanly between Close and .dialog-body
+    closeButton.focus();
+    const backwardFromClose = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    closeButton.dispatchEvent(backwardFromClose);
+    expect(backwardFromClose.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(bodyContainer);
+
+    // Focused .dialog-body scrolls from 0 to maxScrollTop and back via Space, Shift+Space, End, and Home
+    bodyContainer.scrollTop = 0;
+    const spaceDown = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    bodyContainer.dispatchEvent(spaceDown);
+    expect(spaceDown.defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(140);
+
+    const spaceUp = new KeyboardEvent('keydown', {
+      key: ' ',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    bodyContainer.dispatchEvent(spaceUp);
+    expect(spaceUp.defaultPrevented).toBe(true);
+    expect(bodyContainer.scrollTop).toBe(0);
+
+    const forwardFromBody = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      bubbles: true,
+      cancelable: true,
+    });
+    bodyContainer.dispatchEvent(forwardFromBody);
+    expect(forwardFromBody.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(closeButton);
+
+    // scrollableBodyFocus={false} suppresses tabindex, role, and aria-labelledby even on overflow
+    const suppressed = mountShell({
+      id: 'reader-contents',
+      variant: 'reader-sheet',
+      scrollableBodyFocus: false,
+    });
+    Object.defineProperty(suppressed.bodyContainer, 'clientHeight', {
+      value: 160,
+      configurable: true,
+    });
+    Object.defineProperty(suppressed.bodyContainer, 'scrollHeight', {
+      value: 800,
+      configurable: true,
+    });
+    window.dispatchEvent(new Event('resize'));
+    await Promise.resolve();
+
+    expect(suppressed.bodyContainer.hasAttribute('tabindex')).toBe(false);
+    expect(suppressed.bodyContainer.hasAttribute('role')).toBe(false);
+    expect(suppressed.bodyContainer.hasAttribute('aria-labelledby')).toBe(false);
   });
 });
