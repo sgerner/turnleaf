@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createRotatedServerId } from '../kavita/connection';
 import { toggleBookmark } from './bookmarks';
@@ -527,6 +528,185 @@ describe('reading notes backup', () => {
     expect(markdown).toContain('### Part One: The House');
     expect(markdown).toContain('> Saved passage');
     expect(markdown).toContain('My note');
+  });
+
+  it('keeps serverFingerprint stable across library renames and new libraries on the same account, while supporting legacy v0.5.0 fingerprints', async () => {
+    const initial = await createReadingNotesServerFingerprint('https://kavita.example.com', {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:books:book',
+    });
+    const renamedLibrary = await createReadingNotesServerFingerprint('https://kavita.example.com', {
+      accountKey: '7:reader',
+      libraryFingerprint: '1:novels:book',
+    });
+    const addedSecondLibrary = await createReadingNotesServerFingerprint(
+      'https://kavita.example.com',
+      {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:novels:book|2:light-novels:book',
+      },
+    );
+    expect(renamedLibrary).toBe(initial);
+    expect(addedSecondLibrary).toBe(initial);
+
+    const legacyV050Digest = createHash('sha256')
+      .update('account-libraries\u00007:reader\u00001:books:book')
+      .digest('hex');
+    await expect(
+      isCompatibleReadingNotesBackupServer(
+        { serverFingerprint: legacyV050Digest },
+        'https://kavita.example.com',
+        {
+          accountKey: '7:reader',
+          libraryFingerprint: '1:books:book',
+        },
+      ),
+    ).resolves.toBe(true);
+
+    const currentAccountBinding = await createReadingNotesServerBinding(
+      'https://kavita.example.com',
+      {
+        accountKey: '7:reader',
+        libraryFingerprint: '1:books:book',
+      },
+    );
+    await expect(
+      isCompatibleReadingNotesBackupServer(currentAccountBinding, 'https://kavita.example.com', {
+        accountKey: '99:other-reader',
+        libraryFingerprint: '1:novels:book',
+      }),
+    ).resolves.toBe(false);
+
+    const urlFallback = await createReadingNotesServerFingerprint('https://kavita.example.com/', {
+      accountKey: null,
+      libraryFingerprint: '1:books:book',
+    });
+    const urlFallbackAfterLibraryChange = await createReadingNotesServerFingerprint(
+      'https://kavita.example.com',
+      {
+        accountKey: null,
+        libraryFingerprint: '1:novels:book|2:extra:book',
+      },
+    );
+    expect(urlFallbackAfterLibraryChange).toBe(urlFallback);
+  });
+
+  it('remaps matching books across primary and rotated server_<timestamp> namespaces without staging unmatched foreign entries when stageUnmatchedBooks is false', () => {
+    const exportedFromForeign = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'primary:10:20',
+          title: 'Single Book',
+          author: 'Author A',
+          series: 'Series A',
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:10:21:501',
+          title: 'Omnibus Part 1',
+          author: 'Author A',
+          series: 'Series A',
+          bookmarks: [],
+          annotations: [annotation],
+        },
+        {
+          bookId: 'primary:10:21:502',
+          title: 'primary:10:21:502',
+          author: null,
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:99:100',
+          title: 'Removed Foreign Book',
+          author: 'Author B',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ]),
+    );
+
+    const rotatedServerId = createRotatedServerId('primary');
+    const rotatedCatalog = [
+      {
+        id: `${rotatedServerId}:10:20`,
+        seriesId: 10,
+        chapterId: 20,
+        fileId: 300,
+        title: 'Single Book',
+        author: 'Author A',
+        series: 'Series A',
+      },
+      {
+        id: `${rotatedServerId}:10:21:501`,
+        seriesId: 10,
+        chapterId: 21,
+        fileId: 501,
+        title: 'Omnibus Part 1',
+        author: 'Author A',
+        series: 'Series A',
+      },
+      {
+        id: `${rotatedServerId}:10:21:502`,
+        seriesId: 10,
+        chapterId: 21,
+        fileId: 502,
+        title: 'Unrelated Omnibus Part 2',
+        author: 'Different Author',
+        series: 'Different Series',
+      },
+    ];
+
+    const matchedToRotated = remapReadingNotesBackupForCatalog(
+      exportedFromForeign,
+      rotatedServerId,
+      rotatedCatalog,
+      { stageUnmatchedBooks: false },
+    );
+    expect(matchedToRotated.matchedBookCount).toBe(2);
+    expect(matchedToRotated.stagedBookCount).toBe(0);
+    expect(matchedToRotated.skippedBookCount).toBe(2);
+    expect(matchedToRotated.backup.books.map((item) => item.bookId)).toEqual([
+      `${rotatedServerId}:10:20`,
+      `${rotatedServerId}:10:21:501`,
+    ]);
+
+    const reinstallCatalog = [
+      {
+        id: 'primary:77:88',
+        seriesId: 77,
+        chapterId: 88,
+        fileId: 900,
+        title: 'Single Book',
+        author: 'Author A',
+        series: 'Series A',
+      },
+      {
+        id: 'primary:10:21:501',
+        seriesId: 10,
+        chapterId: 21,
+        fileId: 501,
+        title: 'Omnibus Part 1',
+        author: 'Author A',
+        series: 'Series A',
+      },
+    ];
+    const matchedBackToPrimary = remapReadingNotesBackupForCatalog(
+      matchedToRotated.backup,
+      'primary',
+      reinstallCatalog,
+      { stageUnmatchedBooks: false },
+    );
+    expect(matchedBackToPrimary.matchedBookCount).toBe(2);
+    expect(matchedBackToPrimary.stagedBookCount).toBe(0);
+    expect(matchedBackToPrimary.skippedBookCount).toBe(0);
+    expect(matchedBackToPrimary.backup.books.map((item) => item.bookId)).toEqual([
+      'primary:77:88',
+      'primary:10:21:501',
+    ]);
   });
 
   it('parses backup payloads with one JSON.parse call and zero JSON.stringify calls', () => {

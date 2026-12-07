@@ -93,6 +93,7 @@
     readingNotePreferencePrefixesForServer,
     serializeReadingNotesBackup,
     type BookNoteMetadata,
+    type ReadingNotesBackup,
     type ReadingNotesBookBackup,
     type ReadingNotesServerBinding,
   } from '../reader/notes-backup';
@@ -1201,6 +1202,12 @@
     baseUrl: string;
     credentialRef: string;
   };
+  type PendingNotesBackupConfirm = {
+    backup: ReadingNotesBackup;
+    session: NotesBackupSettingsSession;
+    fromPaste: boolean;
+  };
+  let pendingNotesBackupConfirm = $state<PendingNotesBackupConfirm | null>(null);
   let checkingForUpdates = $state(false);
   let updateCheckState = $state<UpdateCheckState>(null);
   let updateCheckSequence = 0;
@@ -9483,6 +9490,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    pendingNotesBackupConfirm = null;
     pasteRestoreText = '';
     showPasteRestore = false;
     editingServerAddress = false;
@@ -10676,6 +10684,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    pendingNotesBackupConfirm = null;
     try {
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
@@ -10740,6 +10749,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    pendingNotesBackupConfirm = null;
     try {
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
@@ -10790,15 +10800,112 @@
     field?.select();
   }
 
+  function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
+    if (skipped > 0) {
+      return count === 1
+        ? t('notesBackup.restoredWithSkippedOne', { count, skipped })
+        : t('notesBackup.restoredWithSkippedOther', { count, skipped });
+    }
+    return count === 1
+      ? t('notesBackup.restoredOne', { count })
+      : t('notesBackup.restoredOther', { count });
+  }
+
+  async function refreshBooksAfterNotesBackupRestore(
+    session: NotesBackupSettingsSession,
+  ): Promise<boolean> {
+    const latestBooks = await getBooks(session.serverId, { includeDescription: false });
+    if (!isCurrentNotesBackupSettingsSession(session)) return false;
+    const existingDescriptions = new Map(
+      books
+        .filter((item) => item.descriptionHtml !== null)
+        .map((item) => [item.id, item.descriptionHtml]),
+    );
+    books = mergeConcurrentDownloads(
+      latestBooks.map((item) => {
+        const cachedDescription = existingDescriptions.get(item.id);
+        return cachedDescription !== undefined && item.descriptionHtml === null
+          ? { ...item, descriptionHtml: cachedDescription }
+          : item;
+      }),
+    );
+    return true;
+  }
+
+  async function applyNotesBackupRestore(
+    backup: ReadingNotesBackup,
+    session: NotesBackupSettingsSession,
+    options: { stageUnmatchedBooks: boolean },
+  ): Promise<void> {
+    if (options.stageUnmatchedBooks && !hasPotentialServerNotesBooks(backup, session.serverId)) {
+      notesBackupError = t('notesBackup.error.noMatchingBooks');
+      return;
+    }
+    const { matchedBookCount, stagedBookCount, skippedBookCount } =
+      await restoreReadingNotesBackupForCatalog(
+        backup,
+        session.serverId,
+        () => isCurrentNotesBackupSettingsSession(session),
+        { stageUnmatchedBooks: options.stageUnmatchedBooks },
+      );
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const restoredBookCount = matchedBookCount + stagedBookCount;
+    if (restoredBookCount === 0) {
+      notesBackupError =
+        options.stageUnmatchedBooks && skippedBookCount > 0
+          ? t('notesBackup.error.noSyncedMatchingBooks', { skipped: skippedBookCount })
+          : t('notesBackup.error.noMatchingBooks');
+      return;
+    }
+    if (matchedBookCount > 0 && !localAccessBlocked) {
+      const refreshed = await refreshBooksAfterNotesBackupRestore(session);
+      if (!refreshed) return;
+    }
+    notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
+    pasteRestoreText = '';
+    showPasteRestore = false;
+  }
+
+  function cancelPendingNotesBackupRestore(): void {
+    if (notesBackupBusy) return;
+    pendingNotesBackupConfirm = null;
+  }
+
+  async function confirmPendingNotesBackupRestore(): Promise<void> {
+    if (notesBackupBusy || !pendingNotesBackupConfirm) return;
+    const pending = pendingNotesBackupConfirm;
+    if (!isCurrentNotesBackupSettingsSession(pending.session)) {
+      pendingNotesBackupConfirm = null;
+      return;
+    }
+    notesBackupBusy = true;
+    notesBackupMessage = '';
+    notesBackupError = '';
+    pendingNotesBackupConfirm = null;
+    try {
+      await applyNotesBackupRestore(pending.backup, pending.session, {
+        stageUnmatchedBooks: false,
+      });
+    } catch (cause) {
+      if (isCurrentNotesBackupSettingsSession(pending.session)) {
+        notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
+      }
+    } finally {
+      notesBackupBusy = false;
+    }
+  }
+
   async function restoreNotesFromRawJson(
     raw: string,
     session = captureNotesBackupSettingsSession(),
+    fromPaste = false,
   ): Promise<void> {
     if (notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
+    pendingNotesBackupConfirm = null;
     try {
       const backup = parseReadingNotesBackup(raw);
       if (backup.books.length === 0) {
@@ -10814,45 +10921,10 @@
       );
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       if (!compatible) {
-        notesBackupError = t('notesBackup.error.serverMismatch');
+        pendingNotesBackupConfirm = { backup, session, fromPaste };
         return;
       }
-      if (!hasPotentialServerNotesBooks(backup, session.serverId)) {
-        notesBackupError = t('notesBackup.error.noMatchingBooks');
-        return;
-      }
-      const { matchedBookCount, stagedBookCount, skippedBookCount } =
-        await restoreReadingNotesBackupForCatalog(backup, session.serverId, () =>
-          isCurrentNotesBackupSettingsSession(session),
-        );
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      const restoredBookCount = matchedBookCount + stagedBookCount;
-      if (restoredBookCount === 0) {
-        notesBackupError =
-          skippedBookCount > 0
-            ? t('notesBackup.error.noSyncedMatchingBooks', { skipped: skippedBookCount })
-            : t('notesBackup.error.noMatchingBooks');
-        return;
-      }
-      if (skippedBookCount > 0) {
-        notesBackupMessage =
-          restoredBookCount === 1
-            ? t('notesBackup.restoredWithSkippedOne', {
-                count: restoredBookCount,
-                skipped: skippedBookCount,
-              })
-            : t('notesBackup.restoredWithSkippedOther', {
-                count: restoredBookCount,
-                skipped: skippedBookCount,
-              });
-      } else {
-        notesBackupMessage =
-          restoredBookCount === 1
-            ? t('notesBackup.restoredOne', { count: restoredBookCount })
-            : t('notesBackup.restoredOther', { count: restoredBookCount });
-      }
-      pasteRestoreText = '';
-      showPasteRestore = false;
+      await applyNotesBackupRestore(backup, session, { stageUnmatchedBooks: true });
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
@@ -13771,12 +13843,51 @@
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="button"
             disabled={notesBackupBusy || !pasteRestoreText.trim()}
-            onclick={() => void restoreNotesFromRawJson(pasteRestoreText)}
+            onclick={() =>
+              void restoreNotesFromRawJson(
+                pasteRestoreText,
+                captureNotesBackupSettingsSession(),
+                true,
+              )}
           >
             {t('notesBackup.restorePastedJson')}
           </button>
         {/if}
       </div>
+      {#if pendingNotesBackupConfirm}
+        <div
+          class="card preset-tonal-warning mt-3 grid gap-3 p-3"
+          role="region"
+          aria-labelledby="notes-backup-mismatch-title"
+        >
+          <div class="grid gap-1" role="alert">
+            <p id="notes-backup-mismatch-title" class="text-sm font-semibold">
+              {t('notesBackup.confirmMismatchTitle')}
+            </p>
+            <p class="text-sm">
+              {t('notesBackup.confirmMismatchBody')}
+            </p>
+          </div>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button
+              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              type="button"
+              disabled={notesBackupBusy}
+              onclick={() => void confirmPendingNotesBackupRestore()}
+            >
+              {t('notesBackup.confirmMismatchAction')}
+            </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-tonal-surface"
+              type="button"
+              disabled={notesBackupBusy}
+              onclick={cancelPendingNotesBackupRestore}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      {/if}
       {#if notesBackupMessage}
         <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
           {notesBackupMessage}
