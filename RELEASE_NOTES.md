@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): keep offline force-stop journey in reader
 - test: diagnose offline progress journey state
 - fix: stage unmatched reading notes in preferences during backup restore
 - test: restore PR 550 refresh regression coverage

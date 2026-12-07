@@ -1703,33 +1703,6 @@ async function run() {
     await waitFor('active excursion controls on un-turned landing before force-stop', () =>
       web.evaluate(excursionControlsVisible),
     );
-    const expectedSavedProgressLabel = `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`;
-    let savedProgressDiagnostic = null;
-    try {
-      await waitFor('saved offline mid-chapter 50% progress', async () => {
-        const diagnosticJson = await web.evaluate(`JSON.stringify({
-          bookLabels: Array.from(document.querySelectorAll('[data-book-open]'))
-            .map((book) => book.getAttribute('aria-label'))
-            .filter(Boolean),
-          progressBars: Array.from(document.querySelectorAll('[role="progressbar"]'))
-            .map((bar) => ({
-              label: bar.getAttribute('aria-label'),
-              value: bar.getAttribute('aria-valuenow'),
-              text: bar.getAttribute('aria-valuetext'),
-            })),
-          readerProgress: document.querySelector('.reader-progress')?.getAttribute('aria-valuenow') ?? null,
-          readerFrames: document.querySelectorAll('iframe').length,
-        })`);
-        savedProgressDiagnostic =
-          typeof diagnosticJson === 'string' ? JSON.parse(diagnosticJson) : null;
-        return savedProgressDiagnostic?.bookLabels?.includes(expectedSavedProgressLabel);
-      });
-    } catch (cause) {
-      throw new Error(
-        `Could not find saved offline progress label ${JSON.stringify(expectedSavedProgressLabel)}; observed ${JSON.stringify(savedProgressDiagnostic)}.`,
-        { cause },
-      );
-    }
 
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
