@@ -34,6 +34,10 @@ export const zhHans: PartialMessages = {
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
   'notesBackup.restoredWithSkippedOther':
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
+  'notesBackup.confirmMismatchTitle': '要恢复来自其他服务器或账户的备份吗？',
+  'notesBackup.confirmMismatchBody':
+    '此备份导出自其他 Kavita 账户或服务器地址。当前书库中匹配的书籍仍可恢复。',
+  'notesBackup.confirmMismatchAction': '恢复匹配的书籍',
   'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
   'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
   'notesBackup.fileReadFailed': '无法读取所选备份文件。',
