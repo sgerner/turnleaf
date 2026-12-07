@@ -35,6 +35,10 @@ export const ja: PartialMessages = {
     '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
   'notesBackup.restoredWithSkippedOther':
     '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
+  'notesBackup.confirmMismatchTitle': '別のサーバーまたはアカウントのバックアップを復元しますか？',
+  'notesBackup.confirmMismatchBody':
+    'このバックアップは別の Kavita アカウントまたはサーバーアドレスからエクスポートされました。現在のライブラリで一致する本は引き続き復元できます。',
+  'notesBackup.confirmMismatchAction': '一致する本を復元',
   'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
   'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
   'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',

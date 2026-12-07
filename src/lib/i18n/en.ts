@@ -835,6 +835,10 @@ export const en = {
     'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
   'notesBackup.restoredWithSkippedOther':
     'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
+  'notesBackup.confirmMismatchTitle': 'Restore backup from another server or account?',
+  'notesBackup.confirmMismatchBody':
+    'This backup was exported from a different Kavita account or server address. Matching books in your current library can still be restored.',
+  'notesBackup.confirmMismatchAction': 'Restore matching books',
   'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
   'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
   'notesBackup.fileReadFailed': 'Could not read the selected backup file.',

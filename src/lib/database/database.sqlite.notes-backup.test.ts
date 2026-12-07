@@ -259,6 +259,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
         updated_at: '2026-11-15T10:30:00.000Z',
       },
     ]);
+
     const bookmarkRows = native
       .database!.prepare('SELECT book_id, label, updated_at FROM bookmarks')
       .all();
@@ -270,7 +271,6 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       },
     ]);
 
-    // Reading back via getPreferencesByPrefix preserves updatedAt, readerNoteMeta, and staged preferences.
     const stagedBookId = `${rotatedId}:999:9999:9999`;
     const notePrefs = await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
     expect(JSON.parse(notePrefs.get(annotationsPreferenceKey(syncedBook.id))!)).toEqual([
@@ -501,5 +501,150 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     expect(
       JSON.parse(notePrefsAfterSync.get(bookmarksPreferenceKey(exactCoordBook2.id))!),
     ).toHaveLength(2);
+  });
+
+  it('restores matched retained books and skips unmatched foreign local-namespace entries without staging preferences when stageUnmatchedBooks is false', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+
+    await database.saveServer({
+      ...testServer,
+      id: 'primary',
+      credentialRef: 'cred_primary',
+    });
+    const activeBook = createTestBook({
+      id: 'primary:1:10:100',
+      serverId: 'primary',
+      seriesId: 1,
+      chapterId: 10,
+      fileId: 100,
+      title: 'Active Book',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+    });
+    const retainedBook = createTestBook({
+      id: 'primary:2:20:200',
+      serverId: 'primary',
+      seriesId: 2,
+      chapterId: 20,
+      fileId: 200,
+      title: 'Retained Offline Book',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      downloadPath: 'books/retained.epub',
+      downloadStatus: 'available',
+    });
+    await database.reconcileBooks('primary', [activeBook, retainedBook]);
+    // Mark retainedBook remoteAvailable = 0 on next reconcile, then clear download_path so hasLocalData is initially false
+    await database.reconcileBooks('primary', [activeBook]);
+    native
+      .database!.prepare(
+        "UPDATE books SET download_path = NULL, download_status = 'none' WHERE id = ?",
+      )
+      .run(retainedBook.id);
+
+    const initialBooks = await database.getBooks('primary');
+    expect(initialBooks.find((item) => item.id === retainedBook.id)).toMatchObject({
+      remoteAvailable: false,
+      hasLocalData: false,
+    });
+
+    const foreignBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: 'server_1755555555555:88:880:990',
+            title: 'Retained Offline Book',
+            author: 'Ursula K. Le Guin',
+            series: 'Hainish Cycle',
+            bookmarks: [
+              {
+                id: 'bm-retained',
+                cfi: 'epubcfi(/6/2!/4/2)',
+                href: 'chapter-1.xhtml',
+                percentage: 0.25,
+                label: 'Cross-server bookmark',
+                savedAt: '2026-10-10T00:00:00.000Z',
+              },
+            ],
+            annotations: [
+              {
+                id: 'ann-retained',
+                cfi: 'epubcfi(/6/4!/4/2)',
+                excerpt: 'Cross-server highlight',
+                note: 'Restored on matching retained book',
+                createdAt: '2026-10-10T00:00:00.000Z',
+              },
+            ],
+          },
+          {
+            bookId: 'primary:999:888:777',
+            title: 'Unmatched Foreign Primary Book',
+            author: 'Different Author',
+            series: null,
+            bookmarks: [
+              {
+                id: 'bm-unmatched-primary',
+                cfi: 'epubcfi(/6/8!/4/2)',
+                href: 'chapter-2.xhtml',
+                percentage: 0.5,
+                label: 'Should not stage',
+                savedAt: '2026-10-10T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+          {
+            bookId: 'server_1755555555555:555:444',
+            title: 'Unmatched Foreign Rotated Book',
+            author: 'Different Author',
+            series: null,
+            bookmarks: [
+              {
+                id: 'bm-unmatched-rotated',
+                cfi: 'epubcfi(/6/10!/4/2)',
+                href: 'chapter-3.xhtml',
+                percentage: 0.7,
+                label: 'Should not stage either',
+                savedAt: '2026-10-10T00:00:00.000Z',
+              },
+            ],
+            annotations: [],
+          },
+        ],
+        'd'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      foreignBackup,
+      'primary',
+      () => true,
+      { stageUnmatchedBooks: false },
+    );
+    expect(outcome).toEqual({
+      matchedBookCount: 1,
+      stagedBookCount: 0,
+      skippedBookCount: 2,
+    });
+
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    expect(native.database!.prepare('SELECT book_id, note FROM annotations').all()).toEqual([
+      { book_id: retainedBook.id, note: 'Restored on matching retained book' },
+    ]);
+    expect(native.database!.prepare('SELECT book_id, label FROM bookmarks').all()).toEqual([
+      { book_id: retainedBook.id, label: 'Cross-server bookmark' },
+    ]);
+
+    const notePrefs = await database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+    expect(notePrefs.has(bookmarksPreferenceKey(retainedBook.id))).toBe(true);
+    expect(notePrefs.has(bookmarksPreferenceKey('primary:999:888:777'))).toBe(false);
+    expect(notePrefs.has(bookmarksPreferenceKey('primary:555:444'))).toBe(false);
+
+    const refreshedBooks = await database.getBooks('primary');
+    expect(refreshedBooks.find((item) => item.id === retainedBook.id)).toMatchObject({
+      remoteAvailable: false,
+      hasLocalData: true,
+    });
   });
 });

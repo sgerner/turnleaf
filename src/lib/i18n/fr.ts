@@ -37,6 +37,10 @@ export const fr: PartialMessages = {
     'Signets et notes restaurés pour {count} livre ({skipped} non synchronisés ignorés).',
   'notesBackup.restoredWithSkippedOther':
     'Signets et notes restaurés pour {count} livres ({skipped} non synchronisés ignorés).',
+  'notesBackup.confirmMismatchTitle': 'Restaurer une sauvegarde d’un autre serveur ou compte ?',
+  'notesBackup.confirmMismatchBody':
+    'Cette sauvegarde a été exportée depuis un autre compte ou une autre adresse de serveur Kavita. Les livres correspondants de votre bibliothèque actuelle peuvent tout de même être restaurés.',
+  'notesBackup.confirmMismatchAction': 'Restaurer les livres correspondants',
   'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les signets et notes enregistrés.',
   'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
   'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',
