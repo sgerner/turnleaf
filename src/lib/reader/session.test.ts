@@ -5876,12 +5876,82 @@ describe('ReaderSession real epub.js delayed vertical display superseding', () =
     expect(resolveReaderPaginationLayout(768, 1024, defaultAppearance, 'horizontal')).toMatchObject(
       {
         columns: 1,
+        spread: 'auto',
         stageWidth: 588,
         stageHeight: 1024,
       },
     );
+    expect(
+      resolveReaderPaginationLayout(
+        1280,
+        900,
+        { ...defaultAppearance, columns: 'single' },
+        'horizontal',
+      ),
+    ).toMatchObject({
+      columns: 1,
+      spread: 'none',
+      stageWidth: 588,
+      stageHeight: 900,
+    });
+    expect(
+      resolveReaderPaginationLayout(
+        768,
+        1024,
+        { ...defaultAppearance, columns: 'two' },
+        'horizontal',
+      ),
+    ).toMatchObject({
+      columns: 2,
+      spread: 'auto',
+      minSpreadWidth: 636,
+      stageWidth: 768,
+      stageHeight: 1024,
+    });
+    expect(
+      resolveReaderPaginationLayout(
+        599,
+        900,
+        { ...defaultAppearance, fontSize: 14, margin: 8, columns: 'two' },
+        'horizontal',
+      ),
+    ).toMatchObject({
+      columns: 1,
+      spread: 'auto',
+      minSpreadWidth: 600,
+      stageWidth: 436,
+      stageHeight: 900,
+    });
+    expect(
+      resolveReaderPaginationLayout(
+        915,
+        412,
+        { ...defaultAppearance, fontSize: 34, margin: 24, columns: 'two' },
+        'horizontal',
+      ),
+    ).toMatchObject({
+      columns: 1,
+      spread: 'auto',
+      minSpreadWidth: 1116,
+      stageWidth: 915,
+      stageHeight: 412,
+    });
+    expect(
+      resolveReaderPaginationLayout(
+        1280,
+        900,
+        { ...defaultAppearance, columns: 'two' },
+        'vertical',
+      ),
+    ).toMatchObject({
+      columns: 1,
+      spread: 'none',
+      stageWidth: 1280,
+      stageHeight: 900,
+    });
     expect(resolveReaderPaginationLayout(768, 1024, defaultAppearance, 'vertical')).toMatchObject({
       columns: 1,
+      spread: 'none',
       stageWidth: 768,
       stageHeight: 1024,
     });

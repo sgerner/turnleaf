@@ -1025,4 +1025,247 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       cleanup();
     }
   });
+
+  it('honors single-column on wide screens, two-column at 768px, narrow fallback, pre-startup reconciliation, and CFI preservation', async () => {
+    // Resolve a real Chapter 2 CFI from lorem-ipsum.epub.
+    const { epubUrl: probeUrl, cleanup: cleanupProbe } = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 900,
+      shellHeight: 700,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const probeShell = document.createElement('div');
+    probeShell.className = 'reader-shell';
+    const probeViewport = document.createElement('div');
+    probeViewport.className = 'reader-viewport';
+    probeShell.append(probeViewport);
+    document.body.append(probeShell);
+    let chapter2Cfi = '';
+    try {
+      let probeLoc: ReaderLocation | null = null;
+      const probeSession = new ReaderSession(probeUrl);
+      await probeSession.open(
+        probeViewport,
+        null,
+        '//body/DocFragment[2]/body/p[2]',
+        null,
+        defaultAppearance,
+        (loc) => {
+          probeLoc = loc;
+        },
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(probeLoc?.href).toBe('text/chapter2.xhtml');
+        expect(probeLoc?.cfi).toMatch(/^epubcfi\(/);
+      });
+      chapter2Cfi = probeLoc!.cfi;
+      probeSession.destroy();
+    } finally {
+      probeShell.remove();
+      cleanupProbe();
+    }
+
+    // 1. Wide viewport (1280x800): Reader UI selector switches auto (2 cols) -> single (1 col, 588px) -> two (2 cols)
+    //    while preserving the active Chapter 2 CFI and hiding the Columns selector in continuous scroll mode.
+    const wideHarness = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 1280,
+      shellHeight: 800,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const host = document.createElement('div');
+    document.body.append(host);
+    let mounted: ReturnType<typeof mount> | null = null;
+    try {
+      mounted = mount(Reader, {
+        target: host,
+        props: {
+          bookUrl: wideHarness.epubUrl,
+          bookId: 'lorem-wide-columns',
+          title: 'Lorem Ipsum',
+          initialCfi: chapter2Cfi,
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+
+      // Default 'auto' at 1280px -> stageWidth = min(1280, 2 * 588) = 1176, columnWidth = 1176 / 2 - 48 = 540px
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body?.style.columnWidth).toBe('540px');
+        expect(body?.textContent).toContain('Chapter 2');
+      });
+
+      host.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      await tick();
+      flushSync();
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')?.click();
+      await tick();
+      flushSync();
+
+      const findColumnsSelect = () =>
+        Array.from(host.querySelectorAll<HTMLSelectElement>('#reader-appearance select')).find(
+          (select) => Array.from(select.options).some((opt) => opt.value === 'single'),
+        ) ?? null;
+      const findFlowSelect = () =>
+        Array.from(host.querySelectorAll<HTMLSelectElement>('#reader-appearance select')).find(
+          (select) => Array.from(select.options).some((opt) => opt.value === 'scrolled'),
+        ) ?? null;
+
+      const columnsSelect = findColumnsSelect();
+      expect(columnsSelect).not.toBeNull();
+      expect(columnsSelect?.value).toBe('auto');
+
+      // Switch to single column -> stageWidth capped at 588px (maxColumnWidth 540 + gap 48), 1 column
+      columnsSelect!.value = 'single';
+      columnsSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await tick();
+      flushSync();
+
+      await vi.waitFor(() => {
+        const body = getActiveIframeBody(host);
+        expect(body?.style.columnWidth).toBe('588px');
+        expect(body?.textContent).toContain('Chapter 2');
+      });
+
+      // Switch to continuous scroll -> Columns selector hides
+      const flowSelect = findFlowSelect();
+      expect(flowSelect).not.toBeNull();
+      flowSelect!.value = 'scrolled';
+      flowSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await tick();
+      flushSync();
+      expect(findColumnsSelect()).toBeNull();
+    } finally {
+      if (mounted) await unmount(mounted);
+      host.remove();
+      wideHarness.cleanup();
+    }
+
+    // 2. Portrait tablet (768x1024): 'auto' is 1 column (588px), 'two' enables 2 columns (336px each) and preserves CFI.
+    const tabletHarness = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 768,
+      shellHeight: 1024,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const tabletShell = document.createElement('div');
+    tabletShell.className = 'reader-shell';
+    const tabletViewport = document.createElement('div');
+    tabletViewport.className = 'reader-viewport';
+    tabletShell.append(tabletViewport);
+    document.body.append(tabletShell);
+    try {
+      let latestReported: ReaderLocation | null = null;
+      const tabletSession = new ReaderSession(tabletHarness.epubUrl);
+      await tabletSession.open(
+        tabletViewport,
+        chapter2Cfi,
+        null,
+        null,
+        defaultAppearance,
+        (loc) => {
+          latestReported = loc;
+        },
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(tabletViewport)?.style.columnWidth).toBe('588px');
+        expect(latestReported?.cfi).toBe(chapter2Cfi);
+      });
+
+      tabletSession.applyAppearance({ ...defaultAppearance, columns: 'two' });
+      // 768 / 2 - 48 = 336px per column
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(tabletViewport)?.style.columnWidth).toBe('336px');
+        expect(getActiveIframeBody(tabletViewport)?.textContent).toContain('Chapter 2');
+      });
+      tabletSession.destroy();
+    } finally {
+      tabletShell.remove();
+      tabletHarness.cleanup();
+    }
+
+    // 3. Narrow phone (500x800): 'two' safely falls back to 1 column (500px).
+    const narrowHarness = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 500,
+      shellHeight: 800,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const narrowShell = document.createElement('div');
+    narrowShell.className = 'reader-shell';
+    const narrowViewport = document.createElement('div');
+    narrowViewport.className = 'reader-viewport';
+    narrowShell.append(narrowViewport);
+    document.body.append(narrowShell);
+    try {
+      const narrowSession = new ReaderSession(narrowHarness.epubUrl);
+      await narrowSession.open(
+        narrowViewport,
+        chapter2Cfi,
+        null,
+        null,
+        { ...defaultAppearance, columns: 'two' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(narrowViewport)?.style.columnWidth).toBe('500px');
+        expect(getActiveIframeBody(narrowViewport)?.textContent).toContain('Chapter 2');
+      });
+      narrowSession.destroy();
+    } finally {
+      narrowShell.remove();
+      narrowHarness.cleanup();
+    }
+
+    // 4. Pre-startup applyAppearance before rendition.started reconciles appliedStageColumns.
+    const preStartupHarness = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 1280,
+      shellHeight: 800,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const preStartupShell = document.createElement('div');
+    preStartupShell.className = 'reader-shell';
+    const preStartupViewport = document.createElement('div');
+    preStartupViewport.className = 'reader-viewport';
+    preStartupShell.append(preStartupViewport);
+    document.body.append(preStartupShell);
+    try {
+      const preStartupSession = new ReaderSession(preStartupHarness.epubUrl);
+      const openPromise = preStartupSession.open(
+        preStartupViewport,
+        chapter2Cfi,
+        null,
+        null,
+        defaultAppearance,
+        vi.fn(),
+        vi.fn(),
+      );
+      // Update columns to 'single' before rendition.started resolves.
+      preStartupSession.applyAppearance({ ...defaultAppearance, columns: 'single' });
+      await openPromise;
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(preStartupViewport)?.style.columnWidth).toBe('588px');
+        expect(getActiveIframeBody(preStartupViewport)?.textContent).toContain('Chapter 2');
+      });
+      preStartupSession.destroy();
+    } finally {
+      preStartupShell.remove();
+      preStartupHarness.cleanup();
+    }
+  });
 });

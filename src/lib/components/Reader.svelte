@@ -8204,6 +8204,23 @@
                 <option value="scrolled">{t('reader.appearance.readingModeScrolled')}</option>
               </select>
             </label>
+            {#if appearance.flow === 'paginated'}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.columns')}</span>
+                <select
+                  class="select"
+                  value={appearance.columns}
+                  onchange={(event) =>
+                    updateAppearance({
+                      columns: event.currentTarget.value as Appearance['columns'],
+                    })}
+                >
+                  <option value="auto">{t('reader.appearance.columnsAuto')}</option>
+                  <option value="single">{t('reader.appearance.columnsSingle')}</option>
+                  <option value="two">{t('reader.appearance.columnsTwo')}</option>
+                </select>
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
