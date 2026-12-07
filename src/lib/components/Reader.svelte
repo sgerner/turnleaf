@@ -107,13 +107,18 @@
     focusModal,
     focusViewEntry,
     isFocusableElement,
+    observeScrollableRegion,
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
     type FocusableTarget,
   } from '../a11y/modal-focus';
   import { distinctBookSeries } from '../a11y/book-labels';
-  import { scrollElementByPage } from '../a11y/stage-scroll';
+  import {
+    forwardDialogScrollKey,
+    isProgrammaticScrollSettling,
+    scrollElementByPage,
+  } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     ItemHeightCache,
@@ -546,6 +551,7 @@
   let removeBeforeFlush: (() => void) | null = null;
   let syncingLatest = $state(false);
   let interactiveReaderFocus = $state(false);
+  let dialogNativePageKeyFocus = $state(false);
   let shellHeldFocus = false;
   let destroyed = false;
   let localNavigationDuringSession = false;
@@ -598,8 +604,19 @@
 
   const preferenceKeys = $derived(readerPreferenceKeys(bookId));
   const nativePageButtonsEnabled = $derived(
-    !startupOpenFailed && !hasOpenReaderPanel() && !interactiveReaderFocus,
+    !startupOpenFailed &&
+      (hasOpenReaderPanel() ? !dialogNativePageKeyFocus : !interactiveReaderFocus),
   );
+
+  function hasDialogNativePageKeyFocus(): boolean {
+    if (typeof document === 'undefined') return false;
+    const panel = activeReaderModal()?.panel;
+    const active = document.activeElement;
+    if (!panel || !(active instanceof Element) || !panel.contains(active)) {
+      return false;
+    }
+    return Boolean(active.closest(DIALOG_NATIVE_PAGE_KEY_SELECTOR));
+  }
 
   function syncInteractiveReaderFocus(): void {
     if (destroyed) return;
@@ -610,6 +627,7 @@
       readerShell.contains(document.activeElement),
     );
     interactiveReaderFocus = hasInteractiveReaderFocus(null, viewport);
+    dialogNativePageKeyFocus = hasDialogNativePageKeyFocus();
   }
 
   function blurIfFocusedInside(container: HTMLElement | null): void {
@@ -713,6 +731,9 @@
     pendingTocSelection = null;
     awaitingPostDisplayRelocation = false;
     nextSession.updateHighlights(annotations);
+    if (activeSearchMatch?.cfi) {
+      nextSession.setSearchHighlight?.(activeSearchMatch.cfi);
+    }
     pendingReturn = null;
     staySupersededReturn = false;
     activeExcursion = null;
@@ -2387,8 +2408,16 @@
       PANEL_OVERSCAN_ITEMS,
     );
   });
+  const editingBookmarkIndex = $derived(
+    editingBookmarkId !== null
+      ? bookmarks.findIndex((bookmark) => bookmark.id === editingBookmarkId)
+      : -1,
+  );
   const renderedBookmarkIndices = $derived(
-    getRenderedPanelIndices(bookmarks.length, bookmarkVirtualWindow),
+    getRenderedPanelIndices(bookmarks.length, bookmarkVirtualWindow, [
+      focusedBookmarkIndex,
+      editingBookmarkIndex,
+    ]),
   );
   const bookmarkSegments = $derived(
     buildVirtualListSegments(
@@ -2424,8 +2453,16 @@
       PANEL_OVERSCAN_ITEMS,
     );
   });
+  const editingAnnotationIndex = $derived(
+    editingAnnotationId !== null
+      ? filteredAnnotations.findIndex((annotation) => annotation.id === editingAnnotationId)
+      : -1,
+  );
   const renderedAnnotationIndices = $derived(
-    getRenderedPanelIndices(filteredAnnotations.length, annotationVirtualWindow),
+    getRenderedPanelIndices(filteredAnnotations.length, annotationVirtualWindow, [
+      focusedAnnotationIndex,
+      editingAnnotationIndex,
+    ]),
   );
   const annotationSegments = $derived(
     buildVirtualListSegments(
@@ -2465,7 +2502,7 @@
     );
   });
   const renderedSearchIndices = $derived(
-    getRenderedPanelIndices(virtualSearchItems.length, searchVirtualWindow),
+    getRenderedPanelIndices(virtualSearchItems.length, searchVirtualWindow, [focusedSearchIndex]),
   );
   const searchResultSegments = $derived(
     buildVirtualListSegments(
@@ -2754,6 +2791,7 @@
   }
 
   function handleBookmarkHeightsChanged(changes: readonly MeasuredHeightChange[]): void {
+    const suppressAnchoring = isProgrammaticScrollSettling(bookmarksScrollContainer);
     if (bookmarksVisible && bookmarksScrollContainer) {
       syncBookmarksVirtualMetrics(false);
       const anchored = anchorPanelScrollTop({
@@ -2765,6 +2803,7 @@
         listOffsetTop: bookmarksListOffsetTop,
         scrollTop: bookmarksScrollContainer.scrollTop,
         focusedIndex: focusedBookmarkIndex,
+        suppressAnchoring,
       });
       if (anchored !== bookmarksScrollContainer.scrollTop) {
         bookmarksScrollContainer.scrollTop = anchored;
@@ -2772,23 +2811,35 @@
       bookmarksScrollTop = bookmarksScrollContainer.scrollTop;
     }
     bookmarkHeightsVersion += 1;
-    if (bookmarksVisible) {
+    if (bookmarksVisible && !suppressAnchoring) {
+      const focusedBookmarkId =
+        focusedBookmarkIndex >= 0 && focusedBookmarkIndex < bookmarks.length
+          ? bookmarks[focusedBookmarkIndex]?.id
+          : null;
+      const focusedChanged =
+        focusedBookmarkId !== null && changes.some((change) => change.id === focusedBookmarkId);
       void tick().then(() => {
         if (
           destroyed ||
           !bookmarksVisible ||
           !bookmarksScrollContainer ||
+          isProgrammaticScrollSettling(bookmarksScrollContainer) ||
           !(document.activeElement instanceof HTMLElement) ||
           !bookmarksListElement?.contains(document.activeElement)
         ) {
           return;
         }
+        const focusedInWindow =
+          focusedBookmarkIndex >= bookmarkVirtualWindow.startIndex &&
+          focusedBookmarkIndex < bookmarkVirtualWindow.endIndex;
+        if (!focusedInWindow && !focusedChanged) return;
         alignBookmarkFocusedTarget(document.activeElement);
       });
     }
   }
 
   function handleAnnotationHeightsChanged(changes: readonly MeasuredHeightChange[]): void {
+    const suppressAnchoring = isProgrammaticScrollSettling(annotationsScrollContainer);
     if (annotationsVisible && annotationsScrollContainer) {
       syncAnnotationsVirtualMetrics(false);
       const anchored = anchorPanelScrollTop({
@@ -2800,6 +2851,7 @@
         listOffsetTop: annotationsListOffsetTop,
         scrollTop: annotationsScrollContainer.scrollTop,
         focusedIndex: focusedAnnotationIndex,
+        suppressAnchoring,
       });
       if (anchored !== annotationsScrollContainer.scrollTop) {
         annotationsScrollContainer.scrollTop = anchored;
@@ -2807,23 +2859,35 @@
       annotationsScrollTop = annotationsScrollContainer.scrollTop;
     }
     annotationHeightsVersion += 1;
-    if (annotationsVisible) {
+    if (annotationsVisible && !suppressAnchoring) {
+      const focusedAnnotationId =
+        focusedAnnotationIndex >= 0 && focusedAnnotationIndex < filteredAnnotations.length
+          ? filteredAnnotations[focusedAnnotationIndex]?.id
+          : null;
+      const focusedChanged =
+        focusedAnnotationId !== null && changes.some((change) => change.id === focusedAnnotationId);
       void tick().then(() => {
         if (
           destroyed ||
           !annotationsVisible ||
           !annotationsScrollContainer ||
+          isProgrammaticScrollSettling(annotationsScrollContainer) ||
           !(document.activeElement instanceof HTMLElement) ||
           !annotationsListElement?.contains(document.activeElement)
         ) {
           return;
         }
+        const focusedInWindow =
+          focusedAnnotationIndex >= annotationVirtualWindow.startIndex &&
+          focusedAnnotationIndex < annotationVirtualWindow.endIndex;
+        if (!focusedInWindow && !focusedChanged) return;
         alignAnnotationFocusedTarget(document.activeElement);
       });
     }
   }
 
   function handleTocHeightsChanged(changes: readonly MeasuredHeightChange[]): void {
+    const suppressAnchoring = isProgrammaticScrollSettling(tocScrollContainer);
     if (tocVisible && tocVirtualized && tocScrollContainer) {
       syncTocVirtualMetrics();
       const anchored = anchorPanelScrollTop({
@@ -2835,6 +2899,7 @@
         listOffsetTop: tocListOffsetTop,
         scrollTop: tocScrollContainer.scrollTop,
         focusedIndex: focusedTocIndex,
+        suppressAnchoring,
       });
       if (anchored !== tocScrollContainer.scrollTop) {
         tocScrollContainer.scrollTop = anchored;
@@ -2842,13 +2907,20 @@
       tocScrollTop = tocScrollContainer.scrollTop;
     }
     tocHeightsVersion += 1;
-    if (tocVisible && tocVirtualized) {
+    if (tocVisible && tocVirtualized && !suppressAnchoring) {
+      const focusedTocId =
+        focusedTocIndex >= 0 && focusedTocIndex < tocRowEntities.length
+          ? tocRowEntities[focusedTocIndex]?.id
+          : null;
+      const focusedChanged =
+        focusedTocId !== null && changes.some((change) => change.id === focusedTocId);
       void tick().then(() => {
         if (
           destroyed ||
           !tocVisible ||
           !tocVirtualized ||
           !tocScrollContainer ||
+          isProgrammaticScrollSettling(tocScrollContainer) ||
           !(document.activeElement instanceof HTMLElement)
         ) {
           return;
@@ -2857,6 +2929,9 @@
         if (focusedTreeItem && tocScrollContainer.contains(focusedTreeItem)) {
           const focusedIdx = Number(focusedTreeItem.dataset.tocIndex);
           if (Number.isInteger(focusedIdx) && focusedIdx >= 0 && focusedIdx < tocRows.length) {
+            const focusedInWindow =
+              focusedIdx >= tocVirtualWindow.startIndex && focusedIdx < tocVirtualWindow.endIndex;
+            if (!focusedInWindow && !focusedChanged) return;
             alignTocFocusedControl(tocScrollContainer, focusedTreeItem, focusedIdx);
           }
         }
@@ -2907,6 +2982,7 @@
   }
 
   function handleSearchHeightsChanged(changes: readonly MeasuredHeightChange[]): void {
+    const suppressAnchoring = isProgrammaticScrollSettling(searchScrollContainer);
     if (searchVisible && searchScrollContainer) {
       syncSearchVirtualMetrics(false);
       const anchored = anchorPanelScrollTop({
@@ -2918,6 +2994,7 @@
         listOffsetTop: searchListOffsetTop,
         scrollTop: searchScrollContainer.scrollTop,
         focusedIndex: focusedSearchIndex,
+        suppressAnchoring,
       });
       if (anchored !== searchScrollContainer.scrollTop) {
         searchScrollContainer.scrollTop = anchored;
@@ -2925,17 +3002,28 @@
       searchScrollTop = searchScrollContainer.scrollTop;
     }
     searchHeightsVersion += 1;
-    if (searchVisible) {
+    if (searchVisible && !suppressAnchoring) {
+      const focusedSearchId =
+        focusedSearchIndex >= 0 && focusedSearchIndex < virtualSearchItems.length
+          ? virtualSearchItems[focusedSearchIndex]?.id
+          : null;
+      const focusedChanged =
+        focusedSearchId !== null && changes.some((change) => change.id === focusedSearchId);
       void tick().then(() => {
         if (
           destroyed ||
           !searchVisible ||
           !searchScrollContainer ||
+          isProgrammaticScrollSettling(searchScrollContainer) ||
           !(document.activeElement instanceof HTMLElement) ||
           !searchListElement?.contains(document.activeElement)
         ) {
           return;
         }
+        const focusedInWindow =
+          focusedSearchIndex >= searchVirtualWindow.startIndex &&
+          focusedSearchIndex < searchVirtualWindow.endIndex;
+        if (!focusedInWindow && !focusedChanged) return;
         alignSearchFocusedTarget(document.activeElement);
       });
     }
@@ -4038,18 +4126,40 @@
       focusFirstElement(tocPanel);
       return;
     }
+    if (!event.shiftKey && (event.key === 'PageDown' || event.key === 'PageUp')) {
+      const metrics = getDialogScrollableMetrics(tocScrollContainer);
+      if (metrics.maxScrollTop > 0) {
+        event.preventDefault();
+        if (
+          scrollElementByPage(
+            tocScrollContainer,
+            event.key === 'PageDown' ? 'next' : 'previous',
+            metrics,
+          )
+        ) {
+          scheduleTocVirtualWindow();
+        }
+      }
+      return;
+    }
     const row = tocRows[index];
     if (!row) return;
+    const isRtlTree =
+      activeDirection === 'rtl' ||
+      (event.currentTarget instanceof Element &&
+        event.currentTarget.closest('[dir]')?.getAttribute('dir')?.toLowerCase() === 'rtl');
+    const childKey = isRtlTree ? 'ArrowLeft' : 'ArrowRight';
+    const parentKey = isRtlTree ? 'ArrowRight' : 'ArrowLeft';
     let targetIndex = index;
     if (event.key === 'ArrowDown') {
       targetIndex = Math.min(tocRows.length - 1, index + 1);
     } else if (event.key === 'ArrowUp') {
       targetIndex = Math.max(0, index - 1);
-    } else if (event.key === 'ArrowRight') {
+    } else if (event.key === childKey) {
       if (row.firstChildIndex >= 0) {
         targetIndex = row.firstChildIndex;
       }
-    } else if (event.key === 'ArrowLeft') {
+    } else if (event.key === parentKey) {
       if (row.parentIndex >= 0) {
         targetIndex = row.parentIndex;
       }
@@ -5516,7 +5626,9 @@
 
       searchVisible = false;
       searchOpener = null;
-      resumeChromeHide();
+      hideControls();
+      footerVisible = false;
+      pauseChromeHide();
       void tick().then(() => nextMatchButton?.focus());
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
@@ -5927,7 +6039,9 @@
       searchStatusAnnouncement = formatActiveSearchSummary(result, resolvedStep);
       searchVisible = false;
       searchOpener = null;
-      resumeChromeHide();
+      hideControls();
+      footerVisible = false;
+      pauseChromeHide();
       void tick().then(() => nextMatchButton?.focus());
     } catch {
       rollbackSearchDock(dockToken);
@@ -6697,7 +6811,7 @@
   }
 
   const DIALOG_NATIVE_PAGE_KEY_SELECTOR = [
-    'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])',
+    'input[type]:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="search"]):not([type="text"])',
     'select',
     'textarea',
     '[contenteditable="true"]',
@@ -6705,8 +6819,7 @@
     '[role="spinbutton"]',
     '[role="listbox"]',
     '[role="combobox"]',
-    '[role="textbox"]',
-    '[role="searchbox"]',
+    '[role="textbox"][aria-multiline="true"]',
   ].join(',');
 
   function getDialogScrollableMetrics(candidate: HTMLElement): {
@@ -6729,6 +6842,8 @@
       virtualScrollHeight = bookmarksListOffsetTop + bookmarkVirtualLayout.totalHeight;
     } else if (candidate === annotationsScrollContainer && filteredAnnotations.length > 0) {
       virtualScrollHeight = annotationsListOffsetTop + annotationVirtualLayout.totalHeight;
+    } else if (candidate === searchScrollContainer && virtualSearchItems.length > 0) {
+      virtualScrollHeight = searchListOffsetTop + searchVirtualLayout.totalHeight;
     }
     const scrollHeight = Math.max(candidate.scrollHeight, virtualScrollHeight);
     return {
@@ -6780,7 +6895,9 @@
           ? bookmarksScrollContainer
           : panel === annotationsPanel
             ? annotationsScrollContainer
-            : null;
+            : panel === searchPanel
+              ? searchScrollContainer
+              : null;
     if (!scrollContainer && panelBodyContainer) {
       const metrics = getDialogScrollableMetrics(panelBodyContainer);
       if (metrics.maxScrollTop > 0) {
@@ -6810,6 +6927,8 @@
         syncBookmarksVirtualMetrics(false);
       } else if (scrollContainer === annotationsScrollContainer) {
         syncAnnotationsVirtualMetrics(false);
+      } else if (scrollContainer === searchScrollContainer) {
+        syncSearchVirtualMetrics(false);
       }
     }
   }
@@ -6870,10 +6989,6 @@
       if (restoreFrameFocus) restoreViewportFrameFocus();
       return true;
     }
-    if (searchMatchBarVisible) {
-      closeSearchMatchBar();
-      return true;
-    }
     if (controlsVisible || footerVisible) {
       const opener = document.activeElement;
       const shouldRestoreFocus =
@@ -6893,6 +7008,10 @@
           }
         });
       }
+      return true;
+    }
+    if (searchMatchBarVisible) {
+      closeSearchMatchBar();
       return true;
     }
     if (returnStack.length > 0) {
@@ -8269,6 +8388,7 @@
         {#snippet contentsList(items: readonly IndexedTocNode[], nested = false)}
           <ul
             class="{nested ? '' : 'mt-1 '}grid min-w-0 grid-cols-1 list-none gap-1 p-0"
+            dir={nested ? undefined : activeDirection}
             role={nested ? 'group' : 'tree'}
             aria-labelledby={nested ? undefined : 'reader-contents-title'}
             onfocusin={nested ? undefined : handleTocFocusIn}
@@ -8280,7 +8400,7 @@
                 <!-- svelte-ignore a11y_role_has_required_aria_props -->
                 <button
                   class:active-mode={isCurrent}
-                  class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal [overflow-wrap:anywhere] text-left"
+                  class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal [overflow-wrap:anywhere] text-start"
                   role="treeitem"
                   aria-level={item.level}
                   aria-setsize={item.setSize}
@@ -8297,7 +8417,7 @@
                 </button>
                 {#if item.children.length > 0}
                   <div
-                    class="ml-3 mt-1 min-w-0 border-l border-[var(--control-border)] pl-2"
+                    class="ms-3 mt-1 min-w-0 border-s border-[var(--control-border)] ps-2"
                     role="none"
                   >
                     {@render contentsList(item.children, true)}
@@ -8334,6 +8454,7 @@
                 <ul
                   bind:this={tocListElement}
                   class="m-0 grid min-w-0 grid-cols-1 list-none p-0"
+                  dir={activeDirection}
                   role="tree"
                   aria-labelledby="reader-contents-title"
                   onfocusin={handleTocFocusIn}
@@ -8358,17 +8479,17 @@
                       >
                         <div
                           class="min-w-0 {visualDepth > 0
-                            ? 'border-l border-[var(--control-border)] pl-2'
+                            ? 'border-s border-[var(--control-border)] ps-2'
                             : ''}"
                           role="none"
-                          style:margin-left={visualDepth > 0
+                          style:margin-inline-start={visualDepth > 0
                             ? `min(${visualDepth}rem, 30%)`
                             : undefined}
                         >
                           <!-- svelte-ignore a11y_role_has_required_aria_props -->
                           <button
                             class:active-mode={isCurrent}
-                            class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal [overflow-wrap:anywhere] text-left"
+                            class="btn btn-multiline preset-tonal-surface min-h-11 min-w-0 w-full justify-start whitespace-normal [overflow-wrap:anywhere] text-start"
                             role="treeitem"
                             aria-level={row.level}
                             aria-setsize={row.setSize}
@@ -9351,6 +9472,7 @@
   </div>
 
   {#if searchMatchBarVisible}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       bind:this={searchMatchBar}
       id="reader-search-match-bar"
@@ -9358,6 +9480,25 @@
       inert={hasOpenReaderPanel()}
       role="region"
       aria-label={t('reader.search.matchBarAriaLabel')}
+      use:observeScrollableRegion={{
+        ariaLabel: t('reader.search.matchBarAriaLabel'),
+        preserveRegion: true,
+      }}
+      onkeydown={(event) => {
+        if (searchMatchBar) {
+          forwardDialogScrollKey(event, searchMatchBar);
+        }
+      }}
+      onfocusin={(event) => {
+        if (
+          searchMatchBar &&
+          event.target instanceof HTMLElement &&
+          event.target !== searchMatchBar &&
+          searchMatchBar.contains(event.target)
+        ) {
+          alignNonCardControlInContainer(searchMatchBar, event.target);
+        }
+      }}
     >
       <div class="reader-search-bar-inner">
         <div class="reader-search-bar-status">
@@ -10169,7 +10310,11 @@
     width: 100%;
     max-height: min(38vh, 156px);
     max-height: min(38dvh, 156px);
+    overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-block: 6px;
     border-top: 1px solid var(--control-border);
     background: var(--reader-bar-bg);
     color: var(--reader-text);
@@ -10183,6 +10328,7 @@
 
   .reader-search-bar-inner {
     width: min(44rem, 100%);
+    min-width: 0;
     margin-inline: auto;
   }
 
@@ -10222,8 +10368,9 @@
   .reader-search-bar-actions {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
+    align-items: stretch;
     justify-content: center;
+    min-width: 0;
     gap: 4px;
   }
 
@@ -10246,16 +10393,17 @@
 
   @media (max-height: 28rem) {
     .reader-search-bar {
-      max-height: min(42vh, 112px);
-      max-height: min(42dvh, 112px);
+      max-height: min(45vh, 136px);
+      max-height: min(45dvh, 136px);
       padding-top: 4px;
       padding-bottom: max(4px, var(--reader-inset-bottom));
     }
 
     .reader-search-bar-actions > button {
+      flex: 1 1 0;
       min-width: 48px;
       min-height: 48px;
-      padding-block: 4px;
+      padding: 4px 6px;
     }
   }
 

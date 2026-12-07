@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: pin panel focus, dialog paging, RTL treeview, and search dock
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

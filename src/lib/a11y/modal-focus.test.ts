@@ -509,3 +509,40 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   expect(region.hasAttribute('aria-labelledby')).toBe(false);
   expect(region.hasAttribute('data-scrollable-region')).toBe(false);
 });
+
+it('observeScrollableRegion preserves existing landmark role and aria-label when preserveRegion is true', () => {
+  const region = document.createElement('div');
+  region.setAttribute('role', 'region');
+  region.setAttribute('aria-label', 'Search matches');
+  document.body.append(region);
+
+  let scrollHeight = 80;
+  Object.defineProperty(region, 'clientHeight', { value: 120, configurable: true });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => scrollHeight,
+    configurable: true,
+  });
+
+  const handle = observeScrollableRegion(region, {
+    ariaLabel: 'Search matches',
+    preserveRegion: true,
+  });
+
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  scrollHeight = 200;
+  expect(handle.sync()).toBe(true);
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  scrollHeight = 80;
+  expect(handle.sync()).toBe(false);
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  handle.destroy();
+});

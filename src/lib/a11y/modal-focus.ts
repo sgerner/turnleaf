@@ -19,6 +19,7 @@ export interface ScrollableRegionOptions {
   labelledBy?: string | undefined;
   ariaLabel?: string | undefined;
   role?: string | undefined;
+  preserveRegion?: boolean | undefined;
 }
 
 export interface ScrollableRegionHandle {
@@ -68,9 +69,11 @@ export function observeScrollableRegion(
 
   const clearManagedRegionState = (): void => {
     removeAttributeIfPresent(node, 'tabindex');
-    removeAttributeIfPresent(node, 'role');
-    removeAttributeIfPresent(node, 'aria-labelledby');
-    removeAttributeIfPresent(node, 'aria-label');
+    if (!options.preserveRegion) {
+      removeAttributeIfPresent(node, 'role');
+      removeAttributeIfPresent(node, 'aria-labelledby');
+      removeAttributeIfPresent(node, 'aria-label');
+    }
     removeAttributeIfPresent(node, 'data-scroll-fade-top');
     removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
   };

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { fade } from 'svelte/transition';
   import { observeScrollableRegion, trapModalKeydown } from '../a11y/modal-focus';
+  import { scrollElementByPage } from '../a11y/stage-scroll';
   import { t } from '../i18n/index.svelte';
   import type { ReaderIllustration } from '../reader/session';
 
@@ -757,6 +758,17 @@
     } else if (!inCaption && canPan && event.key === 'ArrowDown') {
       event.preventDefault();
       panBy(0, -step);
+    } else if (!event.shiftKey && (event.key === 'PageDown' || event.key === 'PageUp')) {
+      if (captionElement) {
+        const overflowDelta = captionElement.scrollHeight - captionElement.clientHeight;
+        if (captionElement.clientHeight > 0 && overflowDelta > 1) {
+          event.preventDefault();
+          scrollElementByPage(captionElement, event.key === 'PageDown' ? 'next' : 'previous', {
+            clientHeight: captionElement.clientHeight,
+            maxScrollTop: Math.max(0, overflowDelta),
+          });
+        }
+      }
     }
   }
 </script>
