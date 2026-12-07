@@ -2132,4 +2132,64 @@ describe('workflow SHA pin verification', () => {
       await rm(tempRepo, { recursive: true, force: true });
     }
   });
+
+  it('scans env-prefixed and quoted shell commands in linear time without regex backtracking', () => {
+    const redosWitness = `A=${'"" A='.repeat(500)}echo ok`;
+    const safeWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  safe:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - run: |',
+      `          ${redosWitness}`,
+      '          echo "$(echo ok)" # node should be ignored in comments',
+      "          echo '$(node -v)'",
+      '          echo node',
+    ].join('\n');
+
+    const start = performance.now();
+    const safeResult = auditWorkflowContent(safeWorkflow, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    const elapsedMs = performance.now() - start;
+    expect(safeResult.violations).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1000);
+
+    const envAndSubshellWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  env-node:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - run: FOO="a b" BAR=\'\' node scripts/test.mjs',
+      '      - run: echo "$(npm --version)"',
+    ].join('\n');
+
+    const detectedResult = auditWorkflowContent(
+      envAndSubshellWorkflow,
+      '.github/workflows/ci.yml',
+      {
+        nvmrcVersion: '22',
+      },
+    );
+    expect(detectedResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 8,
+        reason:
+          'step in job "env-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 9,
+        reason:
+          'step in job "env-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+    ]);
+  });
 });

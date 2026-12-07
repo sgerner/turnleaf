@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(ci): avoid regex backtracking in check-workflow-pins
 - Align workflow Node.js runtimes and validators with .nvmrc
 
 ## 0.9.0

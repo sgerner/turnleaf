@@ -66,8 +66,8 @@ const EXPECTED_PR_CONCURRENCY_GROUP =
 const EXPECTED_PR_CANCEL_IN_PROGRESS =
   "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
 const NVMRC_VERSION_PATTERN = /^v?(\d+(?:\.\d+(?:\.\d+)?)?)$/;
-const NODE_RUNTIME_COMMAND_PATTERN =
-  /(?:^|[;&|(\n`]|&&|\|\||\$\()\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)*(?:node|npm|npx)(?=\s|$|[;&|)`])/m;
+const ENV_ASSIGNMENT_PREFIX_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const NODE_RUNTIME_COMMANDS = new Set(['node', 'npm', 'npx']);
 
 function parseNvmrcPin(rawContent) {
   const nonEmptyLines = String(rawContent ?? '')
@@ -102,12 +102,163 @@ function stepInvokesNodeRuntime(scriptText) {
   if (typeof scriptText !== 'string' || !scriptText.trim()) {
     return false;
   }
-  const withoutComments = scriptText
-    .replace(/\r\n?/g, '\n')
-    .split('\n')
-    .filter((line) => !/^\s*#/.test(line))
-    .join('\n');
-  return NODE_RUNTIME_COMMAND_PATTERN.test(withoutComments);
+
+  const len = scriptText.length;
+  let i = 0;
+
+  const consumeSingleQuoted = () => {
+    i += 1;
+    while (i < len && scriptText[i] !== "'") {
+      i += 1;
+    }
+    if (i < len) {
+      i += 1;
+    }
+  };
+
+  const consumeDoubleQuoted = () => {
+    i += 1;
+    while (i < len && scriptText[i] !== '"') {
+      if (scriptText[i] === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (scriptText[i] === '$' && scriptText[i + 1] === '(') {
+        i += 2;
+        if (scanCommandList(')')) {
+          return true;
+        }
+        continue;
+      }
+      if (scriptText[i] === '`') {
+        i += 1;
+        if (scanCommandList('`')) {
+          return true;
+        }
+        continue;
+      }
+      i += 1;
+    }
+    if (i < len) {
+      i += 1;
+    }
+    return false;
+  };
+
+  const scanCommandList = (stopChar) => {
+    let localCommandStart = true;
+    while (i < len) {
+      const ch = scriptText[i];
+      if (stopChar && ch === stopChar) {
+        i += 1;
+        return false;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\r') {
+        i += 1;
+        continue;
+      }
+      if (ch === '\n' || ch === ';' || ch === '&' || ch === '|') {
+        localCommandStart = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '#') {
+        while (i < len && scriptText[i] !== '\n') {
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '(') {
+        i += 1;
+        if (scanCommandList(')')) {
+          return true;
+        }
+        localCommandStart = false;
+        continue;
+      }
+      if (ch === '$' && scriptText[i + 1] === '(') {
+        i += 2;
+        if (scanCommandList(')')) {
+          return true;
+        }
+        localCommandStart = false;
+        continue;
+      }
+      if (ch === '`') {
+        i += 1;
+        if (scanCommandList('`')) {
+          return true;
+        }
+        localCommandStart = false;
+        continue;
+      }
+      if (ch === ')') {
+        i += 1;
+        localCommandStart = false;
+        continue;
+      }
+
+      const tokenStart = i;
+      let hasQuotesOrSubst = false;
+      while (i < len) {
+        const c = scriptText[i];
+        if (
+          c === ' ' ||
+          c === '\t' ||
+          c === '\r' ||
+          c === '\n' ||
+          c === ';' ||
+          c === '&' ||
+          c === '|' ||
+          c === '(' ||
+          c === ')' ||
+          c === '`' ||
+          (stopChar && c === stopChar)
+        ) {
+          break;
+        }
+        if (c === '\\' && i + 1 < len) {
+          hasQuotesOrSubst = true;
+          i += 2;
+          continue;
+        }
+        if (c === "'") {
+          hasQuotesOrSubst = true;
+          consumeSingleQuoted();
+          continue;
+        }
+        if (c === '"') {
+          hasQuotesOrSubst = true;
+          if (consumeDoubleQuoted()) {
+            return true;
+          }
+          continue;
+        }
+        if (c === '$' && scriptText[i + 1] === '(') {
+          hasQuotesOrSubst = true;
+          i += 2;
+          if (scanCommandList(')')) {
+            return true;
+          }
+          continue;
+        }
+        i += 1;
+      }
+
+      const rawToken = scriptText.slice(tokenStart, i);
+      if (localCommandStart) {
+        if (!hasQuotesOrSubst && NODE_RUNTIME_COMMANDS.has(rawToken)) {
+          return true;
+        }
+        if (!ENV_ASSIGNMENT_PREFIX_PATTERN.test(rawToken)) {
+          localCommandStart = false;
+        }
+      }
+    }
+    return false;
+  };
+
+  return scanCommandList(null);
 }
 
 function readAnyScalarString(entry, aliasCtx) {
