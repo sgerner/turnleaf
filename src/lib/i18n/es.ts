@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const es: PartialMessages = {
-  'settings.notesBackupTitle': 'Copia de seguridad de notas de lectura',
+  'settings.notesBackupTitle': 'Copia de seguridad de notas y progreso',
   'settings.notesBackupDescription':
-    'Guarda marcadores, resaltados y notas en una copia JSON o archivo Markdown, o copia el JSON al portapapeles. Al restaurar se combinan las ediciones más recientes y se conservan las entradas guardadas.',
+    'Guarda marcadores, resaltados, notas y posiciones de lectura locales en una copia JSON, o exporta las notas como Markdown.',
   'notesBackup.exportJsonBackup': 'Exportar copia JSON',
   'notesBackup.exportMarkdown': 'Exportar Markdown',
   'notesBackup.exportBackupFirst': 'Exportar copia primero',
@@ -35,6 +35,21 @@ export const es: PartialMessages = {
     'Se restauraron marcadores y notas de {count} libro ({skipped} sin sincronizar omitidos).',
   'notesBackup.restoredWithSkippedOther':
     'Se restauraron marcadores y notas de {count} libros ({skipped} sin sincronizar omitidos).',
+  'notesBackup.summaryHeadingBooksOnlyOne': 'Se restauró {count} libro',
+  'notesBackup.summaryHeadingBooksOnlyOther': 'Se restauraron {count} libros',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    'Se restauró {books} libro y {positions} posición de lectura',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    'Se restauró {books} libro y {positions} posiciones de lectura',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    'Se restauraron {books} libros y {positions} posición de lectura',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    'Se restauraron {books} libros y {positions} posiciones de lectura',
+  'notesBackup.summarySkippedOne': '{count} entrada omitida',
+  'notesBackup.summarySkippedOther': '{count} entradas omitidas',
+  'notesBackup.summaryNoteCountOne': '{count} nota',
+  'notesBackup.summaryNoteCountOther': '{count} notas',
+  'notesBackup.summaryMoreBooks': '+{count} más',
   'notesBackup.confirmMismatchTitle': '¿Restaurar copia de otro servidor o cuenta?',
   'notesBackup.confirmMismatchBody':
     'Esta copia se exportó desde otra cuenta o dirección de servidor de Kavita. Los libros coincidentes de tu biblioteca actual aún se pueden restaurar.',

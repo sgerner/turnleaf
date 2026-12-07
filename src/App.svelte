@@ -716,17 +716,31 @@
   }
 
   async function probeRecoverableStartupNotes(generation: number): Promise<void> {
-    if (
-      !('getPreferencesByPrefix' in database) ||
-      typeof database.getPreferencesByPrefix !== 'function'
-    ) {
+    const canReadPreferences =
+      'getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function';
+    const canReadReadingStates =
+      'getReadingStatesForServer' in database &&
+      typeof database.getReadingStatesForServer === 'function';
+    if (!canReadPreferences && !canReadReadingStates) {
       return;
     }
     try {
-      const notePreferences = await database.getPreferencesByPrefix(
-        READING_NOTE_PREFERENCE_PREFIXES,
-      );
-      if (destroyed || !mounted || generation !== loadGeneration || notePreferences.size === 0) {
+      const [notePreferences, readingStates] = await Promise.all([
+        canReadPreferences
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+          : Promise.resolve(null),
+        canReadReadingStates
+          ? database.getReadingStatesForServer().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const prefSize = notePreferences?.size ?? 0;
+      const stateSize = readingStates?.size ?? 0;
+      if (
+        destroyed ||
+        !mounted ||
+        generation !== loadGeneration ||
+        (prefSize === 0 && stateSize === 0)
+      ) {
         return;
       }
       const [{ collectLibraryReadingNotes }] = await Promise.all([
@@ -734,7 +748,12 @@
         preloadConfirmDialog(),
       ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
-      const items = collectLibraryReadingNotes(notePreferences, []);
+      const items = collectLibraryReadingNotes(
+        notePreferences ?? {},
+        [],
+        undefined,
+        readingStates ?? undefined,
+      );
       recoverableStartupNotes = items.length > 0 ? items : null;
     } catch {
       // Leave recoverableStartupNotes null when preferences cannot be read.
@@ -760,7 +779,10 @@
         { exportTextDocument },
       ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
       const saved = await getServer().catch(() => null);
-      const [notePreferences, bindingPreferences, savedBooks] = await Promise.all([
+      const canReadReadingStates =
+        'getReadingStatesForServer' in database &&
+        typeof database.getReadingStatesForServer === 'function';
+      const [notePreferences, bindingPreferences, savedBooks, readingStates] = await Promise.all([
         'getPreferencesByPrefix' in database &&
         typeof database.getPreferencesByPrefix === 'function'
           ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
@@ -769,12 +791,29 @@
         saved
           ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
           : Promise.resolve([]),
+        canReadReadingStates
+          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
+          : Promise.resolve(null),
       ]);
-      let items = notePreferences
-        ? collectLibraryReadingNotes(notePreferences, savedBooks, saved?.id)
-        : (recoverableStartupNotes ?? []);
-      if (items.length === 0 && notePreferences) {
-        items = collectLibraryReadingNotes(notePreferences, savedBooks);
+      let items =
+        notePreferences || readingStates
+          ? collectLibraryReadingNotes(
+              notePreferences ?? {},
+              savedBooks,
+              saved?.id,
+              readingStates ?? undefined,
+            )
+          : (recoverableStartupNotes ?? []);
+      if (items.length === 0 && (notePreferences || canReadReadingStates)) {
+        const allReadingStates = canReadReadingStates
+          ? await database.getReadingStatesForServer().catch(() => null)
+          : null;
+        items = collectLibraryReadingNotes(
+          notePreferences ?? {},
+          savedBooks,
+          undefined,
+          allReadingStates ?? undefined,
+        );
       }
       if (items.length === 0) {
         if (resetConfirmState) {

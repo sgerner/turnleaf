@@ -103,6 +103,7 @@
     getBookNoteMetadata,
     getBooks,
     getReadingState,
+    getReadingStatesForServer,
     getPreferences,
     getPreferencesByPrefix,
     getSeriesSyncState,
@@ -126,6 +127,7 @@
     ServerCasMismatchError,
     setPreference,
     type BookRecord,
+    type RestoredBackupBookSummary,
     type SeriesFingerprint,
     type ServerConfig,
     type SyncStatus,
@@ -1270,6 +1272,14 @@
   let notesBackupMessage = $state('');
   let notesBackupError = $state('');
   let notesBackupFallback = $state('');
+  type NotesBackupRestoreSummary = {
+    matchedBookCount: number;
+    stagedBookCount: number;
+    skippedBookCount: number;
+    restoredPositionCount: number;
+    restoredBooks: RestoredBackupBookSummary[];
+  };
+  let lastRestoreSummary = $state<NotesBackupRestoreSummary | null>(null);
   let pasteRestoreText = $state('');
   let showPasteRestore = $state(false);
   let notesBackupFileInput = $state<HTMLInputElement | null>(null);
@@ -9766,6 +9776,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    lastRestoreSummary = null;
     pendingNotesBackupConfirm = null;
     pasteRestoreText = '';
     showPasteRestore = false;
@@ -10826,11 +10837,19 @@
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const { candidateReadingNoteBookIds, collectLibraryReadingNotes } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const preferences = await getPreferencesByPrefix(
-      readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-    );
+    const [preferences, readingStates] = await Promise.all([
+      getPreferencesByPrefix(
+        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
+      ),
+      getReadingStatesForServer(session.serverId).catch(() => new SvelteMap<string, never>()),
+    ]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const candidateIds = candidateReadingNoteBookIds(preferences, session.serverId);
+    const candidateIds = new SvelteSet<string>(
+      candidateReadingNoteBookIds(preferences, session.serverId),
+    );
+    for (const bookId of readingStates.keys()) {
+      candidateIds.add(bookId);
+    }
     if (candidateIds.size === 0) return [];
     const hydratedById = new SvelteMap<string, BookNoteMetadata>();
     if (!localAccessBlocked) {
@@ -10850,7 +10869,12 @@
         hydratedById.set(book.id, book);
       }
     }
-    return collectLibraryReadingNotes(preferences, [...hydratedById.values()], session.serverId);
+    return collectLibraryReadingNotes(
+      preferences,
+      [...hydratedById.values()],
+      session.serverId,
+      readingStates,
+    );
   }
 
   async function hydrateDeleteServerConfirmSavedNotes(
@@ -10858,27 +10882,36 @@
     session: NotesBackupSettingsSession,
   ): Promise<void> {
     try {
-      const preferences = await getPreferencesByPrefix(
-        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-      );
+      const [preferences, readingStates] = await Promise.all([
+        getPreferencesByPrefix(
+          readingNotePreferencePrefixesForServer(
+            session.serverId,
+            READING_NOTE_PREFERENCE_PREFIXES,
+          ),
+        ),
+        getReadingStatesForServer(session.serverId).catch(() => new SvelteMap()),
+      ]);
       if (
         destroyed ||
         libraryConfirm?.id !== confirmId ||
         libraryConfirm.kind !== 'delete-server' ||
-        preferences.size === 0
+        (preferences.size === 0 && readingStates.size === 0)
       ) {
         return;
       }
-      const { bookIdsWithSavedNotes } = await preloadNotesBackup();
-      if (
-        destroyed ||
-        libraryConfirm?.id !== confirmId ||
-        libraryConfirm.kind !== 'delete-server'
-      ) {
-        return;
+      let hasSavedNotes = readingStates.size > 0;
+      if (!hasSavedNotes) {
+        const { bookIdsWithSavedNotes } = await preloadNotesBackup();
+        if (
+          destroyed ||
+          libraryConfirm?.id !== confirmId ||
+          libraryConfirm.kind !== 'delete-server'
+        ) {
+          return;
+        }
+        const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
+        hasSavedNotes = savedBookIds.size > 0;
       }
-      const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
-      const hasSavedNotes = savedBookIds.size > 0;
       if (hasSavedNotes) {
         libraryConfirm = {
           ...libraryConfirm,
@@ -10977,6 +11010,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    lastRestoreSummary = null;
     pendingNotesBackupConfirm = null;
     try {
       const [
@@ -11050,6 +11084,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
+    lastRestoreSummary = null;
     pendingNotesBackupConfirm = null;
     try {
       const [
@@ -11059,11 +11094,14 @@
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (items.length === 0) {
+      const markdownItems = items.filter(
+        (item) => item.bookmarks.length > 0 || item.annotations.length > 0,
+      );
+      if (markdownItems.length === 0) {
         notesBackupMessage = t('notesBackup.emptyLibrary');
         return;
       }
-      const content = libraryReadingNotesMarkdown(items, {
+      const content = libraryReadingNotesMarkdown(markdownItems, {
         locale: getResolvedLocale(),
         heading: t('notesBackup.markdownHeading'),
         bookmarksHeading: t('reader.bookmarks.title'),
@@ -11104,6 +11142,67 @@
     const field = document.querySelector<HTMLTextAreaElement>('#turnleaf-notes-backup-output');
     field?.focus();
     field?.select();
+  }
+
+  const MAX_RESTORE_SUMMARY_ITEMS = 10;
+
+  function formatRestoreSummaryHeading(bookCount: number, positionCount: number): string {
+    if (positionCount <= 0) {
+      return bookCount === 1
+        ? t('notesBackup.summaryHeadingBooksOnlyOne', { count: bookCount })
+        : t('notesBackup.summaryHeadingBooksOnlyOther', { count: bookCount });
+    }
+    if (bookCount === 1) {
+      return positionCount === 1
+        ? t('notesBackup.summaryHeadingWithPositionsOneBookOnePos', {
+            books: bookCount,
+            positions: positionCount,
+          })
+        : t('notesBackup.summaryHeadingWithPositionsOneBookOtherPos', {
+            books: bookCount,
+            positions: positionCount,
+          });
+    }
+    return positionCount === 1
+      ? t('notesBackup.summaryHeadingWithPositionsOtherBookOnePos', {
+          books: bookCount,
+          positions: positionCount,
+        })
+      : t('notesBackup.summaryHeadingWithPositionsOtherBookOtherPos', {
+          books: bookCount,
+          positions: positionCount,
+        });
+  }
+
+  function formatRestoreSummaryBookTitle(book: RestoredBackupBookSummary): string {
+    if (book.series && (!book.fileName || book.title !== book.fileName)) {
+      return `${book.series} · ${book.title}`;
+    }
+    return book.title;
+  }
+
+  function formatRestoreSummaryBookSubtitle(book: RestoredBackupBookSummary): string {
+    const parts: string[] = [];
+    if (book.series && book.fileName && book.title === book.fileName) {
+      parts.push(book.series);
+    }
+    if (book.author) {
+      parts.push(book.author);
+    }
+    if (book.noteCount > 0) {
+      parts.push(
+        book.noteCount === 1
+          ? t('notesBackup.summaryNoteCountOne', { count: 1 })
+          : t('notesBackup.summaryNoteCountOther', { count: book.noteCount }),
+      );
+    }
+    if (book.restoredPosition && book.chapterLabel) {
+      parts.push(book.chapterLabel);
+    }
+    if (book.restoredPosition && typeof book.readingPercentage === 'number') {
+      parts.push(`${Math.round(book.readingPercentage * 100)}%`);
+    }
+    return parts.join(' · ');
   }
 
   function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
@@ -11149,13 +11248,18 @@
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
-    const { matchedBookCount, stagedBookCount, skippedBookCount } =
-      await restoreReadingNotesBackupForCatalog(
-        backup,
-        session.serverId,
-        () => isCurrentNotesBackupSettingsSession(session),
-        { stageUnmatchedBooks: options.stageUnmatchedBooks },
-      );
+    const {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount = 0,
+      restoredBooks = [],
+    } = await restoreReadingNotesBackupForCatalog(
+      backup,
+      session.serverId,
+      () => isCurrentNotesBackupSettingsSession(session),
+      { stageUnmatchedBooks: options.stageUnmatchedBooks, includeSummary: true },
+    );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
     if (restoredBookCount === 0) {
@@ -11170,6 +11274,13 @@
       if (!refreshed) return;
     }
     notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
+    lastRestoreSummary = {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount,
+      restoredBooks,
+    };
     pasteRestoreText = '';
     showPasteRestore = false;
   }
@@ -11189,6 +11300,7 @@
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
+    lastRestoreSummary = null;
     pendingNotesBackupConfirm = null;
     try {
       await applyNotesBackupRestore(pending.backup, pending.session, {
@@ -11213,6 +11325,7 @@
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
+    lastRestoreSummary = null;
     pendingNotesBackupConfirm = null;
     try {
       const { isCompatibleReadingNotesBackupServer, parseReadingNotesBackup } =
@@ -14206,6 +14319,60 @@
         <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
           {notesBackupMessage}
         </p>
+      {/if}
+      {#if lastRestoreSummary}
+        {@const totalRestored =
+          lastRestoreSummary.matchedBookCount + lastRestoreSummary.stagedBookCount}
+        {@const visibleRestored = lastRestoreSummary.restoredBooks.slice(
+          0,
+          MAX_RESTORE_SUMMARY_ITEMS,
+        )}
+        {@const remainingRestoredCount =
+          lastRestoreSummary.restoredBooks.length - visibleRestored.length}
+        <article
+          class="card preset-tonal-surface border-surface-300-700 mt-3 border p-3.5"
+          aria-labelledby="restore-summary-title"
+          data-purpose="restore-summary-card"
+        >
+          <h4 id="restore-summary-title" class="text-sm font-medium tabular-nums">
+            {formatRestoreSummaryHeading(totalRestored, lastRestoreSummary.restoredPositionCount)}
+          </h4>
+          {#if lastRestoreSummary.skippedBookCount > 0}
+            <p class="mt-0.5 text-xs text-surface-700-300 tabular-nums">
+              {lastRestoreSummary.skippedBookCount === 1
+                ? t('notesBackup.summarySkippedOne', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })
+                : t('notesBackup.summarySkippedOther', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })}
+            </p>
+          {/if}
+          {#if visibleRestored.length > 0}
+            <ul class="divide-surface-300-700 mt-2.5 divide-y tabular-nums">
+              {#each visibleRestored as book (book.bookId)}
+                {@const subtitle = formatRestoreSummaryBookSubtitle(book)}
+                <li class="py-2 first:pt-0 last:pb-0">
+                  <p class="break-words text-sm font-medium leading-snug [overflow-wrap:anywhere]">
+                    {formatRestoreSummaryBookTitle(book)}
+                  </p>
+                  {#if subtitle}
+                    <p
+                      class="mt-0.5 break-words text-xs leading-snug text-surface-700-300 [overflow-wrap:anywhere]"
+                    >
+                      {subtitle}
+                    </p>
+                  {/if}
+                </li>
+              {/each}
+              {#if remainingRestoredCount > 0}
+                <li class="pt-2 text-xs text-surface-700-300">
+                  {t('notesBackup.summaryMoreBooks', { count: remainingRestoredCount })}
+                </li>
+              {/if}
+            </ul>
+          {/if}
+        </article>
       {/if}
       {#if notesBackupError}
         <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>

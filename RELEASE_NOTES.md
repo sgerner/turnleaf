@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(backup): add unified v4 backup with composite catalog matching
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

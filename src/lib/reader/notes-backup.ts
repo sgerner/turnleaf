@@ -4,6 +4,7 @@ import {
   hasConflictingWorkChapterKeys,
   hasSameChapterWorkIdentity,
   hasSameWorkIdentity,
+  normalizeWorkChapterKey,
   normalizeWorkIdentityText,
   type WorkIdentityFields,
 } from '../kavita/work-identity';
@@ -57,23 +58,33 @@ export {
   type ParsedBookIdCoordinates,
 };
 
+export interface PortableReadingState {
+  cfi: string;
+  xpath: string | null;
+  percentage: number;
+  chapterLabel?: string | null;
+  localUpdatedAt: string;
+}
+
 export interface ReadingNotesBookBackup {
   bookId: string;
   title: string;
   author: string | null;
   series: string | null;
   chapterKey?: string | null;
+  fileName?: string | null;
   libraryId?: number | null;
   seriesId?: number | null;
   chapterId?: number | null;
   fileId?: number | null;
+  readingState?: PortableReadingState;
   bookmarks: StoredReaderLocation[];
   annotations: StoredAnnotation[];
 }
 
 export interface ReadingNotesBackup {
   format: 'turnleaf-reading-notes';
-  version: 2 | 3;
+  version: 2 | 3 | 4;
   serverFingerprint: string;
   accountFingerprint?: string;
   originFingerprint?: string;
@@ -93,6 +104,7 @@ export interface CatalogNotesBook {
   seriesId: number;
   chapterId: number;
   fileId?: number | null | undefined;
+  fileName?: string | null | undefined;
   title: string;
   author: string | null;
   series: string | null;
@@ -209,18 +221,90 @@ export function bookIdsWithSavedNotes(
   );
 }
 
+function parsePortableReadingState(value: unknown): PortableReadingState | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.cfi !== 'string') return undefined;
+  const cfi = record.cfi.trim();
+  if (!cfi) return undefined;
+  if (
+    typeof record.percentage !== 'number' ||
+    !Number.isFinite(record.percentage) ||
+    record.percentage < 0 ||
+    record.percentage > 1
+  ) {
+    return undefined;
+  }
+  if (typeof record.localUpdatedAt !== 'string') return undefined;
+  const localUpdatedAt = record.localUpdatedAt.trim();
+  if (!localUpdatedAt) return undefined;
+  const xpath =
+    typeof record.xpath === 'string' && record.xpath.trim() ? record.xpath.trim() : null;
+  const chapterLabel =
+    typeof record.chapterLabel === 'string' && record.chapterLabel.trim()
+      ? record.chapterLabel.trim()
+      : null;
+  return {
+    cfi,
+    xpath,
+    percentage: record.percentage,
+    ...(chapterLabel !== null ? { chapterLabel } : {}),
+    localUpdatedAt,
+  };
+}
+
+function mergePortableReadingState(
+  existing: PortableReadingState | undefined,
+  incoming: PortableReadingState | undefined,
+): PortableReadingState | undefined {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  return isStrictlyNewerTimestamp(incoming.localUpdatedAt, existing.localUpdatedAt)
+    ? incoming
+    : existing;
+}
+
+function readingStateEntries(
+  readingStates:
+    ReadonlyMap<string, PortableReadingState> | Record<string, PortableReadingState> | undefined,
+): Iterable<[string, PortableReadingState]> {
+  if (!readingStates) return [];
+  return readingStates instanceof Map
+    ? readingStates.entries()
+    : Object.entries(readingStates).filter((entry): entry is [string, PortableReadingState] =>
+        Boolean(entry[1]),
+      );
+}
+
 export function collectLibraryReadingNotes(
   preferences: ReadonlyMap<string, string> | Record<string, string>,
   knownBooks: readonly BookNoteMetadata[],
   serverId?: string,
+  readingStates?: ReadonlyMap<string, PortableReadingState> | Record<string, PortableReadingState>,
 ): ReadingNotesBookBackup[] {
+  const bookIdPrefix = serverId === undefined ? null : `${serverId}:`;
+  const normalizedReadingStates = new Map<string, PortableReadingState>();
+  for (const [bookId, rawState] of readingStateEntries(readingStates)) {
+    if (bookIdPrefix !== null && !bookId.startsWith(bookIdPrefix)) continue;
+    const parsedState = parsePortableReadingState(rawState);
+    if (parsedState) {
+      normalizedReadingStates.set(bookId, parsedState);
+    }
+  }
+
+  const candidateIds = candidateReadingNoteBookIds(preferences, serverId);
+  for (const bookId of normalizedReadingStates.keys()) {
+    candidateIds.add(bookId);
+  }
+
   const parsedCandidates: Array<{
     bookId: string;
     bookmarks: StoredReaderLocation[];
     annotations: StoredAnnotation[];
+    readingState?: PortableReadingState;
   }> = [];
   const matchedIds = new Set<string>();
-  for (const bookId of candidateReadingNoteBookIds(preferences, serverId)) {
+  for (const bookId of candidateIds) {
     const rawBookmarks = getPrefValue(preferences, bookmarksPreferenceKey(bookId));
     const bookmarks =
       rawBookmarks && rawBookmarks.trim() !== '[]' ? parseBookmarks(rawBookmarks) : [];
@@ -229,8 +313,14 @@ export function collectLibraryReadingNotes(
       rawAnnotations && rawAnnotations.trim() !== '[]'
         ? parseStoredAnnotations(rawAnnotations)
         : [];
-    if (bookmarks.length === 0 && annotations.length === 0) continue;
-    parsedCandidates.push({ bookId, bookmarks, annotations });
+    const readingState = normalizedReadingStates.get(bookId);
+    if (bookmarks.length === 0 && annotations.length === 0 && !readingState) continue;
+    parsedCandidates.push({
+      bookId,
+      bookmarks,
+      annotations,
+      ...(readingState ? { readingState } : {}),
+    });
     matchedIds.add(bookId);
   }
   if (parsedCandidates.length === 0) return [];
@@ -247,10 +337,11 @@ export function collectLibraryReadingNotes(
     bookId,
     bookmarks: parsedBookmarks,
     annotations: parsedAnnotations,
+    readingState,
   } of parsedCandidates) {
     const bookmarks = capBookmarks(parsedBookmarks);
     const annotations = capAnnotations(parsedAnnotations);
-    if (bookmarks.length === 0 && annotations.length === 0) continue;
+    if (bookmarks.length === 0 && annotations.length === 0 && !readingState) continue;
     const known = metadataById.get(bookId);
     const saved =
       !known || !known.title || known.author == null || known.series == null
@@ -266,6 +357,7 @@ export function collectLibraryReadingNotes(
       author: known?.author ?? saved?.author ?? null,
       series: known?.series ?? saved?.series ?? null,
       ...portableFields,
+      ...(readingState ? { readingState } : {}),
       bookmarks,
       annotations,
     });
@@ -329,7 +421,7 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   const root = parsed as Record<string, unknown>;
   if (
     root.format !== 'turnleaf-reading-notes' ||
-    (root.version !== 2 && root.version !== NOTES_BACKUP_VERSION)
+    (root.version !== 2 && root.version !== 3 && root.version !== NOTES_BACKUP_VERSION)
   ) {
     throw new Error(t('notesBackup.error.unsupportedFormat'));
   }
@@ -382,7 +474,8 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
 
     const bookmarks = entry.bookmarks ? parseBookmarkItems(entry.bookmarks) : [];
     const annotations = entry.annotations ? parseStoredAnnotationItems(entry.annotations) : [];
-    if (bookmarks.length === 0 && annotations.length === 0) continue;
+    const readingState = parsePortableReadingState(entry.readingState);
+    if (bookmarks.length === 0 && annotations.length === 0 && !readingState) continue;
     const title =
       typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim() : bookId;
     const author =
@@ -391,6 +484,7 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
       typeof entry.series === 'string' && entry.series.trim() ? entry.series.trim() : null;
     const portableFields = optionalPortableBookFields(entry);
     const existing = byId.get(bookId);
+    const mergedReadingState = mergePortableReadingState(existing?.readingState, readingState);
     byId.set(
       bookId,
       existing
@@ -400,10 +494,20 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
             author: existing.author ?? author,
             series: existing.series ?? series,
             ...mergePortableBookFields(existing, portableFields),
+            ...(mergedReadingState ? { readingState: mergedReadingState } : {}),
             bookmarks: mergeBookmarks(existing.bookmarks, bookmarks),
             annotations: mergeAnnotations(existing.annotations, annotations),
           }
-        : { bookId, title, author, series, ...portableFields, bookmarks, annotations },
+        : {
+            bookId,
+            title,
+            author,
+            series,
+            ...portableFields,
+            ...(readingState ? { readingState } : {}),
+            bookmarks,
+            annotations,
+          },
     );
   }
 
@@ -581,10 +685,21 @@ function findCoordinateCatalogBook(
   return null;
 }
 
+function compositeBackupWorkKey(entry: ReadingNotesBookBackup): string | null {
+  const work = toWorkIdentityFields(entry);
+  const title = normalizeWorkIdentityText(work.title);
+  const series = normalizeWorkIdentityText(work.series);
+  const author = normalizeWorkIdentityText(work.author);
+  const chapterKey = normalizeWorkChapterKey(work.chapterKey) ?? '';
+  const fileName = normalizeWorkIdentityText(entry.fileName);
+  if (!title && !fileName) return null;
+  return `${title}\0${series}\0${author}\0${chapterKey}\0${fileName}`;
+}
+
 function findPortableWorkCatalogBook(
   entry: ReadingNotesBookBackup,
   catalogBooks: readonly CatalogNotesBook[],
-  unmatchedTitleCounts: ReadonlyMap<string, number>,
+  unmatchedWorkKeyCounts: ReadonlyMap<string, number>,
   claimedWorkTargetIds: ReadonlySet<string>,
 ): CatalogNotesBook | null {
   if (catalogBooks.length === 0 || !hasPortableWorkMetadata(entry)) return null;
@@ -593,8 +708,10 @@ function findPortableWorkCatalogBook(
   const chapterId = entry.chapterId ?? parsedCoords?.chapterId ?? null;
   const entryWork = toWorkIdentityFields(entry);
   const hasIsbn = Boolean(extractNormalizedWorkIsbn(entryWork.chapterKey));
-  const normalizedTitle = normalizeWorkIdentityText(entryWork.title);
-  const duplicateBackupTitle = !hasIsbn && (unmatchedTitleCounts.get(normalizedTitle) ?? 0) > 1;
+  const workKey = compositeBackupWorkKey(entry);
+  const duplicateBackupWork =
+    !hasIsbn && workKey !== null && (unmatchedWorkKeyCounts.get(workKey) ?? 0) > 1;
+  const normalizedFileName = normalizeWorkIdentityText(entry.fileName);
 
   const workMatches = catalogBooks.filter(
     (candidate) =>
@@ -602,17 +719,25 @@ function findPortableWorkCatalogBook(
       !hasConflictingWorkChapterKeys(entry.chapterKey ?? null, candidate.chapterKey ?? null) &&
       hasSameWorkIdentity(entryWork, toCandidateWorkIdentity(candidate)),
   );
-  if (workMatches.length === 1 && !duplicateBackupTitle) {
+  if (workMatches.length === 1 && !duplicateBackupWork) {
     return workMatches[0]!;
   }
   if (workMatches.length >= 1) {
+    if (normalizedFileName) {
+      const narrowedByFileName = workMatches.filter(
+        (candidate) => normalizeWorkIdentityText(candidate.fileName) === normalizedFileName,
+      );
+      if (narrowedByFileName.length === 1 && !duplicateBackupWork) {
+        return narrowedByFileName[0]!;
+      }
+    }
     if (chapterId !== null) {
       const narrowedByChapter = workMatches.filter(
         (candidate) => candidate.chapterId === chapterId,
       );
       if (narrowedByChapter.length === 1) return narrowedByChapter[0]!;
     }
-    if (seriesId !== null && !duplicateBackupTitle) {
+    if (seriesId !== null && !duplicateBackupWork) {
       const narrowedBySeries = workMatches.filter((candidate) => candidate.seriesId === seriesId);
       if (narrowedBySeries.length === 1) return narrowedBySeries[0]!;
     }
@@ -635,7 +760,7 @@ export function remapReadingNotesBackupForCatalog(
   const occupiedIds = new Set(catalogIds);
 
   const coordinateMatched = new Map<ReadingNotesBookBackup, CatalogNotesBook>();
-  const unmatchedTitleCounts = new Map<string, number>();
+  const unmatchedWorkKeyCounts = new Map<string, number>();
   for (const entry of backup.books) {
     const matched = findCoordinateCatalogBook(
       entry,
@@ -649,12 +774,9 @@ export function remapReadingNotesBackupForCatalog(
     }
     const work = toWorkIdentityFields(entry);
     if (!extractNormalizedWorkIsbn(work.chapterKey)) {
-      const normalizedTitle = normalizeWorkIdentityText(work.title);
-      if (normalizedTitle) {
-        unmatchedTitleCounts.set(
-          normalizedTitle,
-          (unmatchedTitleCounts.get(normalizedTitle) ?? 0) + 1,
-        );
+      const workKey = compositeBackupWorkKey(entry);
+      if (workKey) {
+        unmatchedWorkKeyCounts.set(workKey, (unmatchedWorkKeyCounts.get(workKey) ?? 0) + 1);
       }
     }
   }
@@ -673,7 +795,7 @@ export function remapReadingNotesBackupForCatalog(
       matched = findPortableWorkCatalogBook(
         entry,
         scopedCatalogBooks,
-        unmatchedTitleCounts,
+        unmatchedWorkKeyCounts,
         claimedWorkTargetIds,
       );
       if (matched) {
@@ -688,15 +810,21 @@ export function remapReadingNotesBackupForCatalog(
         author: matched.author ?? entry.author,
         series: matched.series ?? entry.series,
         ...mergePortableBookFields(optionalPortableBookFields(matched), entry),
+        ...(entry.readingState ? { readingState: entry.readingState } : {}),
         bookmarks: entry.bookmarks,
         annotations: entry.annotations,
       };
       const existing = byTargetId.get(matched.id);
+      const mergedReadingState = mergePortableReadingState(
+        existing?.readingState,
+        remappedEntry.readingState,
+      );
       byTargetId.set(
         matched.id,
         existing
           ? {
               ...remappedEntry,
+              ...(mergedReadingState ? { readingState: mergedReadingState } : {}),
               bookmarks: mergeBookmarks(existing.bookmarks, remappedEntry.bookmarks),
               annotations: mergeAnnotations(existing.annotations, remappedEntry.annotations),
             }
@@ -729,10 +857,15 @@ export function remapReadingNotesBackupForCatalog(
       author: entry.author,
       series: entry.series,
       ...mergePortableBookFields(optionalPortableBookFields(entry), inferredCoords),
+      ...(entry.readingState ? { readingState: entry.readingState } : {}),
       bookmarks: entry.bookmarks,
       annotations: entry.annotations,
     };
     const existing = byTargetId.get(stagedTargetId);
+    const mergedReadingState = mergePortableReadingState(
+      existing?.readingState,
+      stagedEntry.readingState,
+    );
     byTargetId.set(
       stagedTargetId,
       existing
@@ -742,6 +875,7 @@ export function remapReadingNotesBackupForCatalog(
             author: existing.author ?? stagedEntry.author,
             series: existing.series ?? stagedEntry.series,
             ...mergePortableBookFields(existing, stagedEntry),
+            ...(mergedReadingState ? { readingState: mergedReadingState } : {}),
             bookmarks: mergeBookmarks(existing.bookmarks, stagedEntry.bookmarks),
             annotations: mergeAnnotations(existing.annotations, stagedEntry.annotations),
           }
@@ -873,7 +1007,7 @@ export async function isCompatibleReadingNotesBackupServer(
   return backupCandidates.some((candidate) => acceptable.has(candidate));
 }
 
-function isStrictlyNewerTimestamp(candidate: string, baseline: string): boolean {
+export function isStrictlyNewerTimestamp(candidate: string, baseline: string): boolean {
   const candidateTime = Date.parse(candidate);
   const baselineTime = Date.parse(baseline);
   if (Number.isFinite(candidateTime) && Number.isFinite(baselineTime)) {
@@ -1107,6 +1241,7 @@ export function buildRestorePreferencesUpdate(
           currentMeta.author === meta.author &&
           currentMeta.series === meta.series &&
           currentMeta.chapterKey === meta.chapterKey &&
+          currentMeta.fileName === meta.fileName &&
           currentMeta.libraryId === meta.libraryId &&
           currentMeta.seriesId === meta.seriesId &&
           currentMeta.chapterId === meta.chapterId &&

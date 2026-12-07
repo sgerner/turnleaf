@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const ja: PartialMessages = {
-  'settings.notesBackupTitle': '読書メモのバックアップ',
+  'settings.notesBackupTitle': '読書メモと進捗のバックアップ',
   'settings.notesBackupDescription':
-    'ブックマーク、ハイライト、メモを JSON バックアップまたは Markdown ファイルに保存するか、JSON をクリップボードにコピーします。復元時は新しい編集内容を反映し、保存済みの項目を保持します。',
+    'ブックマーク、ハイライト、メモ、ローカルの読書位置を JSON バックアップに保存するか、メモを Markdown としてエクスポートします。',
   'notesBackup.exportJsonBackup': 'JSON バックアップをエクスポート',
   'notesBackup.exportMarkdown': 'Markdown をエクスポート',
   'notesBackup.exportBackupFirst': '先にバックアップをエクスポート',
@@ -35,6 +35,21 @@ export const ja: PartialMessages = {
     '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
   'notesBackup.restoredWithSkippedOther':
     '{count} 冊のブックマークとメモを復元しました（未同期の {skipped} 冊をスキップ）。',
+  'notesBackup.summaryHeadingBooksOnlyOne': '{count} 冊を復元しました',
+  'notesBackup.summaryHeadingBooksOnlyOther': '{count} 冊を復元しました',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '{books} 冊と {positions} 件の読書位置を復元しました',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '{books} 冊と {positions} 件の読書位置を復元しました',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '{books} 冊と {positions} 件の読書位置を復元しました',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '{books} 冊と {positions} 件の読書位置を復元しました',
+  'notesBackup.summarySkippedOne': '{count} 件をスキップ',
+  'notesBackup.summarySkippedOther': '{count} 件をスキップ',
+  'notesBackup.summaryNoteCountOne': '{count} 件のメモ',
+  'notesBackup.summaryNoteCountOther': '{count} 件のメモ',
+  'notesBackup.summaryMoreBooks': 'ほか {count} 件',
   'notesBackup.confirmMismatchTitle': '別のサーバーまたはアカウントのバックアップを復元しますか？',
   'notesBackup.confirmMismatchBody':
     'このバックアップは別の Kavita アカウントまたはサーバーアドレスからエクスポートされました。現在のライブラリで一致する本は引き続き復元できます。',
