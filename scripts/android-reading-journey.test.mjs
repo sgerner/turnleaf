@@ -735,10 +735,15 @@ describe('Android reading journey fixture', () => {
 
     const dom = new JSDOM(
       `<main>
-        <button type="button">
-          <p>Continue reading · Next volume</p>
-          <h2>${volumeTwoTitle}</h2>
-        </button>
+        <div data-continue-reading-banner>
+          <button type="button" data-continue-reading>
+            <span>
+              <span><span>Continue reading · Next volume</span></span>
+              <span data-continue-title>${volumeTwoTitle}</span>
+            </span>
+          </button>
+          <button type="button" data-continue-book-actions></button>
+        </div>
         <article>
           <button data-book-open aria-label="Open ${volumeTwoTitle}, 0% complete"></button>
         </article>
