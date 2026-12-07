@@ -46,6 +46,7 @@ import {
   saveReadingListShelves,
   saveServerLibraries,
   saveWantToReadShelf,
+  writersOfBook,
 } from '../database/shelves';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import { cacheCover, downloadEpub, EpubTransferError } from '../downloads/native-download';
@@ -56,7 +57,7 @@ import {
 import { issue51VolumeDetail } from '../kavita/fixtures/issue-51-volume-detail';
 import { mapSeriesToBooks } from '../kavita/mapper';
 import { KavitaError } from '../kavita/redirects';
-import type { KavitaSeriesDetail } from '../kavita/types';
+import type { KavitaSeries, KavitaSeriesDetail } from '../kavita/types';
 import {
   NATIVE_NETWORK_SETTLE_DELAY_MS,
   getSettledNativeTransportGeneration,
@@ -7604,5 +7605,425 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       hasLocalData: true,
     });
     expect((await getSeriesSyncState('primary')).fingerprints.has(82)).toBe(false);
+  });
+
+  it('selectively fetches /api/Series/metadata for OPF-sparse EPUBs, populates card authors, Author filters, and Book Actions synopses, skips unchanged series on delta refresh, and re-fetches on manual forceFull refresh', async () => {
+    const primaryServer = await seedPrimaryServer();
+
+    const sparseSeries: KavitaSeries = {
+      id: 101,
+      libraryId: 1,
+      name: 'Sparse OPF Chronicles',
+      format: 3,
+      pages: 220,
+      pagesRead: 0,
+      created: '2026-09-02T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-09-02T00:00:00Z',
+      coverImage: 'series-101.webp',
+      hasCoverImage: true,
+    };
+    const completeSeries: KavitaSeries = {
+      id: 102,
+      libraryId: 1,
+      name: 'Embedded OPF Anthology',
+      format: 3,
+      pages: 180,
+      pagesRead: 0,
+      created: '2026-09-03T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-09-03T00:00:00Z',
+      coverImage: 'series-102.webp',
+      hasCoverImage: true,
+    };
+
+    let sparseWriterName = 'N. K. Jemisin';
+    let sparseSynopsisHtml = '<p>Curated <em>Fifth Season</em> synopsis from Kavita Web.</p>';
+    let sparseChapterLastModifiedUtc = '2026-09-02T00:00:00Z';
+    const detailRequestedIds: number[] = [];
+    const metadataRequestedIds: number[] = [];
+
+    const mockKavitaFetch = () =>
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/Library/libraries') {
+          return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+        }
+        if (url.pathname === '/api/Series/v2') {
+          return jsonResponse([{ ...sparseSeries }, { ...completeSeries }]);
+        }
+        if (url.pathname === '/api/Series/series-detail') {
+          const seriesId = Number(url.searchParams.get('seriesId'));
+          detailRequestedIds.push(seriesId);
+          if (seriesId === 101) {
+            return jsonResponse({
+              volumes: [
+                {
+                  id: 1010,
+                  number: 1,
+                  minNumber: 1,
+                  chapters: [
+                    {
+                      id: 5001,
+                      volumeId: 1010,
+                      title: 'The Fifth Season',
+                      titleName: 'The Fifth Season',
+                      writers: [],
+                      summary: '',
+                      pages: 220,
+                      pagesRead: 0,
+                      format: 3,
+                      coverImage: 'chapter-5001.webp',
+                      hasCoverImage: true,
+                      lastModifiedUtc: sparseChapterLastModifiedUtc,
+                      files: [{ id: 9001, format: 3, extension: '.epub', bytes: 4096 }],
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          return jsonResponse({
+            volumes: [
+              {
+                id: 1020,
+                number: 1,
+                minNumber: 1,
+                chapters: [
+                  {
+                    id: 5002,
+                    volumeId: 1020,
+                    title: 'Parable of the Sower',
+                    titleName: 'Parable of the Sower',
+                    writers: [{ name: 'Octavia E. Butler' }],
+                    summary: '<p>Chapter-embedded OPF synopsis.</p>',
+                    pages: 180,
+                    pagesRead: 0,
+                    format: 3,
+                    files: [{ id: 9002, format: 3, extension: '.epub', bytes: 4096 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        if (url.pathname === '/api/Series/metadata') {
+          const seriesId = Number(url.searchParams.get('seriesId'));
+          metadataRequestedIds.push(seriesId);
+          if (seriesId === 101) {
+            return jsonResponse({
+              id: 1,
+              seriesId: 101,
+              summary: sparseSynopsisHtml,
+              writers: [{ name: sparseWriterName }],
+            });
+          }
+          return jsonResponse({
+            id: 2,
+            seriesId: 102,
+            summary: '<p>Series summary that should never be fetched or override chapter.</p>',
+            writers: [{ name: 'Wrong Series Author' }],
+          });
+        }
+        if (url.pathname.startsWith('/api/Image/')) {
+          return new Response(new Blob(['cover']), { status: 200 });
+        }
+        return jsonResponse([]);
+      });
+
+    mockKavitaFetch();
+
+    const firstMount = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() =>
+      Boolean(firstMount.target.querySelector('[data-book-id="primary:101:5001"]')),
+    );
+    await waitForCondition(() => {
+      const refreshBtn = firstMount.target.querySelector<HTMLButtonElement>(
+        '[aria-label="Refresh library"]',
+      );
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    // Only OPF-sparse series 101 requested /api/Series/metadata; OPF-complete series 102 skipped it
+    expect(detailRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
+    expect(metadataRequestedIds).toEqual([101]);
+
+    // Card renders curated SeriesMetadataDto author, and OPF-complete book preserves chapter author
+    const sparseCard = firstMount.target.querySelector<HTMLElement>(
+      '[data-book-id="primary:101:5001"]',
+    )!;
+    expect(sparseCard.textContent).toContain('N. K. Jemisin');
+    const completeCard = firstMount.target.querySelector<HTMLElement>(
+      '[data-book-id="primary:102:5002"]',
+    )!;
+    expect(completeCard.textContent).toContain('Octavia E. Butler');
+
+    // Author filter combobox includes curated SeriesMetadataDto writer
+    const filterToggle = firstMount.target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    );
+    if (filterToggle && filterToggle.getAttribute('aria-expanded') === 'false') {
+      filterToggle.click();
+      flushSync();
+    }
+    const authorInput = firstMount.target.querySelector<HTMLInputElement>(
+      'input[aria-label="Author"], button[aria-label^="Author"]',
+    );
+    if (authorInput) {
+      authorInput.focus();
+      authorInput.click();
+      flushSync();
+      expect(firstMount.target.textContent).toContain('N. K. Jemisin');
+      expect(firstMount.target.textContent).toContain('Octavia E. Butler');
+    }
+
+    // Book Actions dialog renders curated SeriesMetadataDto synopsis
+    sparseCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    await waitForCondition(() =>
+      Boolean(
+        firstMount.target
+          .querySelector('#book-actions-synopsis')
+          ?.textContent?.includes('Curated Fifth Season synopsis from Kavita Web.'),
+      ),
+    );
+    firstMount.target.querySelector<HTMLButtonElement>('button[title="Close"]')!.click();
+    flushSync();
+
+    const initialCoverKey = (await getBooks('primary')).find(
+      (b) => b.id === 'primary:101:5001',
+    )?.coverKey;
+    expect(initialCoverKey).toBeTruthy();
+
+    // Unmount and remount (simulating repeat launch): unchanged series_fingerprints skip both detail and metadata
+    const mountedIndex = mountedInstances.indexOf(firstMount.instance);
+    if (mountedIndex >= 0) mountedInstances.splice(mountedIndex, 1);
+    await unmount(firstMount.instance);
+    firstMount.target.remove();
+    detailRequestedIds.length = 0;
+    metadataRequestedIds.length = 0;
+
+    // Server admin curates SeriesMetadataDto and uploads a new chapter cover while SeriesDto stays unchanged
+    sparseWriterName = 'N. K. Jemisin (Revised)';
+    sparseSynopsisHtml = '<p>Updated series synopsis after Kavita Web edit.</p>';
+    sparseChapterLastModifiedUtc = '2026-09-12T15:30:00Z';
+
+    const secondMount = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() => {
+      const refreshBtn = secondMount.target.querySelector<HTMLButtonElement>(
+        '[aria-label="Refresh library"]',
+      );
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+    expect(detailRequestedIds).toEqual([]);
+    expect(metadataRequestedIds).toEqual([]);
+
+    // Tapping header Refresh ({ forceFull: true }) bypasses series_fingerprints, updates coverKey and metadata, and still skips metadata on complete series 102
+    secondMount.target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
+    flushSync();
+
+    await waitForCondition(() => detailRequestedIds.length === 2);
+    await waitForCondition(() => {
+      const refreshBtn = secondMount.target.querySelector<HTMLButtonElement>(
+        '[aria-label="Refresh library"]',
+      );
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    expect(detailRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
+    expect(metadataRequestedIds).toEqual([101]);
+
+    const refreshedBooks = await getBooks('primary');
+    const refreshedSparse = refreshedBooks.find((b) => b.id === 'primary:101:5001')!;
+    expect(refreshedSparse.author).toBe('N. K. Jemisin (Revised)');
+    expect(writersOfBook(refreshedSparse)).toEqual(['N. K. Jemisin (Revised)']);
+    expect(refreshedSparse.coverKey).not.toBe(initialCoverKey);
+
+    secondMount.target
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:101:5001"] [data-book-actions]')!
+      .click();
+    await waitForCondition(() =>
+      Boolean(
+        secondMount.target
+          .querySelector('#book-actions-synopsis')
+          ?.textContent?.includes('Updated series synopsis after Kavita Web edit.'),
+      ),
+    );
+  });
+
+  it('logs non-auth /api/Series/metadata failures via recordRefreshDiagnostic without aborting getSeriesDetail updates', async () => {
+    clearDiagnostics();
+    const primaryServer = await seedPrimaryServer();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([{ ...issue51SeriesSummary }]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(createIssue51MutatedDetail());
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        return new Response('Internal Server Error', { status: 500 });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() => Boolean(target.querySelector('[data-book-id="primary:82:1409"]')));
+    await waitForCondition(() => {
+      const refreshBtn = target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]');
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+
+    const saved = await getBooks('primary');
+    expect(saved.find((b) => b.id === 'primary:82:1409')?.title).toBe(
+      'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
+    );
+    expect(target.querySelector('[data-banner="refresh-error"]')).toBeNull();
+
+    const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
+    expect(exported).toContain('endpoint=/api/Series/metadata');
+    expect(exported).toContain('status=500');
+  });
+
+  it('marks a deleted retained unread chapter remoteAvailable: false immediately on HTTP 400 download error while preserving SeriesMetadataDto on surviving chapters', async () => {
+    const primaryServer = await seedPrimaryServer();
+    let chapterDeletedOnServer = false;
+    let metadataFetches = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          {
+            id: 55,
+            libraryId: 1,
+            name: 'Curated Duology',
+            format: 3,
+            pages: 300,
+            pagesRead: 0,
+            created: '2026-09-05T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+            lastChapterAddedUtc: '2026-09-05T00:00:00Z',
+          },
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const volumes = [
+          ...(chapterDeletedOnServer
+            ? []
+            : [
+                {
+                  id: 551,
+                  number: 1,
+                  minNumber: 1,
+                  chapters: [
+                    {
+                      id: 5501,
+                      volumeId: 551,
+                      title: 'Book One',
+                      titleName: 'Book One',
+                      writers: [],
+                      summary: '',
+                      pages: 150,
+                      pagesRead: 0,
+                      format: 3,
+                      files: [{ id: 8501, format: 3, extension: '.epub', bytes: 4096 }],
+                    },
+                  ],
+                },
+              ]),
+          {
+            id: 552,
+            number: 2,
+            minNumber: 2,
+            chapters: [
+              {
+                id: 5502,
+                volumeId: 552,
+                title: 'Book Two',
+                titleName: 'Book Two',
+                writers: [],
+                summary: '',
+                pages: 150,
+                pagesRead: 0,
+                format: 3,
+                files: [{ id: 8502, format: 3, extension: '.epub', bytes: 4096 }],
+              },
+            ],
+          },
+        ];
+        return jsonResponse({ volumes });
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        metadataFetches += 1;
+        return jsonResponse({
+          id: 55,
+          seriesId: 55,
+          summary: '<p>Series metadata summary preserved during 400 recovery.</p>',
+          writers: [{ name: 'Lois McMaster Bujold' }],
+        });
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: 55,
+          volumeId: 551,
+          chapterId: 5501,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary({ server: primaryServer });
+    await waitForCondition(() =>
+      Boolean(target.querySelector('[data-book-id="primary:55:5501"] [data-book-open]')),
+    );
+    expect(metadataFetches).toBe(1);
+
+    // Save a local bookmark on unread chapter 5501 so reconcileBooks retains it with remoteAvailable: false instead of deleting local notes
+    await setPreference(
+      'readerBookmarks:primary:55:5501',
+      '[{"id":"bm-5501","cfi":"epubcfi(/6/2)"}]',
+    );
+    chapterDeletedOnServer = true;
+    vi.mocked(downloadEpub).mockRejectedValueOnce(new EpubTransferError(400, false));
+
+    target
+      .querySelector<HTMLButtonElement>('[data-book-id="primary:55:5501"] [data-book-open]')!
+      .click();
+    flushSync();
+
+    await waitForCondition(() => metadataFetches === 2);
+    await waitForCondition(async () => {
+      const saved = await getBooks('primary');
+      return saved.find((b) => b.id === 'primary:55:5501')?.remoteAvailable === false;
+    });
+
+    const savedAfter400 = await getBooks('primary');
+    expect(savedAfter400.find((b) => b.id === 'primary:55:5501')).toMatchObject({
+      remoteAvailable: false,
+      hasLocalData: true,
+    });
+    const survivingBook = savedAfter400.find((b) => b.id === 'primary:55:5502')!;
+    expect(survivingBook).toMatchObject({
+      remoteAvailable: true,
+      author: 'Lois McMaster Bujold',
+    });
+    expect(writersOfBook(survivingBook)).toEqual(['Lois McMaster Bujold']);
   });
 });

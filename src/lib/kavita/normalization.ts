@@ -9,6 +9,7 @@ import type {
   KavitaReadingListItem,
   KavitaSeries,
   KavitaSeriesDetail,
+  KavitaSeriesMetadata,
   KavitaVolume,
 } from './types';
 
@@ -22,6 +23,7 @@ type CollectionPath =
 
 const SERIES_ENDPOINT = '/api/Series/v2';
 const DETAIL_ENDPOINT = '/api/Series/series-detail';
+const METADATA_ENDPOINT = '/api/Series/metadata';
 const READING_LISTS_ENDPOINT = '/api/ReadingList/lists';
 const READING_LIST_ITEMS_ENDPOINT = '/api/ReadingList/items';
 const COLLECTIONS_ENDPOINT = '/api/Collection';
@@ -853,6 +855,34 @@ export function normalizeSeriesDetail(payload: unknown): KavitaSeriesDetail {
   };
   if (incomplete) detail.incomplete = true;
   return detail;
+}
+
+export function normalizeSeriesMetadata(payload: unknown): KavitaSeriesMetadata {
+  const row = object(payload, '$');
+  let summary = '';
+  if (typeof row.summary === 'string') {
+    summary = row.summary;
+  } else if (row.summary != null) {
+    fallback(METADATA_ENDPOINT, '$.summary', row.summary, 'string');
+  }
+  const writers: KavitaPerson[] = [];
+  if (Array.isArray(row.writers)) {
+    for (let index = 0; index < row.writers.length; index += 1) {
+      const writer = row.writers[index];
+      const name = writerName(writer);
+      if (name !== undefined) {
+        writers.push({ name });
+      } else {
+        fallback(METADATA_ENDPOINT, `$.writers[${index}]`, writer, 'object');
+      }
+    }
+  } else if (row.writers != null) {
+    fallback(METADATA_ENDPOINT, '$.writers', row.writers, 'array');
+  }
+  return {
+    summary,
+    writers,
+  };
 }
 
 const omittedItemCountShelves = new WeakSet<object>();
