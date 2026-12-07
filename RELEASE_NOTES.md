@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(i18n): add zh-Hant locale, iOS locale parity, and typed reader errors
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules

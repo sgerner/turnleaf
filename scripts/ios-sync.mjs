@@ -15,6 +15,7 @@ import {
   extractNodeModulesPackageChain,
   extractPackageSwiftNodeModuleKeys,
   normalizeRepoPath,
+  parseSupportedLocalesFromSource,
   parseXmlPlist,
   resolveInstalledCapacitorPlugins,
   stripCodeComments,
@@ -1172,6 +1173,7 @@ export function validateIosManifests({
   packageResolvedExists,
   packageResolvedContent,
   localPackageManifests = [],
+  expectedLocales,
 }) {
   const errors = [...pluginResolutionErrors];
   validateCapacitorLockstep({
@@ -1336,6 +1338,92 @@ export function validateIosManifests({
         infoPlistParsed.dict.CFBundlePackageType !== 'APPL'
       ) {
         errors.push('ios/App/App/Info.plist must set CFBundlePackageType to APPL.');
+      }
+    }
+
+    if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
+      if (infoPlistParsed.fieldTypes.CFBundleLocalizations !== 'array') {
+        errors.push(
+          'ios/App/App/Info.plist must define CFBundleLocalizations as an array matching src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES.',
+        );
+      } else {
+        const plistLocales = [];
+        const seenPlistLocales = new Set();
+        let hasInvalidEntry = false;
+        for (const item of infoPlistParsed.dict.CFBundleLocalizations) {
+          if (typeof item !== 'string' || item.trim() === '') {
+            hasInvalidEntry = true;
+            errors.push(
+              'ios/App/App/Info.plist CFBundleLocalizations must contain only non-empty <string> entries.',
+            );
+            continue;
+          }
+          const code = item.trim();
+          if (seenPlistLocales.has(code)) {
+            errors.push(
+              `ios/App/App/Info.plist CFBundleLocalizations declares duplicate locale "${code}".`,
+            );
+          }
+          seenPlistLocales.add(code);
+          plistLocales.push(code);
+        }
+        if (!hasInvalidEntry) {
+          const matchesExactly =
+            plistLocales.length === expectedLocales.length &&
+            plistLocales.every((code, index) => code === expectedLocales[index]);
+          if (!matchesExactly) {
+            errors.push(
+              `ios/App/App/Info.plist CFBundleLocalizations [${plistLocales.join(', ')}] do not match src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES [${expectedLocales.join(', ')}].`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
+    const projectSection = extractPbxprojSection(pbxprojContent, 'PBXProject');
+    const knownRegionsMatch = /\bknownRegions\s*=\s*\(([^)]*)\)\s*;/.exec(
+      stripCodeComments(projectSection),
+    );
+    if (!knownRegionsMatch) {
+      errors.push(
+        'ios/App/App.xcodeproj/project.pbxproj PBXProject must define knownRegions matching src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES.',
+      );
+    } else {
+      const rawRegions = knownRegionsMatch[1]
+        .split(',')
+        .map((token) => token.trim())
+        .filter(Boolean)
+        .map((token) => token.replace(/^"(.*)"$/, '$1'));
+      const seenRegions = new Set();
+      let hasBase = false;
+      const localeRegions = [];
+      for (const region of rawRegions) {
+        if (seenRegions.has(region)) {
+          errors.push(
+            `ios/App/App.xcodeproj/project.pbxproj knownRegions declares duplicate region "${region}".`,
+          );
+        }
+        seenRegions.add(region);
+        if (region === 'Base') {
+          hasBase = true;
+        } else {
+          localeRegions.push(region);
+        }
+      }
+      if (!hasBase) {
+        errors.push(
+          'ios/App/App.xcodeproj/project.pbxproj knownRegions must include Base for Base.lproj storyboards.',
+        );
+      }
+      const matchesExactly =
+        localeRegions.length === expectedLocales.length &&
+        localeRegions.every((code, index) => code === expectedLocales[index]);
+      if (!matchesExactly) {
+        errors.push(
+          `ios/App/App.xcodeproj/project.pbxproj knownRegions [${localeRegions.join(', ')}] do not match src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES [${expectedLocales.join(', ')}].`,
+        );
       }
     }
   }
@@ -1522,6 +1610,18 @@ export function readIosManifestState(rootDir = projectRoot) {
     packageSwiftPath,
     packageSwiftContent,
   );
+  const rootI18nPath = join(rootDir, 'src', 'lib', 'i18n', 'index.svelte.ts');
+  let expectedLocales;
+  if (existsSync(rootI18nPath)) {
+    const parsedLocales = parseSupportedLocalesFromSource(readFileSync(rootI18nPath, 'utf8'));
+    if (!parsedLocales.ok) {
+      pluginResolutionErrors.push(parsedLocales.error);
+    } else {
+      expectedLocales = parsedLocales.locales;
+    }
+  } else if (existsSync(join(rootDir, 'src'))) {
+    pluginResolutionErrors.push('Missing web locale registry at src/lib/i18n/index.svelte.ts.');
+  }
 
   return {
     packageVersion: resolvedPlugins ? resolvedPlugins.packageVersion : packageJson.version,
@@ -1549,6 +1649,7 @@ export function readIosManifestState(rootDir = projectRoot) {
     packageResolvedExists,
     packageResolvedContent: packageResolvedExists ? readFileSync(packageResolvedPath, 'utf8') : '',
     localPackageManifests,
+    expectedLocales,
   };
 }
 

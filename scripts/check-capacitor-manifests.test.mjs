@@ -670,7 +670,17 @@ describe('Android Capacitor Gradle manifest validation', () => {
 
   it('enforces AndroidManifest.xml, backup/extraction rules, FileProvider paths, network security, and locales_config.xml parity', () => {
     const state = readAndroidManifestState(projectRoot);
-    expect(state.expectedLocales).toEqual(['en', 'zh-Hans', 'es', 'fr', 'hi', 'pt', 'de', 'ja']);
+    expect(state.expectedLocales).toEqual([
+      'en',
+      'zh-Hans',
+      'zh-Hant',
+      'es',
+      'fr',
+      'hi',
+      'pt',
+      'de',
+      'ja',
+    ]);
     expect(parseSupportedLocalesFromSource('export const OTHER = [];').ok).toBe(false);
 
     // 1. AndroidManifest.xml permissions, backup attributes, MainActivity locale configChanges, and FileProvider

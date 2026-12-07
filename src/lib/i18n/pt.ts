@@ -842,6 +842,13 @@ export const pt: PartialMessages = {
   'reader.error.readerProblem': 'Problema no leitor',
   'reader.error.epubOpenFailed':
     'Este EPUB não pôde ser aberto. O download pode estar incompleto ou corrompido.',
+  'reader.error.epubOpenTimedOut': 'Tempo esgotado ao abrir este EPUB.',
+  'reader.error.epubStartupDisplayFailed':
+    'Este EPUB não conseguiu concluir a exibição da página inicial.',
+  'reader.error.epubXmlParseFailed':
+    'Este capítulo não pôde ser exibido porque sua marcação XHTML é inválida.',
+  'reader.error.epubSecurityVerificationFailed':
+    'Este capítulo não pôde ser exibido porque falhou na verificação de segurança.',
   'reader.error.epubRetryFailed': 'O EPUB não pôde ser aberto após tentar o download novamente.',
   'reader.error.retryingDownload': 'Tentando download novamente…',
   'reader.error.retryDownload': 'Tentar download novamente',

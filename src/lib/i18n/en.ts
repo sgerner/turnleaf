@@ -759,6 +759,13 @@ export const en = {
   'reader.error.readerProblem': 'Reader problem',
   'reader.error.epubOpenFailed':
     'This EPUB could not be opened. The download may be incomplete or corrupted.',
+  'reader.error.epubOpenTimedOut': 'Opening this EPUB timed out.',
+  'reader.error.epubStartupDisplayFailed':
+    'This EPUB could not finish displaying its starting page.',
+  'reader.error.epubXmlParseFailed':
+    'This chapter could not be displayed because its XHTML markup is invalid.',
+  'reader.error.epubSecurityVerificationFailed':
+    'This chapter could not be displayed because it failed safety verification.',
   'reader.error.epubRetryFailed': 'The EPUB could not be opened after retrying the download.',
   'reader.error.retryingDownload': 'Retrying download…',
   'reader.error.retryDownload': 'Retry download',

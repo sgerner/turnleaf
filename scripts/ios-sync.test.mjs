@@ -206,6 +206,7 @@ describe('iOS sync and manifest validation', () => {
       'packageResolvedExists',
       'packageResolvedContent',
       'localPackageManifests',
+      'expectedLocales',
     ]);
     expect(state.packageLockExists).toBe(true);
     expect(state.packageResolvedExists).toBe(true);
@@ -1712,5 +1713,61 @@ describe('iOS simulator build helpers', () => {
     expect(silentAnnotations).toEqual([
       '::error title=xcodebuild simulator build failed::xcodebuild timed out after 20ms',
     ]);
+  });
+
+  it('enforces exact CFBundleLocalizations and knownRegions parity with SUPPORTED_LOCALES', () => {
+    const state = readIosManifestState();
+    expect(state.expectedLocales).toEqual([
+      'en',
+      'zh-Hans',
+      'zh-Hant',
+      'es',
+      'fr',
+      'hi',
+      'pt',
+      'de',
+      'ja',
+    ]);
+    expect(validateIosManifests(state).ok).toBe(true);
+
+    const missingPlistLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        /\s*<key>CFBundleLocalizations<\/key>\s*<array>[\s\S]*?<\/array>/,
+        '',
+      ),
+    });
+    expect(missingPlistLocales.ok).toBe(false);
+    expect(missingPlistLocales.errors).toContainEqual(
+      expect.stringContaining('CFBundleLocalizations'),
+    );
+
+    const reorderedPlistLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<string>zh-Hans</string>\n\t\t<string>zh-Hant</string>',
+        '<string>zh-Hant</string>\n\t\t<string>zh-Hans</string>',
+      ),
+    });
+    expect(reorderedPlistLocales.ok).toBe(false);
+    expect(reorderedPlistLocales.errors).toContainEqual(
+      expect.stringContaining('CFBundleLocalizations'),
+    );
+
+    const missingKnownRegion = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace('\t\t\t\t"zh-Hant",\n', ''),
+    });
+    expect(missingKnownRegion.ok).toBe(false);
+    expect(missingKnownRegion.errors).toContainEqual(expect.stringContaining('knownRegions'));
+
+    const missingBaseRegion = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace('\t\t\t\tBase,\n', ''),
+    });
+    expect(missingBaseRegion.ok).toBe(false);
+    expect(missingBaseRegion.errors).toContainEqual(
+      expect.stringContaining('knownRegions must include Base'),
+    );
   });
 });

@@ -155,7 +155,27 @@
   import { readTypographyMetrics } from './library-virtualization';
   import ReaderImageViewer from './ReaderImageViewer.svelte';
 
-  import { getResolvedLocale, t } from '../i18n/index.svelte';
+  import {
+    getResolvedLocale,
+    hasMessageDescriptor,
+    isMessageKey,
+    t,
+    translateDescriptor,
+    type MessageKey,
+  } from '../i18n/index.svelte';
+
+  function formatReaderError(cause: unknown, fallbackKey: MessageKey): string {
+    if (hasMessageDescriptor(cause)) {
+      return translateDescriptor(cause.descriptor);
+    }
+    if (cause instanceof Error && isMessageKey(cause.message)) {
+      return t(cause.message);
+    }
+    if (getResolvedLocale() === 'en' && cause instanceof Error && cause.message.trim()) {
+      return cause.message;
+    }
+    return t(fallbackKey);
+  }
 
   type SyncedLocation = {
     xpath: string | null;
@@ -677,13 +697,17 @@
     const chromeEnabling = enableNativeReaderChrome();
     try {
       await openReaderSession();
-    } catch {
+    } catch (cause) {
       if (destroyed || nativeFeatures?.isSuperseded()) return;
       startupOpenFailed = true;
       session?.destroy();
       session = null;
       sessionReady = false;
-      openReaderError(t('reader.error.epubOpenFailed'));
+      openReaderError(
+        hasMessageDescriptor(cause)
+          ? translateDescriptor(cause.descriptor)
+          : t('reader.error.epubOpenFailed'),
+      );
       await restoreNativeReaderChrome();
       return;
     }
@@ -1342,7 +1366,7 @@
       sessionReady = false;
       await restoreNativeReaderChrome();
       startupOpenFailed = true;
-      error = cause instanceof Error ? cause.message : t('reader.error.epubRetryFailed');
+      error = formatReaderError(cause, 'reader.error.epubRetryFailed');
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
@@ -4009,9 +4033,7 @@
           ? opener
           : (liveRowButton ?? opener);
       openReaderError(
-        cause instanceof Error && cause.message
-          ? cause.message
-          : t('reader.error.pageDisplayFailed'),
+        formatReaderError(cause, 'reader.error.pageDisplayFailed'),
         errorReturnTarget,
       );
     } finally {
@@ -4138,14 +4160,18 @@
         xpath: preservedXPath,
         percentage: preservedPercentage,
       });
-    } catch {
+    } catch (cause) {
       if (!destroyed) {
         startupOpenFailed = true;
         const failedSession = session as ReaderSession | null;
         failedSession?.destroy();
         session = null;
         sessionReady = false;
-        openReaderError(t('reader.error.epubOpenFailed'));
+        openReaderError(
+          hasMessageDescriptor(cause)
+            ? translateDescriptor(cause.descriptor)
+            : t('reader.error.epubOpenFailed'),
+        );
       }
     }
   }
@@ -5520,7 +5546,7 @@
       void tick().then(() => nextMatchButton?.focus());
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+        searchError = formatReaderError(cause, 'reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -5612,7 +5638,7 @@
           searchTruncated = false;
           searchNextCursor = null;
         }
-        searchError = cause instanceof Error ? cause.message : t('reader.search.failed');
+        searchError = formatReaderError(cause, 'reader.search.failed');
       }
     } finally {
       if (searchController === controller) {
@@ -5733,7 +5759,7 @@
       searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
     } catch (cause) {
       if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        openReaderError(cause instanceof Error ? cause.message : t('reader.search.failed'), opener);
+        openReaderError(formatReaderError(cause, 'reader.search.failed'), opener);
       }
     } finally {
       if (searchController === controller) {
@@ -6447,10 +6473,7 @@
         queuedTurnDirection !== null && isCurrentNavigationAttempt(reader, queuedTurnGeneration);
       queuedTurnDirection = null;
       if (!isCurrentNavigationAttempt(reader, activeAttempt) && !hadCurrentQueuedTurn) return;
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.error.pageDisplayFailed'),
-        opener,
-      );
+      openReaderError(formatReaderError(cause, 'reader.error.pageDisplayFailed'), opener);
     } finally {
       turnInFlight = false;
       queuedTurnDirection = null;
@@ -6586,10 +6609,7 @@
     } catch (cause) {
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (!rollingBackFailedAccept && !canAdoptSyncLocation()) return;
-      openReaderError(
-        cause instanceof Error ? cause.message : t('reader.sync.latestOpenFailed'),
-        opener,
-      );
+      openReaderError(formatReaderError(cause, 'reader.sync.latestOpenFailed'), opener);
     }
   }
 
@@ -6659,7 +6679,7 @@
       }
     } catch (cause) {
       if (showFeedback && !destroyed && session === reader) {
-        readerSyncMessage = cause instanceof Error ? cause.message : t('reader.sync.failed');
+        readerSyncMessage = formatReaderError(cause, 'reader.sync.failed');
         showControls();
       }
     } finally {
