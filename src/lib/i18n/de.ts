@@ -36,6 +36,11 @@ export const de: PartialMessages = {
     'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
   'notesBackup.restoredWithSkippedOther':
     'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.confirmMismatchTitle':
+    'Sicherung von einem anderen Server oder Konto wiederherstellen?',
+  'notesBackup.confirmMismatchBody':
+    'Diese Sicherung wurde von einem anderen Kavita-Konto oder einer anderen Serveradresse exportiert. Passende Bücher in deiner aktuellen Bibliothek können trotzdem wiederhergestellt werden.',
+  'notesBackup.confirmMismatchAction': 'Passende Bücher wiederherstellen',
   'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
   'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
   'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',

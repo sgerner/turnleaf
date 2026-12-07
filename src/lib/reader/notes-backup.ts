@@ -106,6 +106,10 @@ export interface RemappedReadingNotesBackupResult {
   skippedBookCount: number;
 }
 
+export interface RemapReadingNotesBackupOptions {
+  stageUnmatchedBooks?: boolean;
+}
+
 export interface LibraryReadingNotesMarkdownOptions {
   locale?: string;
   heading?: string;
@@ -628,6 +632,7 @@ function findCoordinateCatalogBook(
   entry: ReadingNotesBookBackup,
   serverId: string,
   catalogBooks: readonly CatalogNotesBook[],
+  allowMetadataFreeFallback = true,
 ): CatalogNotesBook | null {
   if (catalogBooks.length === 0) return null;
   const parsedCoords = parseBookIdCoordinates(entry.bookId);
@@ -636,6 +641,7 @@ function findCoordinateCatalogBook(
   const fileId = entry.fileId ?? parsedCoords?.fileId ?? null;
   const libraryId = entry.libraryId ?? null;
   const sameOrRotatedNamespace =
+    allowMetadataFreeFallback &&
     parsedCoords !== null &&
     (parsedCoords.namespace === serverId ||
       (isLocalTurnleafNamespace(parsedCoords.namespace) && isLocalTurnleafNamespace(serverId)));
@@ -643,7 +649,7 @@ function findCoordinateCatalogBook(
   // 1. Exact bookId in the target server namespace.
   if (entry.bookId.startsWith(`${serverId}:`)) {
     const exact = catalogBooks.find((candidate) => candidate.id === entry.bookId);
-    if (exact && matchesCatalogWork(entry, exact, true)) {
+    if (exact && matchesCatalogWork(entry, exact, allowMetadataFreeFallback)) {
       return exact;
     }
   }
@@ -742,7 +748,9 @@ export function remapReadingNotesBackupForCatalog(
   backup: ReadingNotesBackup,
   serverId: string,
   catalogBooks: readonly CatalogNotesBook[],
+  options?: RemapReadingNotesBackupOptions,
 ): RemappedReadingNotesBackupResult {
+  const stageUnmatchedBooks = options?.stageUnmatchedBooks ?? true;
   const bookIdPrefix = `${serverId}:`;
   const scopedCatalogBooks = catalogBooks.filter(
     (candidate) => !candidate.id.includes(':') || candidate.id.startsWith(bookIdPrefix),
@@ -753,7 +761,12 @@ export function remapReadingNotesBackupForCatalog(
   const coordinateMatched = new Map<ReadingNotesBookBackup, CatalogNotesBook>();
   const unmatchedTitleCounts = new Map<string, number>();
   for (const entry of backup.books) {
-    const matched = findCoordinateCatalogBook(entry, serverId, scopedCatalogBooks);
+    const matched = findCoordinateCatalogBook(
+      entry,
+      serverId,
+      scopedCatalogBooks,
+      stageUnmatchedBooks,
+    );
     if (matched) {
       coordinateMatched.set(entry, matched);
       continue;
@@ -816,7 +829,9 @@ export function remapReadingNotesBackupForCatalog(
       continue;
     }
 
-    const stagedTargetId = resolveStageableBookTargetId(entry, serverId, catalogIds, occupiedIds);
+    const stagedTargetId = stageUnmatchedBooks
+      ? resolveStageableBookTargetId(entry, serverId, catalogIds, occupiedIds)
+      : null;
     if (!stagedTargetId) {
       skippedBookCount += 1;
       continue;
@@ -873,9 +888,10 @@ export function filterReadingNotesBackupForServer(
   backup: ReadingNotesBackup,
   serverId: string,
   catalogBooks?: readonly CatalogNotesBook[],
+  options?: RemapReadingNotesBackupOptions,
 ): ReadingNotesBackup {
   if (catalogBooks !== undefined) {
-    return remapReadingNotesBackupForCatalog(backup, serverId, catalogBooks).backup;
+    return remapReadingNotesBackupForCatalog(backup, serverId, catalogBooks, options).backup;
   }
   const bookIdPrefix = `${serverId}:`;
   return {
