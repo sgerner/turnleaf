@@ -781,6 +781,7 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.panDown': '向下平移',
   'reader.imageViewer.panRight': '向右平移',
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
+  'reader.imageViewer.captionAriaLabel': '插图说明',
   'reader.imageViewer.keyboardHelp':
     '使用加减键或工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
   'reader.imageViewer.illustrationAlt': '书籍插图',

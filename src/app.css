@@ -944,6 +944,35 @@ button[aria-pressed='true']:not([data-pressed-indicator])::before {
     0 0 0 2px var(--focus-ring-inner, transparent);
 }
 
+[data-scrollable-region] {
+  --scrollable-region-fade-color: light-dark(hsl(0 0% 0% / 0.14), hsl(0 0% 0% / 0.42));
+  --scrollable-region-fade-top: 0 0 #0000;
+  --scrollable-region-fade-bottom: 0 0 #0000;
+  box-shadow: var(--scrollable-region-fade-top), var(--scrollable-region-fade-bottom);
+}
+
+:root[data-theme='eink'] [data-scrollable-region] {
+  --scrollable-region-fade-color: light-dark(hsl(0 0% 0% / 0.22), hsl(0 0% 100% / 0.28));
+}
+
+[data-scrollable-region][data-scroll-fade-top='true'] {
+  --scrollable-region-fade-top: inset 0 12px 10px -10px var(--scrollable-region-fade-color);
+}
+
+[data-scrollable-region][data-scroll-fade-bottom='true'] {
+  --scrollable-region-fade-bottom: inset 0 -12px 10px -10px var(--scrollable-region-fade-color);
+}
+
+[data-scrollable-region][tabindex='0']:focus-visible {
+  outline: 3px solid var(--focus-ring-outer, currentColor);
+  outline-offset: -3px;
+  box-shadow:
+    inset 0 0 0 3px var(--focus-ring-outer, currentColor),
+    inset 0 0 0 5px var(--focus-ring-inner, transparent),
+    var(--scrollable-region-fade-top),
+    var(--scrollable-region-fade-bottom);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
