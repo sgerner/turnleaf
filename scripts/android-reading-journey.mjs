@@ -1022,25 +1022,33 @@ export async function waitForStablePassageUpload(
 ) {
   let previousPayload = null;
   let consecutiveSamples = 0;
-  return waitFor('stable upload of the expected passage', () => {
-    const progress = uploads.slice(startIndex).at(-1);
-    if (
-      !progress ||
-      progress.chapterId !== 1 ||
-      progress.pageNum !== expectedPageNum ||
-      typeof progress.bookScrollId !== 'string' ||
-      !progress.bookScrollId.includes(expectedPath) ||
-      progress.bookScrollId.includes('/DocFragment[')
-    ) {
-      previousPayload = null;
-      consecutiveSamples = 0;
-      return false;
-    }
-    const payload = JSON.stringify(progress);
-    consecutiveSamples = payload === previousPayload ? consecutiveSamples + 1 : 1;
-    previousPayload = payload;
-    return consecutiveSamples >= 4 ? progress : false;
-  });
+  try {
+    return await waitFor('stable upload of the expected passage', () => {
+      const progress = uploads.slice(startIndex).at(-1);
+      if (
+        !progress ||
+        progress.chapterId !== 1 ||
+        progress.pageNum !== expectedPageNum ||
+        typeof progress.bookScrollId !== 'string' ||
+        !progress.bookScrollId.includes(expectedPath) ||
+        progress.bookScrollId.includes('/DocFragment[')
+      ) {
+        previousPayload = null;
+        consecutiveSamples = 0;
+        return false;
+      }
+      const payload = JSON.stringify(progress);
+      consecutiveSamples = payload === previousPayload ? consecutiveSamples + 1 : 1;
+      previousPayload = payload;
+      return consecutiveSamples >= 4 ? progress : false;
+    });
+  } catch (cause) {
+    const recentUploads = uploads.slice(startIndex).slice(-5);
+    throw new Error(
+      `Timed out waiting for a stable chapter 1 upload at ${expectedPath} on page ${expectedPageNum}; recent uploads: ${JSON.stringify(recentUploads)}.`,
+      { cause },
+    );
+  }
 }
 
 export async function waitForStableCompletionUpload(uploads, startIndex, totalPages = 2) {

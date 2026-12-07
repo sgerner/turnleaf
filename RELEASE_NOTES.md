@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(android): include recent uploads in smoke timeout
 - test(android): expect de-scoped manual sync paths
 - test(android): validate stable progress upload paths
 - fix(reader): dock search match bar and align vertical/RTL direction
