@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chore(ci): harden release baseline, tag sync, and allowlists
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
