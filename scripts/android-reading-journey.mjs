@@ -1833,7 +1833,7 @@ async function run() {
     await waitFor('link excursion controls cleared after Stay here', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });
-    await waitForStablePassageUpload(fixture.uploads, uploadsBeforeLinkStaySync, '/body/h1[1]');
+    await waitForStablePassageUpload(fixture.uploads, uploadsBeforeLinkStaySync, '/body/h1[1]', 0);
 
     const uploadsBeforeJumpSync = fixture.uploads.length;
     await jumpViaContents(web, 'Chapter 2');
