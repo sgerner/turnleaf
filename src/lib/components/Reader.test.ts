@@ -8058,4 +8058,103 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     fetchSpy.mockRestore();
   });
+
+  it('flushes pending scrolled progress when changing flow before the progress debounce fires and restores the last rendered position on reopen', async () => {
+    vi.useFakeTimers();
+    const relocatedCalls: ReaderLocation[] = [];
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-flow-flush',
+          bookId: 'book-scroll-flow-flush',
+          title: 'Scroll Flow Flush Book',
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Emit a scrolled page relocation without letting the 300ms debounce fire
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/8/1:0)',
+          xpath: '//body/DocFragment[2]/body/p[4]',
+          percentage: 0.44,
+          href: 'ch2.xhtml',
+          spineIndex: 1,
+          pageIndex: 3,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(relocatedCalls).toHaveLength(0);
+
+      // Open Appearance and change Reading mode before the 300ms progress debounce fires
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      await tick();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      await tick();
+
+      const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+      const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+        .find((label) => label.textContent?.includes('Reading mode'))
+        ?.querySelector<HTMLSelectElement>('select');
+      expect(modeSelect).not.toBeNull();
+      expect(modeSelect?.value).toBe('scrolled');
+
+      modeSelect!.value = 'paginated';
+      modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await tick();
+
+      // Pending scrolled progress must be saved immediately on flow switch (before debounce)
+      expect(relocatedCalls).toHaveLength(1);
+      const savedBeforeReopen = relocatedCalls[0]!;
+      expect(savedBeforeReopen.cfi).toBe('epubcfi(/6/4!/4/8/1:0)');
+      expect(savedBeforeReopen.xpath).toBe('//body/DocFragment[2]/body/p[4]');
+      expect(savedBeforeReopen.percentage).toBe(0.44);
+
+      // Advancing past the 300ms debounce window must not emit a duplicate save
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+
+      // Unmount and reopen the reader with the saved progress to verify it restores the last rendered position
+      unmount(mounted);
+      mounted = null;
+      openSessionMock.mockClear();
+
+      getPreferencesMock.mockResolvedValueOnce(
+        new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'paginated' })]]),
+      );
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-flow-flush',
+          bookId: 'book-scroll-flow-flush',
+          title: 'Scroll Flow Flush Book',
+          initialCfi: savedBeforeReopen.cfi,
+          initialXPath: savedBeforeReopen.xpath,
+          initialPercentage: savedBeforeReopen.percentage,
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      const reopenCall = openSessionMock.mock.calls[0]!;
+      expect(reopenCall[1]).toBe('epubcfi(/6/4!/4/8/1:0)');
+      expect(reopenCall[2]).toBe('//body/DocFragment[2]/body/p[4]');
+      expect(reopenCall[3]).toBe(0.44);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

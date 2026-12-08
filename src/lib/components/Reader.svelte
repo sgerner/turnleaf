@@ -4292,7 +4292,6 @@
 
   async function reopenSessionForFlowChange(): Promise<void> {
     if (destroyed || !viewport) return;
-    flushPendingReaderState();
     const preservedCfi = location?.cfi ?? initialCfi;
     const preservedXPath = location?.xpath ?? initialXPath;
     const preservedPercentage = location?.percentage ?? initialPercentage;
@@ -4320,13 +4319,17 @@
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     const previousFlow = appearance.flow;
+    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
+    if (flowChanged) {
+      session?.flushPendingNavigation?.();
+      flushPendingScrolledCommit();
+    }
     if (patch.fontSize !== undefined) hasCustomFontSize = true;
     appearance = {
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
     };
-    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
     if (flowChanged) {
       if (appearanceFrame !== null) {
         window.cancelAnimationFrame(appearanceFrame);
