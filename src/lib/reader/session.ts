@@ -1109,6 +1109,7 @@ interface ContentLinkState {
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
+  bucketAxis: 'x' | 'y';
   syncedIllustrationFallback: string;
   layoutRevision: number;
   indexed: boolean;
@@ -1399,6 +1400,7 @@ interface AppliedLayoutState {
 interface PendingReportEntry {
   id: number;
   operation: PendingNavigationOperation | null;
+  userScroll?: boolean;
 }
 
 function isZeroRect(rect: DOMRect): boolean {
@@ -8031,6 +8033,7 @@ export class ReaderSession {
         } else if (this.matchesPendingJump(location, pendingJump)) {
           consumeNonUserReport();
           this.pendingJumpOperation = null;
+          this.userScrolledSinceRelocation = false;
           this.settledJumpLocation = {
             generation: pendingJump.generation,
             resizeRevision: pendingJump.resizeRevision,
@@ -8121,7 +8124,8 @@ export class ReaderSession {
       const prevStart = this.current?.start ?? null;
       const reportEntry = this.pendingReports.length > 0 ? this.pendingReports.shift()! : undefined;
       const matchedLink = this.matchPendingLinkRelocation(location);
-      const isNonUserReport = reportEntry !== undefined && reportEntry.operation === null;
+      const isNonUserReport =
+        reportEntry !== undefined && reportEntry.operation === null && !reportEntry.userScroll;
       const isAbortedUserReport =
         reportEntry?.operation !== null &&
         reportEntry?.operation !== undefined &&
@@ -8132,6 +8136,7 @@ export class ReaderSession {
 
       if (matchedLink) {
         this.pendingLinkOperation = null;
+        this.userScrolledSinceRelocation = false;
         origin = 'link';
         returnTarget = matchedLink.returnTarget;
         this.illustrationGeneration += 1;
@@ -8187,9 +8192,10 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
+        const hasUserScroll = this.userScrolledSinceRelocation || Boolean(reportEntry?.userScroll);
         const isUserScrollNavigation =
           this.isScrolledFlow() &&
-          this.userScrolledSinceRelocation &&
+          hasUserScroll &&
           !isNonUserReport &&
           !isAbortedUserReport &&
           !isInFlightNavigationReflow &&
@@ -8847,9 +8853,7 @@ export class ReaderSession {
       xpath: this.cfiToXPath(start.cfi, start.index),
       direction: this.getDirection(),
       axis: this.getAxis(),
-      ...(location.end?.index === start.index && location.end.cfi
-        ? { endCfi: location.end.cfi }
-        : {}),
+      ...(location.end?.cfi ? { endCfi: location.end.cfi } : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
     if (returnTarget) {
@@ -9037,6 +9041,22 @@ export class ReaderSession {
     this.userScrolledSinceRelocation = true;
     this.scheduleScrolledLocationReport(container, nextTop);
     return true;
+  }
+
+  getScrollMetrics(): { scrollTop: number; viewportHeight: number } | null {
+    const container = this.epubContainer ?? this.bindEpubContainer() ?? this.viewportTarget;
+    if (!container) return null;
+    const viewportHeight =
+      container.clientHeight ||
+      container.getBoundingClientRect?.().height ||
+      this.appliedStageSize?.height ||
+      this.viewportSize?.height ||
+      0;
+    const scrollTop = this.epubContainer ? this.epubContainer.scrollTop : container.scrollTop;
+    return {
+      scrollTop: Number.isFinite(scrollTop) ? scrollTop : 0,
+      viewportHeight: Number.isFinite(viewportHeight) ? viewportHeight : 0,
+    };
   }
 
   async next(): Promise<void> {
@@ -10541,6 +10561,7 @@ export class ReaderSession {
     this.appliedStageColumns = isScrolled ? 'single' : appearance.columns;
     type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
       gap?: number;
+      offset?: number;
     };
     const renderOptions: RenditionRenderOptions = {
       width: hasInitialBounds ? initialLayout.stageWidth : '100%',
@@ -10550,6 +10571,7 @@ export class ReaderSession {
       manager: isScrolled ? 'continuous' : 'default',
       flow: isScrolled ? 'scrolled' : 'paginated',
       spread: isScrolled ? 'none' : initialLayout.spread,
+      ...(isScrolled ? { offset: 0 } : {}),
       resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
       allowScriptedContent: false,
     };
@@ -14300,6 +14322,7 @@ export class ReaderSession {
         buckets: new Map(),
         wideLinks: [],
         bucketWidth,
+        bucketAxis: 'x',
         syncedIllustrationFallback: t('reader.imageViewer.illustrationAlt'),
         layoutRevision: 0,
         indexed: false,
@@ -14355,8 +14378,10 @@ export class ReaderSession {
     state = this.getOrCreateContentLinkState(contents, metrics.viewportWidth) ?? undefined;
     if (!state) return;
 
+    const desiredAxis: 'x' | 'y' = this.isScrolledFlow() && metrics.viewportHeight > 0 ? 'y' : 'x';
     const needsReindex =
       !state.indexed ||
+      state.bucketAxis !== desiredAxis ||
       state.indexedLayoutGeneration !== this.layoutGeneration ||
       state.indexedLayoutRevision !== state.layoutRevision ||
       state.indexedFrameWidth !== metrics.frameWidth ||
@@ -14406,10 +14431,12 @@ export class ReaderSession {
     metrics: ViewportMetrics,
     initialMeasurement: boolean,
   ): void {
-    const bucketWidth = metrics.viewportWidth;
+    const useVerticalBuckets = this.isScrolledFlow() && metrics.viewportHeight > 0;
+    const bucketSize = useVerticalBuckets ? metrics.viewportHeight : metrics.viewportWidth;
     state.buckets.clear();
     state.wideLinks.length = 0;
-    state.bucketWidth = bucketWidth;
+    state.bucketWidth = bucketSize;
+    state.bucketAxis = useVerticalBuckets ? 'y' : 'x';
     if (initialMeasurement) state.visibleLinks.clear();
 
     for (let i = 0; i < state.links.length; i += 1) {
@@ -14420,10 +14447,12 @@ export class ReaderSession {
         let placedWide = false;
         for (let r = 0; r < rects.length; r += 1) {
           const rect = rects[r]!;
-          if (!Number.isFinite(rect.left) || !Number.isFinite(rect.right)) continue;
-          const startBucket = Math.floor(rect.left / bucketWidth);
+          const startCoord = useVerticalBuckets ? rect.top : rect.left;
+          const endCoord = useVerticalBuckets ? rect.bottom : rect.right;
+          if (!Number.isFinite(startCoord) || !Number.isFinite(endCoord)) continue;
+          const startBucket = Math.floor(startCoord / bucketSize);
           const endBucket =
-            rect.right > rect.left ? Math.ceil(rect.right / bucketWidth) - 1 : startBucket;
+            endCoord > startCoord ? Math.ceil(endCoord / bucketSize) - 1 : startBucket;
           if (endBucket - startBucket > MAX_LINK_BUCKET_SPAN) {
             if (!placedWide) {
               state.wideLinks.push(entry);
@@ -14467,12 +14496,16 @@ export class ReaderSession {
     metrics: ViewportMetrics,
   ): Set<FocusableContentElement> {
     const nextVisible = new Set<FocusableContentElement>();
-    const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
-    const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
-    const minX = Math.min(edgeA, edgeB);
-    const maxX = Math.max(edgeA, edgeB);
-    const startBucket = Math.floor(minX / state.bucketWidth);
-    const endBucket = maxX > minX ? Math.ceil(maxX / state.bucketWidth) - 1 : startBucket;
+    const useVerticalBuckets = state.bucketAxis === 'y';
+    const frameOffset = useVerticalBuckets ? metrics.frameOffsetTop : metrics.frameOffsetLeft;
+    const viewportExtent = useVerticalBuckets ? metrics.viewportHeight : metrics.viewportWidth;
+    const edgeA = -frameOffset + VIEWPORT_RECT_EPSILON;
+    const edgeB = -frameOffset + viewportExtent - VIEWPORT_RECT_EPSILON;
+    const minCoord = Math.min(edgeA, edgeB);
+    const maxCoord = Math.max(edgeA, edgeB);
+    const startBucket = Math.floor(minCoord / state.bucketWidth);
+    const endBucket =
+      maxCoord > minCoord ? Math.ceil(maxCoord / state.bucketWidth) - 1 : startBucket;
 
     for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
       const entries = state.buckets.get(bucket);
@@ -14706,10 +14739,16 @@ export class ReaderSession {
 
   private getActiveContents(): Contents[] {
     const combined = this.getRenderedContents();
-    const currentIndex = this.current?.start?.index;
-    if (typeof currentIndex === 'number') {
+    const startIndex = this.current?.start?.index;
+    if (typeof startIndex === 'number') {
+      const rawEndIndex = this.current?.end?.index;
+      const endIndex = typeof rawEndIndex === 'number' ? rawEndIndex : startIndex;
+      const minIndex = Math.min(startIndex, endIndex);
+      const maxIndex = Math.max(startIndex, endIndex);
       const matching = combined.filter(
-        (item) => item.sectionIndex === undefined || item.sectionIndex === currentIndex,
+        (item) =>
+          item.sectionIndex === undefined ||
+          (item.sectionIndex >= minIndex && item.sectionIndex <= maxIndex),
       );
       if (matching.length > 0) return matching;
     }
@@ -15138,6 +15177,15 @@ export class ReaderSession {
       }
     }
     this.syncImmediateRestoreLocation(generation);
+    if (!this.destroyed && this.isScrolledFlow() && this.rendition) {
+      const internal = this.rendition as InternalRendition;
+      if (internal.settings) {
+        internal.settings.offset = 500;
+      }
+      if (internal.manager?.settings) {
+        internal.manager.settings.offset = 500;
+      }
+    }
   }
 
   private shouldDeferViewportResize(ignorePendingPageTurn = false): boolean {
@@ -17629,16 +17677,21 @@ export class ReaderSession {
       const originalReportLocation = rendition.reportLocation.bind(rendition);
       rendition.reportLocation = () => {
         let operation: PendingNavigationOperation | null = null;
+        let userScroll = false;
         if (!this.inResizeExecution && this.suppressUserReportBindingCount === 0) {
           operation =
             this.pendingNavigations.find((item) => !item.aborted && !item.reportQueued) ?? null;
           if (operation) {
             operation.reportQueued = true;
             operation.dispatched = true;
+          } else if (this.isScrolledFlow() && this.userScrolledSinceRelocation) {
+            userScroll = true;
           }
         }
         const reportId = ++this.nextReportId;
-        this.pendingReports.push({ id: reportId, operation });
+        this.pendingReports.push(
+          userScroll ? { id: reportId, operation, userScroll: true } : { id: reportId, operation },
+        );
         const result = originalReportLocation();
         void Promise.resolve(result).then(() => {
           const finalize = () => {
