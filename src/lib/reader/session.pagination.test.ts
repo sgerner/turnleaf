@@ -31,6 +31,7 @@ import { Book, Contents, EpubCFI, Rendition, type Contents as EpubContents } fro
 import { defaultAppearance } from './appearance';
 import {
   ReaderSession,
+  resolveReaderKeyboardAction,
   type ReaderLinkReturnTarget,
   type ReaderLocation,
   type ReaderLocationOrigin,
@@ -318,8 +319,42 @@ class SyntheticView {
     return this;
   }
 
+  private lockedWidth: number | null = null;
+  private lockedHeight: number | null = null;
+
+  size(width?: number, height?: number): void {
+    const nextWidth = typeof width === 'number' && width > 0 ? width : Number(this.settings.width);
+    const nextHeight =
+      typeof height === 'number' && height > 0 ? height : Number(this.settings.height);
+    if (Number.isFinite(nextWidth) && nextWidth > 0) {
+      this.settings.width = nextWidth;
+      this.lockedWidth = nextWidth;
+    }
+    if (Number.isFinite(nextHeight) && nextHeight > 0) {
+      this.settings.height = nextHeight;
+      this.lockedHeight = nextHeight;
+    }
+    if (this.displayed) {
+      this.expand();
+    }
+  }
+
   expand(): void {
     if (!this.contents) return;
+    if (this.settings.flow === 'scrolled' || this.axis === 'vertical') {
+      const targetWidth =
+        this.lockedWidth ?? (Number(this.settings.width) || this.layout?.width || VIEWPORT_WIDTH);
+      const targetHeight =
+        this.lockedHeight ??
+        (Number(this.settings.height) || this.layout?.height || VIEWPORT_HEIGHT);
+      this.currentWidth = targetWidth;
+      this.currentHeight = Math.max(targetHeight, this.contents.textHeight?.() || targetHeight);
+      this.element.style.width = `${this.currentWidth}px`;
+      this.element.style.height = `${this.currentHeight}px`;
+      this.iframe.style.width = `${this.currentWidth}px`;
+      this.iframe.style.height = `${this.currentHeight}px`;
+      return;
+    }
     const measured = this.contents.textWidth();
     const pageWidth = this.layout?.pageWidth || VIEWPORT_WIDTH;
     this.currentWidth = Math.max(pageWidth, Math.ceil(measured / pageWidth) * pageWidth);
@@ -2370,5 +2405,303 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     expect(nextChapterLocation.pageIndex).toBe(0);
 
     session.destroy();
+  });
+
+  it('keeps scrolled mode on a vertical axis, preserves spread none, and reframes active views and iframes from 1000px to 320px', async () => {
+    const viewportResizeCallbacks: ResizeObserverCallback[] = [];
+    const PreviousResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class CaptureResizeObserver {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element): void {
+        if (target === viewport) {
+          viewportResizeCallbacks.push(this.callback);
+        }
+      }
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+
+    const { book } = createRealRenditionBook([
+      { href: 'chapter-1.xhtml', paragraphs: 20 },
+      { href: 'chapter-2.xhtml', paragraphs: 20 },
+    ]);
+    activeBookRef.current = book;
+
+    let currentViewportWidth = 1000;
+    const currentViewportHeight = 760;
+    vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, currentViewportWidth, currentViewportHeight),
+    );
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await runWithFrames(
+        session.open(
+          viewport,
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontSize: 18, margin: 24, flow: 'scrolled' },
+          vi.fn(),
+          vi.fn(),
+        ),
+      );
+      await settleQueueAndFrames();
+
+      expect(session.getAxis()).toBe('vertical');
+
+      const rendition = (
+        session as unknown as {
+          rendition: {
+            settings: { spread?: string };
+            manager: {
+              container: HTMLElement;
+              settings: { spread?: string };
+              views: {
+                forEach: (
+                  cb: (view: {
+                    displayed?: boolean;
+                    element?: HTMLElement;
+                    iframe?: HTMLIFrameElement | null;
+                    size?: (w?: number, h?: number) => void;
+                    expand?: (force?: boolean) => void;
+                  }) => void,
+                ) => void;
+              };
+            };
+          };
+        }
+      ).rendition;
+
+      expect(rendition.settings.spread).toBe('none');
+      expect(rendition.manager.settings.spread).toBe('none');
+      expect(rendition.manager.container.getAttribute('tabindex')).toBe('0');
+
+      const activeViews: Array<{
+        sizeSpy: ReturnType<typeof vi.fn>;
+        expandSpy: ReturnType<typeof vi.fn>;
+      }> = [];
+      rendition.manager.views.forEach((view) => {
+        if (view.element) view.element.style.width = '1000px';
+        if (view.iframe) view.iframe.style.width = '1000px';
+        const origSize = view.size?.bind(view);
+        const origExpand = view.expand?.bind(view);
+        const sizeSpy = vi.fn((w?: number, h?: number) => origSize?.(w, h));
+        const expandSpy = vi.fn((force?: boolean) => origExpand?.(force));
+        view.size = sizeSpy;
+        view.expand = expandSpy;
+        activeViews.push({ sizeSpy, expandSpy });
+      });
+
+      // Resize viewport from 1000px down to 320px (WCAG 1.4.10 Reflow width)
+      currentViewportWidth = 320;
+      expect(viewportResizeCallbacks.length).toBeGreaterThan(0);
+      for (const callback of viewportResizeCallbacks) {
+        callback(
+          [
+            {
+              target: viewport,
+              contentRect: { width: 320, height: currentViewportHeight },
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        );
+      }
+      await settleQueueAndFrames();
+
+      expect(session.getAxis()).toBe('vertical');
+      expect(rendition.settings.spread).toBe('none');
+      expect(rendition.manager.settings.spread).toBe('none');
+
+      // Check both any surviving views and newly mounted views match 320px
+      for (const tracked of activeViews) {
+        if (tracked.sizeSpy.mock.calls.length > 0) {
+          expect(tracked.sizeSpy).toHaveBeenCalledWith(320, currentViewportHeight);
+          expect(tracked.expandSpy).toHaveBeenCalled();
+        }
+      }
+      rendition.manager.views.forEach((view) => {
+        if (view.element) {
+          expect(view.element.style.width).toBe('320px');
+        }
+        if (view.iframe) {
+          expect(view.iframe.style.width).toBe('320px');
+        }
+      });
+
+      // Switching back to paginated removes tabindex from .epub-container
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 18,
+        margin: 24,
+        flow: 'paginated',
+      });
+      await settleQueueAndFrames();
+      const paginatedContainer = viewport.querySelector<HTMLElement>('.epub-container');
+      expect(paginatedContainer?.hasAttribute('tabindex')).toBe(false);
+    } finally {
+      session.destroy();
+      globalThis.ResizeObserver = PreviousResizeObserver;
+    }
+  });
+
+  it('resolves scrolled keyboard actions and scrolls by line, page, Home, End, repeat, reduced motion, and fallback scrollTop', async () => {
+    // Keyboard action resolution in scrolled vs paginated flow
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowDown' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-line-down');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowUp' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-line-up');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageDown' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-page-down');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'PageUp' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-page-up');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: ' ' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-page-down');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: ' ', shiftKey: true }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-page-up');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'Home' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-start');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'End' }), {
+        flow: 'scrolled',
+      }),
+    ).toBe('scroll-end');
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'ArrowRight' }), {
+        flow: 'scrolled',
+      }),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'Home' }), {
+        flow: 'paginated',
+      }),
+    ).toBeNull();
+    expect(
+      resolveReaderKeyboardAction(new KeyboardEvent('keydown', { key: 'End' }), {
+        flow: 'paginated',
+      }),
+    ).toBeNull();
+
+    const { book } = createRealRenditionBook([{ href: 'chapter-1.xhtml', paragraphs: 20 }]);
+    activeBookRef.current = book;
+
+    const originalMatchMedia = window.matchMedia;
+    let reducedMotion = false;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)' ? reducedMotion : false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await runWithFrames(
+        session.open(
+          viewport,
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontSize: 20, lineHeight: 1.6, flow: 'scrolled' },
+          vi.fn(),
+          vi.fn(),
+        ),
+      );
+      await settleQueueAndFrames();
+
+      const container = viewport.querySelector<HTMLElement>('.epub-container')!;
+      expect(container.getAttribute('tabindex')).toBe('0');
+      Object.defineProperty(container, 'clientHeight', { value: 600, configurable: true });
+      Object.defineProperty(container, 'scrollHeight', { value: 2000, configurable: true });
+      container.scrollTop = 0;
+
+      const scrollToCalls: ScrollToOptions[] = [];
+      container.scrollTo = vi.fn((options?: ScrollToOptions | number, y?: number) => {
+        if (typeof options === 'object' && options !== null) {
+          scrollToCalls.push(options);
+          if (typeof options.top === 'number') container.scrollTop = options.top;
+        } else if (typeof y === 'number') {
+          container.scrollTop = y;
+        }
+      }) as typeof container.scrollTo;
+
+      // Line step: Math.max(40, Math.round(20 * 1.6 * 1.5)) = 48
+      expect(session.scrollContinuous('scroll-line-down')).toBe(true);
+      expect(container.scrollTop).toBe(48);
+      expect(scrollToCalls.at(-1)?.behavior).toBe('smooth');
+
+      // Repeated key press uses behavior: 'auto'
+      expect(session.scrollContinuous('scroll-line-down', { repeat: true })).toBe(true);
+      expect(container.scrollTop).toBe(96);
+      expect(scrollToCalls.at(-1)?.behavior).toBe('auto');
+
+      // Line up
+      expect(session.scrollContinuous('scroll-line-up')).toBe(true);
+      expect(container.scrollTop).toBe(48);
+      expect(scrollToCalls.at(-1)?.behavior).toBe('smooth');
+
+      // Page step: Math.max(120, Math.round(600 * 0.85)) = 510
+      expect(session.scrollContinuous('scroll-page-down')).toBe(true);
+      expect(container.scrollTop).toBe(558);
+
+      // End jumps to maxTop (2000 - 600 = 1400)
+      expect(session.scrollContinuous('scroll-end')).toBe(true);
+      expect(container.scrollTop).toBe(1400);
+      // Clamped at bottom: further scroll-line-down returns false
+      expect(session.scrollContinuous('scroll-line-down', { repeat: true })).toBe(false);
+      expect(container.scrollTop).toBe(1400);
+
+      // prefers-reduced-motion: reduce uses behavior: 'auto'
+      reducedMotion = true;
+      expect(session.scrollContinuous('scroll-start')).toBe(true);
+      expect(container.scrollTop).toBe(0);
+      expect(scrollToCalls.at(-1)?.behavior).toBe('auto');
+
+      // Fallback when scrollTo throws (e.g. engine lacking ScrollToOptions)
+      container.scrollTo = vi.fn(() => {
+        throw new TypeError('ScrollToOptions unsupported');
+      }) as typeof container.scrollTo;
+      expect(session.scrollContinuous('scroll-page-down')).toBe(true);
+      expect(container.scrollTop).toBe(510);
+    } finally {
+      session.destroy();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

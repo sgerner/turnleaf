@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): preserve single-column reflow and keyboard scrolling in continuous scroll mode
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

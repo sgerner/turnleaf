@@ -76,6 +76,7 @@ const {
   sessionHooks,
   nextSessionMock,
   previousSessionMock,
+  scrollContinuousMock,
   flushPendingNavigationMock,
   applyAppearanceMock,
   destroySessionMock,
@@ -103,6 +104,7 @@ const {
   const flushPendingNavigationMock = vi.fn();
   const nextSessionMock = vi.fn(() => Promise.resolve());
   const previousSessionMock = vi.fn(() => Promise.resolve());
+  const scrollContinuousMock = vi.fn<SessionModule.ReaderSession['scrollContinuous']>(() => true);
   const applyAppearanceMock = vi.fn();
   const readingDirectionMock = vi.fn<() => 'ltr' | 'rtl'>(() => 'ltr');
   const displayMock = vi.fn<(target?: string) => Promise<void>>(() => Promise.resolve());
@@ -198,6 +200,7 @@ const {
     };
     next = nextSessionMock;
     previous = previousSessionMock;
+    scrollContinuous = scrollContinuousMock;
     flushPendingNavigation = flushPendingNavigationMock;
     readingDirection = readingDirectionMock;
     tableOfContents = () => tocMock();
@@ -238,6 +241,7 @@ const {
     sessionHooks,
     nextSessionMock,
     previousSessionMock,
+    scrollContinuousMock,
     flushPendingNavigationMock,
     applyAppearanceMock,
     destroySessionMock,
@@ -576,6 +580,96 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     await vi.waitFor(() => {
       expect(nextSessionMock).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('routes repeated Arrow keys, Page/Space keys, and Home/End to session.scrollContinuous in scrolled mode without queueing paginated turns', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:scrolled-keys-book',
+        bookId: 'book-scrolled-keys',
+        title: 'Scrolled Keys Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const iframeKeyboardHandler = openSessionMock.mock.calls[0]?.[8] as
+      ((event: KeyboardEvent) => void) | undefined;
+    expect(typeof iframeKeyboardHandler).toBe('function');
+
+    // Initial + repeated ArrowDown/ArrowUp must all reach scrollContinuous
+    const arrowDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(arrowDown);
+    expect(arrowDown.defaultPrevented).toBe(true);
+
+    const arrowDownRepeat = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(arrowDownRepeat);
+    expect(arrowDownRepeat.defaultPrevented).toBe(true);
+
+    const iframeArrowUpRepeat = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    iframeKeyboardHandler!(iframeArrowUpRepeat);
+    expect(iframeArrowUpRepeat.defaultPrevented).toBe(true);
+
+    // PageDown, PageUp, Space, Shift+Space, Home, End
+    for (const init of [
+      { key: 'PageDown' },
+      { key: 'PageUp' },
+      { key: ' ' },
+      { key: ' ', shiftKey: true },
+      { key: 'Home' },
+      { key: 'End' },
+    ]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
+    // ArrowLeft/ArrowRight do not trigger paginated turns in scrolled mode
+    const arrowRight = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(arrowRight);
+    expect(arrowRight.defaultPrevented).toBe(false);
+
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(scrollContinuousMock.mock.calls).toEqual([
+      ['scroll-line-down', { repeat: false }],
+      ['scroll-line-down', { repeat: true }],
+      ['scroll-line-up', { repeat: true }],
+      ['scroll-page-down', { repeat: false }],
+      ['scroll-page-up', { repeat: false }],
+      ['scroll-page-down', { repeat: false }],
+      ['scroll-page-up', { repeat: false }],
+      ['scroll-start', { repeat: false }],
+      ['scroll-end', { repeat: false }],
+    ]);
   });
 
   it('coalesces overlapping turn inputs to a single latest pending direction while a turn is in flight and flushes pending navigation on hide or unmount', async () => {
