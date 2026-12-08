@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 - fix(reader): add Turnleaf continuous scroll view manager and separate scroll axis
 
 ## 0.9.0
