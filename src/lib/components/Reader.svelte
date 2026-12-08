@@ -9,7 +9,7 @@
   } from '@capacitor/core';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import { fade, fly } from 'svelte/transition';
+  import { motionFade, motionFly } from '../a11y/motion';
   import { getPreferences, setPreferences } from '../database/database';
   import { KeepAwake } from '../native/keep-awake';
   import { IOSNoteExport } from '../native/ios-note-export';
@@ -8113,14 +8113,14 @@
         class:reader-overlay-modal={hasOpenReaderPanel()}
         data-controls
         inert={hasTopLevelAlert()}
-        transition:fade={{ duration: 120 }}
+        transition:motionFade={{ duration: 120 }}
         onoutroend={syncInteractiveReaderFocus}
       >
         <header
           bind:this={readerToolbar}
           class="reader-bar reader-top"
           inert={hasOpenReaderPanel()}
-          transition:fly={{ y: -8, duration: 140 }}
+          transition:motionFly={{ y: -8, duration: 140 }}
         >
           <div class="reader-toolbar">
             <div class="reader-toolbar-actions">
@@ -8396,7 +8396,7 @@
         <footer
           class="reader-bar reader-bottom reader-controls-bottom"
           inert={hasOpenReaderPanel()}
-          transition:fly={{ y: 8, duration: 140 }}
+          transition:motionFly={{ y: 8, duration: 140 }}
         >
           <div class="reader-scrubber-panel">
             <div class="reader-scrubber-meta">
@@ -10069,7 +10069,7 @@
         </div>
       {/if}
       {#if footerVisible && !controlsVisible}
-        <footer class="reader-bar reader-bottom" transition:fly={{ y: 8, duration: 140 }}>
+        <footer class="reader-bar reader-bottom" transition:motionFly={{ y: 8, duration: 140 }}>
           <span
             class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs"
             dir="auto"
@@ -10245,7 +10245,7 @@
       class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
       inert={Boolean(error)}
-      transition:fade={{ duration: 120 }}
+      transition:motionFade={{ duration: 120 }}
       onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => event.target === event.currentTarget && closeSyncConfirmation()}
     >
@@ -10261,7 +10261,7 @@
           trapModalKeydown(event, syncConfirmationPanel!, () => closeSyncConfirmation());
           forwardDialogScrollKey(event, syncConfirmationBody);
         }}
-        transition:fly={{ y: 12, duration: 150 }}
+        transition:motionFly={{ y: 12, duration: 150 }}
       >
         <div class="reader-alert-header shrink-0">
           <h2
@@ -10368,7 +10368,7 @@
     <div
       class="reader-alert-backdrop fixed inset-0 z-40 grid place-items-center bg-black/55"
       role="presentation"
-      transition:fade={{ duration: 120 }}
+      transition:motionFade={{ duration: 120 }}
       onoutroend={syncInteractiveReaderFocus}
       onclick={(event) => {
         if (event.target === event.currentTarget && canDismissError()) dismissError();
@@ -10386,7 +10386,7 @@
           trapModalKeydown(event, errorPanel!, handleErrorDialogClose);
           forwardDialogScrollKey(event, errorPanelBody);
         }}
-        transition:fly={{ y: 12, duration: 150 }}
+        transition:motionFly={{ y: 12, duration: 150 }}
       >
         <div class="reader-alert-header shrink-0">
           <h2 id="reader-error-title" class="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">

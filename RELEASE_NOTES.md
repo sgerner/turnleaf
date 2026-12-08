@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix(reader): restore scrolled lookahead offset after flow swap
+- feat: add shared motion helpers and suppress animations for e-ink and reduced motion
+- refactor(downloads): consolidate raw DEFLATE fallback into inflateRawStreamBounded
 - chore(bench): run library benchmark once by default
 - fix(reader): deregister destroyed rendition spine hooks on flow swap
 - fix(reader): scroll by line, page, Home, and End in continuous scroll
