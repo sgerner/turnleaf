@@ -1,6 +1,7 @@
 export type ReadingMode = 'light' | 'dark';
 export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
 export type ReaderFlow = 'paginated' | 'scrolled';
+export type ReaderColumns = 'auto' | 'single' | 'two';
 
 const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'book',
@@ -10,13 +11,20 @@ const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'publisher',
 ]);
 
+const READER_COLUMNS: ReadonlySet<ReaderColumns> = new Set(['auto', 'single', 'two']);
+
 export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
   return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
+}
+
+export function isReaderColumns(value: unknown): value is ReaderColumns {
+  return typeof value === 'string' && READER_COLUMNS.has(value as ReaderColumns);
 }
 
 export interface Appearance {
   mode: ReadingMode;
   flow: ReaderFlow;
+  columns: ReaderColumns;
   fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
@@ -42,6 +50,7 @@ export const MAX_PAGE_MARGIN = 56;
 export const defaultAppearance: Appearance = {
   mode: 'light',
   flow: 'paginated',
+  columns: 'auto',
   fontFamily: 'book',
   fontSize: 18,
   lineHeight: 1.55,
@@ -114,6 +123,10 @@ export function parseAppearance(value: string): Appearance {
   const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
   const rawFlow = readOwnField(parsed, 'flow');
   const flow: ReaderFlow = rawFlow === 'scrolled' ? 'scrolled' : 'paginated';
+  const rawColumns = readOwnField(parsed, 'columns');
+  const columns: ReaderColumns = isReaderColumns(rawColumns)
+    ? rawColumns
+    : defaultAppearance.columns;
   const rawFontFamily = readOwnField(parsed, 'fontFamily');
   const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(rawFontFamily)
     ? rawFontFamily
@@ -126,6 +139,7 @@ export function parseAppearance(value: string): Appearance {
   return {
     mode,
     flow,
+    columns,
     fontFamily,
     fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(

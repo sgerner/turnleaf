@@ -1,6 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
-import { t, translate, type MessageDescriptor } from '../i18n/index.svelte';
+import { getResolvedLocale, t, translate, type MessageDescriptor } from '../i18n/index.svelte';
 
 export class ReaderMessageError extends Error {
   readonly descriptor: MessageDescriptor;
@@ -11,7 +11,12 @@ export class ReaderMessageError extends Error {
     this.descriptor = descriptor;
   }
 }
-import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
+import {
+  defaultAppearance,
+  type Appearance,
+  type ReaderColumns,
+  type ReadingMode,
+} from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
@@ -412,6 +417,7 @@ interface EpubCfiRuntime {
 type EpubCfiRuntimeConstructor = new (cfi?: string) => EpubCfiRuntime;
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
+const TURNLEAF_EXCLUDED_FONT_STYLE_ID = 'epubjs-inserted-css-turnleaf-excluded-fonts';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -736,6 +742,160 @@ const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
   buildProseOverrideSelector('dd'),
 ].join(', ');
 
+const HEADING_FONT_SUBTREE_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hgroup'] as const;
+
+const TECHNICAL_FONT_SUBTREE_TAGS = [
+  'code',
+  'pre',
+  'kbd',
+  'samp',
+  'tt',
+  'var',
+  'math',
+  'svg',
+] as const;
+
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS = [
+  ...HEADING_FONT_SUBTREE_TAGS,
+  ...TECHNICAL_FONT_SUBTREE_TAGS,
+] as const;
+
+const PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.join(', ');
+
+const TECHNICAL_FONT_SUBTREE_EXCLUSIONS = TECHNICAL_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+function buildBodyElementPathSelector(element: Element, body: Element): string | null {
+  const steps: string[] = [];
+  let current: Element | null = element;
+  while (current && current !== body) {
+    const parent: Element | null = current.parentElement;
+    if (!parent) return null;
+    let index = 1;
+    for (
+      let sibling = current.previousElementSibling;
+      sibling;
+      sibling = sibling.previousElementSibling
+    ) {
+      index += 1;
+    }
+    steps.push(`*:nth-child(${index})`);
+    current = parent;
+  }
+  if (current !== body || steps.length === 0) return null;
+  steps.reverse();
+  return `:where(body > ${steps.join(' > ')})`;
+}
+
+const PROSE_FONT_TARGET_TAGS = [
+  'p',
+  'li',
+  'dd',
+  'dt',
+  'blockquote',
+  'aside',
+  'figcaption',
+  'figure',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'main',
+  'nav',
+  'address',
+  'ol',
+  'ul',
+  'dl',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'td',
+  'th',
+  'caption',
+  'span',
+  'a',
+  'em',
+  'strong',
+  'i',
+  'b',
+  'u',
+  's',
+  'small',
+  'sub',
+  'sup',
+  'cite',
+  'q',
+  'dfn',
+  'abbr',
+  'mark',
+  'time',
+  'ins',
+  'del',
+  'ruby',
+  'rb',
+  'rt',
+  'rp',
+  'bdi',
+  'bdo',
+  'summary',
+  'details',
+  'label',
+] as const;
+
+const PROSE_FONT_TARGET_TAG_SET = new Set<string>(PROSE_FONT_TARGET_TAGS);
+
+const PROSE_FONT_OVERRIDE_ROOT_SELECTOR =
+  ':is(:root:not(#turnleaf-s1):not(#turnleaf-s2):not(#turnleaf-s3):not(#turnleaf-s4):not(#turnleaf-s5):not(#turnleaf-s6), :root:not(#turnleaf-s7):not(#turnleaf-s8):not(#turnleaf-s9):not(#turnleaf-s10):not(#turnleaf-s11):not(#turnleaf-s12))';
+
+const PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELECTOR} body :is(${PROSE_FONT_TARGET_TAGS.join(', ')})${PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS}`;
+
+const UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELECTOR} body :is(${PROSE_FONT_TARGET_TAGS.join(', ')}, ${HEADING_FONT_SUBTREE_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
+
+interface ExcludedPublisherFontCacheEntry {
+  family: string;
+  styleSignature: number;
+  css: string;
+}
+
+function setStyleElementDisabled(
+  style: (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null,
+  disabled: boolean,
+): void {
+  if (!style) return;
+  style.disabled = disabled;
+  if (style.sheet) {
+    style.sheet.disabled = disabled;
+  }
+}
+
+function computeAuthorStyleSignature(doc: Document): number {
+  let hash = 0x811c9dc5;
+  const sheets = doc.styleSheets;
+  if (!sheets) return hash;
+  for (let i = 0; i < sheets.length; i += 1) {
+    const sheet = sheets[i];
+    if (!sheet) continue;
+    const owner = sheet.ownerNode as Element | null;
+    if (isInternalReaderStyleElement(owner)) continue;
+    hash = fnv1aUpdateNumber(hash, sheet.disabled ? 1 : 0);
+    hash = fnv1aUpdateString(hash, sheet.media?.mediaText ?? '');
+    try {
+      hash = fnv1aUpdateNumber(hash, sheet.cssRules?.length ?? 0);
+    } catch {
+      hash = fnv1aUpdateNumber(hash, owner?.textContent?.length ?? -1);
+    }
+  }
+  return hash;
+}
+
 const AUTHOR_COLOR_PROPERTIES = new Set([
   'color',
   'background',
@@ -957,6 +1117,7 @@ interface ContentLinkState {
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
   bucketWidth: number;
+  bucketAxis: 'x' | 'y';
   syncedIllustrationFallback: string;
   layoutRevision: number;
   indexed: boolean;
@@ -981,10 +1142,13 @@ interface ContentLinkState {
 
 const BASE_MIN_SPREAD_WIDTH_PX = 800;
 const MIN_SPREAD_COLUMN_MEASURE_EM = 20;
+const FORCED_TWO_COLUMN_BASE_MIN_SPREAD_WIDTH_PX = 600;
+const FORCED_TWO_COLUMN_MIN_MEASURE_EM = 15;
 const MAX_COLUMN_MEASURE_EM = 30;
 
 export interface ReaderPaginationLayout {
   columns: 1 | 2;
+  spread: 'none' | 'auto';
   gap: number;
   minSpreadWidth: number;
   stageWidth: number;
@@ -1010,7 +1174,8 @@ type InternalRendition = Rendition & {
 export function resolveReaderPaginationLayout(
   viewportWidth: number,
   viewportHeight: number,
-  appearance: Pick<Appearance, 'fontSize' | 'margin'> & { flow?: Appearance['flow'] },
+  appearance: Pick<Appearance, 'fontSize' | 'margin'> &
+    Partial<Pick<Appearance, 'columns' | 'flow'>>,
   axis: ReaderAxis = 'horizontal',
 ): ReaderPaginationLayout {
   const safeFontSize =
@@ -1021,16 +1186,32 @@ export function resolveReaderPaginationLayout(
     Number.isFinite(appearance.margin) && appearance.margin >= 0
       ? Math.min(56, Math.max(8, Math.round(appearance.margin)))
       : defaultAppearance.margin;
+  const isScrolled = appearance.flow === 'scrolled';
+  const columnsPreference: ReaderColumns =
+    appearance.columns === 'single' || appearance.columns === 'two' || appearance.columns === 'auto'
+      ? appearance.columns
+      : defaultAppearance.columns;
   const gap = safeMargin * 2;
-  const minColumnWidth = Math.ceil(MIN_SPREAD_COLUMN_MEASURE_EM * safeFontSize);
+  const minColumnWidth = Math.ceil(
+    (columnsPreference === 'two'
+      ? FORCED_TWO_COLUMN_MIN_MEASURE_EM
+      : MIN_SPREAD_COLUMN_MEASURE_EM) * safeFontSize,
+  );
   const maxColumnWidth = Math.floor(MAX_COLUMN_MEASURE_EM * safeFontSize);
-  const minSpreadWidth = Math.max(BASE_MIN_SPREAD_WIDTH_PX, 2 * (minColumnWidth + gap));
+  const baseMinSpreadWidth =
+    columnsPreference === 'two'
+      ? FORCED_TWO_COLUMN_BASE_MIN_SPREAD_WIDTH_PX
+      : BASE_MIN_SPREAD_WIDTH_PX;
+  const minSpreadWidth = Math.max(baseMinSpreadWidth, 2 * (minColumnWidth + gap));
+  const spread: 'none' | 'auto' =
+    axis === 'vertical' || isScrolled || columnsPreference === 'single' ? 'none' : 'auto';
   const normalizedWidth = Math.max(0, Math.floor(viewportWidth));
   const normalizedHeight = Math.max(0, Math.floor(viewportHeight));
 
   if (normalizedWidth <= 0 || normalizedHeight <= 0) {
     return {
       columns: 1,
+      spread,
       gap,
       minSpreadWidth,
       stageWidth: 0,
@@ -1041,6 +1222,7 @@ export function resolveReaderPaginationLayout(
   if (axis === 'vertical') {
     return {
       columns: 1,
+      spread: 'none',
       gap,
       minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
       stageWidth: Math.max(1, normalizedWidth),
@@ -1049,9 +1231,10 @@ export function resolveReaderPaginationLayout(
   }
 
   const maxSingleStageWidth = maxColumnWidth + gap;
-  if (appearance.flow === 'scrolled') {
+  if (isScrolled || columnsPreference === 'single') {
     return {
       columns: 1,
+      spread: 'none',
       gap,
       minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
       stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
@@ -1064,6 +1247,7 @@ export function resolveReaderPaginationLayout(
     const maxSpreadStageWidth = 2 * (maxColumnWidth + gap);
     return {
       columns: 2,
+      spread: 'auto',
       gap,
       minSpreadWidth,
       stageWidth: Math.max(2, Math.min(evenViewportWidth, maxSpreadStageWidth)),
@@ -1073,6 +1257,7 @@ export function resolveReaderPaginationLayout(
 
   return {
     columns: 1,
+    spread: 'auto',
     gap,
     minSpreadWidth,
     stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
@@ -1223,6 +1408,7 @@ interface AppliedLayoutState {
 interface PendingReportEntry {
   id: number;
   operation: PendingNavigationOperation | null;
+  userScroll?: boolean;
 }
 
 function isZeroRect(rect: DOMRect): boolean {
@@ -1740,7 +1926,7 @@ function computeDocumentStyleRuleFlags(doc: Document): {
       if (!sheet) continue;
       const ownerEl = sheet.ownerNode as Element | null;
       if (ownerEl) visitedOwners.add(ownerEl);
-      if (ownerEl?.id === TURNLEAF_STYLE_ID) continue;
+      if (isInternalReaderStyleElement(ownerEl)) continue;
       if (sheet.disabled || sheet.media?.mediaText?.trim().toLowerCase() === 'not all') continue;
       visitedSheets.add(sheet);
       try {
@@ -1754,7 +1940,7 @@ function computeDocumentStyleRuleFlags(doc: Document): {
   for (let i = 0; i < styleElements.length; i += 1) {
     if (flags.hasTabIndexLayoutRules && flags.hasFocusLayoutRules) return flags;
     const styleEl = styleElements[i];
-    if (!styleEl || visitedOwners.has(styleEl) || styleEl.id === TURNLEAF_STYLE_ID) continue;
+    if (!styleEl || visitedOwners.has(styleEl) || isInternalReaderStyleElement(styleEl)) continue;
     if (
       (styleEl as HTMLStyleElement).disabled ||
       styleEl.getAttribute('media')?.trim().toLowerCase() === 'not all'
@@ -7230,6 +7416,7 @@ export class ReaderSession {
   private viewportSize: { width: number; height: number } | null = null;
   private appliedStageSize: { width: number; height: number } | null = null;
   private appliedStageAxis: ReaderAxis = 'horizontal';
+  private appliedStageColumns: ReaderColumns = defaultAppearance.columns;
   private pendingManagerResize: { width?: number | undefined; height?: number | undefined } | null =
     null;
   private renditionStarted = false;
@@ -7286,6 +7473,13 @@ export class ReaderSession {
   private readonly contentsFrames = new WeakMap<Contents, Node>();
   private readonly savedLightInlineStyles = new Map<Document, Map<Element, string | null>>();
   private readonly lightSurfaceStates = new Map<Document, LightPublisherSurfaceState>();
+  private readonly excludedPublisherFontCssCache = new Map<
+    Document,
+    ExcludedPublisherFontCacheEntry
+  >();
+  private readonly excludedPublisherFontObservers = new Map<Document, MutationObserver>();
+  private readonly excludedPublisherFontDocs = new Set<Document>();
+  private readonly pendingExcludedFontLinks = new WeakSet<Element>();
   private internalLightSurfaceWriteDepth = 0;
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
@@ -7442,7 +7636,9 @@ export class ReaderSession {
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
         beforeSerialize: (document) => {
-          if (this.themeCss) this.applyThemeCssToDocument(document, this.themeCss);
+          if (this.themeCss) {
+            this.applyThemeCssToDocument(document, this.themeCssForDocument(document));
+          }
         },
         isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
@@ -7845,6 +8041,7 @@ export class ReaderSession {
         } else if (this.matchesPendingJump(location, pendingJump)) {
           consumeNonUserReport();
           this.pendingJumpOperation = null;
+          this.userScrolledSinceRelocation = false;
           this.settledJumpLocation = {
             generation: pendingJump.generation,
             resizeRevision: pendingJump.resizeRevision,
@@ -7935,7 +8132,8 @@ export class ReaderSession {
       const prevStart = this.current?.start ?? null;
       const reportEntry = this.pendingReports.length > 0 ? this.pendingReports.shift()! : undefined;
       const matchedLink = this.matchPendingLinkRelocation(location);
-      const isNonUserReport = reportEntry !== undefined && reportEntry.operation === null;
+      const isNonUserReport =
+        reportEntry !== undefined && reportEntry.operation === null && !reportEntry.userScroll;
       const isAbortedUserReport =
         reportEntry?.operation !== null &&
         reportEntry?.operation !== undefined &&
@@ -7946,6 +8144,7 @@ export class ReaderSession {
 
       if (matchedLink) {
         this.pendingLinkOperation = null;
+        this.userScrolledSinceRelocation = false;
         origin = 'link';
         returnTarget = matchedLink.returnTarget;
         this.illustrationGeneration += 1;
@@ -8001,9 +8200,10 @@ export class ReaderSession {
         ) {
           this.illustrationGeneration += 1;
         }
+        const hasUserScroll = this.userScrolledSinceRelocation || Boolean(reportEntry?.userScroll);
         const isUserScrollNavigation =
           this.isScrolledFlow() &&
-          this.userScrolledSinceRelocation &&
+          hasUserScroll &&
           !isNonUserReport &&
           !isAbortedUserReport &&
           !isInFlightNavigationReflow &&
@@ -8661,9 +8861,7 @@ export class ReaderSession {
       xpath: this.cfiToXPath(start.cfi, start.index),
       direction: this.getDirection(),
       axis: this.getAxis(),
-      ...(location.end?.index === start.index && location.end.cfi
-        ? { endCfi: location.end.cfi }
-        : {}),
+      ...(location.end?.cfi ? { endCfi: location.end.cfi } : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
     if (returnTarget) {
@@ -8851,6 +9049,22 @@ export class ReaderSession {
     this.userScrolledSinceRelocation = true;
     this.scheduleScrolledLocationReport(container, nextTop);
     return true;
+  }
+
+  getScrollMetrics(): { scrollTop: number; viewportHeight: number } | null {
+    const container = this.epubContainer ?? this.bindEpubContainer() ?? this.viewportTarget;
+    if (!container) return null;
+    const viewportHeight =
+      container.clientHeight ||
+      container.getBoundingClientRect?.().height ||
+      this.appliedStageSize?.height ||
+      this.viewportSize?.height ||
+      0;
+    const scrollTop = this.epubContainer ? this.epubContainer.scrollTop : container.scrollTop;
+    return {
+      scrollTop: Number.isFinite(scrollTop) ? scrollTop : 0,
+      viewportHeight: Number.isFinite(viewportHeight) ? viewportHeight : 0,
+    };
   }
 
   async next(): Promise<void> {
@@ -10129,7 +10343,8 @@ export class ReaderSession {
 
     const layoutChanged =
       previous !== null &&
-      (previous.fontFamily !== value.fontFamily ||
+      (previous.columns !== value.columns ||
+        previous.fontFamily !== value.fontFamily ||
         previous.fontSize !== value.fontSize ||
         previous.lineHeight !== value.lineHeight ||
         previous.margin !== value.margin ||
@@ -10351,8 +10566,10 @@ export class ReaderSession {
       ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
       : null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = isScrolled ? 'single' : appearance.columns;
     type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
       gap?: number;
+      offset?: number;
     };
     const renderOptions: RenditionRenderOptions = {
       width: hasInitialBounds ? initialLayout.stageWidth : '100%',
@@ -10361,7 +10578,8 @@ export class ReaderSession {
       minSpreadWidth: initialLayout.minSpreadWidth,
       manager: isScrolled ? 'continuous' : 'default',
       flow: isScrolled ? 'scrolled' : 'paginated',
-      spread: isScrolled ? 'none' : 'auto',
+      spread: isScrolled ? 'none' : initialLayout.spread,
+      ...(isScrolled ? { offset: 0 } : {}),
       resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
       allowScriptedContent: false,
     };
@@ -10403,11 +10621,27 @@ export class ReaderSession {
     }
   }
 
+  private stopRenditionQueue(rendition: Rendition | null): void {
+    if (!rendition) return;
+    const internal = rendition as unknown as {
+      q?: { stop?: () => void; clear?: () => void; paused?: boolean; running?: unknown };
+      starting?: { resolve?: () => void };
+    };
+    if (typeof internal.q?.stop === 'function') {
+      internal.q.stop();
+    } else {
+      internal.q?.clear?.();
+      if (internal.q) {
+        internal.q.paused = true;
+        internal.q.running = false;
+      }
+    }
+    internal.starting?.resolve?.();
+  }
+
   private teardownRendition(): void {
     this.clearPendingScrollReport();
-    (
-      this.rendition as unknown as { starting?: { resolve?: () => void } } | null
-    )?.starting?.resolve?.();
+    this.stopRenditionQueue(this.rendition);
     this.locationGeneration += 1;
     this.activeNavigationGeneration = null;
     this.synchronousNavigationDepth = 0;
@@ -10504,6 +10738,7 @@ export class ReaderSession {
     }
     this.appliedStageSize = null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = defaultAppearance.columns;
     this.pendingManagerResize = null;
     this.lockedScrollLeft = 0;
     this.lockedScrollTop = 0;
@@ -10614,9 +10849,7 @@ export class ReaderSession {
     this.activeSearchAbort = null;
     this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
-    (
-      this.rendition as unknown as { starting?: { resolve?: () => void } } | null
-    )?.starting?.resolve?.();
+    this.stopRenditionQueue(this.rendition);
     this.locationGeneration += 1;
     this.activeNavigationGeneration = null;
     this.synchronousNavigationDepth = 0;
@@ -10664,6 +10897,9 @@ export class ReaderSession {
       ...this.lightSurfaceStates.keys(),
     ])) {
       this.restoreLightPublisherSurfaces(doc);
+    }
+    for (const doc of [...this.excludedPublisherFontDocs]) {
+      this.clearExcludedPublisherFontStyles(doc);
     }
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
@@ -10719,6 +10955,7 @@ export class ReaderSession {
     this.viewportSize = null;
     this.appliedStageSize = null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = defaultAppearance.columns;
     this.pendingManagerResize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
@@ -12268,6 +12505,7 @@ export class ReaderSession {
       });
     });
 
+    this.excludedPublisherFontCssCache.delete(document);
     const cached = this.sectionTextNodeCache.get(document);
     if (cached) {
       cached.styleRevision += 1;
@@ -12665,10 +12903,14 @@ export class ReaderSession {
         const publisherStyles = this.appearance?.publisherStyles !== false;
         if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
           this.restoreLightPublisherSurfaces(document);
+          if (publisherStyles) {
+            this.syncExcludedPublisherFontStyles(document);
+          }
           return;
         }
         const nextPalette = this.resolvePalette('light');
         this.restoreLightPublisherSurfaces(document);
+        this.syncExcludedPublisherFontStyles(document);
         this.syncLightPublisherSurfaces(document, nextPalette);
       });
     };
@@ -12813,6 +13055,7 @@ export class ReaderSession {
 
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
     if (!document) return;
+    this.excludedPublisherFontCssCache.delete(document);
     this.lightSurfaceStates.get(document)?.drainMutations?.();
     this.clearLightPublisherSurfaceState(document);
     const savedStyles = this.savedLightInlineStyles.get(document);
@@ -14014,6 +14257,7 @@ export class ReaderSession {
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     this.restoreLightPublisherSurfaces(contents.document);
+    this.clearExcludedPublisherFontStyles(contents.document);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
       this.contentCleanups.delete(contents);
@@ -14086,6 +14330,7 @@ export class ReaderSession {
         buckets: new Map(),
         wideLinks: [],
         bucketWidth,
+        bucketAxis: 'x',
         syncedIllustrationFallback: t('reader.imageViewer.illustrationAlt'),
         layoutRevision: 0,
         indexed: false,
@@ -14141,8 +14386,10 @@ export class ReaderSession {
     state = this.getOrCreateContentLinkState(contents, metrics.viewportWidth) ?? undefined;
     if (!state) return;
 
+    const desiredAxis: 'x' | 'y' = this.isScrolledFlow() && metrics.viewportHeight > 0 ? 'y' : 'x';
     const needsReindex =
       !state.indexed ||
+      state.bucketAxis !== desiredAxis ||
       state.indexedLayoutGeneration !== this.layoutGeneration ||
       state.indexedLayoutRevision !== state.layoutRevision ||
       state.indexedFrameWidth !== metrics.frameWidth ||
@@ -14192,10 +14439,12 @@ export class ReaderSession {
     metrics: ViewportMetrics,
     initialMeasurement: boolean,
   ): void {
-    const bucketWidth = metrics.viewportWidth;
+    const useVerticalBuckets = this.isScrolledFlow() && metrics.viewportHeight > 0;
+    const bucketSize = useVerticalBuckets ? metrics.viewportHeight : metrics.viewportWidth;
     state.buckets.clear();
     state.wideLinks.length = 0;
-    state.bucketWidth = bucketWidth;
+    state.bucketWidth = bucketSize;
+    state.bucketAxis = useVerticalBuckets ? 'y' : 'x';
     if (initialMeasurement) state.visibleLinks.clear();
 
     for (let i = 0; i < state.links.length; i += 1) {
@@ -14206,10 +14455,12 @@ export class ReaderSession {
         let placedWide = false;
         for (let r = 0; r < rects.length; r += 1) {
           const rect = rects[r]!;
-          if (!Number.isFinite(rect.left) || !Number.isFinite(rect.right)) continue;
-          const startBucket = Math.floor(rect.left / bucketWidth);
+          const startCoord = useVerticalBuckets ? rect.top : rect.left;
+          const endCoord = useVerticalBuckets ? rect.bottom : rect.right;
+          if (!Number.isFinite(startCoord) || !Number.isFinite(endCoord)) continue;
+          const startBucket = Math.floor(startCoord / bucketSize);
           const endBucket =
-            rect.right > rect.left ? Math.ceil(rect.right / bucketWidth) - 1 : startBucket;
+            endCoord > startCoord ? Math.ceil(endCoord / bucketSize) - 1 : startBucket;
           if (endBucket - startBucket > MAX_LINK_BUCKET_SPAN) {
             if (!placedWide) {
               state.wideLinks.push(entry);
@@ -14253,12 +14504,16 @@ export class ReaderSession {
     metrics: ViewportMetrics,
   ): Set<FocusableContentElement> {
     const nextVisible = new Set<FocusableContentElement>();
-    const edgeA = -metrics.frameOffsetLeft + VIEWPORT_RECT_EPSILON;
-    const edgeB = -metrics.frameOffsetLeft + metrics.viewportWidth - VIEWPORT_RECT_EPSILON;
-    const minX = Math.min(edgeA, edgeB);
-    const maxX = Math.max(edgeA, edgeB);
-    const startBucket = Math.floor(minX / state.bucketWidth);
-    const endBucket = maxX > minX ? Math.ceil(maxX / state.bucketWidth) - 1 : startBucket;
+    const useVerticalBuckets = state.bucketAxis === 'y';
+    const frameOffset = useVerticalBuckets ? metrics.frameOffsetTop : metrics.frameOffsetLeft;
+    const viewportExtent = useVerticalBuckets ? metrics.viewportHeight : metrics.viewportWidth;
+    const edgeA = -frameOffset + VIEWPORT_RECT_EPSILON;
+    const edgeB = -frameOffset + viewportExtent - VIEWPORT_RECT_EPSILON;
+    const minCoord = Math.min(edgeA, edgeB);
+    const maxCoord = Math.max(edgeA, edgeB);
+    const startBucket = Math.floor(minCoord / state.bucketWidth);
+    const endBucket =
+      maxCoord > minCoord ? Math.ceil(maxCoord / state.bucketWidth) - 1 : startBucket;
 
     for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
       const entries = state.buckets.get(bucket);
@@ -14492,10 +14747,16 @@ export class ReaderSession {
 
   private getActiveContents(): Contents[] {
     const combined = this.getRenderedContents();
-    const currentIndex = this.current?.start?.index;
-    if (typeof currentIndex === 'number') {
+    const startIndex = this.current?.start?.index;
+    if (typeof startIndex === 'number') {
+      const rawEndIndex = this.current?.end?.index;
+      const endIndex = typeof rawEndIndex === 'number' ? rawEndIndex : startIndex;
+      const minIndex = Math.min(startIndex, endIndex);
+      const maxIndex = Math.max(startIndex, endIndex);
       const matching = combined.filter(
-        (item) => item.sectionIndex === undefined || item.sectionIndex === currentIndex,
+        (item) =>
+          item.sectionIndex === undefined ||
+          (item.sectionIndex >= minIndex && item.sectionIndex <= maxIndex),
       );
       if (matching.length > 0) return matching;
     }
@@ -14924,6 +15185,15 @@ export class ReaderSession {
       }
     }
     this.syncImmediateRestoreLocation(generation);
+    if (!this.destroyed && this.isScrolledFlow() && this.rendition) {
+      const internal = this.rendition as InternalRendition;
+      if (internal.settings) {
+        internal.settings.offset = 500;
+      }
+      if (internal.manager?.settings) {
+        internal.manager.settings.offset = 500;
+      }
+    }
   }
 
   private shouldDeferViewportResize(ignorePendingPageTurn = false): boolean {
@@ -15021,8 +15291,11 @@ export class ReaderSession {
   }
 
   private applyPreDisplayStageSettings(appearance: Appearance, axisOverride?: ReaderAxis): void {
-    if (!this.pendingLayoutSync || !this.rendition) return;
+    if (!this.rendition) return;
     const axis = axisOverride ?? this.getAxis();
+    const nextStageColumns: ReaderColumns =
+      axis === 'vertical' || this.isScrolledFlow() ? 'single' : appearance.columns;
+    if (!this.pendingLayoutSync && this.appliedStageColumns === nextStageColumns) return;
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(
@@ -15032,7 +15305,13 @@ export class ReaderSession {
       axis,
     );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
+      this.applyRenditionGapAndSpread(
+        nextLayout.gap,
+        nextLayout.minSpreadWidth,
+        axis,
+        nextLayout.spread,
+      );
+      this.appliedStageColumns = nextStageColumns;
     }
     if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
     const rendition = this.rendition as InternalRendition;
@@ -15054,6 +15333,9 @@ export class ReaderSession {
     axisOverride?: ReaderAxis,
   ): void {
     const axis = axisOverride ?? this.getAxis();
+    const nextStageColumns: ReaderColumns =
+      axis === 'vertical' || this.isScrolledFlow() ? 'single' : appearance.columns;
+    const columnsChanged = this.appliedStageColumns !== nextStageColumns;
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(
@@ -15063,13 +15345,29 @@ export class ReaderSession {
       axis,
     );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
+      this.applyRenditionGapAndSpread(
+        nextLayout.gap,
+        nextLayout.minSpreadWidth,
+        axis,
+        nextLayout.spread,
+      );
+      this.appliedStageColumns = nextStageColumns;
     }
-    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
+    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) {
+      if (!this.renditionStarted && columnsChanged) {
+        this.pendingLayoutSync = true;
+      }
+      return;
+    }
     if (
       this.appliedStageSize?.width === nextLayout.stageWidth &&
       this.appliedStageSize.height === nextLayout.stageHeight
     ) {
+      if (!this.renditionStarted && columnsChanged) {
+        this.pendingLayoutSync = true;
+        this.applyPreDisplayStageSettings(appearance, axis);
+        return;
+      }
       this.appliedStageAxis = axis;
       this.pendingLayoutSync = false;
       return;
@@ -15097,10 +15395,11 @@ export class ReaderSession {
     gap: number,
     minSpreadWidth: number,
     axis: ReaderAxis = this.getAxis(),
+    spread: 'none' | 'auto' = axis === 'vertical' ? 'none' : 'auto',
   ): void {
     const rendition = this.rendition as InternalRendition | null;
     if (!rendition) return;
-    const spreadMode = axis === 'vertical' || this.isScrolledFlow() ? 'none' : 'auto';
+    const spreadMode = axis === 'vertical' || this.isScrolledFlow() ? 'none' : spread;
     if (rendition.settings) {
       rendition.settings.gap = gap;
       rendition.settings.minSpreadWidth = minSpreadWidth;
@@ -15200,7 +15499,13 @@ export class ReaderSession {
   }
 
   private activeSpreadDivisor(location: Location): number {
-    if (this.getAxis() === 'vertical' || this.isScrolledFlow()) return 1;
+    if (
+      this.getAxis() === 'vertical' ||
+      this.isScrolledFlow() ||
+      this.appearance?.columns === 'single'
+    ) {
+      return 1;
+    }
     const layoutDivisor = (
       this.rendition as (Rendition & { _layout?: { divisor?: number } }) | null
     )?._layout?.divisor;
@@ -17308,6 +17613,7 @@ export class ReaderSession {
   private getAppearanceLayoutSignature(value: Appearance | null = this.appearance): string {
     if (!value) return '';
     return [
+      value.columns,
       value.fontFamily,
       value.fontSize,
       value.lineHeight,
@@ -17379,16 +17685,21 @@ export class ReaderSession {
       const originalReportLocation = rendition.reportLocation.bind(rendition);
       rendition.reportLocation = () => {
         let operation: PendingNavigationOperation | null = null;
+        let userScroll = false;
         if (!this.inResizeExecution && this.suppressUserReportBindingCount === 0) {
           operation =
             this.pendingNavigations.find((item) => !item.aborted && !item.reportQueued) ?? null;
           if (operation) {
             operation.reportQueued = true;
             operation.dispatched = true;
+          } else if (this.isScrolledFlow() && this.userScrolledSinceRelocation) {
+            userScroll = true;
           }
         }
         const reportId = ++this.nextReportId;
-        this.pendingReports.push({ id: reportId, operation });
+        this.pendingReports.push(
+          userScroll ? { id: reportId, operation, userScroll: true } : { id: reportId, operation },
+        );
         const result = originalReportLocation();
         void Promise.resolve(result).then(() => {
           const finalize = () => {
@@ -17517,7 +17828,10 @@ export class ReaderSession {
         contents?.document &&
         !contents.document.getElementById(TURNLEAF_STYLE_ID)
       ) {
-        this.applyThemeCssToDocument(contents.document, this.themeCss);
+        this.applyThemeCssToDocument(
+          contents.document,
+          this.themeCssForDocument(contents.document),
+        );
       }
       this.wrapContentsColumns(contents);
       const formatted = originalFormat(contents, section, axis);
@@ -18735,6 +19049,18 @@ export class ReaderSession {
     return bySection;
   }
 
+  private resolveEffectiveLanguage(doc?: Document | null): string {
+    const docLanguage = doc
+      ? ((doc.documentElement ? readDirectElementLanguage(doc.documentElement) : null) ??
+        (doc.body ? readDirectElementLanguage(doc.body) : null))
+      : null;
+    return (
+      docLanguage ??
+      resolveBookPrimaryLanguage(this.book as unknown as EpubBookLike) ??
+      getResolvedLocale()
+    );
+  }
+
   private themeCssForDocument(
     doc: Document | null | undefined,
     fallbackCss = this.themeCss,
@@ -18745,17 +19071,28 @@ export class ReaderSession {
       : 'horizontal';
     const expectedTouchAction =
       docAxis === 'vertical' ? 'touch-action: pan-x;' : 'touch-action: pan-y;';
-    if (fallbackCss.includes(expectedTouchAction)) return fallbackCss;
     const appearance = this.appearance ?? defaultAppearance;
-    return this.buildThemeCss(appearance, this.resolvePalette(appearance.mode), docAxis);
+    const docLanguage = this.resolveEffectiveLanguage(doc);
+    const expectedFamily = getReaderFontStack(appearance.fontFamily, docLanguage);
+    const matchesFontStack = expectedFamily
+      ? fallbackCss.includes(`font-family: ${expectedFamily} !important;`)
+      : !fallbackCss.includes('font-family:');
+    if (fallbackCss.includes(expectedTouchAction) && matchesFontStack) return fallbackCss;
+    return this.buildThemeCss(
+      appearance,
+      this.resolvePalette(appearance.mode),
+      docAxis,
+      docLanguage,
+    );
   }
 
   private buildThemeCss(
     value: Appearance,
     palette: ResolvedReaderPalette,
     axis: ReaderAxis = this.appliedStageAxis,
+    language: string = this.resolveEffectiveLanguage(null),
   ): string {
-    const family = getReaderFontStack(value.fontFamily);
+    const family = getReaderFontStack(value.fontFamily, language);
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const isScrolled = value.flow === 'scrolled';
     const touchAction = isScrolled ? 'pan-y' : axis === 'vertical' ? 'pan-x' : 'pan-y';
@@ -18776,9 +19113,12 @@ export class ReaderSession {
       : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
+    const proseFontOverrideSelector = value.publisherStyles
+      ? PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR
+      : UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
-      ...(family ? [`:where(html) { font-family: ${family}; }`] : []),
+      ...(family ? [`${proseFontOverrideSelector} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
@@ -18892,6 +19232,240 @@ export class ReaderSession {
       }
       if (style.textContent !== css) {
         style.textContent = css;
+        const cached = this.sectionTextNodeCache.get(document);
+        if (cached) {
+          cached.styleRevision += 1;
+          cached.styleRuleFlags = null;
+        }
+        this.invalidateVisualIndex(document);
+      }
+    });
+    this.syncExcludedPublisherFontStyles(document);
+  }
+
+  private findHeadStyleById(
+    document: Document,
+    id: string,
+  ): (Element & { disabled?: boolean }) | null {
+    const head = document.head;
+    if (!head) return null;
+    for (let i = 0; i < head.children.length; i += 1) {
+      const child = head.children[i];
+      if (child && child.localName === 'style' && child.id === id) {
+        return child as Element & { disabled?: boolean };
+      }
+    }
+    return null;
+  }
+
+  private clearExcludedPublisherFontStyles(
+    document: Document | null | undefined,
+    invalidateCache = true,
+  ): void {
+    if (!document) return;
+    if (invalidateCache) {
+      this.excludedPublisherFontCssCache.delete(document);
+      this.excludedPublisherFontObservers.get(document)?.disconnect();
+      this.excludedPublisherFontObservers.delete(document);
+    }
+    const existing = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID);
+    if (existing) {
+      this.runInternalLightSurfaceWrite(document, () => {
+        existing.remove();
+      });
+      const cached = this.sectionTextNodeCache.get(document);
+      if (cached) {
+        cached.styleRevision += 1;
+        cached.styleRuleFlags = null;
+      }
+      this.invalidateVisualIndex(document);
+    }
+    if (invalidateCache) {
+      this.excludedPublisherFontDocs.delete(document);
+    }
+  }
+
+  private resolveExcludedPublisherFontCss(document: Document): string | null {
+    const win = document.defaultView;
+    const body = document.body;
+    if (!win || !body?.querySelectorAll) {
+      return null;
+    }
+    const candidates = body.querySelectorAll(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR);
+    if (candidates.length === 0) return '';
+    const roots: Element[] = [];
+    for (const candidate of candidates) {
+      if (candidate.parentElement?.closest(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR)) continue;
+      let hasOverriddenAncestor = false;
+      for (let anc = candidate.parentElement; anc && anc !== body; anc = anc.parentElement) {
+        if (PROSE_FONT_TARGET_TAG_SET.has(anc.localName.toLowerCase())) {
+          hasOverriddenAncestor = true;
+          break;
+        }
+      }
+      if (hasOverriddenAncestor) {
+        roots.push(candidate);
+      }
+    }
+    if (roots.length === 0) return '';
+
+    const themeStyle = this.findHeadStyleById(document, TURNLEAF_STYLE_ID) as
+      (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
+    const excludedStyle = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID) as
+      (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
+
+    const { baselineFonts, overriddenFonts } = this.runInternalLightSurfaceWrite(document, () => {
+      const prevThemeDisabled = Boolean(themeStyle?.disabled || themeStyle?.sheet?.disabled);
+      const prevExcludedDisabled = Boolean(
+        excludedStyle?.disabled || excludedStyle?.sheet?.disabled,
+      );
+      try {
+        setStyleElementDisabled(themeStyle, true);
+        setStyleElementDisabled(excludedStyle, true);
+        const baseline = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+
+        setStyleElementDisabled(themeStyle, prevThemeDisabled);
+        const overridden = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+
+        return { baselineFonts: baseline, overriddenFonts: overridden };
+      } finally {
+        setStyleElementDisabled(themeStyle, prevThemeDisabled);
+        setStyleElementDisabled(excludedStyle, prevExcludedDisabled);
+      }
+    });
+
+    const selectorsByFont = new Map<string, string[]>();
+    for (let i = 0; i < roots.length; i += 1) {
+      const baselineFont = baselineFonts[i]!;
+      const overriddenFont = overriddenFonts[i]!;
+      if (!baselineFont || baselineFont === overriddenFont) continue;
+
+      const selector = buildBodyElementPathSelector(roots[i]!, body);
+      if (!selector) continue;
+      const safeDecl = sanitizeCss(`font-family: ${baselineFont}`, document.baseURI).trim();
+      if (!safeDecl) continue;
+      const group = selectorsByFont.get(safeDecl) ?? [];
+      group.push(selector);
+      selectorsByFont.set(safeDecl, group);
+    }
+
+    if (selectorsByFont.size === 0) return '';
+    const rules: string[] = [];
+    for (const [safeDecl, selectors] of selectorsByFont) {
+      const normalizedDecl = safeDecl.endsWith(';') ? safeDecl : `${safeDecl};`;
+      rules.push(`${selectors.join(', ')} { ${normalizedDecl} }`);
+    }
+    return rules.join('\n');
+  }
+
+  private syncExcludedPublisherFontStyles(document: Document | null | undefined): void {
+    if (!document) return;
+    const appearance = this.appearance ?? defaultAppearance;
+    const family = getReaderFontStack(
+      appearance.fontFamily,
+      this.resolveEffectiveLanguage(document),
+    );
+    if (!appearance.publisherStyles || !family) {
+      this.clearExcludedPublisherFontStyles(document);
+      return;
+    }
+
+    if (
+      !this.excludedPublisherFontObservers.has(document) &&
+      typeof MutationObserver === 'function' &&
+      document.documentElement
+    ) {
+      const observer = new MutationObserver((records) => {
+        if (this.destroyed) return;
+        const body = document.body;
+        const bodyStructureChanged = records.some(
+          (record) =>
+            record.type === 'childList' &&
+            (record.target === document.documentElement ||
+              record.target === body ||
+              Boolean(body?.contains(record.target))),
+        );
+        if (!bodyStructureChanged) return;
+        this.excludedPublisherFontCssCache.delete(document);
+        const currentAppearance = this.appearance ?? defaultAppearance;
+        if (
+          currentAppearance.publisherStyles &&
+          getReaderFontStack(currentAppearance.fontFamily, this.resolveEffectiveLanguage(document))
+        ) {
+          this.syncExcludedPublisherFontStyles(document);
+        }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      this.excludedPublisherFontObservers.set(document, observer);
+    }
+
+    if (document.defaultView && typeof document.querySelectorAll === 'function') {
+      for (const link of document.querySelectorAll('link')) {
+        if (
+          !this.pendingExcludedFontLinks.has(link) &&
+          isStylesheetLink(link) &&
+          !link.disabled &&
+          (link.getAttribute('media') ?? '').trim().toLowerCase() !== 'not all' &&
+          !link.sheet
+        ) {
+          this.pendingExcludedFontLinks.add(link);
+          link.addEventListener(
+            'load',
+            () => {
+              this.pendingExcludedFontLinks.delete(link);
+              if (this.destroyed) return;
+              this.excludedPublisherFontCssCache.delete(document);
+              this.syncExcludedPublisherFontStyles(document);
+            },
+            { once: true },
+          );
+        }
+      }
+    }
+
+    const styleSignature = computeAuthorStyleSignature(document);
+    const cachedEntry = this.excludedPublisherFontCssCache.get(document);
+    let excludedCss: string;
+    if (
+      cachedEntry !== undefined &&
+      cachedEntry.family === family &&
+      cachedEntry.styleSignature === styleSignature
+    ) {
+      excludedCss = cachedEntry.css;
+    } else {
+      const resolved = this.resolveExcludedPublisherFontCss(document);
+      if (resolved === null) return;
+      excludedCss = resolved;
+      this.excludedPublisherFontCssCache.set(document, {
+        family,
+        styleSignature,
+        css: excludedCss,
+      });
+      this.excludedPublisherFontDocs.add(document);
+    }
+
+    if (!excludedCss) {
+      this.clearExcludedPublisherFontStyles(document, false);
+      return;
+    }
+
+    this.runInternalLightSurfaceWrite(document, () => {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElementNS(document.documentElement.namespaceURI, 'head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      let style = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID);
+      if (!style) {
+        style = document.createElementNS(head.namespaceURI, 'style');
+        style.id = TURNLEAF_EXCLUDED_FONT_STYLE_ID;
+        head.appendChild(style);
+      }
+      this.excludedPublisherFontDocs.add(document);
+      if (style.textContent !== excludedCss) {
+        style.textContent = excludedCss;
         const cached = this.sectionTextNodeCache.get(document);
         if (cached) {
           cached.styleRevision += 1;

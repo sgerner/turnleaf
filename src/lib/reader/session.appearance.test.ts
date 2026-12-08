@@ -2,7 +2,9 @@
 
 import type { Contents, Location } from 'epubjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defaultAppearance } from './appearance';
+import { setLocalePreference } from '../i18n/index.svelte';
+import { defaultAppearance, type ReaderFontFamily } from './appearance';
+import { getReaderFontFamilyName } from './fonts';
 
 function makeLocation(cfi: string, page = 3, total = 12): Location {
   return {
@@ -1089,6 +1091,671 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       // Destroy restores the updated external inline style rather than the stale pre-edit style
       session.destroy();
       expect(boxEl.getAttribute('style')).toBe('background-color: #7f1d1d; padding: 16px;');
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('applies all 4 bundled presets across Pandoc, Standard Ebooks, Calibre, and InDesign stylesheets while preserving publisher layout, technical subtrees, and native publisher preset', async () => {
+    const publisherFixtures: ReadonlyArray<{
+      name: string;
+      nativeFont: string;
+      html: string;
+    }> = [
+      {
+        name: 'Pandoc',
+        nativeFont: 'Georgia',
+        html: `<!doctype html><html><head><style>
+          html { font-family: Georgia, serif; }
+          code, pre, kbd, samp, tt, var { font-family: 'Fira Code', monospace; }
+          .scene-break { text-align: center; margin: 1.5em 0; }
+        </style></head><body>
+          <p id="prose">Pandoc body paragraph with <code id="inline-code"><span id="code-span">const x = 1;</span></code>, <kbd id="inline-kbd">Ctrl+F</kbd>, <samp id="inline-samp">OK</samp>, <tt id="inline-tt">tty0</tt>, and <var id="inline-var">n</var>.</p>
+          <p id="scene-break" class="scene-break">* * *</p>
+          <pre id="code-block"><code id="block-code"><span>let total = 0;</span></code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'Standard Ebooks',
+        nativeFont: 'League Spartan',
+        html: `<!doctype html><html><head><style>
+          body { font-family: 'League Spartan', Georgia, serif; }
+          blockquote.epigraph { text-align: right; margin: 1.5em 2em; }
+          .poem p { margin-left: 32px; }
+          code, pre, kbd, samp { font-family: 'Source Code Pro', monospace; }
+        </style></head><body>
+          <section><p id="prose">Standard Ebooks chapter prose <svg id="se-inline-svg" viewBox="0 0 80 20"><text id="se-svg-text"><tspan id="se-svg-tspan">Plate I</tspan></text></svg> <code id="inline-code"><span id="code-span">epub:type</span></code> <kbd id="inline-kbd">Esc</kbd> <samp id="inline-samp">200</samp>.</p></section>
+          <blockquote class="epigraph"><p id="epigraph">Right-aligned epigraph</p></blockquote>
+          <div class="poem"><p id="poem-line">Indented verse line</p></div>
+          <pre id="code-block"><code id="block-code">verse()</code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'Calibre',
+        nativeFont: 'Liberation Serif',
+        html: `<!doctype html><html><head><style>
+          .calibre { font-family: 'Liberation Serif', serif; }
+          .calibre1 { font-family: 'Liberation Serif', serif; }
+          .calibre2 { font-family: 'Liberation Serif', serif; }
+          .callout { border-left: 4px solid #1d4ed8; background-color: #111827; color: #f8fafc; padding: 12px; }
+          code, pre, kbd, samp { font-family: 'DejaVu Sans Mono', monospace; }
+        </style></head><body class="calibre">
+          <p id="prose" class="calibre1"><span id="prose-span" class="calibre2">Calibre span prose</span> <code id="inline-code"><span id="code-span" class="calibre-token">calibre-cli</span></code> <kbd id="inline-kbd">Tab</kbd> <samp id="inline-samp">done</samp></p>
+          <aside id="callout" class="callout"><p id="callout-prose" class="calibre1">Callout note</p></aside>
+          <pre id="code-block"><code id="block-code">ebook-convert</code></pre>
+        </body></html>`,
+      },
+      {
+        name: 'InDesign',
+        nativeFont: 'Minion Pro',
+        html: `<!doctype html><html><head><style>
+          p.Basic-Paragraph { font-family: 'Minion Pro', serif; }
+          span.CharOverride-1 { font-family: 'Minion Pro', serif; }
+          svg text, svg tspan { font-family: Helvetica, sans-serif; }
+          math, math * { font-family: 'STIX Two Math', math; }
+          code, pre, kbd, samp { font-family: Consolas, monospace; }
+        </style></head><body>
+          <div class="_idGenObjectStyleOverride-1">
+            <p id="prose" class="Basic-Paragraph"><span id="prose-span" class="CharOverride-1">InDesign character style prose</span> <code id="inline-code"><span id="code-span">idml</span></code> <kbd id="inline-kbd">Cmd+D</kbd> <samp id="inline-samp">export</samp></p>
+            <svg id="diagram" viewBox="0 0 100 30"><text id="svg-text"><tspan id="svg-tspan">Figure 1</tspan></text></svg>
+            <math id="formula"><mi id="math-mi">x</mi></math>
+            <pre id="code-block"><code id="block-code">package()</code></pre>
+          </div>
+        </body></html>`,
+      },
+      {
+        name: 'Ancestor font with unstyled inline SVG',
+        nativeFont: 'Gill Sans',
+        html: `<!doctype html><html><head><style>
+          html { font-family: 'Palatino Linotype', Georgia, serif; }
+          .diagram-section { font-family: 'Gill Sans', sans-serif; }
+        </style></head><body>
+          <svg id="body-svg" viewBox="0 0 100 24"><text id="body-svg-text">Header diagram</text></svg>
+          <p id="root-prose">Root prose with <var id="inherited-var">k</var>, <svg id="html-prose-svg" viewBox="0 0 100 24"><text id="html-svg-text"><tspan id="html-svg-tspan">Root inline diagram</tspan></text></svg>, <code id="inline-code"><span id="code-span">x = 1</span></code>, <kbd id="inline-kbd">Enter</kbd>, and <samp id="inline-samp">ok</samp>.</p>
+          <section class="diagram-section">
+            <p id="prose">Section prose with unstyled inline SVG <svg id="inline-svg" viewBox="0 0 100 24"><text id="unstyled-svg-text"><tspan id="unstyled-svg-tspan">Axis label</tspan></text></svg></p>
+          </section>
+          <pre id="code-block"><code id="block-code">renderDiagram()</code></pre>
+        </body></html>`,
+      },
+    ];
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    for (const fixture of publisherFixtures) {
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      mountedFrames.push(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(fixture.html);
+      doc.close();
+
+      const contents = {
+        document: doc,
+        window: frame.contentWindow!,
+      } as unknown as Contents;
+      mockRendition.setContents([contents]);
+
+      const session = new ReaderSession('book.epub');
+      try {
+        await session.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+          vi.fn(),
+          vi.fn(),
+        );
+        await mockRendition.runContentHooks(contents);
+
+        const styleOf = (id: string) =>
+          frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+        for (const preset of bundledPresets) {
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: true,
+            fontFamily: preset,
+          });
+          const expectedFamily = getReaderFontFamilyName(preset)!;
+          const themeStyle = doc.getElementById(
+            'epubjs-inserted-css-turnleaf',
+          ) as HTMLStyleElement | null;
+          expect(themeStyle?.sheet?.cssRules).toHaveLength(19);
+          expect(styleOf('prose').fontFamily).toContain(expectedFamily);
+          if (doc.getElementById('root-prose')) {
+            expect(styleOf('root-prose').fontFamily).toContain(expectedFamily);
+          }
+          if (doc.getElementById('prose-span')) {
+            expect(styleOf('prose-span').fontFamily).toContain(expectedFamily);
+          }
+          if (doc.getElementById('callout-prose')) {
+            expect(styleOf('callout-prose').fontFamily).toContain(expectedFamily);
+          }
+
+          // Monospace, math, and SVG subtrees retain their technical or inherited publisher fonts under every preset.
+          expect(styleOf('inline-code').fontFamily).not.toContain(expectedFamily);
+          expect(styleOf('inline-code').fontFamily).toContain('monospace');
+          expect(styleOf('code-span').fontFamily).not.toContain(expectedFamily);
+          expect(styleOf('code-span').fontFamily).toContain('monospace');
+          expect(styleOf('inline-kbd').fontFamily).toContain('monospace');
+          expect(styleOf('inline-samp').fontFamily).toContain('monospace');
+          expect(styleOf('code-block').fontFamily).toContain('monospace');
+          expect(styleOf('block-code').fontFamily).toContain('monospace');
+          if (doc.getElementById('inline-tt')) {
+            expect(styleOf('inline-tt').fontFamily).toContain('monospace');
+          }
+          if (doc.getElementById('inline-var')) {
+            expect(styleOf('inline-var').fontFamily).toContain('monospace');
+          }
+          if (doc.getElementById('svg-tspan')) {
+            expect(styleOf('svg-tspan').fontFamily).toContain('Helvetica');
+          }
+          if (doc.getElementById('math-mi')) {
+            expect(styleOf('math-mi').fontFamily).toContain('STIX Two Math');
+          }
+          if (doc.getElementById('se-svg-tspan')) {
+            expect(styleOf('se-svg-text').fontFamily).toContain('League Spartan');
+            expect(styleOf('se-svg-tspan').fontFamily).toContain('League Spartan');
+            expect(styleOf('se-svg-tspan').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('body-svg-text')) {
+            expect(styleOf('body-svg-text').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('body-svg-text').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('html-svg-tspan')) {
+            expect(styleOf('html-svg-text').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('html-svg-tspan').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('html-svg-tspan').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('inherited-var')) {
+            expect(styleOf('inherited-var').fontFamily).toContain('Palatino Linotype');
+            expect(styleOf('inherited-var').fontFamily).not.toContain(expectedFamily);
+          }
+          if (doc.getElementById('unstyled-svg-tspan')) {
+            expect(styleOf('unstyled-svg-text').fontFamily).toContain('Gill Sans');
+            expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+            expect(styleOf('unstyled-svg-tspan').fontFamily).not.toContain(expectedFamily);
+          }
+
+          // Publisher scene breaks, right-aligned epigraphs, poetry indentation, and callout layout stay intact.
+          if (doc.getElementById('scene-break')) {
+            expect(styleOf('scene-break').textAlign).toBe('center');
+          }
+          if (doc.getElementById('epigraph')) {
+            expect(styleOf('epigraph').textAlign).toBe('right');
+          }
+          if (doc.getElementById('poem-line')) {
+            expect(styleOf('poem-line').marginLeft).toBe('32px');
+          }
+          if (doc.getElementById('callout')) {
+            expect(styleOf('callout').borderLeftWidth).toBe('4px');
+            expect(doc.getElementById('callout')!.style.backgroundColor).toContain('rgba(');
+          }
+        }
+
+        // Selecting publisher omits reader font overrides (18 light / 23 dark rules) and restores native book fonts.
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: 'publisher',
+        });
+        const publisherThemeStyle = doc.getElementById(
+          'epubjs-inserted-css-turnleaf',
+        ) as HTMLStyleElement | null;
+        expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(18);
+        expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+        expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+        expect(styleOf('prose').fontFamily).toContain(fixture.nativeFont);
+        if (doc.getElementById('root-prose')) {
+          expect(styleOf('root-prose').fontFamily).toContain('Palatino Linotype');
+        }
+        if (doc.getElementById('unstyled-svg-tspan')) {
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+        }
+        if (doc.getElementById('prose-span')) {
+          expect(styleOf('prose-span').fontFamily).toContain(fixture.nativeFont);
+        }
+
+        session.applyAppearance({
+          ...defaultAppearance,
+          mode: 'dark',
+          publisherStyles: true,
+          fontFamily: 'publisher',
+        });
+        expect(publisherThemeStyle?.sheet?.cssRules).toHaveLength(23);
+        expect(publisherThemeStyle?.textContent).not.toContain('font-family:');
+
+        // Disabling publisherStyles clears excluded publisher font rules and applies the reader font to body; re-enabling restores them.
+        if (doc.getElementById('unstyled-svg-tspan')) {
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: false,
+            fontFamily: 'sans',
+          });
+          expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Inter Variable');
+
+          session.applyAppearance({
+            ...defaultAppearance,
+            publisherStyles: true,
+            fontFamily: 'sans',
+          });
+          expect(styleOf('prose').fontFamily).toContain('Inter Variable');
+          expect(styleOf('unstyled-svg-tspan').fontFamily).toContain('Gill Sans');
+          expect(styleOf('unstyled-svg-tspan').fontFamily).not.toContain('Inter Variable');
+        }
+      } finally {
+        session.destroy();
+      }
+    }
+  });
+
+  it('resolves per-chapter font stacks from document lang, OPF metadata language, and getResolvedLocale while keeping palette reads cached', async () => {
+    const makeTaggedChapter = (langAttr: string) => {
+      const frame = document.createElement('iframe');
+      document.body.appendChild(frame);
+      mountedFrames.push(frame);
+      const doc = frame.contentDocument!;
+      doc.open();
+      doc.write(
+        `<!doctype html><html${langAttr}><head></head><body><p id="prose">Multilingual passage</p></body></html>`,
+      );
+      doc.close();
+      return {
+        doc,
+        contents: { document: doc, window: frame.contentWindow! } as unknown as Contents,
+      };
+    };
+
+    const zhChapter = makeTaggedChapter(' lang="zh-CN"');
+    const jaChapter = makeTaggedChapter(' lang="ja"');
+    const hiChapter = makeTaggedChapter(' lang="hi"');
+    const untaggedChapter = makeTaggedChapter('');
+
+    try {
+      await setLocalePreference('hi');
+      const computedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+
+      // 1. No OPF metadata language: untagged chapter falls back to getResolvedLocale() ('hi'),
+      // while tagged chapters override with their own document lang ('zh-CN', 'ja', 'hi').
+      mockRendition.setContents([
+        zhChapter.contents,
+        jaChapter.contents,
+        hiChapter.contents,
+        untaggedChapter.contents,
+      ]);
+
+      const sessionWithoutOpfLang = new ReaderSession('multilingual.epub');
+      try {
+        await sessionWithoutOpfLang.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontFamily: 'book', publisherStyles: true },
+          vi.fn(),
+          vi.fn(),
+        );
+        for (const entry of [zhChapter, jaChapter, hiChapter, untaggedChapter]) {
+          await mockRendition.runContentHooks(entry.contents);
+        }
+
+        const cssOf = (doc: Document) =>
+          doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+
+        const zhCss = cssOf(zhChapter.doc);
+        expect(zhCss.indexOf("'Noto Serif CJK SC'")).toBeLessThan(
+          zhCss.indexOf("'Noto Serif CJK JP'"),
+        );
+
+        const jaCss = cssOf(jaChapter.doc);
+        expect(jaCss.indexOf("'Noto Serif CJK JP'")).toBeLessThan(
+          jaCss.indexOf("'Noto Serif CJK SC'"),
+        );
+
+        const hiCss = cssOf(hiChapter.doc);
+        expect(hiCss.indexOf("'Noto Serif Devanagari'")).toBeLessThan(hiCss.indexOf('Georgia'));
+
+        const fallbackLocaleCss = cssOf(untaggedChapter.doc);
+        expect(fallbackLocaleCss.indexOf("'Noto Serif Devanagari'")).toBeLessThan(
+          fallbackLocaleCss.indexOf('Georgia'),
+        );
+
+        // Multi-chapter language resolution reuses the cached light palette with a single root getComputedStyle read.
+        expect(computedStyleSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        sessionWithoutOpfLang.destroy();
+      }
+
+      // 2. OPF metadata language ('ja') overrides getResolvedLocale() ('hi') for untagged chapters,
+      // while explicit chapter lang ('zh-Hans') still overrides OPF metadata.
+      const baseFactory = createBookMock.getMockImplementation()!;
+      createBookMock.mockImplementationOnce((...args: unknown[]) => {
+        const created = baseFactory(...args) as Record<string, unknown>;
+        created.packaging = { metadata: { language: 'ja' } };
+        return created;
+      });
+
+      const opfUntagged = makeTaggedChapter('');
+      const opfZhOverride = makeTaggedChapter(' lang="zh-Hans"');
+      mockRendition.setContents([opfUntagged.contents, opfZhOverride.contents]);
+
+      const sessionWithOpfLang = new ReaderSession('opf-ja.epub');
+      try {
+        await sessionWithOpfLang.open(
+          document.createElement('div'),
+          null,
+          null,
+          null,
+          { ...defaultAppearance, fontFamily: 'sans', publisherStyles: true },
+          vi.fn(),
+          vi.fn(),
+        );
+        await mockRendition.runContentHooks(opfUntagged.contents);
+        await mockRendition.runContentHooks(opfZhOverride.contents);
+
+        const opfUntaggedCss =
+          opfUntagged.doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+        expect(opfUntaggedCss.indexOf("'Noto Sans CJK JP'")).toBeLessThan(
+          opfUntaggedCss.indexOf("'Noto Sans CJK SC'"),
+        );
+
+        const opfZhCss =
+          opfZhOverride.doc.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+        expect(opfZhCss.indexOf("'Noto Sans CJK SC'")).toBeLessThan(
+          opfZhCss.indexOf("'Noto Sans CJK JP'"),
+        );
+      } finally {
+        sessionWithOpfLang.destroy();
+      }
+    } finally {
+      await setLocalePreference('en');
+    }
+  });
+
+  it('preserves publisher display and ancestor-inherited heading fonts across all bundled presets when publisherStyles is enabled, and overrides headings when publisherStyles is disabled', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(`<!doctype html><html><head><style>
+      html { font-family: 'Palatino Linotype', Georgia, serif; }
+      h1 {
+        font-family: 'TurnleafSample', Georgia, serif;
+        letter-spacing: 0.04em;
+        border-bottom: 2px solid rgb(180, 83, 9);
+      }
+      .chapter-header {
+        font-family: 'Gill Sans', sans-serif;
+      }
+      p.lead {
+        border-left: 3px solid rgb(180, 83, 9);
+        padding-left: 0.75em;
+      }
+    </style></head><body>
+      <h1 id="display-heading"><span id="heading-span">Chapter 1</span></h1>
+      <header class="chapter-header">
+        <hgroup id="heading-group">
+          <h2 id="inherited-heading">Section Title</h2>
+          <p id="hgroup-subtitle">Subtitle</p>
+        </hgroup>
+        <h3 id="direct-inherited-heading">Subheading</h3>
+      </header>
+      <p id="lead" class="lead">Lorem ipsum dolor sit amet, consectetur adipiscing elit.</p>
+    </body></html>`);
+    doc.close();
+
+    const contents = {
+      document: doc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    const session = new ReaderSession('journey.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(contents);
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+      for (const preset of bundledPresets) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: preset,
+        });
+        const expectedFamily = getReaderFontFamilyName(preset)!;
+        const themeStyle = doc.getElementById(
+          'epubjs-inserted-css-turnleaf',
+        ) as HTMLStyleElement | null;
+        expect(themeStyle?.sheet?.cssRules).toHaveLength(19);
+
+        expect(styleOf('lead').fontFamily).toContain(expectedFamily);
+        expect(styleOf('lead').borderLeftWidth).toBe('3px');
+        expect(styleOf('lead').borderLeftColor).toBe('rgb(180, 83, 9)');
+
+        expect(styleOf('display-heading').fontFamily).toContain('TurnleafSample');
+        expect(styleOf('display-heading').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('display-heading').borderBottomWidth).toBe('2px');
+        expect(styleOf('display-heading').borderBottomColor).toBe('rgb(180, 83, 9)');
+        expect(styleOf('heading-span').fontFamily).toContain('TurnleafSample');
+        expect(styleOf('heading-span').fontFamily).not.toContain(expectedFamily);
+
+        expect(styleOf('inherited-heading').fontFamily).toContain('Gill Sans');
+        expect(styleOf('inherited-heading').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('hgroup-subtitle').fontFamily).toContain('Gill Sans');
+        expect(styleOf('hgroup-subtitle').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('direct-inherited-heading').fontFamily).toContain('Gill Sans');
+        expect(styleOf('direct-inherited-heading').fontFamily).not.toContain(expectedFamily);
+      }
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: false,
+        fontFamily: 'sans',
+      });
+      const unstyledThemeStyle = doc.getElementById(
+        'epubjs-inserted-css-turnleaf',
+      ) as HTMLStyleElement | null;
+      expect(unstyledThemeStyle?.sheet?.cssRules).toHaveLength(20);
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(styleOf('lead').fontFamily).toContain('Inter Variable');
+      expect(styleOf('display-heading').fontFamily).toContain('Inter Variable');
+      expect(styleOf('heading-span').fontFamily).toContain('Inter Variable');
+      expect(styleOf('inherited-heading').fontFamily).toContain('Inter Variable');
+      expect(styleOf('hgroup-subtitle').fontFamily).toContain('Inter Variable');
+      expect(styleOf('direct-inherited-heading').fontFamily).toContain('Inter Variable');
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: true,
+        fontFamily: 'book',
+      });
+      expect(styleOf('lead').fontFamily).toContain('Literata Variable');
+      expect(styleOf('display-heading').fontFamily).toContain('TurnleafSample');
+      expect(styleOf('display-heading').fontFamily).not.toContain('Literata Variable');
+      expect(styleOf('heading-span').fontFamily).toContain('TurnleafSample');
+      expect(styleOf('inherited-heading').fontFamily).toContain('Gill Sans');
+      expect(styleOf('hgroup-subtitle').fontFamily).toContain('Gill Sans');
+      expect(styleOf('direct-inherited-heading').fontFamily).toContain('Gill Sans');
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('lets the browser cascade resolve @layer precedence and ignore false @supports blocks on excluded subtrees while overriding publisher #id !important prose rules', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(`<!doctype html><html><head><style>
+      @layer fallback, theme;
+      @layer theme {
+        .layered-prose {
+          font-family: 'Gill Sans', sans-serif;
+        }
+      }
+      @layer fallback {
+        section.layered-prose {
+          font-family: 'Courier New', monospace;
+        }
+      }
+      @supports (not-a-supported-turnleaf-prop: 1px) {
+        section.layered-prose {
+          font-family: 'InactiveSupportsFont', fantasy !important;
+        }
+      }
+      @supports not (display: block) {
+        section.layered-prose {
+          font-family: 'NegatedSupportsFont', fantasy;
+        }
+      }
+      #loud-prose {
+        font-family: 'Impact', fantasy !important;
+      }
+      #chapter-root #callout-box #nested-loud-prose {
+        font-family: 'Trebuchet MS', sans-serif !important;
+      }
+    </style></head><body>
+      <div id="chapter-root">
+        <section class="layered-prose">
+          <p id="layered-body">
+            Layered prose with <var id="layered-var">k</var>, <code id="layered-code">fn()</code>, and
+            <svg id="layered-svg" viewBox="0 0 80 20"><text id="layered-svg-text"><tspan id="layered-svg-tspan">Axis</tspan></text></svg>
+          </p>
+          <div class="heading-wrap">
+            <hgroup id="layered-hgroup">
+              <h2 id="layered-h2">Layered Heading</h2>
+              <p id="layered-subtitle">Layered Subtitle</p>
+            </hgroup>
+          </div>
+        </section>
+        <p id="loud-prose">
+          ID important prose with
+          <svg id="loud-svg" viewBox="0 0 80 20"><text id="loud-svg-text">Loud Axis</text></svg>
+        </p>
+        <aside id="callout-box">
+          <p id="nested-loud-prose">Chained ID important prose</p>
+        </aside>
+      </div>
+    </body></html>`);
+    doc.close();
+
+    const contents = {
+      document: doc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    const bundledPresets: readonly Exclude<ReaderFontFamily, 'publisher'>[] = [
+      'book',
+      'sans',
+      'accessible',
+      'dyslexic',
+    ];
+
+    const session = new ReaderSession('cascade.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, publisherStyles: true, fontFamily: 'book' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(contents);
+
+      const styleOf = (id: string) =>
+        frame.contentWindow!.getComputedStyle(doc.getElementById(id)!);
+
+      for (const preset of bundledPresets) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          publisherStyles: true,
+          fontFamily: preset,
+        });
+        const expectedFamily = getReaderFontFamilyName(preset)!;
+
+        // Selected reader font overrides layered prose AND publisher #id !important prose rules.
+        expect(styleOf('layered-body').fontFamily).toContain(expectedFamily);
+        expect(styleOf('loud-prose').fontFamily).toContain(expectedFamily);
+        expect(styleOf('loud-prose').fontFamily).not.toContain('Impact');
+        expect(styleOf('nested-loud-prose').fontFamily).toContain(expectedFamily);
+        expect(styleOf('nested-loud-prose').fontFamily).not.toContain('Trebuchet MS');
+
+        // Excluded subtrees nested under .layered-prose inherit the winning @layer theme font ('Gill Sans')
+        // and ignore higher-specificity @layer fallback ('Courier New') and false @supports blocks.
+        for (const excludedId of [
+          'layered-svg-text',
+          'layered-svg-tspan',
+          'layered-h2',
+          'layered-subtitle',
+          'layered-var',
+        ]) {
+          expect(styleOf(excludedId).fontFamily).toContain('Gill Sans');
+          expect(styleOf(excludedId).fontFamily).not.toContain('Courier New');
+          expect(styleOf(excludedId).fontFamily).not.toContain('InactiveSupportsFont');
+          expect(styleOf(excludedId).fontFamily).not.toContain('NegatedSupportsFont');
+          expect(styleOf(excludedId).fontFamily).not.toContain(expectedFamily);
+        }
+
+        // Excluded SVG nested inside #loud-prose inherits #loud-prose's publisher font ('Impact').
+        expect(styleOf('loud-svg-text').fontFamily).toContain('Impact');
+        expect(styleOf('loud-svg-text').fontFamily).not.toContain(expectedFamily);
+        expect(styleOf('layered-code').fontFamily).toContain('monospace');
+      }
+
+      // publisher preset restores native fonts on prose, including #id !important rules.
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: true,
+        fontFamily: 'publisher',
+      });
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(styleOf('layered-body').fontFamily).toContain('Gill Sans');
+      expect(styleOf('loud-prose').fontFamily).toContain('Impact');
+      expect(styleOf('nested-loud-prose').fontFamily).toContain('Trebuchet MS');
+
+      // publisherStyles: false overrides prose, headings, and unstyled SVG text.
+      session.applyAppearance({
+        ...defaultAppearance,
+        publisherStyles: false,
+        fontFamily: 'sans',
+      });
+      expect(styleOf('layered-body').fontFamily).toContain('Inter Variable');
+      expect(styleOf('loud-prose').fontFamily).toContain('Inter Variable');
+      expect(styleOf('nested-loud-prose').fontFamily).toContain('Inter Variable');
+      expect(styleOf('layered-h2').fontFamily).toContain('Inter Variable');
+      expect(styleOf('layered-svg-tspan').fontFamily).toContain('Inter Variable');
+      expect(styleOf('loud-svg-text').fontFamily).toContain('Inter Variable');
     } finally {
       session.destroy();
     }
