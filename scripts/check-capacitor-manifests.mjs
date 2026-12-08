@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  parseSupportedLocalesFromSource,
   parseXmlDocument,
   projectRoot,
   resolveInstalledCapacitorPlugins,
@@ -256,46 +257,6 @@ export function parseAndroidLintInfo(buildGradleContent) {
 
   state.disabledRules = Array.from(new Set(state.disabledRules));
   return state;
-}
-
-export function parseSupportedLocalesFromSource(
-  sourceContent,
-  label = 'src/lib/i18n/index.svelte.ts',
-) {
-  const stripped = stripCodeComments(String(sourceContent ?? ''));
-  const arrayMatch = /\bexport\s+const\s+SUPPORTED_LOCALES\b[^=]*=\s*\[([^\]]*)\]\s*;/.exec(
-    stripped,
-  );
-  if (!arrayMatch) {
-    return {
-      ok: false,
-      error: `${label} must export a SUPPORTED_LOCALES array literal.`,
-    };
-  }
-
-  const locales = [];
-  for (const entryMatch of arrayMatch[1].matchAll(/\{([^{}]*)\}/g)) {
-    const codeMatch = /\bcode\s*:\s*(['"`])([^'"`]+)\1/.exec(entryMatch[1]);
-    if (!codeMatch?.[2]?.trim()) {
-      return {
-        ok: false,
-        error: `${label} SUPPORTED_LOCALES entries must define string literal code fields.`,
-      };
-    }
-    locales.push(codeMatch[2].trim());
-  }
-
-  if (locales.length === 0) {
-    return {
-      ok: false,
-      error: `${label} SUPPORTED_LOCALES must declare at least one locale.`,
-    };
-  }
-
-  return {
-    ok: true,
-    locales,
-  };
 }
 
 function findXmlChildren(element, tagName) {

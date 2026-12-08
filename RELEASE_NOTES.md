@@ -4,6 +4,7 @@
 
 - fix(ci): avoid regex backtracking in check-workflow-pins
 - Align workflow Node.js runtimes and validators with .nvmrc
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
