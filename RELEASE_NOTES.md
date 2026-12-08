@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add shared motion helpers and suppress animations for e-ink and reduced motion
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore

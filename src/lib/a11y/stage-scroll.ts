@@ -1,3 +1,5 @@
+import { isReducedMotionActive } from './motion';
+
 const INTERACTIVE_STAGE_TARGET_SELECTOR = [
   'a',
   'area[href]',
@@ -113,20 +115,8 @@ function trackProgrammaticScrollSettling(container: HTMLElement): void {
   maxTimer = setTimeout(finish, PROGRAMMATIC_SCROLL_MAX_MS);
 }
 
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  );
-}
-
-function isEinkTheme(): boolean {
-  return typeof document !== 'undefined' && document.documentElement?.dataset.theme === 'eink';
-}
-
 function resolveScrollBehavior(): ScrollBehavior {
-  return prefersReducedMotion() || isEinkTheme() ? 'auto' : 'smooth';
+  return isReducedMotionActive() ? 'auto' : 'smooth';
 }
 
 function isInertSubtree(element: HTMLElement): boolean {
