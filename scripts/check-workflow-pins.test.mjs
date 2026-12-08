@@ -24,7 +24,11 @@ import {
   getEntryMap,
   MAX_JOB_TIMEOUT_MINUTES,
   MIN_JOB_TIMEOUT_MINUTES,
+  normalizeGitHubExpression,
   parseBoundedTimeoutMinutes,
+  readScalarValue,
+  splitTopLevelLogicalClauses,
+  unwrapOuterExpressionParens,
 } from './workflow-yaml-ast.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -2271,5 +2275,78 @@ describe('workflow SHA pin verification', () => {
       { filePath: '.github/workflows/ci.yml', line: 13, reason: expectedReason },
       { filePath: '.github/workflows/ci.yml', line: 14, reason: expectedReason },
     ]);
+  });
+
+  it('exposes shared scalar and expression parsing helpers in workflow-yaml-ast.mjs', () => {
+    const ast = parsers.yaml.parse(
+      [
+        'x-guard: &shared_guard "${{ github.event.action != \'closed\' }}"',
+        'plain: hello-world',
+        "single: 'a || b'",
+        'double: "x && y"',
+        'block: |-',
+        '  line-one',
+        '  line-two',
+        'aliased: *shared_guard',
+        'missing_alias: *unresolved_guard',
+        'nested_map:',
+        '  child: value',
+        'nested_seq:',
+        '  - item',
+      ].join('\n'),
+    );
+    const documentNode = ast.children[0];
+    const aliasCtx = buildAliasContext(documentNode, 'scalar-helpers.yml', [], false);
+    const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+    const rootEntries = getEntryMap(collectMappingEntries(bodyNode.children[0], aliasCtx));
+
+    const plainScalar = readScalarValue(rootEntries.get('plain'), aliasCtx);
+    expect(plainScalar?.value).toBe('hello-world');
+    expect(plainScalar?.line).toBe(2);
+    expect(plainScalar?.node.type).toBe('plain');
+    expect(plainScalar?.rawValueNode).toBe(plainScalar?.node);
+
+    expect(readScalarValue(rootEntries.get('single'), aliasCtx)?.value).toBe('a || b');
+    expect(readScalarValue(rootEntries.get('double'), aliasCtx)?.value).toBe('x && y');
+    expect(readScalarValue(rootEntries.get('block'), aliasCtx)?.value).toBe('line-one\nline-two');
+
+    const aliasedScalar = readScalarValue(rootEntries.get('aliased'), aliasCtx);
+    expect(aliasedScalar?.value).toBe("${{ github.event.action != 'closed' }}");
+    expect(aliasedScalar?.line).toBe(8);
+    expect(aliasedScalar?.rawValueNode.type).toBe('alias');
+    expect(aliasedScalar?.node.type).toBe('quoteDouble');
+
+    expect(readScalarValue(rootEntries.get('missing_alias'), aliasCtx)).toBeNull();
+    expect(readScalarValue(rootEntries.get('nested_map'), aliasCtx)).toBeNull();
+    expect(readScalarValue(rootEntries.get('nested_seq'), aliasCtx)).toBeNull();
+    expect(readScalarValue(undefined, aliasCtx)).toBeNull();
+
+    expect(
+      normalizeGitHubExpression("${{   github.event.action   !=   'closed' \n && true  }}"),
+    ).toBe("github.event.action != 'closed' && true");
+    expect(normalizeGitHubExpression('  a   ||   b  ')).toBe('a || b');
+
+    expect(
+      splitTopLevelLogicalClauses(
+        '(a || b) || \'c || d\' || "e \\"||\\" f" || (g && (h || i))',
+        '||',
+      ),
+    ).toEqual(['(a || b)', "'c || d'", '"e \\"||\\" f"', '(g && (h || i))']);
+    expect(
+      splitTopLevelLogicalClauses("github.event_name == 'pull_request' && (a && b)", '&&'),
+    ).toEqual(["github.event_name == 'pull_request'", '(a && b)']);
+    expect(splitTopLevelLogicalClauses('(a || b', '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses('a) || (b', '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses("a || 'unterminated", '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses('a || "unterminated \\"', '||')).toBeNull();
+
+    expect(unwrapOuterExpressionParens("((github.event.action != 'closed'))")).toBe(
+      "github.event.action != 'closed'",
+    );
+    expect(unwrapOuterExpressionParens('(a) || (b)')).toBe('(a) || (b)');
+    expect(unwrapOuterExpressionParens('("(a)" || \'(b)\')')).toBe('"(a)" || \'(b)\'');
+    expect(unwrapOuterExpressionParens('("escaped \\")\\" quote")')).toBe(
+      '"escaped \\")\\" quote"',
+    );
   });
 });

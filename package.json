@@ -18,7 +18,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "benchmark:library": "vitest bench src/lib/components/library-virtualization.bench.ts",
+    "benchmark:library": "vitest bench --run src/lib/components/library-virtualization.bench.ts",
     "build": "npm run check && vite build",
     "verify": "npm run workflow:check && npm run cap:check && npm run security:audit && npm run format:check && npm run lint && npm run check && npm test && vite build",
     "dev:kavita": "docker compose -f dev/docker-compose.yml up -d",
