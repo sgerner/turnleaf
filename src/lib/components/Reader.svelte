@@ -191,6 +191,8 @@
     xpath: string | null;
     percentage: number | null;
     accept?: (resolvedCfi?: string) => Promise<void>;
+    stay?: () => Promise<void>;
+    forceConfirm?: boolean;
   };
 
   type InitialRemoteAdoption = {
@@ -6881,6 +6883,38 @@
     return 'failed';
   }
 
+  let resolvingSyncStay = $state(false);
+
+  async function staySyncLocation(): Promise<void> {
+    const progress = pendingSyncLocation;
+    const reader = session;
+    const opener = syncConfirmationOpener;
+    if (!progress) {
+      closeSyncConfirmation();
+      return;
+    }
+    if (returnStack.length > 0) stayAtCurrentLocation();
+    if (!progress.stay) {
+      closeSyncConfirmation();
+      return;
+    }
+    if (resolvingSyncStay) return;
+    resolvingSyncStay = true;
+    closeSyncConfirmation(false);
+    try {
+      await progress.stay();
+      if (destroyed || session !== reader) return;
+      readerSyncMessage = t('reader.sync.synced');
+      showControls();
+      restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+    } catch (cause) {
+      if (destroyed || session !== reader) return;
+      openReaderError(formatReaderError(cause, 'reader.sync.failed'), opener);
+    } finally {
+      resolvingSyncStay = false;
+    }
+  }
+
   async function confirmSyncLocation(): Promise<void> {
     const progress = pendingSyncLocation;
     const reader = session;
@@ -6964,7 +6998,11 @@
       ) {
         return;
       }
-      if (progress && showFeedback && hasDivergentSyncLocation(progress)) {
+      if (
+        progress &&
+        showFeedback &&
+        (progress.forceConfirm || hasDivergentSyncLocation(progress))
+      ) {
         openSyncConfirmation(progress, opener);
         return;
       }
@@ -9990,10 +10028,8 @@
             <button
               class="btn btn-multiline min-h-11 preset-tonal-surface"
               type="button"
-              onclick={() => {
-                if (returnStack.length > 0) stayAtCurrentLocation();
-                closeSyncConfirmation();
-              }}
+              disabled={resolvingSyncStay}
+              onclick={() => void staySyncLocation()}
             >
               {t('reader.sync.stayHere')}
             </button>

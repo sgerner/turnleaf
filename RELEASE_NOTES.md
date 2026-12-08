@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Persist sync conflict holds in SQLite sync_queue and surface review flow
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

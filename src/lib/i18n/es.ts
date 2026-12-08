@@ -345,6 +345,16 @@ export const es: PartialMessages = {
     'Comprueba tu conexión con Kavita o abre Ajustes para copiar el diagnóstico.',
   'library.retrying': 'Reintentando…',
   'library.retrySync': 'Reintentar sincronización',
+  'library.conflictPausedOne': 'Un conflicto de lectura pausó la sincronización de {title}.',
+  'library.conflictPausedOther':
+    '{count} libros tienen conflictos de lectura que pausan la sincronización.',
+  'library.conflictPositions':
+    'Este dispositivo está en {localPercent}% y Kavita está en {remotePercent}%. Elige dónde continuar.',
+  'library.conflictChooseWhere': 'Elige dónde continuar.',
+  'library.reviewConflict': 'Revisar conflicto',
+  'library.conflictBadge': 'Conflicto',
+  'library.msg.syncConflictPaused':
+    'Un conflicto de lectura pausó la sincronización. Revisa el conflicto para elegir dónde continuar.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'Sin conexión de red. Mostrando tu biblioteca guardada.',

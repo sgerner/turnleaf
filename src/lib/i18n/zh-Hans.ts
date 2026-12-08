@@ -316,6 +316,14 @@ export const zhHans: PartialMessages = {
   'library.syncErrorHint': '请检查 Kavita 连接，或打开设置复制诊断信息。',
   'library.retrying': '正在重试…',
   'library.retrySync': '重试同步',
+  'library.conflictPausedOne': '阅读进度冲突已暂停《{title}》的同步。',
+  'library.conflictPausedOther': '{count} 本书存在阅读进度冲突，已暂停同步。',
+  'library.conflictPositions':
+    '当前设备位于 {localPercent}%，Kavita 位于 {remotePercent}%。请选择继续阅读的位置。',
+  'library.conflictChooseWhere': '请选择继续阅读的位置。',
+  'library.reviewConflict': '查看冲突',
+  'library.conflictBadge': '冲突',
+  'library.msg.syncConflictPaused': '阅读进度冲突已暂停同步。请查看冲突以选择继续阅读的位置。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '无网络连接。当前显示已保存的书库。',

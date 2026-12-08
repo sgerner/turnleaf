@@ -342,6 +342,15 @@ export const ja: PartialMessages = {
     'Kavita への接続を確認するか、設定を開いて診断情報をコピーしてください。',
   'library.retrying': '再試行中…',
   'library.retrySync': '同期を再試行',
+  'library.conflictPausedOne': '読書位置の競合により {title} の同期が一時停止されました。',
+  'library.conflictPausedOther': '{count} 冊の本で読書位置の競合により同期が一時停止されています。',
+  'library.conflictPositions':
+    'この端末は {localPercent}%、Kavita は {remotePercent}% です。続きから読む位置を選択してください。',
+  'library.conflictChooseWhere': '続きから読む位置を選択してください。',
+  'library.reviewConflict': '競合を確認',
+  'library.conflictBadge': '競合',
+  'library.msg.syncConflictPaused':
+    '読書位置の競合により同期が一時停止されました。競合を確認して続きから読む位置を選択してください。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':
