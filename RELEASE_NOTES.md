@@ -8,6 +8,7 @@
 - feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
 - refactor(database): extract shared backup restore helpers
 - fix(library): contain card download controls and pin offline escape
+- refactor(ci): consolidate workflow YAML scalar and expression parsers
 - fix(reader): enforce selected prose fonts with language-aware stacks
 - feat(reader): add paginated column preference to reading appearance
 - fix(reader): patch scroll state, seams, and vertical link bucketing
