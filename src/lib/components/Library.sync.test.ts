@@ -8195,4 +8195,127 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => saveProgressCalls > saveCallsBefore);
     expect((await getSyncStatus(server.id)).conflictCount).toBe(0);
   });
+
+  it('continues processing subsequent series in a bounded 8-slot worker pool when one sibling stalls on a slow 2nd RTT', async () => {
+    window.localStorage.clear();
+    await saveServer(server);
+
+    const totalSeries = 16;
+    const slowSeriesMetadataGate = deferred<void>();
+    const slowSeriesMetadataStarted = deferred<void>();
+    const activeSeries = new Set<number>();
+    const startedSeriesIds: number[] = [];
+    const metadataRequestedIds: number[] = [];
+    const completedSeriesIds = new Set<number>();
+    let maxConcurrentSeries = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        if (pageNumber !== 1) return jsonResponse([]);
+        return jsonResponse(
+          Array.from({ length: totalSeries }, (_, idx) => ({
+            id: idx + 1,
+            libraryId: 1,
+            name: `Pool Book ${String(idx + 1).padStart(2, '0')}`,
+            format: 3,
+            pages: 100,
+            pagesRead: 0,
+            created: '2026-09-01T00:00:00Z',
+            latestReadDate: '0001-01-01T00:00:00',
+            lastChapterAddedUtc: '2026-09-01T00:00:00Z',
+          })),
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        startedSeriesIds.push(seriesId);
+        activeSeries.add(seriesId);
+        if (activeSeries.size > maxConcurrentSeries) {
+          maxConcurrentSeries = activeSeries.size;
+        }
+        await Promise.resolve();
+        const needsMetadata = seriesId === 1 || seriesId % 2 === 1;
+        const response = jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Pool Book ${String(seriesId).padStart(2, '0')}`,
+                  titleName: `Pool Book ${String(seriesId).padStart(2, '0')}`,
+                  writers: needsMetadata ? [] : [{ name: `Author ${seriesId}` }],
+                  summary: needsMetadata ? '' : `Summary ${seriesId}`,
+                  pages: 100,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId, format: 3, extension: '.epub', bytes: 1024 }],
+                },
+              ],
+            },
+          ],
+        });
+        if (!needsMetadata) {
+          activeSeries.delete(seriesId);
+          completedSeriesIds.add(seriesId);
+        }
+        return response;
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        metadataRequestedIds.push(seriesId);
+        if (seriesId === 1) {
+          slowSeriesMetadataStarted.resolve();
+          await slowSeriesMetadataGate.promise;
+        }
+        activeSeries.delete(seriesId);
+        completedSeriesIds.add(seriesId);
+        return jsonResponse({
+          summary: `Eager synopsis for series ${seriesId}`,
+          writers: [{ name: `Metadata Author ${seriesId}` }],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+
+    // Wait for series 1 to stall on its 2nd RTT (/api/Series/metadata).
+    await slowSeriesMetadataStarted.promise;
+
+    // While series 1 is still stalled, the other 7 workers must continue through series 2..16
+    // without waiting at a lockstep batch-of-8 barrier.
+    await waitForCondition(() => completedSeriesIds.size === totalSeries - 1);
+    expect(completedSeriesIds.has(1)).toBe(false);
+    for (let id = 2; id <= totalSeries; id += 1) {
+      expect(completedSeriesIds.has(id)).toBe(true);
+    }
+    expect(startedSeriesIds).toContain(9);
+    expect(startedSeriesIds).toContain(16);
+    expect(maxConcurrentSeries).toBeLessThanOrEqual(8);
+    expect(maxConcurrentSeries).toBe(8);
+
+    // First progressive commit (after 8 completed series) should already be persisted while series 1 is stalled.
+    await waitForCondition(async () => (await getBooks(server.id)).length >= 8);
+
+    // Release stalled series 1 and verify full completion with eager metadata preserved.
+    slowSeriesMetadataGate.resolve();
+    await waitForCondition(() => Boolean(target.textContent?.includes('16 of 16 books')));
+
+    const finalBooks = await getBooks(server.id, { includeDescription: false });
+    expect(finalBooks).toHaveLength(totalSeries);
+    const series1Book = finalBooks.find((book) => book.seriesId === 1);
+    expect(series1Book?.author).toBe('Metadata Author 1');
+    expect([...metadataRequestedIds].sort((a, b) => a - b)).toEqual([1, 3, 5, 7, 9, 11, 13, 15]);
+    expect((await getSeriesSyncState(server.id)).fingerprints.size).toBe(totalSeries);
+  });
 });

@@ -4934,17 +4934,17 @@
     } else {
       controller.signal.addEventListener('abort', forwardShelfAbort, { once: true });
     }
-    let shelfFetchPromise: Promise<ServerShelvesUpdate | null> | null = null;
+    const shelfFetch: { promise: Promise<ServerShelvesUpdate | null> | null } = { promise: null };
     const startOptionalShelfFetch = (unchangedCatalogFlag: boolean): void => {
       if (
-        shelfFetchPromise !== null ||
+        shelfFetch.promise !== null ||
         shelfController.signal.aborted ||
         pendingServerIdentityVerification ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
       ) {
         return;
       }
-      shelfFetchPromise = fetchOptionalShelves(
+      shelfFetch.promise = fetchOptionalShelves(
         shelfController.signal,
         refreshClient,
         refreshGeneration,
@@ -5017,224 +5017,540 @@
         cachedBookSynopses.clear();
       }
 
-      for (let index = 0; index < seriesToFetch.length; index += SERIES_DETAIL_BATCH_SIZE) {
+      const poolState: {
+        nextIndex: number;
+        completedSeriesCount: number;
+        firstProgressiveCommitDone: boolean;
+        activeProgressiveCommit: Promise<void> | null;
+        progressiveCommitAborted: boolean;
+        hasProgressiveCommitError: boolean;
+        progressiveCommitError: unknown;
+        finished: boolean;
+        aborted: boolean;
+        hasError: boolean;
+        error: unknown;
+        errorEndpoint: string;
+      } = {
+        nextIndex: 0,
+        completedSeriesCount: 0,
+        firstProgressiveCommitDone: false,
+        activeProgressiveCommit: null,
+        progressiveCommitAborted: false,
+        hasProgressiveCommitError: false,
+        progressiveCommitError: null,
+        finished: false,
+        aborted: false,
+        hasError: false,
+        error: null,
+        errorEndpoint: '/api/Series/series-detail',
+      };
+
+      const hasPendingBatchData = (): boolean =>
+        pendingBatchBooks.length > 0 ||
+        pendingBatchFingerprints.length > 0 ||
+        pendingBatchReconciledSeriesIds.size > 0 ||
+        pendingBatchMissingSeriesIds.size > 0;
+
+      const drainPendingBatch = () => {
+        const commitBooks = pendingBatchBooks.splice(0, pendingBatchBooks.length);
+        const commitFingerprints = pendingBatchFingerprints.splice(
+          0,
+          pendingBatchFingerprints.length,
+        );
+        const commitReconciledSeriesIds = new Set(pendingBatchReconciledSeriesIds);
+        const commitMissingSeriesIds = new Set(pendingBatchMissingSeriesIds);
+        pendingBatchReconciledSeriesIds.clear();
+        pendingBatchMissingSeriesIds.clear();
+        seriesProcessedSinceCommit = 0;
+        return {
+          commitBooks,
+          commitFingerprints,
+          commitReconciledSeriesIds,
+          commitMissingSeriesIds,
+        };
+      };
+
+      const flushProgressiveCommit = async (
+        snapshot: ReturnType<typeof drainPendingBatch>,
+      ): Promise<boolean> => {
+        const {
+          commitBooks,
+          commitFingerprints,
+          commitReconciledSeriesIds,
+          commitMissingSeriesIds,
+        } = snapshot;
+        let skippedBatchReconcile = false;
+        const batchFingerprintsCovered =
+          commitFingerprints.length > 0 &&
+          commitFingerprints.every((fp) => commitReconciledSeriesIds.has(fp.seriesId));
+        const batchRemapped = await enqueueCatalogMutationWork(async () => {
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+          ) {
+            skippedBatchReconcile = true;
+            return undefined;
+          }
+          return reconcileBooks(targetServerId, commitBooks, {
+            preserveMissing: true,
+            snapshotStartedAt,
+            ...(commitReconciledSeriesIds.size > 0
+              ? {
+                  reconciledSeriesIds: commitReconciledSeriesIds,
+                  remoteSeriesIds,
+                }
+              : {}),
+            ...(batchFingerprintsCovered ? { seriesFingerprints: commitFingerprints } : {}),
+            ...(commitMissingSeriesIds.size > 0
+              ? { missingSeriesIds: commitMissingSeriesIds }
+              : {}),
+          });
+        });
         if (
+          skippedBatchReconcile ||
           controller.signal.aborted ||
+          destroyed ||
           !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
         ) {
           return false;
         }
-        if (!(await refreshTransportGuard(controller.signal))) {
-          throw new KavitaError('No network connection.', 'network', undefined, true);
+        for (const seriesId of commitReconciledSeriesIds) {
+          progressivelyReconciledSeriesIds.add(seriesId);
         }
-        const batch = seriesToFetch.slice(index, index + SERIES_DETAIL_BATCH_SIZE);
-        diagnosticEndpoint = '/api/Series/series-detail';
-
-        const batchController = new AbortController();
-        const forwardAbort = () => batchController.abort();
-        if (controller.signal.aborted) {
-          batchController.abort();
-        } else {
-          controller.signal.addEventListener('abort', forwardAbort, { once: true });
+        if (batchRemapped) {
+          for (const [oldId, newId] of batchRemapped) {
+            progressiveRemapped.set(oldId, newId);
+          }
         }
+        const batchAffectedSeriesIds = new Set<number>([
+          ...commitReconciledSeriesIds,
+          ...commitMissingSeriesIds,
+        ]);
+        if (batchAffectedSeriesIds.size > 0) {
+          const persistedBatch = await getBooks(targetServerId, {
+            includeDescription: false,
+            seriesIds: [...batchAffectedSeriesIds],
+          });
+          if (
+            controller.signal.aborted ||
+            destroyed ||
+            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+          ) {
+            return false;
+          }
+          if (commitBooks.length > 0 || commitReconciledSeriesIds.size > 0) {
+            initialRefreshPending = false;
+            reachability = applyKavitaSuccess(reachability);
+            bannerCause = null;
+            offlineState = null;
+          }
+          const mergedBatch = mergeConcurrentDownloads(persistedBatch, batchRemapped);
+          const priorBooks = books.filter(
+            (item) =>
+              !batchAffectedSeriesIds.has(item.seriesId) &&
+              !(batchRemapped && batchRemapped.has(item.id)),
+          );
+          books = mergeBooksBatch(priorBooks, mergedBatch);
+          if (batchRemapped && batchRemapped.size > 0) {
+            const resolveBatchBook = (id: string) => {
+              const targetId = batchRemapped.get(id);
+              if (!targetId) return null;
+              return books.find((item) => item.id === targetId) ?? null;
+            };
+            if (openingBookId) {
+              openingBookId = batchRemapped.get(openingBookId) ?? openingBookId;
+            }
+            if (reading) {
+              const nextReading = resolveBatchBook(reading.book.id);
+              if (nextReading) reading = { ...reading, book: nextReading };
+            }
+            if (conflict) {
+              const nextConflict = resolveBatchBook(conflict.book.id);
+              if (nextConflict) conflict = { ...conflict, book: nextConflict };
+            }
+            if (actionMenuBook) {
+              const nextActionBook = resolveBatchBook(actionMenuBook.id);
+              if (nextActionBook) actionMenuBook = nextActionBook;
+            }
+          }
+          retainCoversFor(books);
+        }
+        return true;
+      };
 
-        const batchBooks: BookRecord[] = [];
-        const batchFingerprints: SeriesFingerprint[] = [];
-        const batchReconciledSeriesIds = new SvelteSet<number>();
-        const batchMissingSeriesIds = new SvelteSet<number>();
+      const poolController = new AbortController();
+      const forwardPoolAbort = () => poolController.abort();
+      if (controller.signal.aborted) {
+        poolController.abort();
+      } else {
+        controller.signal.addEventListener('abort', forwardPoolAbort, { once: true });
+      }
 
-        try {
-          const batchResults = await Promise.all(
-            batch.map(async (item) => {
-              let detail: KavitaSeriesDetail;
+      const recordPoolError = (cause: unknown, endpoint: string): void => {
+        if (!poolState.hasError) {
+          poolState.hasError = true;
+          poolState.error = cause;
+          poolState.errorEndpoint = endpoint;
+        }
+        poolController.abort();
+      };
+
+      const maybeStartProgressiveCommit = (): void => {
+        if (
+          poolState.finished ||
+          poolState.activeProgressiveCommit !== null ||
+          poolState.hasError ||
+          poolState.aborted ||
+          poolState.progressiveCommitAborted ||
+          poolState.hasProgressiveCommitError ||
+          gateActiveAtStart ||
+          pendingServerIdentityVerification ||
+          controller.signal.aborted ||
+          poolController.signal.aborted ||
+          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+        ) {
+          return;
+        }
+        const hasMoreSeries = poolState.completedSeriesCount < seriesToFetch.length;
+        if (!hasMoreSeries) {
+          return;
+        }
+        const reachedFirstBatch =
+          !poolState.firstProgressiveCommitDone &&
+          poolState.completedSeriesCount >= SERIES_DETAIL_BATCH_SIZE;
+        const reachedCoalescedInterval =
+          poolState.firstProgressiveCommitDone &&
+          seriesProcessedSinceCommit >= PROGRESSIVE_COMMIT_SERIES_INTERVAL;
+        if (!reachedFirstBatch && !reachedCoalescedInterval) {
+          return;
+        }
+        if (reachedFirstBatch) {
+          poolState.firstProgressiveCommitDone = true;
+        }
+        if (!hasPendingBatchData()) {
+          seriesProcessedSinceCommit = 0;
+          return;
+        }
+        const snapshot = drainPendingBatch();
+        const commitWork = flushProgressiveCommit(snapshot)
+          .then((committed) => {
+            if (!committed) {
+              poolState.progressiveCommitAborted = true;
+              poolController.abort();
+            }
+          })
+          .catch((cause) => {
+            if (!poolState.hasProgressiveCommitError) {
+              poolState.hasProgressiveCommitError = true;
+              poolState.progressiveCommitError = cause;
+            }
+            poolController.abort();
+          })
+          .finally(() => {
+            if (poolState.activeProgressiveCommit === commitWork) {
+              poolState.activeProgressiveCommit = null;
+            }
+            if (!poolState.finished) {
+              maybeStartProgressiveCommit();
+            }
+          });
+        poolState.activeProgressiveCommit = commitWork;
+      };
+
+      const runWorker = async (): Promise<void> => {
+        while (
+          !poolState.hasError &&
+          !poolState.aborted &&
+          !poolState.progressiveCommitAborted &&
+          !poolState.hasProgressiveCommitError
+        ) {
+          if (
+            controller.signal.aborted ||
+            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+          ) {
+            poolState.aborted = true;
+            return;
+          }
+          if (poolController.signal.aborted) {
+            return;
+          }
+          const itemIndex = poolState.nextIndex;
+          if (itemIndex >= seriesToFetch.length) {
+            return;
+          }
+          poolState.nextIndex += 1;
+          const item = seriesToFetch[itemIndex];
+          if (!item) {
+            return;
+          }
+          if (!(await refreshTransportGuard(poolController.signal))) {
+            if (
+              controller.signal.aborted ||
+              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+            ) {
+              poolState.aborted = true;
+              return;
+            }
+            if (poolController.signal.aborted) {
+              return;
+            }
+            recordPoolError(
+              new KavitaError('No network connection.', 'network', undefined, true),
+              '/api/Series/series-detail',
+            );
+            return;
+          }
+
+          diagnosticEndpoint = '/api/Series/series-detail';
+          let detail: KavitaSeriesDetail;
+          let outcome:
+            | { kind: 'missing'; seriesId: number }
+            | { kind: 'failed'; seriesId: number }
+            | {
+                kind: 'ok';
+                item: KavitaSeries;
+                incomplete: boolean;
+                books: BookRecord[];
+              }
+            | null = null;
+
+          try {
+            detail = await refreshClient.getSeriesDetail(item.id, poolController.signal);
+          } catch (cause) {
+            if (
+              controller.signal.aborted ||
+              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+            ) {
+              poolState.aborted = true;
+              return;
+            }
+            if (cause instanceof KavitaError && cause.transportDenied) {
+              recordPoolError(cause, '/api/Series/series-detail');
+              return;
+            }
+            if (poolController.signal.aborted) {
+              return;
+            }
+            if (
+              gateActiveAtStart ||
+              pendingServerIdentityVerification ||
+              (cause instanceof KavitaError && cause.kind === 'authentication')
+            ) {
+              recordPoolError(cause, '/api/Series/series-detail');
+              return;
+            }
+            if (cause instanceof KavitaError && cause.status === 404) {
+              recordRefreshDiagnostic('/api/Series/series-detail', cause);
+              outcome = { kind: 'missing', seriesId: item.id };
+            } else if (
+              !(await refreshTransportGuard(poolController.signal)) ||
+              controller.signal.aborted ||
+              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+            ) {
+              if (
+                !controller.signal.aborted &&
+                !poolController.signal.aborted &&
+                isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+              ) {
+                recordPoolError(
+                  new KavitaError('No network connection.', 'network', undefined, true),
+                  '/api/Series/series-detail',
+                );
+                return;
+              }
+              if (
+                controller.signal.aborted ||
+                !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+              ) {
+                poolState.aborted = true;
+              }
+              return;
+            } else {
+              recordRefreshDiagnostic('/api/Series/series-detail', cause);
+              outcome = { kind: 'failed', seriesId: item.id };
+            }
+          }
+
+          if (outcome === null) {
+            let metadata: KavitaSeriesMetadata | null = null;
+            let metadataFailed = false;
+            if (seriesDetailNeedsMetadata(detail!)) {
               try {
-                detail = await refreshClient.getSeriesDetail(item.id, batchController.signal);
-              } catch (cause) {
+                metadata = await refreshClient.getSeriesMetadata(item.id, poolController.signal);
+              } catch (metadataCause) {
+                metadataFailed = true;
                 if (
                   controller.signal.aborted ||
                   !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
                 ) {
-                  return { kind: 'aborted' as const };
+                  poolState.aborted = true;
+                  return;
                 }
-                if (cause instanceof KavitaError && cause.transportDenied) {
-                  batchController.abort();
-                  throw cause;
+                if (metadataCause instanceof KavitaError && metadataCause.transportDenied) {
+                  recordPoolError(metadataCause, '/api/Series/metadata');
+                  return;
                 }
-                if (batchController.signal.aborted) {
-                  return { kind: 'aborted' as const };
-                }
-                if (
-                  gateActiveAtStart ||
-                  pendingServerIdentityVerification ||
-                  (cause instanceof KavitaError && cause.kind === 'authentication')
-                ) {
-                  batchController.abort();
-                  throw cause;
-                }
-                if (cause instanceof KavitaError && cause.status === 404) {
-                  recordRefreshDiagnostic('/api/Series/series-detail', cause);
-                  return { kind: 'missing' as const, seriesId: item.id };
+                if (poolController.signal.aborted) {
+                  return;
                 }
                 if (
-                  !(await refreshTransportGuard(batchController.signal)) ||
+                  !(await refreshTransportGuard(poolController.signal)) ||
                   controller.signal.aborted ||
                   !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
                 ) {
                   if (
                     !controller.signal.aborted &&
-                    !batchController.signal.aborted &&
+                    !poolController.signal.aborted &&
                     isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
                   ) {
-                    batchController.abort();
-                    throw new KavitaError('No network connection.', 'network', undefined, true);
-                  }
-                  return { kind: 'aborted' as const };
-                }
-                recordRefreshDiagnostic('/api/Series/series-detail', cause);
-                return { kind: 'failed' as const, seriesId: item.id };
-              }
-
-              let metadata: KavitaSeriesMetadata | null = null;
-              let metadataFailed = false;
-              if (seriesDetailNeedsMetadata(detail)) {
-                try {
-                  metadata = await refreshClient.getSeriesMetadata(item.id, batchController.signal);
-                } catch (metadataCause) {
-                  metadataFailed = true;
-                  if (
-                    controller.signal.aborted ||
-                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-                  ) {
-                    return { kind: 'aborted' as const };
-                  }
-                  if (metadataCause instanceof KavitaError && metadataCause.transportDenied) {
-                    batchController.abort();
-                    throw metadataCause;
-                  }
-                  if (batchController.signal.aborted) {
-                    return { kind: 'aborted' as const };
-                  }
-                  if (
-                    !(await refreshTransportGuard(batchController.signal)) ||
-                    controller.signal.aborted ||
-                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-                  ) {
-                    if (
-                      !controller.signal.aborted &&
-                      !batchController.signal.aborted &&
-                      isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-                    ) {
-                      batchController.abort();
-                      throw new KavitaError('No network connection.', 'network', undefined, true);
-                    }
-                    return { kind: 'aborted' as const };
-                  }
-                  if (!(
-                    metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
-                  )) {
-                    recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
-                  }
-                }
-              }
-
-              const mappedBooks = mapSeriesToBooks(targetServerId, item, detail, metadata);
-              if (!Capacitor.isNativePlatform()) {
-                for (const mappedBook of mappedBooks) {
-                  const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
-                  if (synopsis || !metadataFailed) {
-                    setCachedBookSynopsis(
-                      `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
-                      synopsis,
+                    recordPoolError(
+                      new KavitaError('No network connection.', 'network', undefined, true),
+                      '/api/Series/metadata',
                     );
+                    return;
                   }
+                  if (
+                    controller.signal.aborted ||
+                    !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+                  ) {
+                    poolState.aborted = true;
+                  }
+                  return;
+                }
+                if (!(
+                  metadataCause instanceof KavitaError && metadataCause.kind === 'authentication'
+                )) {
+                  recordRefreshDiagnostic('/api/Series/metadata', metadataCause);
                 }
               }
-              return {
-                kind: 'ok' as const,
-                item,
-                incomplete: Boolean(detail.incomplete),
-                books: mappedBooks,
-              };
-            }),
-          );
+            }
+
+            const mappedBooks = mapSeriesToBooks(targetServerId, item, detail!, metadata);
+            if (!Capacitor.isNativePlatform()) {
+              for (const mappedBook of mappedBooks) {
+                const synopsis = sanitizeSynopsisToPlainText(mappedBook.descriptionHtml);
+                if (synopsis || !metadataFailed) {
+                  setCachedBookSynopsis(
+                    `${mappedBook.serverId}:${mappedBook.seriesId}:${mappedBook.chapterId}`,
+                    synopsis,
+                  );
+                }
+              }
+            }
+            outcome = {
+              kind: 'ok',
+              item,
+              incomplete: Boolean(detail!.incomplete),
+              books: mappedBooks,
+            };
+          }
 
           if (
             controller.signal.aborted ||
             !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
           ) {
-            return false;
+            poolState.aborted = true;
+            return;
+          }
+          if (poolController.signal.aborted) {
+            return;
           }
 
-          for (const result of batchResults) {
-            if (result.kind === 'aborted') return false;
-            if (result.kind === 'missing') {
-              sweep.missingSeriesIds.add(result.seriesId);
-              batchMissingSeriesIds.add(result.seriesId);
-              continue;
+          const useUnpersistedBuffer = gateActiveAtStart || pendingServerIdentityVerification;
+          if (outcome.kind === 'missing') {
+            sweep.missingSeriesIds.add(outcome.seriesId);
+            if (useUnpersistedBuffer) {
+              unpersistedMissingSeriesIds.add(outcome.seriesId);
+            } else {
+              pendingBatchMissingSeriesIds.add(outcome.seriesId);
             }
-            if (result.kind === 'failed') {
-              sweep.failedSeriesIds.add(result.seriesId);
-              continue;
+          } else if (outcome.kind === 'failed') {
+            sweep.failedSeriesIds.add(outcome.seriesId);
+          } else if (outcome.incomplete) {
+            incomplete = true;
+          } else {
+            sweep.reconciledSeriesIds.add(outcome.item.id);
+            if (useUnpersistedBuffer) {
+              unpersistedReconciledSeriesIds.add(outcome.item.id);
+            } else {
+              pendingBatchReconciledSeriesIds.add(outcome.item.id);
             }
-            if (result.incomplete) {
-              incomplete = true;
-              continue;
-            }
-            batchReconciledSeriesIds.add(result.item.id);
-            sweep.reconciledSeriesIds.add(result.item.id);
-            if (result.books.length > 0 && hasCompleteSeriesSummary(result.item)) {
-              const fingerprint = toSeriesFingerprint(result.item);
-              batchFingerprints.push(fingerprint);
+            if (outcome.books.length > 0 && hasCompleteSeriesSummary(outcome.item)) {
+              const fingerprint = toSeriesFingerprint(outcome.item);
               allFetchedFingerprints.push(fingerprint);
-              sweep.keptFingerprintSeriesIds.add(result.item.id);
+              sweep.keptFingerprintSeriesIds.add(outcome.item.id);
+              if (useUnpersistedBuffer) {
+                unpersistedFingerprints.push(fingerprint);
+              } else {
+                pendingBatchFingerprints.push(fingerprint);
+              }
             }
-            for (const book of result.books) {
-              batchBooks.push(book);
+            for (const book of outcome.books) {
               allFetchedBooks.push(book);
               sweep.fetchedBookIds.add(book.id);
+              if (useUnpersistedBuffer) {
+                unpersistedBooks.push(book);
+              } else {
+                pendingBatchBooks.push(book);
+              }
             }
           }
-        } finally {
-          controller.signal.removeEventListener('abort', forwardAbort);
-        }
 
-        if (
-          controller.signal.aborted ||
-          !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-        ) {
-          return false;
-        }
-
-        const hasMoreBatches = index + SERIES_DETAIL_BATCH_SIZE < seriesToFetch.length;
-        if (gateActiveAtStart || pendingServerIdentityVerification) {
-          unpersistedBooks.push(...batchBooks);
-          unpersistedFingerprints.push(...batchFingerprints);
-          for (const seriesId of batchReconciledSeriesIds) {
-            unpersistedReconciledSeriesIds.add(seriesId);
+          if (!useUnpersistedBuffer) {
+            poolState.completedSeriesCount += 1;
+            seriesProcessedSinceCommit += 1;
+            maybeStartProgressiveCommit();
           }
-          for (const seriesId of batchMissingSeriesIds) {
-            unpersistedMissingSeriesIds.add(seriesId);
-          }
-          continue;
         }
+      };
 
-        pendingBatchBooks.push(...batchBooks);
-        pendingBatchFingerprints.push(...batchFingerprints);
-        for (const seriesId of batchReconciledSeriesIds) {
-          pendingBatchReconciledSeriesIds.add(seriesId);
-        }
-        for (const seriesId of batchMissingSeriesIds) {
-          pendingBatchMissingSeriesIds.add(seriesId);
-        }
-        seriesProcessedSinceCommit += batch.length;
+      try {
+        const workerCount = Math.min(SERIES_DETAIL_BATCH_SIZE, seriesToFetch.length);
+        await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      } finally {
+        poolState.finished = true;
+        controller.signal.removeEventListener('abort', forwardPoolAbort);
+      }
 
-        const isFirstBatch = index === 0;
-        const reachedCoalescedInterval =
-          seriesProcessedSinceCommit >= PROGRESSIVE_COMMIT_SERIES_INTERVAL;
-        const shouldFlushPendingBatch = hasMoreBatches
-          ? isFirstBatch || reachedCoalescedInterval
-          : incomplete || sweep.failedSeriesIds.size > 0;
-        if (!hasMoreBatches && !shouldFlushPendingBatch) {
+      if (poolState.activeProgressiveCommit !== null) {
+        await poolState.activeProgressiveCommit;
+      }
+
+      if (
+        poolState.aborted ||
+        poolState.progressiveCommitAborted ||
+        controller.signal.aborted ||
+        !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        return false;
+      }
+      if (poolState.hasError) {
+        diagnosticEndpoint = poolState.errorEndpoint;
+        throw poolState.error;
+      }
+      if (poolState.hasProgressiveCommitError) {
+        diagnosticEndpoint = '/api/unknown';
+        throw poolState.progressiveCommitError;
+      }
+
+      if (gateActiveAtStart || pendingServerIdentityVerification) {
+        unpersistedBooks.push(...pendingBatchBooks);
+        unpersistedFingerprints.push(...pendingBatchFingerprints);
+        for (const seriesId of pendingBatchReconciledSeriesIds) {
+          unpersistedReconciledSeriesIds.add(seriesId);
+        }
+        for (const seriesId of pendingBatchMissingSeriesIds) {
+          unpersistedMissingSeriesIds.add(seriesId);
+        }
+        pendingBatchBooks.length = 0;
+        pendingBatchFingerprints.length = 0;
+        pendingBatchReconciledSeriesIds.clear();
+        pendingBatchMissingSeriesIds.clear();
+        seriesProcessedSinceCommit = 0;
+      } else {
+        const shouldFlushFinalPendingBatch = incomplete || sweep.failedSeriesIds.size > 0;
+        if (!shouldFlushFinalPendingBatch) {
           unpersistedBooks.push(...pendingBatchBooks);
           unpersistedFingerprints.push(...pendingBatchFingerprints);
           for (const seriesId of pendingBatchReconciledSeriesIds) {
@@ -5248,120 +5564,11 @@
           pendingBatchReconciledSeriesIds.clear();
           pendingBatchMissingSeriesIds.clear();
           seriesProcessedSinceCommit = 0;
-        } else if (
-          shouldFlushPendingBatch &&
-          (pendingBatchBooks.length > 0 ||
-            pendingBatchFingerprints.length > 0 ||
-            pendingBatchReconciledSeriesIds.size > 0 ||
-            pendingBatchMissingSeriesIds.size > 0)
-        ) {
-          const commitBooks = pendingBatchBooks.splice(0, pendingBatchBooks.length);
-          const commitFingerprints = pendingBatchFingerprints.splice(
-            0,
-            pendingBatchFingerprints.length,
-          );
-          const commitReconciledSeriesIds = new Set(pendingBatchReconciledSeriesIds);
-          const commitMissingSeriesIds = new Set(pendingBatchMissingSeriesIds);
-          pendingBatchReconciledSeriesIds.clear();
-          pendingBatchMissingSeriesIds.clear();
-          seriesProcessedSinceCommit = 0;
+        } else if (hasPendingBatchData()) {
           diagnosticEndpoint = '/api/unknown';
-          let skippedBatchReconcile = false;
-          const batchFingerprintsCovered =
-            commitFingerprints.length > 0 &&
-            commitFingerprints.every((fp) => commitReconciledSeriesIds.has(fp.seriesId));
-          const batchRemapped = await enqueueCatalogMutationWork(async () => {
-            if (
-              controller.signal.aborted ||
-              destroyed ||
-              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-            ) {
-              skippedBatchReconcile = true;
-              return undefined;
-            }
-            return reconcileBooks(targetServerId, commitBooks, {
-              preserveMissing: true,
-              snapshotStartedAt,
-              ...(commitReconciledSeriesIds.size > 0
-                ? {
-                    reconciledSeriesIds: commitReconciledSeriesIds,
-                    remoteSeriesIds,
-                  }
-                : {}),
-              ...(batchFingerprintsCovered ? { seriesFingerprints: commitFingerprints } : {}),
-              ...(commitMissingSeriesIds.size > 0
-                ? { missingSeriesIds: commitMissingSeriesIds }
-                : {}),
-            });
-          });
-          if (
-            skippedBatchReconcile ||
-            controller.signal.aborted ||
-            destroyed ||
-            !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-          ) {
+          const committed = await flushProgressiveCommit(drainPendingBatch());
+          if (!committed) {
             return false;
-          }
-          for (const seriesId of commitReconciledSeriesIds) {
-            progressivelyReconciledSeriesIds.add(seriesId);
-          }
-          if (batchRemapped) {
-            for (const [oldId, newId] of batchRemapped) {
-              progressiveRemapped.set(oldId, newId);
-            }
-          }
-          const batchAffectedSeriesIds = new Set<number>([
-            ...commitReconciledSeriesIds,
-            ...commitMissingSeriesIds,
-          ]);
-          if (batchAffectedSeriesIds.size > 0) {
-            const persistedBatch = await getBooks(targetServerId, {
-              includeDescription: false,
-              seriesIds: [...batchAffectedSeriesIds],
-            });
-            if (
-              controller.signal.aborted ||
-              destroyed ||
-              !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
-            ) {
-              return false;
-            }
-            if (commitBooks.length > 0 || commitReconciledSeriesIds.size > 0) {
-              initialRefreshPending = false;
-              reachability = applyKavitaSuccess(reachability);
-              bannerCause = null;
-              offlineState = null;
-            }
-            const mergedBatch = mergeConcurrentDownloads(persistedBatch, batchRemapped);
-            const priorBooks = books.filter(
-              (item) =>
-                !batchAffectedSeriesIds.has(item.seriesId) &&
-                !(batchRemapped && batchRemapped.has(item.id)),
-            );
-            books = mergeBooksBatch(priorBooks, mergedBatch);
-            if (batchRemapped && batchRemapped.size > 0) {
-              const resolveBatchBook = (id: string) => {
-                const targetId = batchRemapped.get(id);
-                if (!targetId) return null;
-                return books.find((item) => item.id === targetId) ?? null;
-              };
-              if (openingBookId) {
-                openingBookId = batchRemapped.get(openingBookId) ?? openingBookId;
-              }
-              if (reading) {
-                const nextReading = resolveBatchBook(reading.book.id);
-                if (nextReading) reading = { ...reading, book: nextReading };
-              }
-              if (conflict) {
-                const nextConflict = resolveBatchBook(conflict.book.id);
-                if (nextConflict) conflict = { ...conflict, book: nextConflict };
-              }
-              if (actionMenuBook) {
-                const nextActionBook = resolveBatchBook(actionMenuBook.id);
-                if (nextActionBook) actionMenuBook = nextActionBook;
-              }
-            }
-            retainCoversFor(books);
           }
         }
       }
@@ -5947,7 +6154,7 @@
         targetServerId,
         refreshCredentialRef,
         !gateActiveAtStart && completeSweep && shelfCatalogUnchanged,
-        shelfFetchPromise,
+        shelfFetch.promise,
       );
       if (
         completeSweep &&
@@ -6003,8 +6210,8 @@
     } finally {
       controller.signal.removeEventListener('abort', forwardShelfAbort);
       shelfController.abort();
-      if (shelfFetchPromise) {
-        await shelfFetchPromise.catch(() => null);
+      if (shelfFetch.promise) {
+        await shelfFetch.promise.catch(() => null);
       }
     }
     return false;

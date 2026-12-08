@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf: use bounded worker pool for catalog refresh
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
