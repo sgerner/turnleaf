@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor(ci): consolidate workflow YAML scalar and expression parsers
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

@@ -9,7 +9,6 @@ import {
 } from './check-android-release-workflow.mjs';
 import {
   ANDROID_RELEASE_ENVIRONMENT_NAME,
-  BLOCK_SCALAR_NODE_TYPES,
   INLINE_SCALAR_NODE_TYPES,
   auditDuplicateMappingKeys,
   auditJobTimeoutMinutes,
@@ -21,8 +20,12 @@ import {
   isMappingNode,
   isMultilineScalar,
   isSequenceNode,
+  normalizeGitHubExpression,
   readJobEnvironmentName,
+  readScalarValue,
+  splitTopLevelLogicalClauses,
   unwrapNode,
+  unwrapOuterExpressionParens,
 } from './workflow-yaml-ast.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -69,95 +72,8 @@ const EXPECTED_PR_CONCURRENCY_GROUP =
 const EXPECTED_PR_CANCEL_IN_PROGRESS =
   "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
 
-function readAnyScalarString(entry, aliasCtx) {
-  const rawValueNode = entry?.valueWrapper?.children?.[0] ?? null;
-  if (!rawValueNode) return null;
-  const { node, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
-  if (invalidAlias || !node || typeof node.value !== 'string') {
-    return null;
-  }
-  if (!INLINE_SCALAR_NODE_TYPES.has(node.type) && !BLOCK_SCALAR_NODE_TYPES.has(node.type)) {
-    return null;
-  }
-  const line =
-    entry.originLine ??
-    getNodeLine(
-      entry.keyWrapper,
-      getNodeLine(entry.valueWrapper, getNodeLine(entry.itemNode, getNodeLine(node))),
-    );
-  return { value: node.value, line };
-}
-
-function splitTopLevelLogicalClauses(expression, operator) {
-  const clauses = [];
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let start = 0;
-
-  for (let i = 0; i < expression.length; i += 1) {
-    const ch = expression[i];
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle && expression[i - 1] !== '\\') {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (inSingle || inDouble) continue;
-
-    if (ch === '(') {
-      depth += 1;
-    } else if (ch === ')') {
-      depth -= 1;
-      if (depth < 0) return null;
-    } else if (depth === 0 && expression.slice(i, i + operator.length) === operator) {
-      clauses.push(expression.slice(start, i).trim());
-      start = i + operator.length;
-      i += operator.length - 1;
-    }
-  }
-
-  if (depth !== 0 || inSingle || inDouble) return null;
-  clauses.push(expression.slice(start).trim());
-  return clauses.filter(Boolean);
-}
-
-function unwrapOuterExpressionParens(clause) {
-  let current = clause.trim();
-  while (current.startsWith('(') && current.endsWith(')')) {
-    let depth = 0;
-    let inSingle = false;
-    let inDouble = false;
-    let wrapsWhole = true;
-    for (let i = 0; i < current.length; i += 1) {
-      const ch = current[i];
-      if (ch === "'" && !inDouble) inSingle = !inSingle;
-      else if (ch === '"' && !inSingle && current[i - 1] !== '\\') inDouble = !inDouble;
-      else if (!inSingle && !inDouble) {
-        if (ch === '(') depth += 1;
-        else if (ch === ')') {
-          depth -= 1;
-          if (depth === 0 && i < current.length - 1) {
-            wrapsWhole = false;
-            break;
-          }
-        }
-      }
-    }
-    if (!wrapsWhole) break;
-    current = current.slice(1, -1).trim();
-  }
-  return current;
-}
-
 function hasClosedEventGuard(rawIfValue) {
-  const normalized = rawIfValue
-    .replace(/^\$\{\{\s*/, '')
-    .replace(/\s*\}\}$/, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const normalized = normalizeGitHubExpression(rawIfValue);
   if (!normalized) return false;
 
   const orClauses = splitTopLevelLogicalClauses(normalized, '||');
@@ -1948,7 +1864,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
             const cancelEntry = concurrencyFields.find(
               (candidate) => candidate.keyName === 'cancel-in-progress',
             );
-            const groupScalar = readAnyScalarString(groupEntry, aliasCtx);
+            const groupScalar = readScalarValue(groupEntry, aliasCtx);
             const normalizedGroup = groupScalar?.value.replace(/\s+/g, ' ').trim() ?? '';
             if (normalizedGroup !== EXPECTED_PR_CONCURRENCY_GROUP) {
               violations.push({
@@ -1957,7 +1873,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
                 reason: `pull_request workflow concurrency.group must isolate non-base edited runs to github.run_id using "${EXPECTED_PR_CONCURRENCY_GROUP}"`,
               });
             }
-            const cancelScalar = readAnyScalarString(cancelEntry, aliasCtx);
+            const cancelScalar = readScalarValue(cancelEntry, aliasCtx);
             const normalizedCancel = cancelScalar?.value.replace(/\s+/g, ' ').trim() ?? '';
             if (normalizedCancel !== EXPECTED_PR_CANCEL_IN_PROGRESS) {
               violations.push({
@@ -2103,7 +2019,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
           if (isPullRequestWorkflow) {
             const jobIfEntry = jobFields.find((candidate) => candidate.keyName === 'if');
-            const jobIfScalar = readAnyScalarString(jobIfEntry, aliasCtx);
+            const jobIfScalar = readScalarValue(jobIfEntry, aliasCtx);
             if (!jobIfScalar || !hasClosedEventGuard(jobIfScalar.value)) {
               violations.push({
                 filePath,
