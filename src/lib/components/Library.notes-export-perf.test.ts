@@ -75,6 +75,18 @@ const harness = vi.hoisted(() => {
         throw error;
       }
     }),
+    beginTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('BEGIN');
+      return { changes: { changes: 0 } };
+    }),
+    commitTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('COMMIT');
+      return { changes: { changes: 0 } };
+    }),
+    rollbackTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('ROLLBACK');
+      return { changes: { changes: 0 } };
+    }),
     run: vi.fn(async (statement: string, values: unknown[] = []) => {
       const result = ensureSqlite()
         .prepare(statement)

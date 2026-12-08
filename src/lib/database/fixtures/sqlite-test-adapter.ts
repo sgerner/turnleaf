@@ -36,6 +36,8 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
         }
       : target;
 
+  let inTransaction = false;
+
   return {
     async open(): Promise<void> {
       if (!state.database) state.database = new DatabaseSync(state.databasePath);
@@ -46,6 +48,40 @@ export function createSqliteTestAdapter(target: DatabaseSync | SqliteTestConnect
       if (state.database) state.database.close();
       state.database = null;
       state.isOpen = false;
+      inTransaction = false;
+    },
+    async beginTransaction(): Promise<{ changes: { changes: number } }> {
+      const database = state.database;
+      if (!database) throw new Error('database is not open');
+      database.exec('BEGIN');
+      inTransaction = true;
+      return { changes: { changes: 0 } };
+    },
+    async commitTransaction(): Promise<{ changes: { changes: number } }> {
+      const database = state.database;
+      if (!database) throw new Error('database is not open');
+      if (!inTransaction) throw new Error('No transaction active');
+      try {
+        database.exec('COMMIT');
+        return { changes: { changes: 0 } };
+      } finally {
+        inTransaction = false;
+      }
+    },
+    async rollbackTransaction(): Promise<{ changes: { changes: number } }> {
+      const database = state.database;
+      if (!database) throw new Error('database is not open');
+      if (inTransaction) {
+        try {
+          database.exec('ROLLBACK');
+        } finally {
+          inTransaction = false;
+        }
+      }
+      return { changes: { changes: 0 } };
+    },
+    async isTransactionActive(): Promise<{ result: boolean }> {
+      return { result: inTransaction && state.database !== null };
     },
     async getUrl(): Promise<{ url: string }> {
       return { url: pathToFileURL(state.databasePath).href };

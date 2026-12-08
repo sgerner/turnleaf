@@ -88,6 +88,18 @@ const harness = vi.hoisted(() => {
       const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
       return { version: Number(row?.user_version ?? 0) };
     }),
+    beginTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('BEGIN');
+      return { changes: { changes: 0 } };
+    }),
+    commitTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('COMMIT');
+      return { changes: { changes: 0 } };
+    }),
+    rollbackTransaction: vi.fn(async (): Promise<capSQLiteChanges> => {
+      ensureSqlite().exec('ROLLBACK');
+      return { changes: { changes: 0 } };
+    }),
     execute: vi.fn(async (statement: string, transaction = true) => {
       const db = ensureSqlite();
       if (!transaction) {

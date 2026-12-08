@@ -1129,10 +1129,52 @@ function toNativeStatementSet(tasks: readonly capTask[]): capSQLiteSet[] {
 
 const NATIVE_RESTORE_STATEMENT_BATCH_LIMIT = 200;
 const NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES = 1024 * 1024;
+const NATIVE_RESTORE_PREFERENCE_STATEMENT_MAX_BYTES = 512 * 1024;
 const utf8ByteEncoder = new TextEncoder();
 
 function estimateStatementSetEntryBytes(entry: capSQLiteSet): number {
   return utf8ByteEncoder.encode(JSON.stringify(entry)).byteLength;
+}
+
+function buildRestorePreferenceUpsertTasks(
+  updateEntries: ReadonlyArray<readonly [string, string]>,
+  now: string,
+): capTask[] {
+  const preferenceTasks: capTask[] = [];
+  let chunk: Array<readonly [string, string]> = [];
+  let chunkBytes = 0;
+
+  const flush = () => {
+    if (chunk.length === 0) return;
+    preferenceTasks.push({
+      statement: `INSERT INTO preferences (key,value,updated_at)
+          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+      values: chunk.map(([key, value]) => [key, value, now]).flat(),
+    });
+    chunk = [];
+    chunkBytes = 0;
+  };
+
+  for (const entry of updateEntries) {
+    const [key, value] = entry;
+    const entryBytes =
+      utf8ByteEncoder.encode(JSON.stringify(key)).byteLength +
+      utf8ByteEncoder.encode(JSON.stringify(value)).byteLength +
+      now.length +
+      24;
+    if (
+      chunk.length > 0 &&
+      (chunk.length >= 200 ||
+        chunkBytes + entryBytes > NATIVE_RESTORE_PREFERENCE_STATEMENT_MAX_BYTES)
+    ) {
+      flush();
+    }
+    chunk.push(entry);
+    chunkBytes += entryBytes;
+  }
+  flush();
+  return preferenceTasks;
 }
 
 async function runNativeStatementSet(
@@ -1143,13 +1185,8 @@ async function runNativeStatementSet(
   return Number(result.changes?.changes ?? 0);
 }
 
-async function runChunkedNativeStatementSet(
-  db: Pick<SQLiteDBConnection, 'executeSet'>,
-  tasks: readonly capTask[],
-  isEpochActive: () => boolean,
-): Promise<boolean> {
-  if (tasks.length === 0) return isEpochActive();
-  const statementSet = toNativeStatementSet(tasks);
+function splitNativeStatementSetBatches(statementSet: readonly capSQLiteSet[]): capSQLiteSet[][] {
+  const batches: capSQLiteSet[][] = [];
   let batch: capSQLiteSet[] = [];
   let batchBytes = 2;
 
@@ -1161,8 +1198,7 @@ async function runChunkedNativeStatementSet(
       (batch.length >= NATIVE_RESTORE_STATEMENT_BATCH_LIMIT ||
         batchBytes + separatorBytes + entryBytes > NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES)
     ) {
-      if (!isEpochActive()) return false;
-      await db.executeSet(batch);
+      batches.push(batch);
       batch = [];
       batchBytes = 2;
     }
@@ -1171,10 +1207,59 @@ async function runChunkedNativeStatementSet(
   }
 
   if (batch.length > 0) {
-    if (!isEpochActive()) return false;
-    await db.executeSet(batch);
+    batches.push(batch);
   }
-  return isEpochActive();
+  return batches;
+}
+
+async function runChunkedNativeStatementSet(
+  db: Pick<
+    SQLiteDBConnection,
+    'executeSet' | 'beginTransaction' | 'commitTransaction' | 'rollbackTransaction'
+  >,
+  tasks: readonly capTask[],
+  isEpochActive: () => boolean,
+): Promise<boolean> {
+  if (tasks.length === 0) return isEpochActive();
+  const batches = splitNativeStatementSetBatches(toNativeStatementSet(tasks));
+  if (!isEpochActive()) return false;
+
+  await db.beginTransaction();
+  let transactionOpen = true;
+  try {
+    for (const batch of batches) {
+      if (!isEpochActive()) {
+        await db.rollbackTransaction();
+        transactionOpen = false;
+        return false;
+      }
+      await db.executeSet(batch, false);
+    }
+    if (!isEpochActive()) {
+      await db.rollbackTransaction();
+      transactionOpen = false;
+      return false;
+    }
+    await db.commitTransaction();
+    transactionOpen = false;
+    return true;
+  } catch (error) {
+    if (transactionOpen) {
+      let rollbackError: unknown = null;
+      try {
+        await db.rollbackTransaction();
+      } catch (caughtRollbackError) {
+        rollbackError = caughtRollbackError;
+      }
+      if (rollbackError !== null) {
+        throw new Error(
+          `${errorMessageOf(error)} (rollback failed: ${errorMessageOf(rollbackError)})`,
+          { cause: error },
+        );
+      }
+    }
+    throw error;
+  }
 }
 
 async function executeNativeTransaction(
@@ -9489,17 +9574,7 @@ export async function restoreReadingNotesBackup(
     if (!isEpochActive()) return 0;
     if (updates.size === 0) return restoredBookCount;
     const now = new Date().toISOString();
-    const preferenceTasks: capTask[] = [];
-    const updateEntries = [...updates];
-    for (let offset = 0; offset < updateEntries.length; offset += 200) {
-      const chunk = updateEntries.slice(offset, offset + 200);
-      preferenceTasks.push({
-        statement: `INSERT INTO preferences (key,value,updated_at)
-          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
-          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-        values: chunk.map(([key, value]) => [key, value, now]).flat(),
-      });
-    }
+    const preferenceTasks = buildRestorePreferenceUpsertTasks([...updates], now);
     const studyStorageEnabled =
       ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
     if (!isEpochActive()) return 0;
@@ -9815,17 +9890,7 @@ export async function restoreReadingNotesBackupForCatalog(
       );
     }
     const now = new Date().toISOString();
-    const preferenceTasks: capTask[] = [];
-    const updateEntries = [...updates];
-    for (let offset = 0; offset < updateEntries.length; offset += 200) {
-      const chunk = updateEntries.slice(offset, offset + 200);
-      preferenceTasks.push({
-        statement: `INSERT INTO preferences (key,value,updated_at)
-          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
-          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-        values: chunk.map(([key, value]) => [key, value, now]).flat(),
-      });
-    }
+    const preferenceTasks = buildRestorePreferenceUpsertTasks([...updates], now);
     const studyStorageEnabled =
       ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
     if (!isEpochActive()) return emptyResult;

@@ -940,6 +940,16 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       skippedBookCount: 0,
     });
     expect(restoreExecuteSetCalls).toBe(1);
+    const cancelledAnnotations = native
+      .database!.prepare('SELECT COUNT(*) AS count FROM annotations')
+      .get() as { count: number };
+    expect(cancelledAnnotations.count).toBe(0);
+    const cancelledPrefRows = native
+      .database!.prepare(
+        "SELECT COUNT(*) AS count FROM preferences WHERE key LIKE 'readerAnnotations:%'",
+      )
+      .get() as { count: number };
+    expect(cancelledPrefRows.count).toBe(0);
   });
 
   it('upserts newer v4 reading_state rows in SQLite without overwriting newer local rows or queueing syncProgress:false uploads', async () => {
@@ -1053,15 +1063,35 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       count: number;
       bytes: number;
       transaction: boolean | undefined;
+      hasPreferences: boolean;
       hasNotesOrStudy: boolean;
       hasReadingState: boolean;
     }> = [];
+    const transactionEvents = {
+      begin: 0,
+      commit: 0,
+      rollback: 0,
+    };
+    let activeAdapter: ReturnType<typeof createSqliteTestAdapter> | null = null;
     let failOnBatchNumber: number | null = null;
     const baseCreateAdapter = native.createAdapter!;
     native.createAdapter = () => {
       const adapter = baseCreateAdapter() as ReturnType<typeof createSqliteTestAdapter>;
+      activeAdapter = adapter;
       return {
         ...adapter,
+        async beginTransaction() {
+          transactionEvents.begin += 1;
+          return adapter.beginTransaction();
+        },
+        async commitTransaction() {
+          transactionEvents.commit += 1;
+          return adapter.commitTransaction();
+        },
+        async rollbackTransaction() {
+          transactionEvents.rollback += 1;
+          return adapter.rollbackTransaction();
+        },
         async executeSet(
           tasks: Array<{ statement: string; values: unknown[] }>,
           transaction?: boolean,
@@ -1071,6 +1101,9 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
             count: tasks.length,
             bytes: Buffer.byteLength(JSON.stringify(tasks), 'utf8'),
             transaction,
+            hasPreferences: tasks.some((task) =>
+              task.statement.includes('INSERT INTO preferences'),
+            ),
             hasNotesOrStudy: tasks.some(
               (task) =>
                 task.statement.includes('INSERT INTO preferences') ||
@@ -1082,7 +1115,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
             ),
           });
           if (failOnBatchNumber === batchNumber) {
-            // Append an invalid statement to the chunk so SQLite rolls back the entire chunk transactionally
+            // Append an invalid statement to the chunk so the explicit transaction rolls back all batches
             return adapter.executeSet(
               [
                 ...tasks,
@@ -1214,6 +1247,9 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       'Chapter 20',
     );
     executeSetBatches.length = 0;
+    transactionEvents.begin = 0;
+    transactionEvents.commit = 0;
+    transactionEvents.rollback = 0;
 
     // Cross-server backup (different IDs) to exercise composite matching + chunked writes + reading_state
     const largeNote = 'V'.repeat(1_800);
@@ -1292,13 +1328,16 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     // 44 matched books minus 1 with newer local reading_state = 43 restored positions
     expect(outcome.restoredPositionCount).toBe(43);
 
-    // Must span multiple bounded transactional executeSet batches with reading_state across chunk boundary
+    // Must span multiple bounded executeSet batches inside one explicit SQLite transaction
+    expect(transactionEvents).toEqual({ begin: 1, commit: 1, rollback: 0 });
+    expect(await activeAdapter!.isTransactionActive()).toEqual({ result: false });
     expect(executeSetBatches.length).toBeGreaterThanOrEqual(2);
     for (const batch of executeSetBatches) {
       expect(batch.count).toBeLessThanOrEqual(200);
       expect(batch.bytes).toBeLessThanOrEqual(1024 * 1024);
-      expect(batch.transaction).not.toBe(false);
+      expect(batch.transaction).toBe(false);
     }
+    expect(executeSetBatches[0]?.hasPreferences).toBe(true);
     expect(executeSetBatches[0]?.hasNotesOrStudy).toBe(true);
     expect(executeSetBatches[executeSetBatches.length - 1]?.hasReadingState).toBe(true);
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -1330,8 +1369,19 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       pendingSync: false,
     });
 
-    // Verify atomic transactional rollback when the final chunk (carrying reading_state updates) fails
+    // Verify atomic rollback across ALL batches when a failure occurs after the first batch,
+    // and verify a clean retry commits preferences, study records, and reading_state together.
+    const firstMatchedBook = catalogBooks[1]!;
+    const preFailurePrefRow = native
+      .database!.prepare('SELECT value FROM preferences WHERE key = ?')
+      .get(`readerAnnotations:${firstMatchedBook.id}`) as { value: string } | undefined;
+    expect(preFailurePrefRow?.value).toBeTruthy();
+    expect(preFailurePrefRow?.value).not.toContain('v4-rb-ann-');
+
     executeSetBatches.length = 0;
+    transactionEvents.begin = 0;
+    transactionEvents.commit = 0;
+    transactionEvents.rollback = 0;
     failOnBatchNumber = 2;
     const newerBackup = parseReadingNotesBackup(
       serializeReadingNotesBackup(
@@ -1352,7 +1402,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
           bookmarks: [],
           annotations: Array.from({ length: 6 }, (_, annIndex) => ({
             id: `v4-rb-ann-${index}-${annIndex}`,
-            cfi: `epubcfi(/6/6!/4/${index}/${annIndex})`,
+            cfi: `epubcfi(/6/8!/4/${index}/${annIndex})`,
             excerpt: `Rollback Excerpt ${index}-${annIndex}`,
             note: `${largeNote}-rb-${index}-${annIndex}`,
             createdAt: '2026-12-01T00:00:00.000Z',
@@ -1367,9 +1417,79 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
         catalogBooks,
       }),
     ).rejects.toThrow();
+
+    // Batch 1 executed preferences inside the explicit transaction, then batch 2 failed and rolled everything back
+    expect(executeSetBatches.length).toBe(2);
+    expect(executeSetBatches[0]?.hasPreferences).toBe(true);
+    expect(transactionEvents).toEqual({ begin: 1, commit: 0, rollback: 1 });
+    expect(await activeAdapter!.isTransactionActive()).toEqual({ result: false });
+
+    // Preferences from batch 1, study rows, and reading_state must ALL have rolled back atomically
+    const rolledBackPrefRow = native
+      .database!.prepare('SELECT value FROM preferences WHERE key = ?')
+      .get(`readerAnnotations:${firstMatchedBook.id}`) as { value: string } | undefined;
+    expect(rolledBackPrefRow?.value).toBe(preFailurePrefRow?.value);
+    const rolledBackPrefCount = native
+      .database!.prepare(
+        "SELECT COUNT(*) AS count FROM preferences WHERE value LIKE '%v4-rb-ann-%'",
+      )
+      .get() as { count: number };
+    expect(rolledBackPrefCount.count).toBe(0);
+    const rolledBackAnnotationCount = native
+      .database!.prepare("SELECT COUNT(*) AS count FROM annotations WHERE id LIKE '%v4-rb-ann-%'")
+      .get() as { count: number };
+    expect(rolledBackAnnotationCount.count).toBe(0);
     const afterRollback = await database.getReadingStatesForServer(serverId);
-    // The failed second chunk's reading_state updates must have rolled back atomically
     expect(afterRollback.get(lastBook.id)?.chapterLabel).toBe(`Chapter ${catalogBooks.length}`);
+    expect(afterRollback.has(catalogBooks[0]!.id)).toBe(false);
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    // Clean retry without injected failure must succeed inside one explicit transaction
+    failOnBatchNumber = null;
+    executeSetBatches.length = 0;
+    transactionEvents.begin = 0;
+    transactionEvents.commit = 0;
+    transactionEvents.rollback = 0;
+
+    const retryOutcome = await database.restoreReadingNotesBackupForCatalog(
+      newerBackup,
+      serverId,
+      () => true,
+      {
+        stageUnmatchedBooks: false,
+        includeSummary: true,
+        catalogBooks,
+      },
+    );
+    expect(retryOutcome.matchedBookCount).toBe(45);
+    expect(retryOutcome.stagedBookCount).toBe(0);
+    expect(retryOutcome.skippedBookCount).toBe(0);
+    // 45 matched books minus 1 (newerLocalBook saved with current timestamp > 2026-12-01) = 44 restored positions
+    expect(retryOutcome.restoredPositionCount).toBe(44);
+    expect(transactionEvents).toEqual({ begin: 1, commit: 1, rollback: 0 });
+    expect(await activeAdapter!.isTransactionActive()).toEqual({ result: false });
+    expect(executeSetBatches.length).toBeGreaterThanOrEqual(2);
+    for (const batch of executeSetBatches) {
+      expect(batch.count).toBeLessThanOrEqual(200);
+      expect(batch.bytes).toBeLessThanOrEqual(1024 * 1024);
+      expect(batch.transaction).toBe(false);
+    }
+
+    const retriedPrefRow = native
+      .database!.prepare('SELECT value FROM preferences WHERE key = ?')
+      .get(`readerAnnotations:${firstMatchedBook.id}`) as { value: string } | undefined;
+    expect(retriedPrefRow?.value).toContain('v4-rb-ann-1-0');
+    const retriedAnnotationCount = native
+      .database!.prepare("SELECT COUNT(*) AS count FROM annotations WHERE id LIKE '%v4-rb-ann-%'")
+      .get() as { count: number };
+    expect(retriedAnnotationCount.count).toBe(45 * 6);
+    const afterRetry = await database.getReadingStatesForServer(serverId);
+    expect(afterRetry.get(catalogBooks[0]!.id)?.chapterLabel).toBe('Rolled Back 1');
+    expect(afterRetry.get(lastBook.id)).toMatchObject({
+      chapterLabel: `Rolled Back ${catalogBooks.length}`,
+      percentage: 0.99,
+      localUpdatedAt: '2026-12-01T00:00:00.000Z',
+    });
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

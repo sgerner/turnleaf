@@ -26,7 +26,9 @@ const mocks = vi.hoisted(() => {
     changes: { changes: 0 },
   }));
   const db = {
+    beginTransaction: vi.fn(async () => ({ changes: { changes: 0 } })),
     close: vi.fn(async () => undefined),
+    commitTransaction: vi.fn(async () => ({ changes: { changes: 0 } })),
     getUrl: vi.fn(async () => ({ url: 'file:///data/data/app/databases/turnleafSQLite.db' })),
     execute: vi.fn<(statements: string, transaction?: boolean) => Promise<capSQLiteChanges>>(
       async () => ({ changes: { changes: 0 } }),
@@ -38,6 +40,7 @@ const mocks = vi.hoisted(() => {
     query: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ values: Record<string, unknown>[] }>
     >(async (statement: string) => ({ values: defaultPragmaRows(statement) })),
+    rollbackTransaction: vi.fn(async () => ({ changes: { changes: 0 } })),
     run: vi.fn<
       (statement: string, values?: unknown[]) => Promise<{ changes: { changes: number } }>
     >(async () => ({ changes: { changes: 1 } })),
@@ -67,7 +70,9 @@ const mocks = vi.hoisted(() => {
       isDatabase.mockImplementation(async () => ({ result: false }));
       deleteFile.mockImplementation(async () => undefined);
       executeSet.mockImplementation(async () => ({ changes: { changes: 0 } }));
+      db.beginTransaction.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.close.mockImplementation(async () => undefined);
+      db.commitTransaction.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.execute.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.getVersion.mockImplementation(async () => ({ version: databaseVersion }));
       db.isDBOpen.mockImplementation(async () => ({ result: false }));
@@ -75,6 +80,7 @@ const mocks = vi.hoisted(() => {
       db.query.mockImplementation(async (statement: string) => ({
         values: defaultPragmaRows(statement),
       }));
+      db.rollbackTransaction.mockImplementation(async () => ({ changes: { changes: 0 } }));
       db.run.mockImplementation(async () => ({ changes: { changes: 1 } }));
       sqlite.checkConnectionsConsistency.mockImplementation(async () => ({ result: true }));
       sqlite.closeConnection.mockImplementation(async () => undefined);
