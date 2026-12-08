@@ -4124,32 +4124,6 @@
     if (!hasCustomFontSize) session?.applyAppearance(readerAppearance());
   }
 
-  async function reopenSessionForFlowChange(): Promise<void> {
-    if (destroyed || !viewport) return;
-    const preservedCfi = location?.cfi ?? initialCfi;
-    const preservedXPath = location?.xpath ?? initialXPath;
-    const preservedPercentage = location?.percentage ?? initialPercentage;
-    const prior = session;
-    session = null;
-    prior?.destroy();
-    try {
-      await openReaderSession({
-        cfi: preservedCfi,
-        xpath: preservedXPath,
-        percentage: preservedPercentage,
-      });
-    } catch {
-      if (!destroyed) {
-        startupOpenFailed = true;
-        const failedSession = session as ReaderSession | null;
-        failedSession?.destroy();
-        session = null;
-        sessionReady = false;
-        openReaderError(t('reader.error.epubOpenFailed'));
-      }
-    }
-  }
-
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     const previousFlow = appearance.flow;
     if (patch.fontSize !== undefined) hasCustomFontSize = true;
@@ -4164,7 +4138,7 @@
         window.cancelAnimationFrame(appearanceFrame);
         appearanceFrame = null;
       }
-      void reopenSessionForFlowChange();
+      session?.applyAppearance(readerAppearance());
     } else if (deferSessionUpdate && typeof window.requestAnimationFrame === 'function') {
       if (appearanceFrame === null) {
         appearanceFrame = window.requestAnimationFrame(() => {
@@ -7036,6 +7010,10 @@
     if (selectedText && !hasSelectionDraft()) {
       session?.clearTextSelection();
       selectedText = null;
+      return;
+    }
+    if (appearance.flow === 'scrolled') {
+      handleReaderTap('center');
       return;
     }
     handleReaderTap(

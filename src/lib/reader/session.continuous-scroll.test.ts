@@ -469,9 +469,39 @@ describe('ReaderSession continuous scroll hooks and layout', () => {
     };
     const ok = await internal.moveToSectionPage(2, 4, internal.locationGeneration, 'ch1.xhtml');
     expect(ok).toBe(true);
-    // Should scroll vertically to targetPageIndex * layout.height (2 * 600 = 1200), not horizontally!
-    expect(harness.managerScrollToSpy).toHaveBeenCalledWith(0, 1200, true);
+    // Vertical scrolled mode scrolls container.scrollTop directly (2 * 600 = 1200) without manager.moveTo
+    expect(harness.container.scrollTop).toBe(1200);
+    expect(harness.container.scrollLeft).toBe(0);
     harness.session.destroy();
+
+    // Horizontal scrolled vertical-rl uses wrapped manager.moveTo -> absolute scrollTo with RTL offset
+    const verticalRlHarness = createScrolledSessionHarness({
+      axis: 'horizontal',
+      direction: 'rtl',
+      rtlScrollType: 'negative',
+      clientWidth: 800,
+      scrollWidth: 2400,
+      clientHeight: 600,
+      scrollHeight: 600,
+    });
+    const verticalRlInternal = verticalRlHarness.session as unknown as {
+      locationGeneration: number;
+      moveToSectionPage: (
+        targetPageIndex: number,
+        totalPages: number,
+        generation: number,
+        expectedHref: string | null,
+      ) => Promise<boolean>;
+    };
+    const rtlOk = await verticalRlInternal.moveToSectionPage(
+      1,
+      3,
+      verticalRlInternal.locationGeneration,
+      'ch1.xhtml',
+    );
+    expect(rtlOk).toBe(true);
+    expect(verticalRlHarness.managerScrollToSpy).toHaveBeenCalledWith(-800, 0, true);
+    verticalRlHarness.session.destroy();
   });
 
   it('restores saved tabindex, updates illustration fallback labels, and skips offscreen focus reloads in scrolled mode', () => {
@@ -595,6 +625,7 @@ describe('ReaderSession continuous scroll hooks and layout', () => {
     expect(internal.pendingReports.at(-1)?.userScroll).toBe(true);
 
     // 2. Jump sets scrolledExcursionAnchor; restore preserves it; page clears it
+    harness.container.scrollTop = 600;
     const jumpLoc = makeLocation('epubcfi(/6/4!/4/2/1:0)', 1, 'ch2.xhtml', 2, 5);
     internal.reportLocation(jumpLoc, 'jump', {
       cfi: 'epubcfi(/6/2!/4/2/1:0)',
@@ -630,8 +661,8 @@ describe('ReaderSession continuous scroll hooks and layout', () => {
 
     await harness.session.previous();
     expect(harness.displaySpy).toHaveBeenCalledWith('ch1.xhtml');
-    // ch1 has 4 pages with layout.height = 600 -> last page top = 3 * 600 = 1800
-    expect(harness.managerScrollToSpy).toHaveBeenCalledWith(0, 1800, true);
+    // ch1 has scrollHeight = 2400, clientHeight = 600 -> last page top = 1800
+    expect(harness.container.scrollTop).toBe(1800);
     harness.session.destroy();
   });
 
@@ -779,6 +810,7 @@ describe('ReaderSession continuous scroll hooks and layout', () => {
 
     // 2. Active excursion (jump to page 3): micro-scroll on same pageIndex emits 'restore'
     const jumpLanding = makeLocation('epubcfi(/6/2!/4/12/1:0)', 0, 'ch1.xhtml', 3, 4);
+    container.scrollTop = 1536;
     currentLoc = jumpLanding;
     (session as unknown as { current: Location }).current = jumpLanding;
     internal.reportLocation(jumpLanding, 'jump', {

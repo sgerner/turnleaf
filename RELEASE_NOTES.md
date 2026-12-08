@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: guard continuous scroll hooks, keyboard stepping, jumps, focus, and layout
+- fix(reader): implement in-session continuous scroll engine and single-column layout
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
