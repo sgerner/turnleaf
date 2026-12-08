@@ -1215,3 +1215,215 @@ it('leaves unconfirmed-uploads intact if persisting sync_queue conflict hold fai
   expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
   expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(1);
 });
+
+it('limits upload concurrency to 4 workers and serializes books sharing the same chapterId', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+
+  const books = [
+    { ...book, id: 'book-ch10-a', chapterId: 10 },
+    { ...book, id: 'book-ch10-b', chapterId: 10 },
+    { ...book, id: 'book-ch20', chapterId: 20 },
+    { ...book, id: 'book-ch30', chapterId: 30 },
+    { ...book, id: 'book-ch40', chapterId: 40 },
+    { ...book, id: 'book-ch50', chapterId: 50 },
+  ];
+  await database.reconcileBooks('server', books);
+  for (const [index, entry] of books.entries()) {
+    await database.saveLocalProgress(
+      entry,
+      `epubcfi(/6/2!/4/${index + 2})`,
+      `//body/p[${index + 2}]`,
+      0.1 * (index + 1),
+      index + 1,
+    );
+  }
+
+  let activeCount = 0;
+  let maxActiveCount = 0;
+  let sameChapterOverlap = false;
+  const activeChapters = new Set<number>();
+  const resolvers: Array<() => void> = [];
+
+  const saveProgress = vi.fn((progress: { chapterId?: number }) => {
+    activeCount += 1;
+    maxActiveCount = Math.max(maxActiveCount, activeCount);
+    if (typeof progress.chapterId === 'number') {
+      if (activeChapters.has(progress.chapterId)) {
+        sameChapterOverlap = true;
+      }
+      activeChapters.add(progress.chapterId);
+    }
+    return new Promise<void>((resolve) => {
+      resolvers.push(() => {
+        activeCount -= 1;
+        if (typeof progress.chapterId === 'number') {
+          activeChapters.delete(progress.chapterId);
+        }
+        resolve();
+      });
+    });
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  while (resolvers.length < 4) {
+    await Promise.resolve();
+  }
+  expect(activeCount).toBe(4);
+  expect(sameChapterOverlap).toBe(false);
+
+  // Drain all requests as they arrive.
+  let drained = 0;
+  while (drained < books.length) {
+    while (resolvers.length === drained) {
+      await Promise.resolve();
+    }
+    resolvers[drained]!();
+    drained += 1;
+    await Promise.resolve();
+  }
+  await flush;
+
+  expect(saveProgress).toHaveBeenCalledTimes(books.length);
+  expect(maxActiveCount).toBe(4);
+  expect(sameChapterOverlap).toBe(false);
+  expect(await database.getPendingSync('server')).toEqual([]);
+});
+
+it('dispatches queued books to free workers without waiting for a slow in-flight upload', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+
+  const books = Array.from({ length: 5 }, (_, index) => ({
+    ...book,
+    id: `book-fast-${index + 1}`,
+    chapterId: 100 + index,
+  }));
+  await database.reconcileBooks('server', books);
+  for (const [index, entry] of books.entries()) {
+    await database.saveLocalProgress(
+      entry,
+      `epubcfi(/6/2!/4/${index + 2})`,
+      `//body/p[${index + 2}]`,
+      0.1 * (index + 1),
+      index + 1,
+    );
+  }
+
+  let releaseSlowBook!: () => void;
+  let fifthCompletedResolve!: () => void;
+  const fifthCompleted = new Promise<void>((resolve) => {
+    fifthCompletedResolve = resolve;
+  });
+  let slowSettled = false;
+
+  const saveProgress = vi.fn((progress: { chapterId?: number }) => {
+    if (progress.chapterId === 100) {
+      return new Promise<void>((resolve) => {
+        releaseSlowBook = () => {
+          slowSettled = true;
+          resolve();
+        };
+      });
+    }
+    if (progress.chapterId === 104) {
+      fifthCompletedResolve();
+    }
+    return Promise.resolve();
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  await fifthCompleted;
+  expect(slowSettled).toBe(false);
+
+  releaseSlowBook();
+  await flush;
+  expect(saveProgress).toHaveBeenCalledTimes(5);
+  expect(await database.getPendingSync('server')).toEqual([]);
+});
+
+it('stops dispatching queued books beyond active workers on mid-pool transportDenied while settling in-flight uploads', async () => {
+  await database.saveServer({
+    id: 'server',
+    displayName: 'Test Server',
+    baseUrl: 'https://books.example.com',
+    credentialRef: 'server_api_key',
+    kavitaVersion: '0.8.4',
+    lastConnectedAt: '2026-09-07T00:00:00.000Z',
+  });
+
+  const books = Array.from({ length: 6 }, (_, index) => ({
+    ...book,
+    id: `book-td-${index + 1}`,
+    chapterId: 200 + index,
+  }));
+  await database.reconcileBooks('server', books);
+  for (const [index, entry] of books.entries()) {
+    await database.saveLocalProgress(
+      entry,
+      `epubcfi(/6/2!/4/${index + 2})`,
+      `//body/p[${index + 2}]`,
+      0.1 * (index + 1),
+      index + 1,
+    );
+  }
+
+  let releaseFirst!: () => void;
+  let firstStartedResolve!: () => void;
+  const firstStarted = new Promise<void>((resolve) => {
+    firstStartedResolve = resolve;
+  });
+
+  const saveProgress = vi.fn((progress: { chapterId?: number }) => {
+    if (progress.chapterId === 200) {
+      firstStartedResolve();
+      return new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+    }
+    if (progress.chapterId === 201) {
+      return Promise.reject(new KavitaError('No network connection.', 'network', undefined, true));
+    }
+    return Promise.resolve();
+  });
+
+  const flush = flushProgress({ saveProgress } as never, 'server');
+  await firstStarted;
+  // Let the transportDenied worker settle before releasing book 1.
+  for (let i = 0; i < 10; i += 1) {
+    await Promise.resolve();
+  }
+  releaseFirst();
+  await expect(flush).resolves.toBeUndefined();
+
+  // Books 5 and 6 (chapters 204 and 205) must never have been dispatched.
+  const calledChapters = saveProgress.mock.calls.map(
+    (call) => (call[0] as { chapterId?: number }).chapterId,
+  );
+  expect(calledChapters).not.toContain(204);
+  expect(calledChapters).not.toContain(205);
+  expect(calledChapters).toContain(200);
+
+  const pending = await database.getPendingSync('server');
+  expect(pending.map((item) => item.bookId)).toContain('book-td-2');
+  expect(pending.map((item) => item.bookId)).toContain('book-td-5');
+  expect(pending.map((item) => item.bookId)).toContain('book-td-6');
+  expect(pending.map((item) => item.bookId)).not.toContain('book-td-1');
+  await expect(database.getSyncStatus('server')).resolves.toMatchObject({
+    pendingCount: pending.length,
+    failedCount: 0,
+    lastError: null,
+  });
+});

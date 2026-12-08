@@ -29,9 +29,22 @@ export interface SyncStorageEpoch {
   serverGeneration: number;
 }
 
+interface PendingNativeJournalMutation {
+  mutator: (draft: Map<string, UnconfirmedUpload>) => boolean;
+  resetWithoutRead?: boolean | undefined;
+  serverId?: string | undefined;
+  expectedEpoch?: SyncStorageEpoch | undefined;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
+const BASE64_CHUNK_SIZE = 0x8000;
 const anonymousFallbackUploads = new Map<string, UnconfirmedUpload>();
 let nativeJournal: Map<string, UnconfirmedUpload> | null = null;
 let nativeJournalQueue: Promise<void> = Promise.resolve();
+let nativeSyncDirectoryReady = false;
+let pendingNativeMutations: PendingNativeJournalMutation[] = [];
+let nativeJournalDrainScheduled = false;
 let storageGeneration = 0;
 const serverGenerations = new Map<string, number>();
 
@@ -92,11 +105,12 @@ function isUnconfirmedUpload(value: unknown): value is UnconfirmedUpload {
 
 function encodeBase64Utf8(text: string): string {
   const bytes = new TextEncoder().encode(text);
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_SIZE) {
+    const slice = bytes.subarray(offset, offset + BASE64_CHUNK_SIZE);
+    chunks.push(String.fromCharCode(...slice));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 function decodeJournalRaw(raw: string | null): string | null {
@@ -205,6 +219,7 @@ async function ensureNativeJournal(): Promise<Map<string, UnconfirmedUpload>> {
 }
 
 async function ensureNativeSyncDirectory(): Promise<void> {
+  if (nativeSyncDirectoryReady) return;
   try {
     await Filesystem.mkdir({
       path: UNCONFIRMED_SYNC_DIRECTORY,
@@ -214,13 +229,10 @@ async function ensureNativeSyncDirectory(): Promise<void> {
   } catch (error) {
     if (!isDirectoryExistsError(error)) throw error;
   }
+  nativeSyncDirectoryReady = true;
 }
 
-async function writeNativeSnapshotAtomically(
-  snapshot: Record<string, UnconfirmedUpload>,
-): Promise<void> {
-  await ensureNativeSyncDirectory();
-  const encoded = encodeBase64Utf8(JSON.stringify(snapshot));
+async function writeNativeSnapshotPayload(encoded: string): Promise<void> {
   if (typeof Filesystem.rename === 'function') {
     try {
       await Filesystem.writeFile({
@@ -249,37 +261,98 @@ async function writeNativeSnapshotAtomically(
   });
 }
 
-async function mutateNativeJournal(
-  mutator: (draft: Map<string, UnconfirmedUpload>) => boolean,
-  options?: {
-    resetWithoutRead?: boolean;
-    serverId?: string;
-    expectedEpoch?: SyncStorageEpoch;
-  },
+async function writeNativeSnapshotAtomically(
+  snapshot: Record<string, UnconfirmedUpload>,
 ): Promise<void> {
-  await enqueueNativeJournal(async () => {
-    if (
-      options?.expectedEpoch !== undefined &&
-      options.serverId !== undefined &&
-      !isSyncStorageEpochCurrent(options.serverId, options.expectedEpoch)
-    ) {
-      return;
+  const usedCachedDirectory = nativeSyncDirectoryReady;
+  await ensureNativeSyncDirectory();
+  const encoded = encodeBase64Utf8(JSON.stringify(snapshot));
+  try {
+    await writeNativeSnapshotPayload(encoded);
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      nativeSyncDirectoryReady = false;
+      if (usedCachedDirectory) {
+        await ensureNativeSyncDirectory();
+        await writeNativeSnapshotPayload(encoded);
+        return;
+      }
     }
-    const current = options?.resetWithoutRead
+    throw error;
+  }
+}
+
+function isMutationEpochCurrent(entry: PendingNativeJournalMutation): boolean {
+  return (
+    entry.expectedEpoch === undefined ||
+    entry.serverId === undefined ||
+    isSyncStorageEpochCurrent(entry.serverId, entry.expectedEpoch)
+  );
+}
+
+async function drainPendingNativeMutations(): Promise<void> {
+  await Promise.resolve();
+  const batch = pendingNativeMutations;
+  pendingNativeMutations = [];
+  nativeJournalDrainScheduled = false;
+  if (batch.length === 0) return;
+
+  const activeEntries: PendingNativeJournalMutation[] = [];
+  for (const entry of batch) {
+    if (isMutationEpochCurrent(entry)) {
+      activeEntries.push(entry);
+    } else {
+      entry.resolve();
+    }
+  }
+  if (activeEntries.length === 0) return;
+
+  const skipDiskRead = activeEntries.some((entry) => entry.resetWithoutRead);
+  let current: Map<string, UnconfirmedUpload>;
+  try {
+    current = skipDiskRead
       ? (nativeJournal ?? new Map<string, UnconfirmedUpload>())
       : await loadNativeJournalLocked();
-    if (
-      options?.expectedEpoch !== undefined &&
-      options.serverId !== undefined &&
-      !isSyncStorageEpochCurrent(options.serverId, options.expectedEpoch)
-    ) {
+  } catch (error) {
+    for (const entry of activeEntries) {
+      if (isMutationEpochCurrent(entry)) {
+        entry.reject(error);
+      } else {
+        entry.resolve();
+      }
+    }
+    return;
+  }
+
+  const currentEntries: PendingNativeJournalMutation[] = [];
+  for (const entry of activeEntries) {
+    if (isMutationEpochCurrent(entry)) {
+      currentEntries.push(entry);
+    } else {
+      entry.resolve();
+    }
+  }
+  if (currentEntries.length === 0) return;
+
+  try {
+    const draft = new Map(current);
+    let changed = false;
+    let forceFlush = false;
+    for (const entry of currentEntries) {
+      if (entry.mutator(draft)) {
+        changed = true;
+      }
+      if (entry.resetWithoutRead) {
+        forceFlush = true;
+      }
+    }
+    if (!changed && !forceFlush) {
+      for (const entry of currentEntries) entry.resolve();
       return;
     }
-    const draft = new Map(current);
-    const changed = mutator(draft);
-    if (!changed && !options?.resetWithoutRead) return;
     if (!hasNativeJournalFilesystem()) {
       nativeJournal = draft;
+      for (const entry of currentEntries) entry.resolve();
       return;
     }
 
@@ -298,7 +371,11 @@ async function mutateNativeJournal(
           throw error;
         }
       }
+      if (forceFlush) {
+        nativeSyncDirectoryReady = false;
+      }
       nativeJournal = draft;
+      for (const entry of currentEntries) entry.resolve();
       return;
     }
 
@@ -308,6 +385,33 @@ async function mutateNativeJournal(
       if (!isNodeTestWithoutFilesystemMock(error)) throw error;
     }
     nativeJournal = draft;
+    for (const entry of currentEntries) entry.resolve();
+  } catch (error) {
+    for (const entry of currentEntries) entry.reject(error);
+  }
+}
+
+function mutateNativeJournal(
+  mutator: (draft: Map<string, UnconfirmedUpload>) => boolean,
+  options?: {
+    resetWithoutRead?: boolean;
+    serverId?: string;
+    expectedEpoch?: SyncStorageEpoch;
+  },
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    pendingNativeMutations.push({
+      mutator,
+      resetWithoutRead: options?.resetWithoutRead,
+      serverId: options?.serverId,
+      expectedEpoch: options?.expectedEpoch,
+      resolve,
+      reject,
+    });
+    if (!nativeJournalDrainScheduled) {
+      nativeJournalDrainScheduled = true;
+      void enqueueNativeJournal(drainPendingNativeMutations);
+    }
   });
 }
 
@@ -476,6 +580,7 @@ export async function rekeyUnconfirmedUploads(
  */
 export async function clearUnconfirmedUploads(serverId?: string): Promise<void> {
   advanceSyncStorageEpoch(serverId);
+  nativeSyncDirectoryReady = false;
   const prefix = serverId === undefined ? null : `${serverId}\0`;
   if (!Capacitor.isNativePlatform()) {
     if (prefix === null) {

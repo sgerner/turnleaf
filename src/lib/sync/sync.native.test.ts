@@ -374,58 +374,69 @@ it('stops between queued books via beforeNativeRequest when connectivity drops w
   const { KavitaClient } = await import('../kavita/client');
   const { flushProgress } = await import('./sync');
 
-  const secondBook = {
-    ...book,
-    id: 'primary:1:30',
-    chapterId: 30,
-    title: 'Native Book Two',
-  };
-  const thirdBook = {
-    ...book,
-    id: 'primary:1:31',
-    chapterId: 31,
-    title: 'Native Book Three',
-  };
+  const queuedBooks = [
+    book,
+    ...[30, 31, 32, 33, 34].map((chapterId, index) => ({
+      ...book,
+      id: `primary:1:${chapterId}`,
+      chapterId,
+      title: `Native Book ${index + 2}`,
+    })),
+  ];
 
   await saveServer(server);
-  await reconcileBooks(server.id, [book, secondBook, thirdBook]);
-  await saveLocalProgress(book, 'epubcfi(/6/2!/4/12)', '//body/p[12]', 0.35);
-  await saveLocalProgress(secondBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.2);
-  await saveLocalProgress(thirdBook, 'epubcfi(/6/6!/4/8)', '//body/p[8]', 0.5);
+  await reconcileBooks(server.id, queuedBooks);
+  for (const [index, entry] of queuedBooks.entries()) {
+    await saveLocalProgress(
+      entry,
+      `epubcfi(/6/${(index + 1) * 2}!/4/${(index + 1) * 4})`,
+      `//body/p[${(index + 1) * 4}]`,
+      0.1 * (index + 1),
+    );
+  }
 
   let online = true;
   let gateCalls = 0;
-  nativeEnv.httpRequest.mockImplementation(async () => {
-    if (nativeEnv.httpRequest.mock.calls.length === 1) {
-      online = false;
-    }
-    return { status: 200, headers: {}, url: '', data: '' };
-  });
+  nativeEnv.httpRequest.mockImplementation(async () => ({
+    status: 200,
+    headers: {},
+    url: '',
+    data: '',
+  }));
 
   const client = new KavitaClient(server.baseUrl, 'native-key', async () => {
     gateCalls += 1;
-    return online;
+    if (!online) return false;
+    if (gateCalls === 1) {
+      online = false;
+    }
+    return true;
   });
   await expect(flushProgress(client, server.id)).resolves.toBeUndefined();
 
-  // First book uploaded and confirmed; second book denied by beforeNativeRequest; third book never visited.
+  // First book uploaded and confirmed; subsequent active-wave workers denied by beforeNativeRequest;
+  // tail queued books beyond the 4-worker pool are never visited.
   expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(1);
-  expect(gateCalls).toBe(2);
+  expect(gateCalls).toBeGreaterThanOrEqual(2);
+  expect(gateCalls).toBeLessThanOrEqual(4);
   const stillPending = await getPendingSync(server.id);
-  expect(stillPending.map((item) => item.bookId)).toEqual([secondBook.id, thirdBook.id]);
+  expect(stillPending.map((item) => item.bookId)).toEqual(
+    queuedBooks.slice(1).map((entry) => entry.id),
+  );
   await expect(getSyncStatus(server.id)).resolves.toMatchObject({
-    pendingCount: 2,
+    pendingCount: queuedBooks.length - 1,
     failedCount: 0,
     lastError: null,
   });
 
   online = true;
   await expect(flushProgress(client, server.id)).resolves.toBeUndefined();
-  expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(3);
+  expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(queuedBooks.length);
   expect(await getPendingSync(server.id)).toEqual([]);
-  expect(await getReadingState(thirdBook.id)).toMatchObject({
-    cfi: 'epubcfi(/6/6!/4/8)',
-    xpath: '//body/p[8]',
+  const lastBook = queuedBooks[queuedBooks.length - 1]!;
+  expect(await getReadingState(lastBook.id)).toMatchObject({
+    cfi: 'epubcfi(/6/12!/4/24)',
+    xpath: '//body/p[24]',
     pendingSync: false,
   });
 });
@@ -565,84 +576,97 @@ it.each(['mkdir-after-post', 'write-after-post', 'rename-after-post'] as const)(
     let mkdirCalls = 0;
     let writeCalls = 0;
     let renameCalls = 0;
-    if (faultKind === 'mkdir-after-post') {
-      vi.mocked(Filesystem.mkdir).mockImplementation(async (opts) => {
-        mkdirCalls += 1;
-        if (mkdirCalls === 2) {
-          throw new Error('EACCES: post-POST mkdir failed');
-        }
-        return baseMkdir(opts);
+    try {
+      if (faultKind === 'mkdir-after-post') {
+        vi.mocked(Filesystem.writeFile).mockImplementation(async (opts) => {
+          writeCalls += 1;
+          if (writeCalls === 2) {
+            throw new Error('ENOENT: sync directory missing');
+          }
+          return baseWriteFile(opts);
+        });
+        vi.mocked(Filesystem.mkdir).mockImplementation(async (opts) => {
+          mkdirCalls += 1;
+          if (mkdirCalls === 2) {
+            throw new Error('EACCES: post-POST mkdir failed');
+          }
+          return baseMkdir(opts);
+        });
+      } else if (faultKind === 'write-after-post') {
+        vi.mocked(Filesystem.writeFile).mockImplementation(async (opts) => {
+          writeCalls += 1;
+          if (writeCalls === 2) {
+            // Simulate partial/corrupt staging write before ENOSPC.
+            const partialTarget = join(nativeEnv.dataDir, opts.path);
+            mkdirSync(dirname(partialTarget), { recursive: true });
+            writeFileSync(partialTarget, '{corrupt', 'utf8');
+            throw new Error('ENOSPC: post-POST receipt write failed');
+          }
+          return baseWriteFile(opts);
+        });
+      } else {
+        vi.mocked(Filesystem.rename).mockImplementation(async (opts) => {
+          renameCalls += 1;
+          if (renameCalls === 2) {
+            throw new Error('EIO: post-POST rename failed');
+          }
+          return baseRename(opts);
+        });
+      }
+      nativeEnv.failConfirmSyncOnce = true;
+
+      // Process #1: pre-POST intent persists, POST succeeds (postCount === 1), receipt write fails -> confirmSync withheld.
+      await expect(
+        flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+      ).rejects.toThrow('1 reading progress item failed to sync.');
+
+      expect(postCount).toBe(1);
+      expect(getCount).toBe(0);
+      expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+      expect(existsSync(join(nativeEnv.dataDir, `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`))).toBe(false);
+      expect(await dbProcess1.getPendingSync(server.id)).toHaveLength(1);
+
+      // Fresh process #2: reconciles surviving intent via GET, upgrades to durable receipt without re-POSTing, then hits confirmSync SQLITE_BUSY.
+      resetNativeProcess();
+
+      const dbProcess2 = await import('../database/database');
+      const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+      const { flushProgress: flushProcess2 } = await import('./sync');
+
+      await expect(
+        flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+      ).rejects.toThrow('1 reading progress item failed to sync.');
+
+      expect(postCount).toBe(1);
+      expect(getCount).toBe(1);
+      expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+      expect(await dbProcess2.getPendingSync(server.id)).toHaveLength(1);
+
+      // Fresh process #3: durable receipt confirms locally without another GET or POST.
+      resetNativeProcess();
+
+      const dbProcess3 = await import('../database/database');
+      const { KavitaClient: ClientProcess3 } = await import('../kavita/client');
+      const { flushProgress: flushProcess3 } = await import('./sync');
+
+      await expect(
+        flushProcess3(new ClientProcess3(server.baseUrl, 'native-key'), server.id),
+      ).resolves.toBeUndefined();
+
+      expect(postCount).toBe(1);
+      expect(getCount).toBe(1);
+      expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+      expect(await dbProcess3.getPendingSync(server.id)).toEqual([]);
+      expect(await dbProcess3.getReadingState(book.id)).toMatchObject({
+        cfi: 'epubcfi(/6/2!/4/16)',
+        xpath: '//body/p[16]',
+        pendingSync: false,
       });
-    } else if (faultKind === 'write-after-post') {
-      vi.mocked(Filesystem.writeFile).mockImplementation(async (opts) => {
-        writeCalls += 1;
-        if (writeCalls === 2) {
-          // Simulate partial/corrupt staging write before ENOSPC.
-          const partialTarget = join(nativeEnv.dataDir, opts.path);
-          mkdirSync(dirname(partialTarget), { recursive: true });
-          writeFileSync(partialTarget, '{corrupt', 'utf8');
-          throw new Error('ENOSPC: post-POST receipt write failed');
-        }
-        return baseWriteFile(opts);
-      });
-    } else {
-      vi.mocked(Filesystem.rename).mockImplementation(async (opts) => {
-        renameCalls += 1;
-        if (renameCalls === 2) {
-          throw new Error('EIO: post-POST rename failed');
-        }
-        return baseRename(opts);
-      });
+    } finally {
+      vi.mocked(Filesystem.mkdir).mockImplementation(baseMkdir);
+      vi.mocked(Filesystem.writeFile).mockImplementation(baseWriteFile);
+      vi.mocked(Filesystem.rename).mockImplementation(baseRename);
     }
-    nativeEnv.failConfirmSyncOnce = true;
-
-    // Process #1: pre-POST intent persists, POST succeeds (postCount === 1), receipt write fails -> confirmSync withheld.
-    await expect(
-      flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
-    ).rejects.toThrow('1 reading progress item failed to sync.');
-
-    expect(postCount).toBe(1);
-    expect(getCount).toBe(0);
-    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
-    expect(existsSync(join(nativeEnv.dataDir, `${UNCONFIRMED_SYNC_FILE_PATH}.tmp`))).toBe(false);
-    expect(await dbProcess1.getPendingSync(server.id)).toHaveLength(1);
-
-    // Fresh process #2: reconciles surviving intent via GET, upgrades to durable receipt without re-POSTing, then hits confirmSync SQLITE_BUSY.
-    resetNativeProcess();
-
-    const dbProcess2 = await import('../database/database');
-    const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
-    const { flushProgress: flushProcess2 } = await import('./sync');
-
-    await expect(
-      flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
-    ).rejects.toThrow('1 reading progress item failed to sync.');
-
-    expect(postCount).toBe(1);
-    expect(getCount).toBe(1);
-    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
-    expect(await dbProcess2.getPendingSync(server.id)).toHaveLength(1);
-
-    // Fresh process #3: durable receipt confirms locally without another GET or POST.
-    resetNativeProcess();
-
-    const dbProcess3 = await import('../database/database');
-    const { KavitaClient: ClientProcess3 } = await import('../kavita/client');
-    const { flushProgress: flushProcess3 } = await import('./sync');
-
-    await expect(
-      flushProcess3(new ClientProcess3(server.baseUrl, 'native-key'), server.id),
-    ).resolves.toBeUndefined();
-
-    expect(postCount).toBe(1);
-    expect(getCount).toBe(1);
-    expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
-    expect(await dbProcess3.getPendingSync(server.id)).toEqual([]);
-    expect(await dbProcess3.getReadingState(book.id)).toMatchObject({
-      cfi: 'epubcfi(/6/2!/4/16)',
-      xpath: '//body/p[16]',
-      pendingSync: false,
-    });
   },
 );
 
@@ -1311,5 +1335,244 @@ it('deletes unconfirmed upload receipts when reconcileBooks disables syncProgres
   expect(await db.getPendingSync(server.id)).toEqual([]);
   expect(await db.getReadingState('primary:1:10:501')).toMatchObject({
     pendingSync: false,
+  });
+});
+
+it('coalesces overlapping native journal mutations into one atomic write and never resolves before disk persistence', async () => {
+  const { Filesystem } = await import('@capacitor/filesystem');
+  const { deleteUnconfirmedUpload, getUnconfirmedUpload, recordUnconfirmedUpload } =
+    await import('./unconfirmed-uploads');
+
+  const baseWriteFile = vi.mocked(Filesystem.writeFile).getMockImplementation()!;
+  const baseRename = vi.mocked(Filesystem.rename).getMockImplementation()!;
+
+  let writeCalls = 0;
+  let renameCalls = 0;
+  let firstWriteStartedResolve!: () => void;
+  const firstWriteStarted = new Promise<void>((resolve) => {
+    firstWriteStartedResolve = resolve;
+  });
+  let releaseFirstWrite!: () => void;
+  const firstWriteGate = new Promise<void>((resolve) => {
+    releaseFirstWrite = resolve;
+  });
+  let secondRenameCompleted = false;
+
+  vi.mocked(Filesystem.writeFile).mockImplementation(async (opts) => {
+    writeCalls += 1;
+    if (writeCalls === 1) {
+      firstWriteStartedResolve();
+      await firstWriteGate;
+    }
+    return baseWriteFile(opts);
+  });
+  vi.mocked(Filesystem.rename).mockImplementation(async (opts) => {
+    renameCalls += 1;
+    const result = await baseRename(opts);
+    if (renameCalls === 2) {
+      secondRenameCompleted = true;
+    }
+    return result;
+  });
+
+  try {
+    const firstWrite = recordUnconfirmedUpload(server.id, 'book-a', {
+      status: 'intent',
+      revision: 1,
+      updatedAt: '2026-09-07T00:00:00.000Z',
+      payload: '{"chapterId":1,"pageNum":1}',
+    });
+    await firstWriteStarted;
+
+    // Enqueue 3 overlapping mutations while the first filesystem write is active.
+    const resolvedBeforeRename: string[] = [];
+    const writeB = recordUnconfirmedUpload(server.id, 'book-b', {
+      status: 'intent',
+      revision: 1,
+      updatedAt: '2026-09-07T00:00:01.000Z',
+      payload: '{"chapterId":2,"pageNum":2}',
+    }).then(() => {
+      if (!secondRenameCompleted) resolvedBeforeRename.push('book-b');
+    });
+    const writeC = recordUnconfirmedUpload(server.id, 'book-c', {
+      status: 'accepted',
+      revision: 1,
+      updatedAt: '2026-09-07T00:00:02.000Z',
+      payload: '{"chapterId":3,"pageNum":3}',
+      serverUpdatedAt: '2026-09-07T00:00:03.000Z',
+    }).then(() => {
+      if (!secondRenameCompleted) resolvedBeforeRename.push('book-c');
+    });
+    const deleteA = deleteUnconfirmedUpload(server.id, 'book-a').then(() => {
+      if (!secondRenameCompleted) resolvedBeforeRename.push('delete-a');
+    });
+
+    releaseFirstWrite();
+    await Promise.all([firstWrite, writeB, writeC, deleteA]);
+
+    expect(writeCalls).toBe(2);
+    expect(renameCalls).toBe(2);
+    expect(resolvedBeforeRename).toEqual([]);
+    expect(await getUnconfirmedUpload(server.id, 'book-a')).toBeUndefined();
+    expect(await getUnconfirmedUpload(server.id, 'book-b')).toMatchObject({ status: 'intent' });
+    expect(await getUnconfirmedUpload(server.id, 'book-c')).toMatchObject({ status: 'accepted' });
+
+    // Verify failure propagation: when a coalesced write fails, all callers reject and in-memory state stays unchanged.
+    vi.mocked(Filesystem.writeFile).mockRejectedValueOnce(new Error('ENOSPC: disk full'));
+    const failD = recordUnconfirmedUpload(server.id, 'book-d', {
+      status: 'intent',
+      revision: 1,
+      updatedAt: '2026-09-07T00:00:04.000Z',
+      payload: '{"chapterId":4,"pageNum":4}',
+    });
+    const failE = recordUnconfirmedUpload(server.id, 'book-e', {
+      status: 'intent',
+      revision: 1,
+      updatedAt: '2026-09-07T00:00:05.000Z',
+      payload: '{"chapterId":5,"pageNum":5}',
+    });
+    await expect(failD).rejects.toThrow('ENOSPC: disk full');
+    await expect(failE).rejects.toThrow('ENOSPC: disk full');
+    expect(await getUnconfirmedUpload(server.id, 'book-d')).toBeUndefined();
+    expect(await getUnconfirmedUpload(server.id, 'book-e')).toBeUndefined();
+  } finally {
+    vi.mocked(Filesystem.writeFile).mockImplementation(baseWriteFile);
+    vi.mocked(Filesystem.rename).mockImplementation(baseRename);
+  }
+});
+
+it('caches native directory creation once per cold session, resets on clearUnconfirmedUploads, and runs getActivePendingSyncItem once per fresh book', async () => {
+  const { Filesystem } = await import('@capacitor/filesystem');
+  const db = await import('../database/database');
+  const { KavitaClient } = await import('../kavita/client');
+  const { clearUnconfirmedUploads, flushProgress } = await import('./sync');
+
+  let activeItemQueries = 0;
+  const baseAdapterFactory = nativeEnv.createAdapter!;
+  nativeEnv.createAdapter = () => {
+    const adapter = baseAdapterFactory() as {
+      query: (statement: string, values?: unknown[]) => Promise<{ values: unknown[] }>;
+    };
+    return {
+      ...adapter,
+      async query(statement: string, values?: unknown[]) {
+        if (statement.includes('sync_queue.book_id=? AND sync_queue.revision=?')) {
+          activeItemQueries += 1;
+        }
+        return adapter.query(statement, values);
+      },
+    };
+  };
+
+  const books = Array.from({ length: 6 }, (_, index) => ({
+    ...book,
+    id: `primary:1:${100 + index}`,
+    chapterId: 100 + index,
+    title: `Batch Book ${index + 1}`,
+  }));
+
+  await db.saveServer(server);
+  await db.reconcileBooks(server.id, books);
+  for (const [index, entry] of books.entries()) {
+    await db.saveLocalProgress(
+      entry,
+      `epubcfi(/6/2!/4/${index + 2})`,
+      `//body/p[${index + 2}]`,
+      0.1 * (index + 1),
+    );
+  }
+
+  vi.mocked(Filesystem.mkdir).mockClear();
+  nativeEnv.httpRequest.mockResolvedValue({ status: 200, headers: {}, url: '', data: '' });
+
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+
+  expect(vi.mocked(Filesystem.mkdir)).toHaveBeenCalledTimes(1);
+  expect(activeItemQueries).toBe(books.length);
+  expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(books.length);
+
+  // Clearing unconfirmed uploads resets the directory cache so the next write re-verifies the directory.
+  await clearUnconfirmedUploads(server.id);
+  await db.saveLocalProgress(books[0]!, 'epubcfi(/6/2!/4/50)', '//body/p[50]', 0.5);
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+  expect(vi.mocked(Filesystem.mkdir)).toHaveBeenCalledTimes(2);
+});
+
+it('isolates SQLITE_BUSY on one book during a concurrent native flush and recovers on retry without duplicate POSTs', async () => {
+  const dbProcess1 = await import('../database/database');
+  const { KavitaClient: ClientProcess1 } = await import('../kavita/client');
+  const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress: flushProcess1 } = await import('./sync');
+
+  const books = Array.from({ length: 6 }, (_, index) => ({
+    ...book,
+    id: `primary:1:${200 + index}`,
+    chapterId: 200 + index,
+    title: `Concurrent Book ${index + 1}`,
+  }));
+
+  await dbProcess1.saveServer(server);
+  await dbProcess1.reconcileBooks(server.id, books);
+  for (const [index, entry] of books.entries()) {
+    await dbProcess1.saveLocalProgress(
+      entry,
+      `epubcfi(/6/2!/4/${index + 2})`,
+      `//body/p[${index + 2}]`,
+      0.1 * (index + 1),
+    );
+  }
+
+  nativeEnv.httpRequest.mockResolvedValue({ status: 200, headers: {}, url: '', data: '' });
+  nativeEnv.failConfirmSyncOnce = true;
+
+  await expect(
+    flushProcess1(new ClientProcess1(server.baseUrl, 'native-key'), server.id),
+  ).rejects.toThrow('1 reading progress item failed to sync.');
+
+  expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(books.length);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(true);
+  expect(await dbProcess1.getPendingSync(server.id)).toHaveLength(1);
+
+  // Restart process and retry: busy book confirms from its durable receipt with zero extra POSTs.
+  resetNativeProcess();
+  const dbProcess2 = await import('../database/database');
+  const { KavitaClient: ClientProcess2 } = await import('../kavita/client');
+  const { flushProgress: flushProcess2 } = await import('./sync');
+
+  await expect(
+    flushProcess2(new ClientProcess2(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+
+  expect(nativeEnv.httpRequest).toHaveBeenCalledTimes(books.length);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+  expect(await dbProcess2.getPendingSync(server.id)).toEqual([]);
+});
+
+it('round-trips large multi-byte UTF-8 journal payloads through chunked base64 encoding', async () => {
+  const { recordUnconfirmedUpload } = await import('./unconfirmed-uploads');
+  const largePayload = JSON.stringify({
+    chapterId: 99,
+    pageNum: 42,
+    bookScrollId: `//body/p[${'日本語📖'.repeat(4000)}]`,
+  });
+
+  await recordUnconfirmedUpload(server.id, 'primary:1:99', {
+    status: 'accepted',
+    revision: 1,
+    updatedAt: '2026-09-07T00:00:00.000Z',
+    payload: largePayload,
+    serverUpdatedAt: '2026-09-07T00:00:01.000Z',
+  });
+
+  resetNativeProcess();
+  const { getUnconfirmedUpload } = await import('./unconfirmed-uploads');
+  const reloaded = await getUnconfirmedUpload(server.id, 'primary:1:99');
+  expect(reloaded).toMatchObject({
+    status: 'accepted',
+    revision: 1,
+    payload: largePayload,
   });
 });

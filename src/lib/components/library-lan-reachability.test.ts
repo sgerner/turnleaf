@@ -2235,7 +2235,7 @@ describe('LAN transport and Kavita reachability component journeys', () => {
         fixture!.uploads.length === 2 &&
         harness.database!.prepare('SELECT * FROM sync_queue').all().length === 0,
     );
-    expect(fixture.uploads.map((item) => item.chapterId)).toEqual([101, 202]);
+    expect(fixture.uploads.map((item) => item.chapterId).sort((a, b) => a - b)).toEqual([101, 202]);
     expect(harness.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
     vi.mocked(CapacitorHttp.request).mockImplementation(defaultNativeRequest);
   });

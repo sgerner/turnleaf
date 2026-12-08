@@ -3435,19 +3435,20 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
   it('bounds manual reader sync to disconnect generation, skips markSyncFailure on stopped flushes, and preserves kavitaUnreachable on empty flushes', async () => {
     nativeRuntime.enabled = true;
-    const secondBook: BookRecord = {
+    const extraBooks: BookRecord[] = [11, 12, 13, 14].map((chapterId, index) => ({
       ...seededBook,
-      id: 'server-1:2:11',
-      seriesId: 2,
-      volumeId: 2,
-      chapterId: 11,
-      title: 'Worlds of Exile and Illusion',
-      downloadPath: 'books/book-2.epub',
-    };
-    await reconcileBooks(server.id, [seededBook, secondBook]);
+      id: `server-1:${index + 2}:${chapterId}`,
+      seriesId: index + 2,
+      volumeId: index + 2,
+      chapterId,
+      title: `Worlds of Exile and Illusion ${index + 1}`,
+      downloadPath: `books/book-${index + 2}.epub`,
+    }));
+    const allBooks = [seededBook, ...extraBooks];
+    await reconcileBooks(server.id, allBooks);
 
     let failSeries = false;
-    let holdFirstUpload = false;
+    let holdWaveRemaining = 0;
     const firstUploadStarted = deferred<void>();
     const releaseFirstUpload = deferred<void>();
     let uploadedChapterIds: number[] = [];
@@ -3471,33 +3472,48 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
             url: options.url,
             data: [
               seriesListItem(0),
-              { id: 2, libraryId: 1, name: secondBook.title, format: 3, pages: 100, pagesRead: 0 },
+              ...extraBooks.map((entry) => ({
+                id: entry.seriesId,
+                libraryId: 1,
+                name: entry.title,
+                format: 3,
+                pages: 100,
+                pagesRead: 0,
+              })),
             ],
           };
         }
         if (url.pathname === '/api/Series/series-detail') {
           const seriesId = Number(url.searchParams.get('seriesId'));
+          const matchedExtra = extraBooks.find((entry) => entry.seriesId === seriesId);
           return {
             status: 200,
             headers: {},
             url: options.url,
             data:
-              seriesId === 1
+              seriesId === 1 || !matchedExtra
                 ? seriesDetailPayload(0)
                 : {
                     volumes: [
                       {
-                        id: 2,
+                        id: matchedExtra.volumeId,
                         chapters: [
                           {
-                            id: 11,
-                            volumeId: 2,
-                            title: secondBook.title,
-                            titleName: secondBook.title,
+                            id: matchedExtra.chapterId,
+                            volumeId: matchedExtra.volumeId,
+                            title: matchedExtra.title,
+                            titleName: matchedExtra.title,
                             pages: 100,
                             pagesRead: 0,
                             format: 3,
-                            files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                            files: [
+                              {
+                                id: matchedExtra.seriesId,
+                                format: 3,
+                                extension: '.epub',
+                                bytes: 2048,
+                              },
+                            ],
                           },
                         ],
                       },
@@ -3524,9 +3540,11 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         if (url.pathname === '/api/Reader/progress') {
           const bodyData = options.data as { chapterId?: number } | undefined;
           const chapterId = Number(bodyData?.chapterId ?? 0);
-          if (holdFirstUpload) {
-            holdFirstUpload = false;
-            firstUploadStarted.resolve();
+          if (holdWaveRemaining > 0) {
+            holdWaveRemaining -= 1;
+            if (holdWaveRemaining === 0) {
+              firstUploadStarted.resolve();
+            }
             await releaseFirstUpload.promise;
           }
           uploadedChapterIds.push(chapterId);
@@ -3562,54 +3580,65 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() => latestReaderProps?.onSyncLatest !== undefined);
     expect(target.textContent).not.toContain('Kavita could not be reached.');
 
-    // 2) Queue two local progress updates, start manual reader sync, hold item 1 across disconnect + reconnect.
+    // 2) Queue 5 local progress updates, start manual reader sync, hold the 4-worker wave across disconnect + reconnect.
     uploadedChapterIds = [];
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/4)', '//body/p[4]', 0.4, 1);
-    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/6)', '//body/p[6]', 0.6, 1);
-    holdFirstUpload = true;
+    for (const [index, entry] of allBooks.entries()) {
+      await saveLocalProgress(
+        entry,
+        `epubcfi(/6/${(index + 2) * 2}!/4/${(index + 2) * 2})`,
+        `//body/p[${(index + 2) * 2}]`,
+        0.1 * (index + 1),
+        1,
+      );
+    }
+    holdWaveRemaining = 4;
 
     const manualSyncPromise = latestReaderProps!.onSyncLatest!(true);
-    await firstUploadStarted.promise;
+    try {
+      await firstUploadStarted.promise;
 
-    // Disconnect while item 1 is mid-flight -> item 2 must NOT be marked failed.
-    networkConnected = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
+      // Disconnect while the 4-worker wave is mid-flight -> the 5th queued item must NOT be marked failed.
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length >= 2);
+
+      // Reconnect while wave 1 is STILL settling -> cellular settles after 300ms and records pendingReconnectSync instead of riding generation 0.
+      networkConnected = true;
+      vi.mocked(Network.getStatus).mockResolvedValue({
+        connected: true,
+        connectionType: 'cellular',
+      });
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'cellular' });
+      }
+      await waitForCondition(() => getSettledNativeTransportGeneration() !== null, 2_000);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      const pendingBeforeRelease = await getPendingSync(server.id);
+      expect(pendingBeforeRelease).toHaveLength(allBooks.length);
+      expect(await getSyncStatus(server.id)).toMatchObject({
+        pendingCount: allBooks.length,
+        failedCount: 0,
+        lastError: null,
+      });
+
+      // Release wave 1 -> manual sync from generation 0 rejects cleanly, and generation 1 flushes the remaining item!
+      releaseFirstUpload.resolve();
+      await expect(manualSyncPromise).rejects.toThrow(
+        'Reading progress is saved here and still waiting to upload.',
+      );
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(await getSyncStatus(server.id)).toMatchObject({
+        pendingCount: 0,
+        failedCount: 0,
+        lastError: null,
+      });
+      expect([...uploadedChapterIds].sort((a, b) => a - b)).toEqual([10, 11, 12, 13, 14]);
+    } finally {
+      releaseFirstUpload.resolve();
     }
-    await waitForCondition(() => vi.mocked(Network.getStatus).mock.calls.length >= 2);
-
-    // Reconnect while item 1 is STILL settling -> cellular settles after 300ms and records pendingReconnectSync instead of riding generation 0.
-    networkConnected = true;
-    vi.mocked(Network.getStatus).mockResolvedValue({
-      connected: true,
-      connectionType: 'cellular',
-    });
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'cellular' });
-    }
-    await waitForCondition(() => getSettledNativeTransportGeneration() !== null, 2_000);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-
-    const pendingBeforeRelease = await getPendingSync(server.id);
-    expect(pendingBeforeRelease).toHaveLength(2);
-    expect(await getSyncStatus(server.id)).toMatchObject({
-      pendingCount: 2,
-      failedCount: 0,
-      lastError: null,
-    });
-
-    // Release item 1 -> manual sync from generation 0 rejects cleanly, and generation 1 flushes item 2!
-    releaseFirstUpload.resolve();
-    await expect(manualSyncPromise).rejects.toThrow(
-      'Reading progress is saved here and still waiting to upload.',
-    );
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    expect(await getSyncStatus(server.id)).toMatchObject({
-      pendingCount: 0,
-      failedCount: 0,
-      lastError: null,
-    });
-    expect(uploadedChapterIds).toEqual([10, 11]);
   });
 
   it('requires one settled transport generation across window events, background sync, manual probes, and redirect hops during positive-then-disconnect blips', async () => {
@@ -4348,18 +4377,26 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
   });
 
   it('replaces a stalled pre-disconnect upload on reconnect without recording a failure and aborts on unmount', async () => {
-    const secondBook: BookRecord = {
+    const extraBooks: BookRecord[] = [11, 12, 13, 14].map((chapterId, index) => ({
       ...seededBook,
-      id: 'server-1:1:11',
-      chapterId: 11,
-      title: 'The Dispossessed',
-    };
-    await reconcileBooks(server.id, [seededBook, secondBook]);
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/6)', '//body/p[6]', 0.45, 1);
-    await saveLocalProgress(secondBook, 'epubcfi(/6/6!/4/4)', '//body/p[4]', 0.3, 1);
+      id: `server-1:1:${chapterId}`,
+      chapterId,
+      title: `The Dispossessed ${index + 1}`,
+    }));
+    const allBooks = [seededBook, ...extraBooks];
+    await reconcileBooks(server.id, allBooks);
+    for (const [index, entry] of allBooks.entries()) {
+      await saveLocalProgress(
+        entry,
+        `epubcfi(/6/${(index + 2) * 2}!/4/${(index + 2) * 2})`,
+        `//body/p[${(index + 2) * 2}]`,
+        0.1 * (index + 1),
+        1,
+      );
+    }
 
     const progressSignals: Array<AbortSignal | undefined> = [];
-    const firstUploadStarted = deferred<void>();
+    const firstWaveStarted = deferred<void>();
     const releaseFirstUploadAfterReconnect = deferred<Response>();
     const unmountUploadStarted = deferred<void>();
     const releaseUnmountRedirect = deferred<Response>();
@@ -4370,12 +4407,14 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       if (url.pathname === '/api/Reader/progress') {
         uploadAttempt += 1;
         progressSignals.push(init?.signal ?? undefined);
-        if (uploadAttempt === 1) {
-          // Simulate a held request that only settles after disconnect + reconnect.
-          firstUploadStarted.resolve();
+        if (uploadAttempt <= 4) {
+          // Simulate a held 4-worker wave that only settles after disconnect + reconnect.
+          if (uploadAttempt === 4) {
+            firstWaveStarted.resolve();
+          }
           return releaseFirstUploadAfterReconnect.promise;
         }
-        if (uploadAttempt <= 3) {
+        if (uploadAttempt <= 4 + allBooks.length) {
           return new Response(null, { status: 204 });
         }
         unmountUploadStarted.resolve();
@@ -4406,47 +4445,52 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return jsonResponse({});
     });
 
-    const { instance } = await mountLibrary();
-    await firstUploadStarted.promise;
+    try {
+      const { instance } = await mountLibrary();
+      await firstWaveStarted.promise;
 
-    networkConnected = false;
-    for (const listener of networkListeners) {
-      listener({ connected: false, connectionType: 'none' });
+      networkConnected = false;
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      expect(progressSignals[0]?.aborted).toBe(false);
+
+      // Reconnect before the held uploads settle: cancels remaining queued items and schedules one retry behind settlement.
+      networkConnected = true;
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      expect(progressSignals[0]?.aborted).toBe(false);
+      expect(uploadAttempt).toBe(4);
+
+      // Let the held pre-disconnect requests fail after reconnect; queued retry reconciles intents and flushes all 5 books.
+      releaseFirstUploadAfterReconnect.reject(new Error('socket closed'));
+      await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
+      expect(uploadAttempt).toBe(4 + allBooks.length);
+
+      await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.6, 1);
+      for (const listener of appStateListeners) listener({ isActive: false });
+      await unmountUploadStarted.promise;
+
+      const index = mountedInstances.indexOf(instance);
+      if (index >= 0) mountedInstances.splice(index, 1);
+      await unmount(instance);
+
+      // Unmount aborts the flush before following a redirect hop, without dispatching hop 2 or recording a failure.
+      releaseUnmountRedirect.resolve(
+        new Response(null, { status: 307, headers: { Location: '/api/Reader/progress' } }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(uploadAttempt).toBe(4 + allBooks.length + 1);
+      await expect(getSyncStatus(server.id)).resolves.toMatchObject({
+        pendingCount: 1,
+        failedCount: 0,
+        lastError: null,
+      });
+    } finally {
+      releaseFirstUploadAfterReconnect.resolve(new Response(null, { status: 204 }));
+      releaseUnmountRedirect.resolve(new Response(null, { status: 204 }));
     }
-    expect(progressSignals[0]?.aborted).toBe(false);
-
-    // Reconnect before the held upload settles: cancels remaining queued items and schedules one retry behind settlement.
-    networkConnected = true;
-    for (const listener of networkListeners) {
-      listener({ connected: true, connectionType: 'wifi' });
-    }
-    expect(progressSignals[0]?.aborted).toBe(false);
-    expect(uploadAttempt).toBe(1);
-
-    // Let the held pre-disconnect request fail after reconnect; queued retry reconciles the intent and flushes both books.
-    releaseFirstUploadAfterReconnect.reject(new Error('socket closed'));
-    await waitForCondition(async () => (await getPendingSync(server.id)).length === 0);
-    expect(uploadAttempt).toBe(3);
-
-    await saveLocalProgress(seededBook, 'epubcfi(/6/4!/4/10)', '//body/p[10]', 0.6, 1);
-    for (const listener of appStateListeners) listener({ isActive: false });
-    await unmountUploadStarted.promise;
-
-    const index = mountedInstances.indexOf(instance);
-    if (index >= 0) mountedInstances.splice(index, 1);
-    await unmount(instance);
-
-    // Unmount aborts the flush before following a redirect hop, without dispatching hop 2 or recording a failure.
-    releaseUnmountRedirect.resolve(
-      new Response(null, { status: 307, headers: { Location: '/api/Reader/progress' } }),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(uploadAttempt).toBe(4);
-    await expect(getSyncStatus(server.id)).resolves.toMatchObject({
-      pendingCount: 1,
-      failedCount: 0,
-      lastError: null,
-    });
   });
 
   it('refreshes syncStatus immediately when local progress is saved offline', async () => {

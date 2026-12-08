@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(sync): add bounded 4-worker pool and coalesce native journal writes
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
