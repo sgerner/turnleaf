@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { fade } from 'svelte/transition';
   import { observeScrollableRegion, trapModalKeydown } from '../a11y/modal-focus';
+  import { motionFade } from '../a11y/motion';
   import { scrollElementByPage } from '../a11y/stage-scroll';
   import { t } from '../i18n/index.svelte';
   import type { ReaderIllustration } from '../reader/session';
@@ -787,7 +787,7 @@
   tabindex="-1"
   onkeydown={handleDialogKeydown}
   onoutroend={onOutroEnd}
-  transition:fade={{ duration: 120 }}
+  transition:motionFade={{ duration: 120 }}
 >
   <h2 id="reader-image-viewer-title" class="sr-only">
     {t('reader.imageViewer.title')}
