@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: pin alert dialog headers and modalize backup confirmations
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
