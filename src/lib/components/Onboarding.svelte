@@ -3,13 +3,13 @@
   import { Capacitor } from '@capacitor/core';
   import { Network } from '@capacitor/network';
   import { onMount, tick } from 'svelte';
-  import { fade, fly } from 'svelte/transition';
   import {
     activeElement,
     focusFirstElement,
     focusViewEntry,
     restoreFocus,
   } from '../a11y/modal-focus';
+  import { motionFade, motionFly } from '../a11y/motion';
   import * as database from '../database/database';
   import {
     getBooks,
@@ -92,7 +92,6 @@
   let {
     savedServer = null,
     autoFocus = false,
-    eink = false,
     showLanguageSelect = true,
     previousStaleCredentialRefs = [],
     previousCleanupJournal = createEmptyPendingCleanupJournal(),
@@ -102,7 +101,6 @@
   }: {
     savedServer?: ServerConfig | null;
     autoFocus?: boolean;
-    eink?: boolean;
     showLanguageSelect?: boolean;
     previousStaleCredentialRefs?: readonly string[];
     previousCleanupJournal?: PendingCleanupJournal;
@@ -802,10 +800,7 @@
     : 'w-full flex-1 pt-4 lg:py-10'}"
   inert={Boolean(pendingContinuityConfirm)}
 >
-  <header
-    class="flex min-w-0 flex-col lg:pr-4"
-    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280 }}
-  >
+  <header class="flex min-w-0 flex-col lg:pr-4" in:motionFly={{ y: 12, duration: 280 }}>
     <div class="flex flex-wrap items-start justify-between gap-4">
       <TurnleafLogo size={80} />
       {#if showLanguageSelect}
@@ -843,7 +838,7 @@
 
   <div
     class="mt-10 flex min-w-0 flex-col gap-5 lg:mt-0"
-    in:fly={{ y: eink ? 0 : 12, duration: eink ? 0 : 280, delay: eink ? 0 : 80 }}
+    in:motionFly={{ y: 12, duration: 280, delay: 80 }}
   >
     <form
       bind:this={formElement}
@@ -879,7 +874,7 @@
         {#if serverUrl.trim().toLowerCase().startsWith('http://')}
           <label
             class="card preset-tonal-warning flex min-h-12 items-start gap-3 p-3 text-sm"
-            transition:fade={{ duration: eink ? 0 : 150 }}
+            transition:motionFade={{ duration: 150 }}
           >
             <input class="checkbox mt-0.5" type="checkbox" bind:checked={allowHttp} />
             <span>{t('onboarding.allowHttp')}</span>
