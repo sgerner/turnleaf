@@ -414,6 +414,7 @@ const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SELECTION_DEBOUNCE_MS = 120;
+const SCROLLED_LOOKAHEAD_OFFSET_PX = 500;
 
 interface EpubRuntimeContents {
   document: Document;
@@ -10823,6 +10824,7 @@ export class ReaderSession {
     this.syncPaginationLayout(activeAppearance, true);
     this.syncActiveHighlights(true);
     this.syncHighlightUnderlayStacking();
+    this.restoreScrolledLookaheadOffset();
     await rendition.reportLocation?.();
   }
 
@@ -15177,14 +15179,17 @@ export class ReaderSession {
       }
     }
     this.syncImmediateRestoreLocation(generation);
-    if (!this.destroyed && this.isScrolledFlow() && this.rendition) {
-      const internal = this.rendition as InternalRendition;
-      if (internal.settings) {
-        internal.settings.offset = 500;
-      }
-      if (internal.manager?.settings) {
-        internal.manager.settings.offset = 500;
-      }
+    this.restoreScrolledLookaheadOffset();
+  }
+
+  private restoreScrolledLookaheadOffset(): void {
+    if (this.destroyed || !this.isScrolledFlow() || !this.rendition) return;
+    const internal = this.rendition as InternalRendition;
+    if (internal.settings) {
+      internal.settings.offset = SCROLLED_LOOKAHEAD_OFFSET_PX;
+    }
+    if (internal.manager?.settings) {
+      internal.manager.settings.offset = SCROLLED_LOOKAHEAD_OFFSET_PX;
     }
   }
 
