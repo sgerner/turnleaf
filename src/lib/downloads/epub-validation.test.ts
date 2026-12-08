@@ -1382,6 +1382,52 @@ describe('EPUB container validation', () => {
       ).resolves.toBeUndefined();
     }
 
+    // 1b. Trailing bytes after a valid raw DEFLATE stream in META-INF/container.xml remain accepted
+    // by the fallback XML decoder (rejectTrailingBytes = false).
+    const deflatedContainerWithTrailing = concatBytes(
+      new Uint8Array(deflateRawSync(containerXml)),
+      new Uint8Array([0x00, 0xde, 0xad, 0xbe, 0xef]),
+    );
+    const trailingContainerArchive = makeZip([
+      mimetypeEntry,
+      {
+        name: 'META-INF/container.xml',
+        data: deflatedContainerWithTrailing,
+        declaredSize: containerXml.length,
+        compressionMethod: 8,
+      },
+      { name: 'OEBPS/cover.jpg', data: new Uint8Array(1024) },
+    ]);
+    await expect(
+      validateEpubArchive(trailingContainerArchive.length, async (offset, length) =>
+        trailingContainerArchive.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    // 1c. Multi-chunk XML (> 256 KiB, <= 1 MiB) concatenates cleanly across fallback output flushes.
+    const multiChunkComment = 'a'.repeat(DEFLATE_FALLBACK_OUTPUT_CHUNK_BYTES + 4096);
+    const multiChunkContainerXml = new TextEncoder().encode(
+      `<?xml version="1.0" encoding="UTF-8"?><!--${multiChunkComment}-->` +
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">' +
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>' +
+        '</container>',
+    );
+    const multiChunkArchive = makeZip([
+      mimetypeEntry,
+      {
+        name: 'META-INF/container.xml',
+        data: new Uint8Array(deflateRawSync(multiChunkContainerXml)),
+        declaredSize: multiChunkContainerXml.length,
+        compressionMethod: 8,
+      },
+      { name: 'OEBPS/cover.jpg', data: new Uint8Array(1024) },
+    ]);
+    await expect(
+      validateEpubArchive(multiChunkArchive.length, async (offset, length) =>
+        multiChunkArchive.slice(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
     // 2. Malformed compressed container.xml with valid mimetype MUST fail on older WebViews.
     for (const badXmlText of [
       '<container>',
@@ -1427,8 +1473,9 @@ describe('EPUB container validation', () => {
       code: 'missing-container',
     });
 
-    // 3. Corrupt raw deflate streams (reserved BTYPE=3, bad stored NLEN, out-of-range distance, size mismatch) fail closed.
+    // 3. Corrupt raw deflate streams (empty buffer, reserved BTYPE=3, bad stored NLEN, out-of-range distance, size mismatch) fail closed.
     for (const badCompressed of [
+      new Uint8Array(0),
       new Uint8Array([0xff, 0xff]),
       new Uint8Array([0x07]), // BFINAL=1, BTYPE=3 (reserved)
       new Uint8Array([0x01, 0x04, 0x00, 0x00, 0x00, 0x3c, 0x61, 0x2f, 0x3e]), // Stored block with invalid NLEN
@@ -3004,7 +3051,7 @@ describe('EPUB container validation', () => {
           expect(concatBytes(...chunks)).toEqual(expectedValidXml);
         }
 
-        // 2. Synchronous metadata decoder (inflateRawBounded via validateEpubArchive) accepts HDIST 31 and 32.
+        // 2. XML metadata validation (readXmlEntry via inflateRawStreamBounded) accepts HDIST 31 and 32.
         const epubWithDynamicHdist = makeZip([
           { name: 'mimetype', data: new TextEncoder().encode('application/epub+zip') },
           {
@@ -3023,7 +3070,7 @@ describe('EPUB container validation', () => {
       }
     }
 
-    // 3. Reserved distance symbols 30 and 31 are rejected at decode time in both decoders.
+    // 3. Reserved distance symbols 30 and 31 are rejected at decode time in both entry points.
     const reservedCases: Array<{ hdistCount: 31 | 32; distSym: 30 | 31 }> = [
       { hdistCount: 31, distSym: 30 },
       { hdistCount: 32, distSym: 30 },

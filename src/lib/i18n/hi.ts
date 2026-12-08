@@ -687,6 +687,7 @@ export const hi: PartialMessages = {
   'reader.appearance.readingShortcuts': 'पठन शॉर्टकट दिखाएं',
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',
   'reader.appearance.volumeButtons': 'वॉल्यूम बटन से पृष्ठ पलटें',
+  'reader.appearance.invertHardwareButtons': 'हार्डवेयर पृष्ठ बटन उलटें',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'विषय-सूची',
