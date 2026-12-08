@@ -48,6 +48,14 @@ describe('android-build helpers', () => {
     expect(gradleTask('check')).toBe('buildEnvironment');
     expect(() => gradleTask('unknown')).toThrow('Unsupported Android build mode: unknown');
     expect(() => gradleTask(undefined)).toThrow('Unsupported Android build mode: undefined');
+    expect(gradleArgs('test', ['--', '--no-daemon'])).toEqual([
+      ':app:testDebugUnitTest',
+      '--no-daemon',
+    ]);
+    expect(gradleArgs('test', ['--', '--no-daemon', '--check-git-clean'])).toEqual([
+      ':app:testDebugUnitTest',
+      '--no-daemon',
+    ]);
   });
 
   it('builds Gradle lock and check task lists across root buildEnvironment and subprojects', () => {
@@ -397,7 +405,7 @@ describe('android-build helpers', () => {
       ]);
       expect(process.exitCode).toBeUndefined();
 
-      for (const nonLockMode of ['debug', 'lint', 'release']) {
+      for (const nonLockMode of ['debug', 'lint', 'test', 'release']) {
         process.exitCode = undefined;
         const modeCalls = [];
         const modeErrors = [];
@@ -488,6 +496,85 @@ describe('android-build helpers', () => {
 
       expect(verifySpy).not.toHaveBeenCalled();
       expect(calls).toEqual(['npm exec -- cap sync android', './gradlew :app:lintDebug']);
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
+  it('runs test mode with :app:testDebugUnitTest, honors TURNLEAF_REUSE_WEB_BUILD, strips signing secrets, and enforces CI git-clean checks', async () => {
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const subprojects = [':app', ':capacitor-android'];
+
+    try {
+      const ciCalls = [];
+      const ciEnvs = [];
+      const ciVerifyLocksSpy = vi.fn();
+      const ciGitCleanSpy = vi.fn();
+
+      await main('test', ['--', '--no-daemon'], {
+        environment: {
+          CI: 'true',
+          TURNLEAF_REUSE_WEB_BUILD: 'true',
+          TURNLEAF_STORE_FILE: '/tmp/release.jks',
+          TURNLEAF_STORE_PASSWORD: 'secret-store-password',
+          TURNLEAF_KEY_ALIAS: 'turnleaf',
+          TURNLEAF_KEY_PASSWORD: 'secret-key-password',
+        },
+        platform: 'linux',
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        discoverSubprojects: () => subprojects,
+        verifyLockfiles: ciVerifyLocksSpy,
+        verifyAndroidGitClean: ciGitCleanSpy,
+        run: vi.fn(async (cmd, args, options) => {
+          ciCalls.push([cmd, ...args].join(' '));
+          ciEnvs.push(options.env);
+        }),
+        log: () => {},
+        errorLog: () => {},
+      });
+
+      expect(ciVerifyLocksSpy).toHaveBeenCalledWith(expect.any(String), subprojects);
+      expect(ciGitCleanSpy).toHaveBeenCalledTimes(2);
+      expect(ciCalls).toEqual([
+        'npm exec -- cap sync android',
+        './gradlew :app:testDebugUnitTest --no-daemon',
+      ]);
+      for (const env of ciEnvs) {
+        expect(env.TURNLEAF_STORE_FILE).toBeUndefined();
+        expect(env.TURNLEAF_STORE_PASSWORD).toBeUndefined();
+        expect(env.TURNLEAF_KEY_ALIAS).toBeUndefined();
+        expect(env.TURNLEAF_KEY_PASSWORD).toBeUndefined();
+      }
+      expect(process.exitCode).toBeUndefined();
+
+      const localCalls = [];
+      const localGitCleanSpy = vi.fn();
+
+      await main('test', [], {
+        environment: { TURNLEAF_REUSE_WEB_BUILD: 'true' },
+        platform: 'linux',
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        discoverSubprojects: () => subprojects,
+        verifyLockfiles: () => {},
+        verifyAndroidGitClean: localGitCleanSpy,
+        run: vi.fn(async (cmd, args) => {
+          localCalls.push([cmd, ...args].join(' '));
+        }),
+        log: () => {},
+        errorLog: () => {},
+      });
+
+      expect(localGitCleanSpy).not.toHaveBeenCalled();
+      expect(localCalls).toEqual([
+        'npm exec -- cap sync android',
+        './gradlew :app:testDebugUnitTest',
+      ]);
       expect(process.exitCode).toBeUndefined();
     } finally {
       process.exitCode = previousExitCode;
