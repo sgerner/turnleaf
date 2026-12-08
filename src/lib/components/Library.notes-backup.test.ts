@@ -17,6 +17,7 @@ import {
   annotationsPreferenceKey,
   bookmarksPreferenceKey,
   createReadingNotesServerBinding,
+  NOTES_BACKUP_VERSION,
   READING_NOTE_PREFERENCE_PREFIXES,
   READING_NOTES_BACKUP_PLACEHOLDER,
   serializeReadingNotesBackup,
@@ -332,7 +333,7 @@ describe('Library Settings reading notes backup and native export', () => {
     expect(jsonCall.fileName).toMatch(/\.json$/);
     expect(JSON.parse(jsonCall.content)).toMatchObject({
       format: 'turnleaf-reading-notes',
-      version: 3,
+      version: NOTES_BACKUP_VERSION,
     });
     await vi.waitFor(() => {
       expect(androidDialog.textContent).toContain(
@@ -946,5 +947,223 @@ describe('Library Settings reading notes backup and native export', () => {
       );
     });
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
+  });
+
+  it('enables pre-delete export when only local reading_state exists, exports v4 reading_state, and renders the inline restore summary card on cross-server Volume 1 restore', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Light Novels', type: 1 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint: createLibraryFingerprint(libraries),
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+
+    const spiceVol1: BookRecord = {
+      ...makeBook('primary'),
+      id: 'primary:101:1001',
+      seriesId: 101,
+      chapterId: 1001,
+      fileId: 10001,
+      title: 'Volume 1',
+      author: 'Isuna Hasekura',
+      series: 'Spice and Wolf',
+      chapterKey: 'number:1',
+    };
+    const bookwormVol1: BookRecord = {
+      ...makeBook('primary'),
+      id: 'primary:202:2002',
+      seriesId: 202,
+      chapterId: 2002,
+      fileId: 20002,
+      title: 'Volume 1',
+      author: 'Miya Kazuki',
+      series: 'Ascendance of a Bookworm',
+      chapterKey: 'number:1',
+    };
+    const omnibusPart1: BookRecord = {
+      ...makeBook('primary'),
+      id: 'primary:303:3003:30003',
+      seriesId: 303,
+      chapterId: 3003,
+      fileId: 30003,
+      fileName: 'Omnibus Box - Part 1.epub',
+      title: 'Omnibus Box - Part 1.epub',
+      author: null,
+      series: 'Omnibus Collection',
+      chapterKey: 'number:7',
+      multiFileChapter: true,
+      syncProgress: false,
+    };
+    await reconcileBooks(server.id, [spiceVol1, bookwormVol1, omnibusPart1]);
+
+    // Save ONLY a local reading_state row (no bookmarks or annotations at all)
+    await actualDb.saveLocalProgress(
+      omnibusPart1,
+      'epubcfi(/6/14!/4/2/1:0)',
+      '/body/p[7]',
+      0.68,
+      7,
+      'Chapter 7',
+    );
+
+    const dialog = await openSettingsDialog(server);
+
+    // 1. Opening Delete server dialog shows "Export backup first" even with zero bookmarks/annotations
+    findButton(dialog, 'Delete server')?.click();
+    await flushUi();
+    await vi.waitFor(() => {
+      expect(findButton(target, 'Export backup first')).not.toBeNull();
+    });
+    findButton(target, 'Cancel')?.click();
+    await flushUi();
+
+    // 2. Copy JSON backup writes v4 backup containing readingState CFI, XPath, percentage, and timestamp
+    let copiedBackupJson = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async (text: string) => {
+          copiedBackupJson = text;
+        }),
+      },
+    });
+    findButton(dialog, 'Copy JSON backup')?.click();
+    await vi.waitFor(() => {
+      expect(copiedBackupJson).not.toBe('');
+    });
+    const exportedPayload = JSON.parse(copiedBackupJson) as {
+      version: number;
+      books: Array<{
+        bookId: string;
+        fileName?: string;
+        readingState?: {
+          cfi: string;
+          xpath: string | null;
+          percentage: number;
+          chapterLabel?: string | null;
+          localUpdatedAt: string;
+        };
+      }>;
+    };
+    expect(exportedPayload.version).toBe(4);
+    expect(exportedPayload.books).toHaveLength(1);
+    expect(exportedPayload.books[0]).toMatchObject({
+      bookId: omnibusPart1.id,
+      fileName: 'Omnibus Box - Part 1.epub',
+      readingState: {
+        cfi: 'epubcfi(/6/14!/4/2/1:0)',
+        xpath: '/body/p[7]',
+        percentage: 0.68,
+        chapterLabel: 'Chapter 7',
+      },
+    });
+    expect(exportedPayload.books[0]?.readingState?.localUpdatedAt).toBeTruthy();
+
+    // 3. Cross-server restore with two "Volume 1" books across distinct series + multi-file readingState
+    const foreignBinding = await createReadingNotesServerBinding('https://old-kavita.example', {
+      accountKey: '42:migrator',
+    });
+    const crossServerJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:10:10',
+          title: 'Volume 1',
+          author: 'Isuna Hasekura',
+          series: 'Spice and Wolf',
+          chapterKey: 'number:1',
+          readingState: {
+            cfi: 'epubcfi(/6/8!/4/2)',
+            xpath: '/body/p[4]',
+            percentage: 0.42,
+            chapterLabel: 'Chapter 4',
+            localUpdatedAt: '2026-11-12T10:00:00.000Z',
+          },
+          bookmarks: [
+            {
+              id: 'bm-sw-1',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'ch4.xhtml',
+              percentage: 0.42,
+              label: 'Holo quote',
+              savedAt: '2026-11-12T10:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:20:20',
+          title: 'Volume 1',
+          author: 'Miya Kazuki',
+          series: 'Ascendance of a Bookworm',
+          chapterKey: 'number:1',
+          bookmarks: [
+            {
+              id: 'bm-bw-1',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'ch2.xhtml',
+              percentage: 0.2,
+              label: 'Myne note',
+              savedAt: '2026-11-12T10:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:99:99',
+          title: 'Unmatched Foreign Book',
+          author: 'Unknown',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-skip',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.1,
+              label: 'Skipped',
+              savedAt: '2026-11-12T10:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      foreignBinding,
+    );
+
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    textarea.value = crossServerJson;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
+
+    await vi.waitFor(() => {
+      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+    });
+    findButton(dialog, 'Restore matching books')?.click();
+
+    await vi.waitFor(() => {
+      const card = dialog.querySelector<HTMLElement>('[data-purpose="restore-summary-card"]');
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain('Restored 2 books and 1 reading position');
+      expect(card?.textContent).toContain('1 entry skipped');
+      expect(card?.textContent).toContain('Spice and Wolf · Volume 1');
+      expect(card?.textContent).toContain('Ascendance of a Bookworm · Volume 1');
+      expect(card?.textContent).toContain('42%');
+    });
+
+    const restoredSpiceState = await actualDb.getReadingState(spiceVol1.id);
+    expect(restoredSpiceState?.percentage).toBe(0.42);
+    expect(restoredSpiceState?.cfi).toBe('epubcfi(/6/8!/4/2)');
   });
 });

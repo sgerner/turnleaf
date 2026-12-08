@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const zhHans: PartialMessages = {
-  'settings.notesBackupTitle': '阅读笔记备份',
+  'settings.notesBackupTitle': '阅读笔记与进度备份',
   'settings.notesBackupDescription':
-    '将书签、高亮和笔记保存为 JSON 备份或 Markdown 文件，或复制 JSON 到剪贴板。恢复时会合并较新的修改并保留已保存的条目。',
+    '将书签、高亮、笔记和本地阅读位置保存为 JSON 备份，或将笔记导出为 Markdown。',
   'notesBackup.exportJsonBackup': '导出 JSON 备份',
   'notesBackup.exportMarkdown': '导出 Markdown',
   'notesBackup.exportBackupFirst': '先导出备份',
@@ -34,6 +34,21 @@ export const zhHans: PartialMessages = {
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
   'notesBackup.restoredWithSkippedOther':
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
+  'notesBackup.summaryHeadingBooksOnlyOne': '已恢复 {count} 本书',
+  'notesBackup.summaryHeadingBooksOnlyOther': '已恢复 {count} 本书',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summarySkippedOne': '已跳过 {count} 条记录',
+  'notesBackup.summarySkippedOther': '已跳过 {count} 条记录',
+  'notesBackup.summaryNoteCountOne': '{count} 条笔记',
+  'notesBackup.summaryNoteCountOther': '{count} 条笔记',
+  'notesBackup.summaryMoreBooks': '另有 {count} 本',
   'notesBackup.confirmMismatchTitle': '要恢复来自其他服务器或账户的备份吗？',
   'notesBackup.confirmMismatchBody':
     '此备份导出自其他 Kavita 账户或服务器地址。当前书库中匹配的书籍仍可恢复。',

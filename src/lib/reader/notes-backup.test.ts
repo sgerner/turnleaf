@@ -947,4 +947,346 @@ describe('reading notes backup', () => {
       normalizeSpy.mockRestore();
     }
   });
+
+  it('uses NOTES_BACKUP_VERSION = 4 while parsing v2, v3, and v4 backups including readingState-only entries', () => {
+    expect(NOTES_BACKUP_VERSION).toBe(4);
+
+    const v3Json = JSON.stringify({
+      format: 'turnleaf-reading-notes',
+      version: 3,
+      serverFingerprint: 'a'.repeat(64),
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      books: [
+        {
+          bookId: 'primary:1:2',
+          title: 'Legacy v3 Book',
+          author: 'Author A',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ],
+    });
+    expect(parseReadingNotesBackup(v3Json).version).toBe(3);
+
+    const collected = collectLibraryReadingNotes(
+      {},
+      [
+        {
+          id: 'primary:7:70:701',
+          title: 'Omnibus Box - Part 1.epub',
+          author: null,
+          series: 'Omnibus Collection',
+          fileName: 'Omnibus Box - Part 1.epub',
+          chapterKey: 'number:7',
+          libraryId: 1,
+          seriesId: 7,
+          chapterId: 70,
+          fileId: 701,
+        },
+      ],
+      'primary',
+      new Map([
+        [
+          'primary:7:70:701',
+          {
+            cfi: 'epubcfi(/6/14!/4/2/1:0)',
+            xpath: '/body/p[7]',
+            percentage: 0.68,
+            chapterLabel: 'Chapter 7',
+            localUpdatedAt: '2026-11-10T12:00:00.000Z',
+          },
+        ],
+      ]),
+    );
+    expect(collected).toHaveLength(1);
+    expect(collected[0]).toMatchObject({
+      bookId: 'primary:7:70:701',
+      fileName: 'Omnibus Box - Part 1.epub',
+      readingState: {
+        cfi: 'epubcfi(/6/14!/4/2/1:0)',
+        xpath: '/body/p[7]',
+        percentage: 0.68,
+        chapterLabel: 'Chapter 7',
+        localUpdatedAt: '2026-11-10T12:00:00.000Z',
+      },
+      bookmarks: [],
+      annotations: [],
+    });
+
+    const serialized = serializeReadingNotesBackup(collected, 'a'.repeat(64));
+    const parsed = parseReadingNotesBackup(serialized);
+    expect(parsed.version).toBe(4);
+    expect(parsed.books).toHaveLength(1);
+    expect(parsed.books[0]?.readingState?.percentage).toBe(0.68);
+    expect(parsed.books[0]?.fileName).toBe('Omnibus Box - Part 1.epub');
+  });
+
+  it('matches Volume 1 across distinct series, same-titled standalone books by different authors, and multi-file entries by fileName', () => {
+    const crossServerBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: 'old:10:101',
+            title: 'Volume 1',
+            author: 'Isuna Hasekura',
+            series: 'Spice and Wolf',
+            chapterKey: 'number:1',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:20:201',
+            title: 'Volume 1',
+            author: 'Miya Kazuki',
+            series: 'Ascendance of a Bookworm',
+            chapterKey: 'number:1',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:30:301',
+            title: 'The Shadow',
+            author: 'Author Alpha',
+            series: null,
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:40:401',
+            title: 'The Shadow',
+            author: 'Author Beta',
+            series: null,
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:50:501:1',
+            title: 'Omnibus',
+            author: 'Omnibus Author',
+            series: 'Omnibus Collection',
+            chapterKey: 'number:1',
+            fileName: 'Omnibus - Part 1.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/14!/4/2/1:0)',
+              xpath: null,
+              percentage: 0.68,
+              chapterLabel: 'Chapter 7',
+              localUpdatedAt: '2026-11-10T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: 'old:50:501:2',
+            title: 'Omnibus',
+            author: 'Omnibus Author',
+            series: 'Omnibus Collection',
+            chapterKey: 'number:1',
+            fileName: 'Omnibus - Part 2.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/4!/4/2/1:0)',
+              xpath: null,
+              percentage: 0.25,
+              chapterLabel: 'Chapter 2',
+              localUpdatedAt: '2026-11-11T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'b'.repeat(64),
+      ),
+    );
+
+    const targetCatalog = [
+      {
+        id: 'primary:910:9101',
+        libraryId: 1,
+        seriesId: 910,
+        chapterId: 9101,
+        title: 'Volume 1',
+        author: 'Isuna Hasekura',
+        series: 'Spice and Wolf',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:920:9201',
+        libraryId: 1,
+        seriesId: 920,
+        chapterId: 9201,
+        title: 'Volume 1',
+        author: 'Miya Kazuki',
+        series: 'Ascendance of a Bookworm',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:930:9301',
+        libraryId: 1,
+        seriesId: 930,
+        chapterId: 9301,
+        title: 'The Shadow',
+        author: 'Author Alpha',
+        series: null,
+        chapterKey: null,
+      },
+      {
+        id: 'primary:940:9401',
+        libraryId: 1,
+        seriesId: 940,
+        chapterId: 9401,
+        title: 'The Shadow',
+        author: 'Author Beta',
+        series: null,
+        chapterKey: null,
+      },
+      {
+        id: 'primary:950:9501:91',
+        libraryId: 1,
+        seriesId: 950,
+        chapterId: 9501,
+        fileId: 91,
+        fileName: 'Omnibus - Part 1.epub',
+        title: 'Omnibus',
+        author: 'Omnibus Author',
+        series: 'Omnibus Collection',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:950:9501:92',
+        libraryId: 1,
+        seriesId: 950,
+        chapterId: 9501,
+        fileId: 92,
+        fileName: 'Omnibus - Part 2.epub',
+        title: 'Omnibus',
+        author: 'Omnibus Author',
+        series: 'Omnibus Collection',
+        chapterKey: 'number:1',
+      },
+    ];
+
+    const remapped = remapReadingNotesBackupForCatalog(
+      crossServerBackup,
+      'primary',
+      targetCatalog,
+      {
+        stageUnmatchedBooks: false,
+      },
+    );
+    expect(remapped.matchedBookCount).toBe(6);
+    expect(remapped.stagedBookCount).toBe(0);
+    expect(remapped.skippedBookCount).toBe(0);
+    expect(remapped.backup.books.map((book) => book.bookId).sort()).toEqual([
+      'primary:910:9101',
+      'primary:920:9201',
+      'primary:930:9301',
+      'primary:940:9401',
+      'primary:950:9501:91',
+      'primary:950:9501:92',
+    ]);
+    expect(
+      remapped.backup.books.find((book) => book.bookId === 'primary:950:9501:91')?.readingState
+        ?.percentage,
+    ).toBe(0.68);
+    expect(
+      remapped.backup.books.find((book) => book.bookId === 'primary:950:9501:92')?.readingState
+        ?.percentage,
+    ).toBe(0.25);
+  });
+
+  it('preserves ambiguous-match handling for duplicate composite work keys and ambiguous multi-file candidates under linear normalization', () => {
+    const targetCatalog = [
+      {
+        id: 'primary:700:7001:1',
+        libraryId: 1,
+        seriesId: 700,
+        chapterId: 7001,
+        fileId: 1,
+        fileName: 'Shared - Part A.epub',
+        title: 'Shared Anthology',
+        author: 'Anthology Author',
+        series: 'Anthology Series',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:700:7001:2',
+        libraryId: 1,
+        seriesId: 700,
+        chapterId: 7001,
+        fileId: 2,
+        fileName: 'Shared - Part B.epub',
+        title: 'Shared Anthology',
+        author: 'Anthology Author',
+        series: 'Anthology Series',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:701:7002',
+        libraryId: 1,
+        seriesId: 701,
+        chapterId: 7002,
+        title: 'Duplicate Composite',
+        author: 'Same Author',
+        series: 'Same Series',
+        chapterKey: 'number:1',
+        fileName: 'same-file.epub',
+      },
+    ];
+
+    const parsed = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          // Ambiguous multi-file entry without fileName or matching chapterId -> must not guess Part A or Part B
+          {
+            bookId: 'old:800:8001:99',
+            title: 'Shared Anthology',
+            author: 'Anthology Author',
+            series: 'Anthology Series',
+            chapterKey: 'number:1',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          // Two entries with identical composite key (title, series, author, chapterKey, fileName) and no ISBN -> ambiguous, must stay skipped
+          {
+            bookId: 'old:801:8002',
+            title: 'Duplicate Composite',
+            author: 'Same Author',
+            series: 'Same Series',
+            chapterKey: 'number:1',
+            fileName: 'same-file.epub',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:802:8003',
+            title: 'Duplicate Composite',
+            author: 'Same Author',
+            series: 'Same Series',
+            chapterKey: 'number:1',
+            fileName: 'same-file.epub',
+            bookmarks: [],
+            annotations: [annotation],
+          },
+        ],
+        'd'.repeat(64),
+      ),
+    );
+
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+    try {
+      const remapped = remapReadingNotesBackupForCatalog(parsed, 'primary', targetCatalog, {
+        stageUnmatchedBooks: false,
+      });
+      expect(remapped.matchedBookCount).toBe(0);
+      expect(remapped.stagedBookCount).toBe(0);
+      expect(remapped.skippedBookCount).toBe(3);
+      // At most 4 text fields (title, author, series, fileName) per catalog + backup book
+      expect(normalizeSpy.mock.calls.length).toBeLessThanOrEqual(
+        4 * (targetCatalog.length + parsed.books.length),
+      );
+    } finally {
+      normalizeSpy.mockRestore();
+    }
+  });
 });

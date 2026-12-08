@@ -941,4 +941,435 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     });
     expect(restoreExecuteSetCalls).toBe(1);
   });
+
+  it('upserts newer v4 reading_state rows in SQLite without overwriting newer local rows or queueing syncProgress:false uploads', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+
+    await database.saveServer({ ...testServer, id: 'primary', credentialRef: 'cred_primary' });
+
+    const unsyncedMultiFile = createTestBook({
+      id: 'primary:50:500:101',
+      serverId: 'primary',
+      seriesId: 50,
+      chapterId: 500,
+      fileId: 101,
+      title: 'Omnibus Box - Part 1.epub',
+      author: 'Omnibus Author',
+      series: 'Omnibus Collection',
+      fileName: 'Omnibus Box - Part 1.epub',
+      multiFileChapter: true,
+      syncProgress: false,
+    });
+    const newerLocalBook = createTestBook({
+      id: 'primary:60:600',
+      serverId: 'primary',
+      seriesId: 60,
+      chapterId: 600,
+      fileId: 102,
+      title: 'Newer Local Book',
+      author: 'Local Author',
+      series: null,
+    });
+    await database.reconcileBooks('primary', [unsyncedMultiFile, newerLocalBook]);
+    await database.saveLocalProgress(
+      newerLocalBook,
+      'epubcfi(/6/30!/4/2)',
+      '/body/p[30]',
+      0.9,
+      15,
+      'Chapter 15',
+    );
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: unsyncedMultiFile.id,
+            title: unsyncedMultiFile.title,
+            author: unsyncedMultiFile.author,
+            series: unsyncedMultiFile.series,
+            fileName: unsyncedMultiFile.fileName ?? null,
+            readingState: {
+              cfi: 'epubcfi(/6/14!/4/2/1:0)',
+              xpath: '/body/p[7]',
+              percentage: 0.68,
+              chapterLabel: 'Chapter 7',
+              localUpdatedAt: '2026-11-10T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: newerLocalBook.id,
+            title: newerLocalBook.title,
+            author: newerLocalBook.author,
+            series: newerLocalBook.series,
+            readingState: {
+              cfi: 'epubcfi(/6/4!/4/2)',
+              xpath: '/body/p[2]',
+              percentage: 0.12,
+              chapterLabel: 'Chapter 1',
+              localUpdatedAt: '2020-01-01T00:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'c'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      backup,
+      'primary',
+      () => true,
+      { includeSummary: true },
+    );
+    expect(outcome.matchedBookCount).toBe(2);
+    expect(outcome.restoredPositionCount).toBe(1);
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 16 });
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    const states = await database.getReadingStatesForServer('primary');
+    expect(states.get(unsyncedMultiFile.id)).toMatchObject({
+      cfi: 'epubcfi(/6/14!/4/2/1:0)',
+      xpath: '/body/p[7]',
+      percentage: 0.68,
+      chapterLabel: 'Chapter 7',
+      localUpdatedAt: '2026-11-10T12:00:00.000Z',
+      pendingSync: false,
+    });
+    expect(states.get(newerLocalBook.id)?.percentage).toBe(0.9);
+    const queuedForUnsynced = native
+      .database!.prepare('SELECT * FROM sync_queue WHERE book_id = ?')
+      .all(unsyncedMultiFile.id);
+    expect(queuedForUnsynced).toEqual([]);
+  });
+
+  it('verifies v4 composite matching, timestamp precedence, and transactional reading_state restore across a chunk boundary', async () => {
+    vi.resetModules();
+    const executeSetBatches: Array<{
+      count: number;
+      bytes: number;
+      transaction: boolean | undefined;
+      hasNotesOrStudy: boolean;
+      hasReadingState: boolean;
+    }> = [];
+    let failOnBatchNumber: number | null = null;
+    const baseCreateAdapter = native.createAdapter!;
+    native.createAdapter = () => {
+      const adapter = baseCreateAdapter() as ReturnType<typeof createSqliteTestAdapter>;
+      return {
+        ...adapter,
+        async executeSet(
+          tasks: Array<{ statement: string; values: unknown[] }>,
+          transaction?: boolean,
+        ) {
+          const batchNumber = executeSetBatches.length + 1;
+          executeSetBatches.push({
+            count: tasks.length,
+            bytes: Buffer.byteLength(JSON.stringify(tasks), 'utf8'),
+            transaction,
+            hasNotesOrStudy: tasks.some(
+              (task) =>
+                task.statement.includes('INSERT INTO preferences') ||
+                task.statement.includes('INSERT INTO annotations') ||
+                task.statement.includes('INSERT INTO bookmarks'),
+            ),
+            hasReadingState: tasks.some((task) =>
+              task.statement.includes('INSERT INTO reading_state'),
+            ),
+          });
+          if (failOnBatchNumber === batchNumber) {
+            // Append an invalid statement to the chunk so SQLite rolls back the entire chunk transactionally
+            return adapter.executeSet(
+              [
+                ...tasks,
+                {
+                  statement:
+                    'INSERT INTO reading_state (book_id, cfi, percentage, local_updated_at) VALUES (?, ?, ?, ?)',
+                  values: [
+                    'nonexistent-fk-book',
+                    'epubcfi(/6/2!/4/2)',
+                    0.5,
+                    '2026-12-01T00:00:00.000Z',
+                  ],
+                },
+              ],
+              transaction,
+            );
+          }
+          return adapter.executeSet(tasks, transaction);
+        },
+      };
+    };
+
+    const database = await import('./database');
+    const serverId = testServer.id;
+    await database.saveServer(testServer);
+
+    // 45 catalog books including:
+    // - index 0 & 1: "Volume 1" across two distinct series
+    // - index 2 & 3: multi-file syncProgress:false books in the same chapter disambiguated by fileName
+    // - index 4: book with newer local reading_state (must NOT be overwritten by older backup)
+    // - index 5..44: remaining books with large notes + reading_state to force multi-chunk executeSet
+    const catalogBooks = [
+      createTestBook({
+        id: `${serverId}:501:5010:50100`,
+        serverId,
+        libraryId: 1,
+        seriesId: 501,
+        volumeId: 501,
+        chapterId: 5010,
+        fileId: 50100,
+        title: 'Volume 1',
+        author: 'Isuna Hasekura',
+        series: 'Spice and Wolf',
+        chapterKey: 'number:1',
+      }),
+      createTestBook({
+        id: `${serverId}:502:5020:50200`,
+        serverId,
+        libraryId: 1,
+        seriesId: 502,
+        volumeId: 502,
+        chapterId: 5020,
+        fileId: 50200,
+        title: 'Volume 1',
+        author: 'Miya Kazuki',
+        series: 'Ascendance of a Bookworm',
+        chapterKey: 'number:1',
+      }),
+      createTestBook({
+        id: `${serverId}:503:5030:50301`,
+        serverId,
+        libraryId: 1,
+        seriesId: 503,
+        volumeId: 503,
+        chapterId: 5030,
+        fileId: 50301,
+        title: 'Chunk Omnibus',
+        author: 'Omnibus Author',
+        series: 'Chunk Collection',
+        chapterKey: 'number:1',
+        fileName: 'Chunk Omnibus - Part 1.epub',
+        multiFileChapter: true,
+        syncProgress: false,
+      }),
+      createTestBook({
+        id: `${serverId}:503:5030:50302`,
+        serverId,
+        libraryId: 1,
+        seriesId: 503,
+        volumeId: 503,
+        chapterId: 5030,
+        fileId: 50302,
+        title: 'Chunk Omnibus',
+        author: 'Omnibus Author',
+        series: 'Chunk Collection',
+        chapterKey: 'number:1',
+        fileName: 'Chunk Omnibus - Part 2.epub',
+        multiFileChapter: true,
+        syncProgress: false,
+      }),
+      createTestBook({
+        id: `${serverId}:504:5040:50400`,
+        serverId,
+        libraryId: 1,
+        seriesId: 504,
+        volumeId: 504,
+        chapterId: 5040,
+        fileId: 50400,
+        title: 'Newer Local Across Chunks',
+        author: 'Local Author',
+        series: null,
+      }),
+      ...Array.from({ length: 40 }, (_, index) =>
+        createTestBook({
+          id: `${serverId}:${index + 1}:${(index + 1) * 10}:${(index + 1) * 100}`,
+          serverId,
+          libraryId: 1,
+          seriesId: index + 1,
+          volumeId: index + 1,
+          chapterId: (index + 1) * 10,
+          fileId: (index + 1) * 100,
+          title: `Chunked V4 Book ${index + 1}`,
+          author: 'Author Name',
+          series: 'Chunked Series',
+          chapterKey: `isbn:978000010${String(index + 1).padStart(4, '0')}`,
+        }),
+      ),
+    ];
+    await database.reconcileBooks(serverId, catalogBooks);
+
+    // Seed newer local reading_state for index 4
+    const newerLocalBook = catalogBooks[4]!;
+    await database.saveLocalProgress(
+      newerLocalBook,
+      'epubcfi(/6/99!/4/2)',
+      '/body/p[99]',
+      0.92,
+      20,
+      'Chapter 20',
+    );
+    executeSetBatches.length = 0;
+
+    // Cross-server backup (different IDs) to exercise composite matching + chunked writes + reading_state
+    const largeNote = 'V'.repeat(1_800);
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          ...catalogBooks.map((book, index) => ({
+            bookId: `old-server:${9000 + index}:${90000 + index}`,
+            title: book.title,
+            author: book.author,
+            series: book.series,
+            chapterKey: book.chapterKey ?? null,
+            ...(book.fileName ? { fileName: book.fileName } : {}),
+            readingState: {
+              cfi: `epubcfi(/6/${index + 2}!/4/2/1:0)`,
+              xpath: `/body/p[${index + 1}]`,
+              percentage: index === 4 ? 0.15 : Math.min(0.95, 0.1 + index * 0.015),
+              chapterLabel: `Chapter ${index + 1}`,
+              localUpdatedAt: index === 4 ? '2020-01-01T00:00:00.000Z' : '2026-11-15T12:00:00.000Z',
+            },
+            bookmarks: Array.from({ length: 4 }, (_, bmIndex) => ({
+              id: `v4-bm-${index}-${bmIndex}`,
+              cfi: `epubcfi(/6/4!/4/${index}/${bmIndex})`,
+              href: 'ch1.xhtml',
+              percentage: 0.1 * (bmIndex + 1),
+              label: `BM ${bmIndex}`,
+              savedAt: '2026-11-15T12:00:00.000Z',
+            })),
+            annotations: Array.from({ length: 6 }, (_, annIndex) => ({
+              id: `v4-ann-${index}-${annIndex}`,
+              cfi: `epubcfi(/6/6!/4/${index}/${annIndex})`,
+              excerpt: `Excerpt ${index}-${annIndex}`,
+              note: `${largeNote}-${index}-${annIndex}`,
+              createdAt: '2026-11-15T12:00:00.000Z',
+            })),
+          })),
+          // Ambiguous duplicate composite entries without ISBN -> must remain skipped
+          {
+            bookId: 'old-server:9991:99910',
+            title: 'Volume 1',
+            author: 'Isuna Hasekura',
+            series: 'Spice and Wolf',
+            chapterKey: 'number:1',
+            bookmarks: [],
+            annotations: [],
+            readingState: {
+              cfi: 'epubcfi(/6/2!/4/2)',
+              xpath: null,
+              percentage: 0.5,
+              chapterLabel: 'Ambiguous 1',
+              localUpdatedAt: '2026-11-20T00:00:00.000Z',
+            },
+          },
+        ],
+        'd'.repeat(64),
+      ),
+    );
+
+    // Notice index 0 and the extra entry share the exact same composite key ("Volume 1" / "Spice and Wolf"),
+    // so both are ambiguous and skipped (44 matched, 2 skipped), while index 1 ("Ascendance of a Bookworm")
+    // and multi-file Part 1 / Part 2 still match cleanly!
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      backup,
+      serverId,
+      () => true,
+      {
+        stageUnmatchedBooks: false,
+        includeSummary: true,
+        catalogBooks,
+      },
+    );
+
+    expect(outcome.matchedBookCount).toBe(44);
+    expect(outcome.stagedBookCount).toBe(0);
+    expect(outcome.skippedBookCount).toBe(2);
+    // 44 matched books minus 1 with newer local reading_state = 43 restored positions
+    expect(outcome.restoredPositionCount).toBe(43);
+
+    // Must span multiple bounded transactional executeSet batches with reading_state across chunk boundary
+    expect(executeSetBatches.length).toBeGreaterThanOrEqual(2);
+    for (const batch of executeSetBatches) {
+      expect(batch.count).toBeLessThanOrEqual(200);
+      expect(batch.bytes).toBeLessThanOrEqual(1024 * 1024);
+      expect(batch.transaction).not.toBe(false);
+    }
+    expect(executeSetBatches[0]?.hasNotesOrStudy).toBe(true);
+    expect(executeSetBatches[executeSetBatches.length - 1]?.hasReadingState).toBe(true);
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    const states = await database.getReadingStatesForServer(serverId);
+    // Ambiguous Spice and Wolf Volume 1 was skipped
+    expect(states.has(catalogBooks[0]!.id)).toBe(false);
+    // Distinct series Volume 1 matched cleanly
+    expect(states.get(catalogBooks[1]!.id)).toMatchObject({
+      chapterLabel: 'Chapter 2',
+      localUpdatedAt: '2026-11-15T12:00:00.000Z',
+      pendingSync: false,
+    });
+    // Multi-file syncProgress:false Part 1 and Part 2 matched by fileName with zero sync_queue entries
+    expect(states.get(catalogBooks[2]!.id)?.chapterLabel).toBe('Chapter 3');
+    expect(states.get(catalogBooks[3]!.id)?.chapterLabel).toBe('Chapter 4');
+    expect(
+      native
+        .database!.prepare('SELECT * FROM sync_queue WHERE book_id IN (?, ?)')
+        .all(catalogBooks[2]!.id, catalogBooks[3]!.id),
+    ).toEqual([]);
+    // Newer local reading_state preserved despite backup entry
+    expect(states.get(newerLocalBook.id)?.percentage).toBe(0.92);
+    // Last book (in final chunk) has both notes and reading_state committed
+    const lastBook = catalogBooks[catalogBooks.length - 1]!;
+    expect(states.get(lastBook.id)).toMatchObject({
+      chapterLabel: `Chapter ${catalogBooks.length}`,
+      localUpdatedAt: '2026-11-15T12:00:00.000Z',
+      pendingSync: false,
+    });
+
+    // Verify atomic transactional rollback when the final chunk (carrying reading_state updates) fails
+    executeSetBatches.length = 0;
+    failOnBatchNumber = 2;
+    const newerBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        catalogBooks.map((book, index) => ({
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          chapterKey: book.chapterKey ?? null,
+          ...(book.fileName ? { fileName: book.fileName } : {}),
+          readingState: {
+            cfi: `epubcfi(/6/${index + 2}!/4/4/1:0)`,
+            xpath: `/body/p[${index + 100}]`,
+            percentage: 0.99,
+            chapterLabel: `Rolled Back ${index + 1}`,
+            localUpdatedAt: '2026-12-01T00:00:00.000Z',
+          },
+          bookmarks: [],
+          annotations: Array.from({ length: 6 }, (_, annIndex) => ({
+            id: `v4-rb-ann-${index}-${annIndex}`,
+            cfi: `epubcfi(/6/6!/4/${index}/${annIndex})`,
+            excerpt: `Rollback Excerpt ${index}-${annIndex}`,
+            note: `${largeNote}-rb-${index}-${annIndex}`,
+            createdAt: '2026-12-01T00:00:00.000Z',
+          })),
+        })),
+        'e'.repeat(64),
+      ),
+    );
+    await expect(
+      database.restoreReadingNotesBackupForCatalog(newerBackup, serverId, () => true, {
+        stageUnmatchedBooks: false,
+        catalogBooks,
+      }),
+    ).rejects.toThrow();
+    const afterRollback = await database.getReadingStatesForServer(serverId);
+    // The failed second chunk's reading_state updates must have rolled back atomically
+    expect(afterRollback.get(lastBook.id)?.chapterLabel).toBe(`Chapter ${catalogBooks.length}`);
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
 });
