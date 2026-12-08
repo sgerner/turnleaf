@@ -13,7 +13,9 @@ export const SERIES_FINGERPRINTS_MIGRATION_VERSION = V16_MIGRATION_VERSION;
 export const V17_MIGRATION_VERSION = 17;
 export const BOOKMARK_METADATA_MIGRATION_VERSION = V17_MIGRATION_VERSION;
 export const V18_MIGRATION_VERSION = 18;
-export const STAGED_READING_NOTES_MIGRATION_VERSION = V18_MIGRATION_VERSION;
+export const SYNC_CONFLICT_HOLD_MIGRATION_VERSION = V18_MIGRATION_VERSION;
+export const V19_MIGRATION_VERSION = 19;
+export const STAGED_READING_NOTES_MIGRATION_VERSION = V19_MIGRATION_VERSION;
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -66,6 +68,14 @@ export const V17_BOOKMARK_COLUMNS = [{ name: 'chapter_title', definition: 'TEXT'
 export const V17_READING_HISTORY_COLUMNS = [
   { name: 'chapter_title', definition: 'TEXT' },
   { name: 'excerpt', definition: 'TEXT' },
+] as const;
+
+export const V18_SYNC_QUEUE_COLUMNS = [
+  { name: 'conflict_hold', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'conflict_remote_json', definition: 'TEXT' },
+  { name: 'conflict_baseline_page_num', definition: 'INTEGER' },
+  { name: 'conflict_baseline_xpath', definition: 'TEXT' },
+  { name: 'conflict_baseline_updated_at', definition: 'TEXT' },
 ] as const;
 
 export const BOOKS_SERIES_SERVER_INDEX_NAME = 'books_series_server_idx';
@@ -388,6 +398,16 @@ export const migrations = [
   },
   {
     version: V18_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE sync_queue ADD COLUMN conflict_hold INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sync_queue ADD COLUMN conflict_remote_json TEXT;
+      ALTER TABLE sync_queue ADD COLUMN conflict_baseline_page_num INTEGER;
+      ALTER TABLE sync_queue ADD COLUMN conflict_baseline_xpath TEXT;
+      ALTER TABLE sync_queue ADD COLUMN conflict_baseline_updated_at TEXT;
+    `,
+  },
+  {
+    version: V19_MIGRATION_VERSION,
     statements: `
       CREATE TABLE IF NOT EXISTS staged_reading_notes (
         staged_id TEXT PRIMARY KEY NOT NULL,

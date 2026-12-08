@@ -350,6 +350,17 @@ export const fr: PartialMessages = {
     'Vérifiez votre connexion Kavita ou ouvrez Paramètres pour copier les diagnostics.',
   'library.retrying': 'Nouvelle tentative…',
   'library.retrySync': 'Réessayer la synchronisation',
+  'library.conflictPausedOne':
+    'Un conflit de lecture a mis en pause la synchronisation pour {title}.',
+  'library.conflictPausedOther':
+    '{count} livres ont des conflits de lecture qui mettent en pause la synchronisation.',
+  'library.conflictPositions':
+    'Cet appareil est à {localPercent} % et Kavita est à {remotePercent} %. Choisissez où continuer.',
+  'library.conflictChooseWhere': 'Choisissez où continuer.',
+  'library.reviewConflict': 'Examiner le conflit',
+  'library.conflictBadge': 'Conflit',
+  'library.msg.syncConflictPaused':
+    'Un conflit de lecture a mis en pause la synchronisation. Examinez le conflit pour choisir où continuer.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':
@@ -714,6 +725,10 @@ export const fr: PartialMessages = {
   'reader.appearance.readingMode': 'Mode de lecture',
   'reader.appearance.readingModePaginated': 'Pages',
   'reader.appearance.readingModeScrolled': 'Défilement continu',
+  'reader.appearance.columns': 'Colonnes',
+  'reader.appearance.columnsAuto': 'Automatique',
+  'reader.appearance.columnsSingle': 'Une colonne',
+  'reader.appearance.columnsTwo': 'Deux colonnes',
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
   'reader.appearance.hyphenation': 'Césure',
   'reader.appearance.progressBar': 'Barre de progression',

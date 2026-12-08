@@ -1,11 +1,14 @@
 import { t } from '../i18n/index.svelte';
 import {
   extractNormalizedWorkIsbn,
+  hasConflictingNormalizedWorkChapterKeys,
   hasConflictingWorkChapterKeys,
-  hasSameChapterWorkIdentity,
+  hasSameNormalizedChapterWorkIdentity,
+  hasSameNormalizedWorkIdentity,
   hasSameWorkIdentity,
-  normalizeWorkChapterKey,
+  normalizeWorkIdentity,
   normalizeWorkIdentityText,
+  type NormalizedWorkIdentity,
   type WorkIdentityFields,
 } from '../kavita/work-identity';
 import {
@@ -141,7 +144,10 @@ export interface RemappedReadingNotesBackupResult {
 
 export interface RemapReadingNotesBackupOptions {
   stageUnmatchedBooks?: boolean;
+  allowLocalCoordinateFallback?: boolean;
 }
+
+export const STARTUP_RECOVERY_ORIGIN = 'https://turnleaf.local';
 
 export interface LibraryReadingNotesMarkdownOptions {
   locale?: string;
@@ -603,9 +609,13 @@ function allocateUnoccupiedStagedBookId(baseId: string, occupiedIds: Set<string>
 function resolveStageableSourceBookId(
   entry: ReadingNotesBookBackup,
   serverId: string,
+  cachedParsedCoords?: ParsedBookIdCoordinates | null,
 ): string | null {
   const trimmedId = entry.bookId.trim();
-  const parsed = parseBookIdCoordinates(trimmedId);
+  const parsed =
+    cachedParsedCoords !== undefined && trimmedId === entry.bookId
+      ? cachedParsedCoords
+      : parseBookIdCoordinates(trimmedId);
   if (trimmedId.startsWith(`${serverId}:`)) {
     return trimmedId;
   }
@@ -625,8 +635,9 @@ function resolveStageableBookTargetId(
   serverId: string,
   catalogIds: ReadonlySet<string>,
   occupiedIds: Set<string>,
+  cachedParsedCoords?: ParsedBookIdCoordinates | null,
 ): string | null {
-  const candidateId = resolveStageableSourceBookId(entry, serverId);
+  const candidateId = resolveStageableSourceBookId(entry, serverId, cachedParsedCoords);
   if (!candidateId) return null;
   if (catalogIds.has(candidateId)) {
     return allocateUnoccupiedStagedBookId(candidateId, occupiedIds);
@@ -713,10 +724,8 @@ function toWorkIdentityFields(entry: ReadingNotesBookBackup): WorkIdentityFields
 }
 
 function hasPortableWorkMetadata(entry: ReadingNotesBookBackup): boolean {
-  const fields = toWorkIdentityFields(entry);
-  return Boolean(
-    extractNormalizedWorkIsbn(fields.chapterKey) || normalizeWorkIdentityText(fields.title),
-  );
+  const work = normalizeWorkIdentity(toWorkIdentityFields(entry));
+  return Boolean(work.isbn || work.title);
 }
 
 function toCandidateWorkIdentity(candidate: CatalogNotesBook): WorkIdentityFields {
@@ -728,152 +737,298 @@ function toCandidateWorkIdentity(candidate: CatalogNotesBook): WorkIdentityField
   };
 }
 
-function matchesCatalogWork(
-  entry: ReadingNotesBookBackup,
-  candidate: CatalogNotesBook,
+interface IndexedCatalogBook {
+  readonly book: CatalogNotesBook;
+  readonly index: number;
+  readonly work: NormalizedWorkIdentity;
+  readonly normalizedFileName: string;
+}
+
+interface CatalogLookupIndex {
+  readonly count: number;
+  readonly byId: ReadonlyMap<string, IndexedCatalogBook>;
+  readonly byFileId: ReadonlyMap<number, readonly IndexedCatalogBook[]>;
+  readonly bySeriesChapter: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
+  readonly byIsbn: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
+  readonly byTitle: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
+  readonly byEmptyTitleSeries: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
+}
+
+interface PreparedBackupEntry {
+  readonly entry: ReadingNotesBookBackup;
+  readonly parsedCoords: ParsedBookIdCoordinates | null;
+  readonly seriesId: number | null;
+  readonly chapterId: number | null;
+  readonly fileId: number | null;
+  readonly libraryId: number | null;
+  readonly work: NormalizedWorkIdentity;
+  readonly normalizedFileName: string;
+  readonly workKey: string | null;
+  readonly hasPortableMetadata: boolean;
+}
+
+function pushBucket<K>(map: Map<K, IndexedCatalogBook[]>, key: K, item: IndexedCatalogBook): void {
+  const existing = map.get(key);
+  if (existing) {
+    existing.push(item);
+  } else {
+    map.set(key, [item]);
+  }
+}
+
+function compositeBackupWorkKey(
+  work: NormalizedWorkIdentity,
+  normalizedFileName: string,
+): string | null {
+  if (!work.title && !normalizedFileName) return null;
+  return `${work.title}\0${work.series}\0${work.author}\0${work.chapterKey ?? ''}\0${normalizedFileName}`;
+}
+
+function buildCatalogLookupIndex(catalogBooks: readonly CatalogNotesBook[]): CatalogLookupIndex {
+  const byId = new Map<string, IndexedCatalogBook>();
+  const byFileId = new Map<number, IndexedCatalogBook[]>();
+  const bySeriesChapter = new Map<string, IndexedCatalogBook[]>();
+  const byIsbn = new Map<string, IndexedCatalogBook[]>();
+  const byTitle = new Map<string, IndexedCatalogBook[]>();
+  const byEmptyTitleSeries = new Map<string, IndexedCatalogBook[]>();
+
+  for (let index = 0; index < catalogBooks.length; index += 1) {
+    const book = catalogBooks[index]!;
+    const work = normalizeWorkIdentity(toCandidateWorkIdentity(book));
+    const normalizedFileName = normalizeWorkIdentityText(book.fileName);
+    const indexed: IndexedCatalogBook = { book, index, work, normalizedFileName };
+    if (!byId.has(book.id)) {
+      byId.set(book.id, indexed);
+    }
+    if (book.fileId != null) {
+      pushBucket(byFileId, book.fileId, indexed);
+    }
+    pushBucket(bySeriesChapter, `${book.seriesId}:${book.chapterId}`, indexed);
+    if (work.isbn !== null) {
+      pushBucket(byIsbn, work.isbn, indexed);
+    }
+    if (work.title) {
+      pushBucket(byTitle, work.title, indexed);
+    } else if (work.series) {
+      pushBucket(byEmptyTitleSeries, work.series, indexed);
+    }
+  }
+
+  return {
+    count: catalogBooks.length,
+    byId,
+    byFileId,
+    bySeriesChapter,
+    byIsbn,
+    byTitle,
+    byEmptyTitleSeries,
+  };
+}
+
+function prepareBackupEntry(entry: ReadingNotesBookBackup): PreparedBackupEntry {
+  const parsedCoords = parseBookIdCoordinates(entry.bookId);
+  const work = normalizeWorkIdentity(toWorkIdentityFields(entry));
+  const normalizedFileName = normalizeWorkIdentityText(entry.fileName);
+  return {
+    entry,
+    parsedCoords,
+    seriesId: entry.seriesId ?? parsedCoords?.seriesId ?? null,
+    chapterId: entry.chapterId ?? parsedCoords?.chapterId ?? null,
+    fileId: entry.fileId ?? parsedCoords?.fileId ?? null,
+    libraryId: entry.libraryId ?? null,
+    work,
+    normalizedFileName,
+    workKey: compositeBackupWorkKey(work, normalizedFileName),
+    hasPortableMetadata: Boolean(work.isbn || work.title),
+  };
+}
+
+function matchesIndexedCatalogWork(
+  prepared: PreparedBackupEntry,
+  candidate: IndexedCatalogBook,
   allowMetadataFreeFallback: boolean,
 ): boolean {
-  if (hasConflictingWorkChapterKeys(entry.chapterKey ?? null, candidate.chapterKey ?? null)) {
+  if (
+    hasConflictingNormalizedWorkChapterKeys(prepared.work.chapterKey, candidate.work.chapterKey)
+  ) {
     return false;
   }
-  if (!hasPortableWorkMetadata(entry)) {
+  if (!prepared.hasPortableMetadata) {
     return allowMetadataFreeFallback;
   }
-  return hasSameWorkIdentity(toWorkIdentityFields(entry), toCandidateWorkIdentity(candidate));
+  return hasSameNormalizedWorkIdentity(prepared.work, candidate.work);
+}
+
+function mergeCatalogCandidateBuckets(
+  first: readonly IndexedCatalogBook[] | undefined,
+  second: readonly IndexedCatalogBook[] | undefined,
+): readonly IndexedCatalogBook[] {
+  if (!first || first.length === 0) return second ?? [];
+  if (!second || second.length === 0) return first;
+  const merged: IndexedCatalogBook[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < first.length && j < second.length) {
+    const left = first[i]!;
+    const right = second[j]!;
+    if (left.index < right.index) {
+      merged.push(left);
+      i += 1;
+    } else if (right.index < left.index) {
+      merged.push(right);
+      j += 1;
+    } else {
+      merged.push(left);
+      i += 1;
+      j += 1;
+    }
+  }
+  while (i < first.length) {
+    merged.push(first[i]!);
+    i += 1;
+  }
+  while (j < second.length) {
+    merged.push(second[j]!);
+    j += 1;
+  }
+  return merged;
 }
 
 function findCoordinateCatalogBook(
-  entry: ReadingNotesBookBackup,
+  prepared: PreparedBackupEntry,
   serverId: string,
-  catalogBooks: readonly CatalogNotesBook[],
+  catalogIndex: CatalogLookupIndex,
   allowMetadataFreeFallback = true,
+  allowLocalCoordinateFallback = false,
 ): CatalogNotesBook | null {
-  if (catalogBooks.length === 0) return null;
-  const parsedCoords = parseBookIdCoordinates(entry.bookId);
-  const seriesId = entry.seriesId ?? parsedCoords?.seriesId ?? null;
-  const chapterId = entry.chapterId ?? parsedCoords?.chapterId ?? null;
-  const fileId = entry.fileId ?? parsedCoords?.fileId ?? null;
-  const libraryId = entry.libraryId ?? null;
-  const sameOrRotatedNamespace =
-    allowMetadataFreeFallback &&
+  if (catalogIndex.count === 0) return null;
+  const { entry, parsedCoords, seriesId, chapterId, fileId, libraryId } = prepared;
+  const isLocalPair =
     parsedCoords !== null &&
     (parsedCoords.namespace === serverId ||
       (isLocalTurnleafNamespace(parsedCoords.namespace) && isLocalTurnleafNamespace(serverId)));
+  const allowExactMetadataFree =
+    allowMetadataFreeFallback ||
+    (allowLocalCoordinateFallback && isLocalTurnleafNamespace(serverId));
+  const sameOrRotatedNamespace =
+    (allowMetadataFreeFallback || allowLocalCoordinateFallback) && isLocalPair;
 
   // 1. Exact bookId in the target server namespace.
   if (entry.bookId.startsWith(`${serverId}:`)) {
-    const exact = catalogBooks.find((candidate) => candidate.id === entry.bookId);
-    if (exact && matchesCatalogWork(entry, exact, allowMetadataFreeFallback)) {
-      return exact;
+    const exact = catalogIndex.byId.get(entry.bookId);
+    if (exact && matchesIndexedCatalogWork(prepared, exact, allowExactMetadataFree)) {
+      return exact.book;
     }
   }
 
   // 2. Exact fileId match (preferring same seriesId + chapterId) with compatible work identity.
   if (fileId !== null) {
-    const fileMatches = catalogBooks.filter(
-      (candidate) =>
-        candidate.fileId === fileId && matchesCatalogWork(entry, candidate, sameOrRotatedNamespace),
-    );
-    if (fileMatches.length === 1) return fileMatches[0]!;
-    if (fileMatches.length > 1 && seriesId !== null && chapterId !== null) {
-      const chapterFileMatch = fileMatches.find(
-        (candidate) => candidate.seriesId === seriesId && candidate.chapterId === chapterId,
+    const fileBucket = catalogIndex.byFileId.get(fileId);
+    if (fileBucket && fileBucket.length > 0) {
+      const fileMatches = fileBucket.filter((candidate) =>
+        matchesIndexedCatalogWork(prepared, candidate, sameOrRotatedNamespace),
       );
-      if (chapterFileMatch) return chapterFileMatch;
+      if (fileMatches.length === 1) return fileMatches[0]!.book;
+      if (fileMatches.length > 1 && seriesId !== null && chapterId !== null) {
+        const chapterFileMatch = fileMatches.find(
+          (candidate) =>
+            candidate.book.seriesId === seriesId && candidate.book.chapterId === chapterId,
+        );
+        if (chapterFileMatch) return chapterFileMatch.book;
+      }
     }
   }
 
   // 3. Same library/series/chapter via hasSameChapterWorkIdentity or seriesId + chapterId.
   if (seriesId !== null && chapterId !== null) {
-    if (libraryId !== null && hasPortableWorkMetadata(entry)) {
-      const chapterIdentityMatches = catalogBooks.filter(
-        (candidate) =>
-          candidate.libraryId != null &&
-          hasSameChapterWorkIdentity(
-            {
-              libraryId,
-              seriesId,
-              chapterId,
-              ...toWorkIdentityFields(entry),
-            },
-            {
-              libraryId: candidate.libraryId,
-              seriesId: candidate.seriesId,
-              chapterId: candidate.chapterId,
-              ...toCandidateWorkIdentity(candidate),
-            },
-          ),
-      );
-      if (chapterIdentityMatches.length === 1) return chapterIdentityMatches[0]!;
-    }
+    const seriesChapterBucket = catalogIndex.bySeriesChapter.get(`${seriesId}:${chapterId}`);
+    if (seriesChapterBucket && seriesChapterBucket.length > 0) {
+      if (libraryId !== null && prepared.hasPortableMetadata) {
+        const chapterIdentityMatches = seriesChapterBucket.filter(
+          (candidate) =>
+            candidate.book.libraryId != null &&
+            hasSameNormalizedChapterWorkIdentity(
+              {
+                libraryId,
+                seriesId,
+                chapterId,
+                work: prepared.work,
+              },
+              {
+                libraryId: candidate.book.libraryId,
+                seriesId: candidate.book.seriesId,
+                chapterId: candidate.book.chapterId,
+                work: candidate.work,
+              },
+            ),
+        );
+        if (chapterIdentityMatches.length === 1) return chapterIdentityMatches[0]!.book;
+      }
 
-    const seriesChapterMatches = catalogBooks.filter(
-      (candidate) =>
-        candidate.seriesId === seriesId &&
-        candidate.chapterId === chapterId &&
-        matchesCatalogWork(entry, candidate, sameOrRotatedNamespace),
-    );
-    if (seriesChapterMatches.length === 1) return seriesChapterMatches[0]!;
+      const seriesChapterMatches = seriesChapterBucket.filter((candidate) =>
+        matchesIndexedCatalogWork(prepared, candidate, sameOrRotatedNamespace),
+      );
+      if (seriesChapterMatches.length === 1) return seriesChapterMatches[0]!.book;
+    }
   }
 
   return null;
 }
 
-function compositeBackupWorkKey(entry: ReadingNotesBookBackup): string | null {
-  const work = toWorkIdentityFields(entry);
-  const title = normalizeWorkIdentityText(work.title);
-  const series = normalizeWorkIdentityText(work.series);
-  const author = normalizeWorkIdentityText(work.author);
-  const chapterKey = normalizeWorkChapterKey(work.chapterKey) ?? '';
-  const fileName = normalizeWorkIdentityText(entry.fileName);
-  if (!title && !fileName) return null;
-  return `${title}\0${series}\0${author}\0${chapterKey}\0${fileName}`;
-}
-
 function findPortableWorkCatalogBook(
-  entry: ReadingNotesBookBackup,
-  catalogBooks: readonly CatalogNotesBook[],
+  prepared: PreparedBackupEntry,
+  catalogIndex: CatalogLookupIndex,
   unmatchedWorkKeyCounts: ReadonlyMap<string, number>,
   claimedWorkTargetIds: ReadonlySet<string>,
 ): CatalogNotesBook | null {
-  if (catalogBooks.length === 0 || !hasPortableWorkMetadata(entry)) return null;
-  const parsedCoords = parseBookIdCoordinates(entry.bookId);
-  const seriesId = entry.seriesId ?? parsedCoords?.seriesId ?? null;
-  const chapterId = entry.chapterId ?? parsedCoords?.chapterId ?? null;
-  const entryWork = toWorkIdentityFields(entry);
-  const hasIsbn = Boolean(extractNormalizedWorkIsbn(entryWork.chapterKey));
-  const workKey = compositeBackupWorkKey(entry);
+  if (catalogIndex.count === 0 || !prepared.hasPortableMetadata) return null;
+  const { seriesId, chapterId, work, workKey, normalizedFileName } = prepared;
+  const hasIsbn = work.isbn !== null;
   const duplicateBackupWork =
     !hasIsbn && workKey !== null && (unmatchedWorkKeyCounts.get(workKey) ?? 0) > 1;
-  const normalizedFileName = normalizeWorkIdentityText(entry.fileName);
 
-  const workMatches = catalogBooks.filter(
-    (candidate) =>
-      !claimedWorkTargetIds.has(candidate.id) &&
-      !hasConflictingWorkChapterKeys(entry.chapterKey ?? null, candidate.chapterKey ?? null) &&
-      hasSameWorkIdentity(entryWork, toCandidateWorkIdentity(candidate)),
-  );
+  const isbnCandidates = hasIsbn ? catalogIndex.byIsbn.get(work.isbn) : undefined;
+  const secondaryCandidates = work.title
+    ? catalogIndex.byTitle.get(work.title)
+    : work.series
+      ? catalogIndex.byEmptyTitleSeries.get(work.series)
+      : undefined;
+  const candidates = mergeCatalogCandidateBuckets(isbnCandidates, secondaryCandidates);
+  if (candidates.length === 0) return null;
+
+  const workMatches: IndexedCatalogBook[] = [];
+  for (const candidate of candidates) {
+    if (claimedWorkTargetIds.has(candidate.book.id)) continue;
+    if (hasConflictingNormalizedWorkChapterKeys(work.chapterKey, candidate.work.chapterKey)) {
+      continue;
+    }
+    if (hasSameNormalizedWorkIdentity(work, candidate.work)) {
+      workMatches.push(candidate);
+    }
+  }
   if (workMatches.length === 1 && !duplicateBackupWork) {
-    return workMatches[0]!;
+    return workMatches[0]!.book;
   }
   if (workMatches.length >= 1) {
     if (normalizedFileName) {
       const narrowedByFileName = workMatches.filter(
-        (candidate) => normalizeWorkIdentityText(candidate.fileName) === normalizedFileName,
+        (candidate) => candidate.normalizedFileName === normalizedFileName,
       );
       if (narrowedByFileName.length === 1 && !duplicateBackupWork) {
-        return narrowedByFileName[0]!;
+        return narrowedByFileName[0]!.book;
       }
     }
     if (chapterId !== null) {
       const narrowedByChapter = workMatches.filter(
-        (candidate) => candidate.chapterId === chapterId,
+        (candidate) => candidate.book.chapterId === chapterId,
       );
-      if (narrowedByChapter.length === 1) return narrowedByChapter[0]!;
+      if (narrowedByChapter.length === 1) return narrowedByChapter[0]!.book;
     }
     if (seriesId !== null && !duplicateBackupWork) {
-      const narrowedBySeries = workMatches.filter((candidate) => candidate.seriesId === seriesId);
-      if (narrowedBySeries.length === 1) return narrowedBySeries[0]!;
+      const narrowedBySeries = workMatches.filter(
+        (candidate) => candidate.book.seriesId === seriesId,
+      );
+      if (narrowedBySeries.length === 1) return narrowedBySeries[0]!.book;
     }
   }
   return null;
@@ -886,32 +1041,35 @@ export function remapReadingNotesBackupForCatalog(
   options?: RemapReadingNotesBackupOptions,
 ): RemappedReadingNotesBackupResult {
   const stageUnmatchedBooks = options?.stageUnmatchedBooks ?? true;
+  const allowLocalCoordinateFallback = options?.allowLocalCoordinateFallback ?? false;
   const bookIdPrefix = `${serverId}:`;
   const scopedCatalogBooks = catalogBooks.filter(
     (candidate) => !candidate.id.includes(':') || candidate.id.startsWith(bookIdPrefix),
   );
+  const catalogIndex = buildCatalogLookupIndex(scopedCatalogBooks);
   const catalogIds = new Set(scopedCatalogBooks.map((candidate) => candidate.id));
   const occupiedIds = new Set(catalogIds);
 
-  const coordinateMatched = new Map<ReadingNotesBookBackup, CatalogNotesBook>();
+  const preparedEntries = backup.books.map(prepareBackupEntry);
+  const coordinateMatched = new Map<PreparedBackupEntry, CatalogNotesBook>();
   const unmatchedWorkKeyCounts = new Map<string, number>();
-  for (const entry of backup.books) {
+  for (const prepared of preparedEntries) {
     const matched = findCoordinateCatalogBook(
-      entry,
+      prepared,
       serverId,
-      scopedCatalogBooks,
+      catalogIndex,
       stageUnmatchedBooks,
+      allowLocalCoordinateFallback,
     );
     if (matched) {
-      coordinateMatched.set(entry, matched);
+      coordinateMatched.set(prepared, matched);
       continue;
     }
-    const work = toWorkIdentityFields(entry);
-    if (!extractNormalizedWorkIsbn(work.chapterKey)) {
-      const workKey = compositeBackupWorkKey(entry);
-      if (workKey) {
-        unmatchedWorkKeyCounts.set(workKey, (unmatchedWorkKeyCounts.get(workKey) ?? 0) + 1);
-      }
+    if (prepared.work.isbn === null && prepared.workKey !== null) {
+      unmatchedWorkKeyCounts.set(
+        prepared.workKey,
+        (unmatchedWorkKeyCounts.get(prepared.workKey) ?? 0) + 1,
+      );
     }
   }
 
@@ -924,12 +1082,13 @@ export function remapReadingNotesBackupForCatalog(
   const stagedTargetIds = new Set<string>();
   let skippedBookCount = 0;
 
-  for (const entry of backup.books) {
-    let matched = coordinateMatched.get(entry) ?? null;
+  for (const prepared of preparedEntries) {
+    const { entry, parsedCoords } = prepared;
+    let matched = coordinateMatched.get(prepared) ?? null;
     if (!matched) {
       matched = findPortableWorkCatalogBook(
-        entry,
-        scopedCatalogBooks,
+        prepared,
+        catalogIndex,
         unmatchedWorkKeyCounts,
         claimedWorkTargetIds,
       );
@@ -969,10 +1128,10 @@ export function remapReadingNotesBackupForCatalog(
     }
 
     const stagedSourceBookId = stageUnmatchedBooks
-      ? resolveStageableSourceBookId(entry, serverId)
+      ? resolveStageableSourceBookId(entry, serverId, parsedCoords)
       : null;
     const stagedTargetId = stageUnmatchedBooks
-      ? resolveStageableBookTargetId(entry, serverId, catalogIds, occupiedIds)
+      ? resolveStageableBookTargetId(entry, serverId, catalogIds, occupiedIds, parsedCoords)
       : null;
     if (!stagedTargetId || !stagedSourceBookId) {
       skippedBookCount += 1;
@@ -980,7 +1139,6 @@ export function remapReadingNotesBackupForCatalog(
     }
 
     stagedTargetIds.add(stagedTargetId);
-    const parsedCoords = parseBookIdCoordinates(entry.bookId);
     const inferredCoords = parsedCoords
       ? optionalPortableBookFields({
           seriesId: parsedCoords.seriesId,
@@ -1118,6 +1276,24 @@ export async function createReadingNotesServerBinding(
     serverFingerprint,
     originFingerprint,
   };
+}
+
+export async function isStartupRecoveryReadingNotesBackup(
+  backup: Pick<
+    ReadingNotesBackup,
+    'serverFingerprint' | 'accountFingerprint' | 'originFingerprint'
+  >,
+): Promise<boolean> {
+  if (backup.accountFingerprint) {
+    return false;
+  }
+  const [recoveryUrlHash, recoveryOriginHash] = await Promise.all([
+    sha256Hex(`url\0${STARTUP_RECOVERY_ORIGIN}`),
+    sha256Hex(`origin\0${STARTUP_RECOVERY_ORIGIN}`),
+  ]);
+  return (
+    backup.serverFingerprint === recoveryUrlHash || backup.originFingerprint === recoveryOriginHash
+  );
 }
 
 export async function isCompatibleReadingNotesBackupServer(

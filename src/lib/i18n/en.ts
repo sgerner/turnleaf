@@ -254,6 +254,15 @@ export const en = {
   'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
+  'library.conflictPausedOne': 'Reading conflict paused sync for {title}.',
+  'library.conflictPausedOther': '{count} books have reading conflicts pausing sync.',
+  'library.conflictPositions':
+    'This device is at {localPercent}% and Kavita is at {remotePercent}%. Choose where to continue.',
+  'library.conflictChooseWhere': 'Choose where to continue.',
+  'library.reviewConflict': 'Review conflict',
+  'library.conflictBadge': 'Conflict',
+  'library.msg.syncConflictPaused':
+    'Reading conflict paused sync. Review conflict to choose where to continue.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'No network connection. Showing your saved library.',
@@ -608,6 +617,10 @@ export const en = {
   'reader.appearance.readingMode': 'Reading mode',
   'reader.appearance.readingModePaginated': 'Pages',
   'reader.appearance.readingModeScrolled': 'Continuous scroll',
+  'reader.appearance.columns': 'Columns',
+  'reader.appearance.columnsAuto': 'Automatic',
+  'reader.appearance.columnsSingle': 'Single column',
+  'reader.appearance.columnsTwo': 'Two columns',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',

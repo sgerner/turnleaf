@@ -300,6 +300,14 @@ export const zhHant: PartialMessages = {
   'library.syncErrorHint': '請檢查 Kavita 連線，或開啟設定複製診斷資訊。',
   'library.retrying': '正在重試…',
   'library.retrySync': '重試同步',
+  'library.conflictPausedOne': '閱讀進度衝突已暫停《{title}》的同步。',
+  'library.conflictPausedOther': '{count} 本書存在閱讀進度衝突，已暫停同步。',
+  'library.conflictPositions':
+    '目前裝置位於 {localPercent}%，Kavita 位於 {remotePercent}%。請選擇繼續閱讀的位置。',
+  'library.conflictChooseWhere': '請選擇繼續閱讀的位置。',
+  'library.reviewConflict': '檢視衝突',
+  'library.conflictBadge': '衝突',
+  'library.msg.syncConflictPaused': '閱讀進度衝突已暫停同步。請檢視衝突以選擇繼續閱讀的位置。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '無網路連線。目前顯示已儲存的書庫。',
@@ -603,6 +611,10 @@ export const zhHant: PartialMessages = {
   'reader.appearance.readingMode': '閱讀模式',
   'reader.appearance.readingModePaginated': '分頁',
   'reader.appearance.readingModeScrolled': '連續捲動',
+  'reader.appearance.columns': '分欄',
+  'reader.appearance.columnsAuto': '自動',
+  'reader.appearance.columnsSingle': '單欄',
+  'reader.appearance.columnsTwo': '雙欄',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '斷字連字號',
   'reader.appearance.progressBar': '進度條',

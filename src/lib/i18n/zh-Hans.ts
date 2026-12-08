@@ -316,6 +316,14 @@ export const zhHans: PartialMessages = {
   'library.syncErrorHint': '请检查 Kavita 连接，或打开设置复制诊断信息。',
   'library.retrying': '正在重试…',
   'library.retrySync': '重试同步',
+  'library.conflictPausedOne': '阅读进度冲突已暂停《{title}》的同步。',
+  'library.conflictPausedOther': '{count} 本书存在阅读进度冲突，已暂停同步。',
+  'library.conflictPositions':
+    '当前设备位于 {localPercent}%，Kavita 位于 {remotePercent}%。请选择继续阅读的位置。',
+  'library.conflictChooseWhere': '请选择继续阅读的位置。',
+  'library.reviewConflict': '查看冲突',
+  'library.conflictBadge': '冲突',
+  'library.msg.syncConflictPaused': '阅读进度冲突已暂停同步。请查看冲突以选择继续阅读的位置。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '无网络连接。当前显示已保存的书库。',
@@ -631,6 +639,10 @@ export const zhHans: PartialMessages = {
   'reader.appearance.readingMode': '阅读模式',
   'reader.appearance.readingModePaginated': '分页',
   'reader.appearance.readingModeScrolled': '连续滚动',
+  'reader.appearance.columns': '分栏',
+  'reader.appearance.columnsAuto': '自动',
+  'reader.appearance.columnsSingle': '单栏',
+  'reader.appearance.columnsTwo': '双栏',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '断字连字符',
   'reader.appearance.progressBar': '进度条',

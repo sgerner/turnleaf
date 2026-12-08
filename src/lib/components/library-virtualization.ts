@@ -88,11 +88,12 @@ export function resultsContainerHeight(
 
 /**
  * Minimum Grid card width in rem units so the top-left `.badge-icon`
- * (`left-2` + `w-7` = `2.25rem`) and top-right `[data-book-actions]` button
- * (`right-3` + `w-11` = `3.5rem`) keep at least `0.25rem` of horizontal
- * separation when root text size scales up to 200%.
+ * (`left-2` + `w-7` = `2.25rem`), top-right `[data-book-actions]` button
+ * (`right-3` + `w-11` = `3.5rem`), and bottom inset transfer controls
+ * (`inset-x-1.5` + `min-w-11` + `gap-1.5` + `w-11` = `6.625rem`) fit cleanly
+ * when root text size scales up to 200%, while keeping two-column grids at 16px.
  */
-const MIN_GRID_CARD_REM = 6;
+const MIN_GRID_CARD_REM = 6.75;
 
 export function columnsForLibraryWidth(
   width: number,

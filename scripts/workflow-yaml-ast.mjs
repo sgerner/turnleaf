@@ -265,6 +265,98 @@ export function getEntryLine(entry, fallback = 1) {
   );
 }
 
+export function readScalarValue(entry, aliasCtx) {
+  const rawValueNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawValueNode) return null;
+  const { node, invalidAlias } = unwrapNode(rawValueNode, aliasCtx);
+  if (
+    invalidAlias ||
+    !node ||
+    !ALL_SCALAR_NODE_TYPES.has(node.type) ||
+    typeof node.value !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    value: node.value,
+    node,
+    rawValueNode,
+    line: getEntryLine(entry, getNodeLine(node)),
+  };
+}
+
+export function normalizeGitHubExpression(rawExpression) {
+  return rawExpression
+    .replace(/^\$\{\{\s*/, '')
+    .replace(/\s*\}\}$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function splitTopLevelLogicalClauses(expression, operator) {
+  const clauses = [];
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let start = 0;
+
+  for (let i = 0; i < expression.length; i += 1) {
+    const ch = expression[i];
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle && expression[i - 1] !== '\\') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (depth === 0 && expression.slice(i, i + operator.length) === operator) {
+      clauses.push(expression.slice(start, i).trim());
+      start = i + operator.length;
+      i += operator.length - 1;
+    }
+  }
+
+  if (depth !== 0 || inSingle || inDouble) return null;
+  clauses.push(expression.slice(start).trim());
+  return clauses.filter(Boolean);
+}
+
+export function unwrapOuterExpressionParens(clause) {
+  let current = clause.trim();
+  while (current.startsWith('(') && current.endsWith(')')) {
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let wrapsWhole = true;
+    for (let i = 0; i < current.length; i += 1) {
+      const ch = current[i];
+      if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '"' && !inSingle && current[i - 1] !== '\\') inDouble = !inDouble;
+      else if (!inSingle && !inDouble) {
+        if (ch === '(') depth += 1;
+        else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0 && i < current.length - 1) {
+            wrapsWhole = false;
+            break;
+          }
+        }
+      }
+    }
+    if (!wrapsWhole) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
 export function parseBoundedTimeoutMinutes(
   entry,
   aliasCtx,

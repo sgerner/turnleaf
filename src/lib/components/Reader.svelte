@@ -105,6 +105,11 @@
     togglePageBookmark,
     type CurrentReaderLocation,
   } from '../reader/bookmark-range';
+  import {
+    mergeNoteMetaPreferenceValue,
+    NOTE_META_PREFERENCE_PREFIX,
+    optionalPortableBookFields,
+  } from '../reader/note-meta';
   import { readerPreferenceKeys } from '../reader/preferences';
   import {
     activeElement,
@@ -191,6 +196,8 @@
     xpath: string | null;
     percentage: number | null;
     accept?: (resolvedCfi?: string) => Promise<void>;
+    stay?: () => Promise<void>;
+    forceConfirm?: boolean;
   };
 
   type InitialRemoteAdoption = {
@@ -234,6 +241,11 @@
     author = null,
     writers = undefined,
     series = null,
+    chapterKey = null,
+    libraryId = null,
+    seriesId = null,
+    chapterId = null,
+    fileId = null,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
     initialXPath = null,
@@ -255,6 +267,11 @@
     author?: string | null | undefined;
     writers?: readonly string[] | undefined;
     series?: string | null | undefined;
+    chapterKey?: string | null | undefined;
+    libraryId?: number | null | undefined;
+    seriesId?: number | null | undefined;
+    chapterId?: number | null | undefined;
+    fileId?: number | null | undefined;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
     initialXPath?: string | null;
@@ -364,6 +381,7 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
+  let storedNoteMetaRaw: string | undefined = undefined;
   const platform = Capacitor.getPlatform?.();
   const androidReader = platform === 'android';
   const nativeReader = Capacitor.isNativePlatform() || androidReader || platform === 'ios';
@@ -566,7 +584,23 @@
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
   type ActiveExcursion =
-    { origin: 'jump' } | { origin: 'link'; spineIndex: number; pageTurns: number };
+    | { origin: 'jump' }
+    | {
+        origin: 'link';
+        spineIndex: number;
+        pageTurns: number;
+        scrollDistancePx?: number;
+        lastScrollTop?: number | null;
+      };
+
+  const SCROLL_SETTLE_DEBOUNCE_MS = 300;
+  let scrollSettleTimer: number | null = null;
+  let pendingScrolledCommit: {
+    location: ReaderLocation;
+    session: ReaderSession | null;
+    commitProgress: boolean;
+    recordHistory: boolean;
+  } | null = null;
 
   let returnStack = $state<StoredReturnLocation[]>([]);
   let excursionControls = $state<HTMLElement | null>(null);
@@ -742,6 +776,7 @@
       requestedKeys.bookmarks,
       requestedKeys.history,
       requestedKeys.annotations,
+      requestedKeys.noteMeta,
       requestedReturnStackKey,
     ]);
     if (destroyed) return;
@@ -751,6 +786,7 @@
     bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
     locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
     annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
+    storedNoteMetaRaw = preferences.get(requestedKeys.noteMeta);
     returnStack = parseReturnStack(preferences.get(requestedReturnStackKey) ?? null);
     if (bookId !== requestedBookId) {
       await syncReaderPreferencesForBook(bookId);
@@ -777,6 +813,77 @@
     await Promise.all([chromeEnabling, listenForReaderResume()]);
   });
 
+  function readCurrentScrollMetrics(
+    activeSession: ReaderSession | null = session,
+  ): { scrollTop: number; viewportHeight: number } | null {
+    const fromSession = activeSession?.getScrollMetrics?.();
+    if (fromSession && fromSession.viewportHeight > 0) {
+      return fromSession;
+    }
+    const container = viewport?.querySelector<HTMLElement>('.epub-container') ?? viewport ?? null;
+    if (!container) return fromSession ?? null;
+    const viewportHeight =
+      container.clientHeight || container.getBoundingClientRect?.().height || 0;
+    const scrollTop = Number.isFinite(container.scrollTop) ? container.scrollTop : 0;
+    if (viewportHeight > 0) {
+      return { scrollTop, viewportHeight };
+    }
+    return fromSession ?? null;
+  }
+
+  function createLinkExcursion(
+    spineIndex: number,
+    activeSession: ReaderSession | null = session,
+  ): ActiveExcursion {
+    const metrics = readCurrentScrollMetrics(activeSession);
+    return {
+      origin: 'link',
+      spineIndex,
+      pageTurns: 0,
+      scrollDistancePx: 0,
+      lastScrollTop: metrics?.scrollTop ?? null,
+    };
+  }
+
+  function scheduleScrolledLocationCommit(
+    next: ReaderLocation,
+    activeSession: ReaderSession | null,
+    commitProgress: boolean,
+    recordHistory: boolean,
+  ): void {
+    const priorCommitProgress = pendingScrolledCommit?.commitProgress ?? false;
+    const priorRecordHistory = pendingScrolledCommit?.recordHistory ?? false;
+    pendingScrolledCommit = {
+      location: next,
+      session: activeSession,
+      commitProgress: priorCommitProgress || commitProgress,
+      recordHistory: priorRecordHistory || recordHistory,
+    };
+    if (scrollSettleTimer !== null) {
+      window.clearTimeout(scrollSettleTimer);
+    }
+    scrollSettleTimer = window.setTimeout(() => {
+      scrollSettleTimer = null;
+      flushPendingScrolledCommit();
+    }, SCROLL_SETTLE_DEBOUNCE_MS);
+  }
+
+  function flushPendingScrolledCommit(): void {
+    if (scrollSettleTimer !== null) {
+      window.clearTimeout(scrollSettleTimer);
+      scrollSettleTimer = null;
+    }
+    const pending = pendingScrolledCommit;
+    pendingScrolledCommit = null;
+    if (!pending) return;
+    if (pending.commitProgress) {
+      commitLocationProgress(pending.location, pending.session);
+    }
+    if (pending.recordHistory) {
+      recordHistoryLocation(pending.location);
+    }
+  }
+
   async function openReaderSession(restoreOverride?: {
     cfi?: string | null;
     xpath?: string | null;
@@ -789,7 +896,8 @@
     sessionDirection = 'ltr';
     sessionAxis = 'horizontal';
     readingDirection = 'ltr';
-    const nextSession = new ReaderSession(bookUrl, title);
+    const targetBookUrl = bookUrl;
+    const nextSession = new ReaderSession(targetBookUrl, title);
     session = nextSession;
     spineHrefs = [];
     selectedTocHref = null;
@@ -910,16 +1018,13 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = {
-                origin: 'link',
-                spineIndex: resolvedNext.spineIndex,
-                pageTurns: 0,
-              };
+              activeExcursion = createLinkExcursion(resolvedNext.spineIndex, nextSession);
             }
           }
           return;
         }
         if (origin === 'search') {
+          flushPendingScrolledCommit();
           seedPendingOnRestore = false;
           recordSyncedLocationOnRestore = false;
           if (!nextSession.hasPendingNavigation?.('return')) {
@@ -951,6 +1056,7 @@
         localNavigationDuringSession = true;
         localNavigationRevision += 1;
         if (origin === 'jump' || origin === 'link') {
+          flushPendingScrolledCommit();
           if (!nextSession.hasPendingNavigation?.('return')) {
             pendingReturn = null;
             staySupersededReturn = false;
@@ -991,7 +1097,7 @@
               activeExcursion =
                 origin === 'jump'
                   ? { origin: 'jump' }
-                  : { origin: 'link', spineIndex: next.spineIndex, pageTurns: 0 };
+                  : createLinkExcursion(next.spineIndex, nextSession);
               if (!existingReturnOrigin) {
                 setReturnStack(pushReturnLocation(returnStack, originTarget));
               }
@@ -1002,10 +1108,19 @@
           return;
         }
         if (origin === 'page') {
+          const isScrolled = appearance.flow === 'scrolled';
           if (returnStack.length === 0) {
+            if (isScrolled) {
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+              return;
+            }
             commitLocationProgress(resolvedNext, nextSession);
           } else if (activeExcursion?.origin === 'jump') {
             clearExcursionReturnStack(nextSession);
+            if (isScrolled) {
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+              return;
+            }
             commitLocationProgress(resolvedNext, nextSession);
           } else {
             const baseSpineIndex =
@@ -1020,6 +1135,58 @@
               previous.pageIndex !== resolvedNext.pageIndex ||
               previous.spineIndex !== resolvedNext.spineIndex;
             const nextTurns = movedPage ? previousTurns + 1 : previousTurns;
+            if (isScrolled) {
+              const scrollMetrics = readCurrentScrollMetrics(nextSession);
+              if (resolvedNext.spineIndex !== baseSpineIndex) {
+                clearExcursionReturnStack(nextSession);
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                return;
+              }
+              if (scrollMetrics && scrollMetrics.viewportHeight > 0) {
+                const prevScrollTop =
+                  activeExcursion?.origin === 'link'
+                    ? (activeExcursion.lastScrollTop ?? null)
+                    : null;
+                const deltaPx =
+                  prevScrollTop !== null ? Math.abs(scrollMetrics.scrollTop - prevScrollTop) : 0;
+                const nextScrollDistancePx =
+                  (activeExcursion?.origin === 'link'
+                    ? (activeExcursion.scrollDistancePx ?? 0)
+                    : 0) + deltaPx;
+                if (nextScrollDistancePx > scrollMetrics.viewportHeight * 2) {
+                  clearExcursionReturnStack(nextSession);
+                  scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                  return;
+                }
+                activeExcursion = {
+                  origin: 'link',
+                  spineIndex: baseSpineIndex,
+                  pageTurns: previousTurns,
+                  scrollDistancePx: nextScrollDistancePx,
+                  lastScrollTop: scrollMetrics.scrollTop,
+                };
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
+                return;
+              }
+              if (nextTurns > 2) {
+                clearExcursionReturnStack(nextSession);
+                scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
+                return;
+              }
+              activeExcursion = {
+                origin: 'link',
+                spineIndex: baseSpineIndex,
+                pageTurns: nextTurns,
+                scrollDistancePx:
+                  activeExcursion?.origin === 'link' ? (activeExcursion.scrollDistancePx ?? 0) : 0,
+                lastScrollTop:
+                  activeExcursion?.origin === 'link'
+                    ? (activeExcursion.lastScrollTop ?? null)
+                    : null,
+              };
+              scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
+              return;
+            }
             if (resolvedNext.spineIndex !== baseSpineIndex || nextTurns > 2) {
               clearExcursionReturnStack(nextSession);
               commitLocationProgress(resolvedNext, nextSession);
@@ -1035,6 +1202,7 @@
           return;
         }
         if (origin === 'return') {
+          flushPendingScrolledCommit();
           if (staySupersededReturn) {
             staySupersededReturn = false;
             pendingReturn = null;
@@ -1149,11 +1317,7 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = {
-              origin: 'link',
-              spineIndex: currentLocation.spineIndex,
-              pageTurns: 0,
-            };
+            activeExcursion = createLinkExcursion(currentLocation.spineIndex, nextSession);
           }
         }
       } else {
@@ -1172,6 +1336,7 @@
       if (backfilled.changed) {
         annotations = backfilled.annotations;
         queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+        queueCurrentBookNoteMeta(preferenceKeys.noteMeta);
       }
       const backfilledBookmarks = backfillLegacyLocations(
         bookmarks,
@@ -1472,6 +1637,7 @@
   onDestroy(() => {
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
+    flushPendingScrolledCommit();
     commitPendingSearchLocation();
     flushPendingAppearance();
     session?.destroy();
@@ -4350,13 +4516,17 @@
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     const previousFlow = appearance.flow;
+    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
+    if (flowChanged) {
+      session?.flushPendingNavigation?.();
+      flushPendingScrolledCommit();
+    }
     if (patch.fontSize !== undefined) hasCustomFontSize = true;
     appearance = {
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
     };
-    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
     if (flowChanged) {
       if (appearanceFrame !== null) {
         window.cancelAnimationFrame(appearanceFrame);
@@ -4445,6 +4615,7 @@
         targetKeys.bookmarks,
         targetKeys.history,
         targetKeys.annotations,
+        targetKeys.noteMeta,
         targetReturnStackKey,
       ]);
       if (destroyed || bookId !== targetBookId) return;
@@ -4459,7 +4630,9 @@
       const storedBookmarks = stored.get(targetKeys.bookmarks);
       const storedHistory = stored.get(targetKeys.history);
       const storedAnnotations = stored.get(targetKeys.annotations);
+      const storedNoteMeta = stored.get(targetKeys.noteMeta);
       const storedReturnStack = stored.get(targetReturnStackKey);
+      storedNoteMetaRaw = storedNoteMeta;
 
       const mergedBookmarks = mergeReaderPreferenceValue(
         'readerBookmarks:',
@@ -4552,18 +4725,62 @@
           backfilledSyncedAnnotations ? serializeAnnotations(annotations) : mergedAnnotations,
         );
       }
+      if (bookmarks.length > 0 || annotations.length > 0) {
+        queueCurrentBookNoteMeta(targetKeys.noteMeta, storedNoteMeta);
+      }
     } catch {
       // Keep in-memory reader notes and bookmarks intact if preference reload fails.
     }
+  }
+
+  function buildCurrentBookNoteMetaJson(): string | undefined {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) return undefined;
+    const normalizedAuthor =
+      author?.trim() ||
+      (writers && writers.length > 0
+        ? writers
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .join(', ')
+        : '') ||
+      null;
+    const normalizedSeries = series?.trim() || null;
+    return JSON.stringify({
+      title: trimmedTitle,
+      author: normalizedAuthor,
+      series: normalizedSeries,
+      ...optionalPortableBookFields({
+        chapterKey,
+        libraryId,
+        seriesId,
+        chapterId,
+        fileId,
+      }),
+    });
+  }
+
+  function queueCurrentBookNoteMeta(
+    targetKey: string = preferenceKeys.noteMeta,
+    existingRaw: string | undefined = storedNoteMetaRaw,
+  ): void {
+    const incomingRaw = buildCurrentBookNoteMetaJson();
+    if (!incomingRaw) return;
+    const merged = mergeNoteMetaPreferenceValue(existingRaw, incomingRaw);
+    if (merged === undefined || merged === existingRaw) return;
+    storedNoteMetaRaw = merged;
+    queuePreference(targetKey, merged);
   }
 
   function queuePreference(key: string, value: string): void {
     const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
     const targetKey = key.startsWith('readerReturnStack:')
       ? returnStackPreferenceKey(bookId)
-      : matchedPrefix
-        ? `${matchedPrefix}${bookId}`
-        : key;
+      : key.startsWith(NOTE_META_PREFERENCE_PREFIX)
+        ? `${NOTE_META_PREFERENCE_PREFIX}${bookId}`
+        : matchedPrefix
+          ? `${matchedPrefix}${bookId}`
+          : key;
     void setPreferences(new Map([[targetKey, value]])).catch(() => undefined);
   }
 
@@ -4607,8 +4824,7 @@
       return;
     }
     const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
-    activeExcursion =
-      topOrigin === 'jump' ? { origin: 'jump' } : { origin: 'link', spineIndex, pageTurns: 0 };
+    activeExcursion = topOrigin === 'jump' ? { origin: 'jump' } : createLinkExcursion(spineIndex);
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -4788,6 +5004,7 @@
   function flushPendingReaderState(): void {
     if (destroyed) return;
     session?.flushPendingNavigation?.();
+    flushPendingScrolledCommit();
     commitPendingSearchLocation();
     commitPendingJumpExcursion();
     flushPendingAppearance();
@@ -4837,6 +5054,7 @@
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     if (controlsVisible) resumeChromeHide();
   }
 
@@ -4850,6 +5068,7 @@
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     clearBookmarkEditState();
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     const stillVisible = filteredBookmarks.some((entry) => entry.id === bookmark.id);
     if (stillVisible) {
       focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
@@ -4905,6 +5124,7 @@
     blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     const deletedMessage = t('reader.bookmarks.deleted', { label: bookmark.label });
     if (bookmarksVisible) {
       bookmarkMessage = deletedMessage;
@@ -5117,6 +5337,7 @@
         ? t('reader.annotations.highlightAndNoteSaved')
         : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
         clearAnnotationFilters();
@@ -5165,6 +5386,7 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     const stillVisible = filteredAnnotations.some((entry) => entry.id === annotation.id);
     focusReaderTarget(
       () => annotationsPanel,
@@ -5226,6 +5448,7 @@
     readerConfirm = null;
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     const deletedMessage = annotation.note
       ? t('reader.annotations.highlightAndNoteDeleted')
       : t('reader.annotations.highlightDeleted');
@@ -6881,6 +7104,38 @@
     return 'failed';
   }
 
+  let resolvingSyncStay = $state(false);
+
+  async function staySyncLocation(): Promise<void> {
+    const progress = pendingSyncLocation;
+    const reader = session;
+    const opener = syncConfirmationOpener;
+    if (!progress) {
+      closeSyncConfirmation();
+      return;
+    }
+    if (returnStack.length > 0) stayAtCurrentLocation();
+    if (!progress.stay) {
+      closeSyncConfirmation();
+      return;
+    }
+    if (resolvingSyncStay) return;
+    resolvingSyncStay = true;
+    closeSyncConfirmation(false);
+    try {
+      await progress.stay();
+      if (destroyed || session !== reader) return;
+      readerSyncMessage = t('reader.sync.synced');
+      showControls();
+      restoreModalFocus(opener, () => readerToolbar ?? topRevealButton);
+    } catch (cause) {
+      if (destroyed || session !== reader) return;
+      openReaderError(formatReaderError(cause, 'reader.sync.failed'), opener);
+    } finally {
+      resolvingSyncStay = false;
+    }
+  }
+
   async function confirmSyncLocation(): Promise<void> {
     const progress = pendingSyncLocation;
     const reader = session;
@@ -6964,7 +7219,11 @@
       ) {
         return;
       }
-      if (progress && showFeedback && hasDivergentSyncLocation(progress)) {
+      if (
+        progress &&
+        showFeedback &&
+        (progress.forceConfirm || hasDivergentSyncLocation(progress))
+      ) {
         openSyncConfirmation(progress, opener);
         return;
       }
@@ -8564,6 +8823,23 @@
                 <option value="scrolled">{t('reader.appearance.readingModeScrolled')}</option>
               </select>
             </label>
+            {#if appearance.flow === 'paginated'}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.columns')}</span>
+                <select
+                  class="select"
+                  value={appearance.columns}
+                  onchange={(event) =>
+                    updateAppearance({
+                      columns: event.currentTarget.value as Appearance['columns'],
+                    })}
+                >
+                  <option value="auto">{t('reader.appearance.columnsAuto')}</option>
+                  <option value="single">{t('reader.appearance.columnsSingle')}</option>
+                  <option value="two">{t('reader.appearance.columnsTwo')}</option>
+                </select>
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -9990,10 +10266,8 @@
             <button
               class="btn btn-multiline min-h-11 preset-tonal-surface"
               type="button"
-              onclick={() => {
-                if (returnStack.length > 0) stayAtCurrentLocation();
-                closeSyncConfirmation();
-              }}
+              disabled={resolvingSyncStay}
+              onclick={() => void staySyncLocation()}
             >
               {t('reader.sync.stayHere')}
             </button>

@@ -331,6 +331,15 @@ export const hi: PartialMessages = {
   'library.syncErrorHint': 'अपना Kavita कनेक्शन जांचें या निदान कॉपी करने के लिए सेटिंग्स खोलें।',
   'library.retrying': 'पुनः प्रयास हो रहा है…',
   'library.retrySync': 'सिंक पुनः प्रयास करें',
+  'library.conflictPausedOne': 'पठन टकराव के कारण {title} का सिंक रुका हुआ है।',
+  'library.conflictPausedOther': '{count} पुस्तकों में पठन टकराव के कारण सिंक रुका हुआ है।',
+  'library.conflictPositions':
+    'यह डिवाइस {localPercent}% पर है और Kavita {remotePercent}% पर है। चुनें कि कहाँ से जारी रखना है।',
+  'library.conflictChooseWhere': 'चुनें कि कहाँ से जारी रखना है।',
+  'library.reviewConflict': 'टकराव की समीक्षा करें',
+  'library.conflictBadge': 'टकराव',
+  'library.msg.syncConflictPaused':
+    'पठन टकराव के कारण सिंक रुका हुआ है। कहाँ से जारी रखना है यह चुनने के लिए टकराव की समीक्षा करें।',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'नेटवर्क कनेक्शन नहीं है। आपकी सहेजी गई लाइब्रेरी दिखाई जा रही है।',
@@ -668,6 +677,10 @@ export const hi: PartialMessages = {
   'reader.appearance.readingMode': 'पठन मोड',
   'reader.appearance.readingModePaginated': 'पृष्ठ',
   'reader.appearance.readingModeScrolled': 'निरंतर स्क्रॉल',
+  'reader.appearance.columns': 'कॉलम',
+  'reader.appearance.columnsAuto': 'स्वचालित',
+  'reader.appearance.columnsSingle': 'एक कॉलम',
+  'reader.appearance.columnsTwo': 'दो कॉलम',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',

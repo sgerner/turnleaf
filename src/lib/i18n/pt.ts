@@ -347,6 +347,16 @@ export const pt: PartialMessages = {
     'Verifique sua conexão com o Kavita ou abra as Configurações para copiar o diagnóstico.',
   'library.retrying': 'Tentando novamente…',
   'library.retrySync': 'Tentar sincronizar novamente',
+  'library.conflictPausedOne': 'Um conflito de leitura pausou a sincronização de {title}.',
+  'library.conflictPausedOther':
+    '{count} livros têm conflitos de leitura pausando a sincronização.',
+  'library.conflictPositions':
+    'Este dispositivo está em {localPercent}% e o Kavita está em {remotePercent}%. Escolha onde continuar.',
+  'library.conflictChooseWhere': 'Escolha onde continuar.',
+  'library.reviewConflict': 'Revisar conflito',
+  'library.conflictBadge': 'Conflito',
+  'library.msg.syncConflictPaused':
+    'Um conflito de leitura pausou a sincronização. Revise o conflito para escolher onde continuar.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'Sem conexão de rede. Mostrando sua biblioteca salva.',
@@ -708,6 +718,10 @@ export const pt: PartialMessages = {
   'reader.appearance.readingMode': 'Modo de leitura',
   'reader.appearance.readingModePaginated': 'Páginas',
   'reader.appearance.readingModeScrolled': 'Rolagem contínua',
+  'reader.appearance.columns': 'Colunas',
+  'reader.appearance.columnsAuto': 'Automático',
+  'reader.appearance.columnsSingle': 'Uma coluna',
+  'reader.appearance.columnsTwo': 'Duas colunas',
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',
   'reader.appearance.progressBar': 'Barra de progresso',

@@ -3,6 +3,19 @@
 ## Unreleased
 
 - feat(database): store staged reading notes in dedicated table
+- chore(bench): run library benchmark once by default
+- ci: align workflow Node.js runtimes and validators with .nvmrc
+- perf: index catalog matching and chunk SQLite notes restore
+- fix: spool Android exports in native cache with SAF JSON import
+- feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
+- refactor(database): extract shared backup restore helpers
+- fix(library): contain card download controls and pin offline escape
+- refactor(ci): consolidate workflow YAML scalar and expression parsers
+- ci(android): wire JUnit unit tests into scripts, workflows, and docs
+- fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
+- fix(reader): patch scroll state, seams, and vertical link bucketing
+- Persist sync conflict holds in SQLite sync_queue and surface review flow
 
 ## 0.10.0
 
