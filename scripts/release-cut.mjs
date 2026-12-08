@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { evaluateReleaseInputs } from './check-release-inputs.mjs';
+import { evaluateReleaseInputs, isCleanSemverTag } from './check-release-inputs.mjs';
 import { readReleaseNotes } from './release-notes-source.mjs';
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -28,6 +28,126 @@ export const RELEASE_IOS_SYNC_TIMEOUT_MS = 600_000;
 export const RELEASE_VERIFY_TIMEOUT_MS = 900_000;
 export const RELEASE_IOS_CHECK_TIMEOUT_MS = 300_000;
 export const RELEASE_GIT_PUSH_TIMEOUT_MS = 120_000;
+
+export function parseRemoteSemverTags(lsRemoteOutput, { excludeTag = null } = {}) {
+  const rawEntries = new Map();
+  for (const rawLine of String(lsRemoteOutput ?? '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = /^([0-9a-f]{40})\s+refs\/tags\/(.+)$/i.exec(line);
+    if (!match) continue;
+    const sha = match[1].toLowerCase();
+    const rawRef = match[2];
+    const isPeeled = rawRef.endsWith('^{}');
+    const tagName = isPeeled ? rawRef.slice(0, -3) : rawRef;
+    if (!isCleanSemverTag(tagName)) continue;
+    if (excludeTag && tagName === excludeTag) continue;
+
+    const current = rawEntries.get(tagName) ?? { objectSha: null, peeledSha: null };
+    if (isPeeled) {
+      current.peeledSha = sha;
+    } else {
+      current.objectSha = sha;
+    }
+    rawEntries.set(tagName, current);
+  }
+
+  const parsed = new Map();
+  for (const [tagName, entry] of rawEntries) {
+    const peeledSha = entry.peeledSha ?? entry.objectSha;
+    if (peeledSha) {
+      parsed.set(tagName, {
+        objectSha: entry.objectSha ?? peeledSha,
+        peeledSha,
+      });
+    }
+  }
+  return parsed;
+}
+
+function readLocalSemverTags(exec) {
+  const output = exec(
+    'git',
+    ['for-each-ref', '--format=%(refname:short)%09%(objectname)%09%(*objectname)', 'refs/tags/v*'],
+    { capture: true },
+  );
+  const localTags = new Map();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const [tagName, objectSha = '', derefSha = ''] = line.split('\t');
+    if (!isCleanSemverTag(tagName)) continue;
+    const normalizedObjectSha = objectSha.trim().toLowerCase();
+    const normalizedDerefSha = derefSha.trim().toLowerCase();
+    localTags.set(tagName, {
+      objectSha: normalizedObjectSha,
+      peeledSha: normalizedDerefSha || normalizedObjectSha,
+    });
+  }
+  return localTags;
+}
+
+function resolveLocalTagPeeledSha(exec, tagName, fallbackSha) {
+  try {
+    const sha = exec('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tagName}^{commit}`], {
+      capture: true,
+    })
+      .trim()
+      .toLowerCase();
+    if (OBJECT_SHA_PATTERN.test(sha)) {
+      return sha;
+    }
+  } catch {
+    // Fall back to the ref's recorded object SHA if it does not peel to a commit.
+  }
+  return fallbackSha;
+}
+
+function syncRemoteSemverTags(exec, { targetTag }) {
+  const lsRemoteOutput = exec('git', ['ls-remote', '--tags', 'origin', 'refs/tags/v*'], {
+    capture: true,
+    timeout: RELEASE_GIT_FETCH_TIMEOUT_MS,
+  });
+  const remoteTags = parseRemoteSemverTags(lsRemoteOutput, { excludeTag: targetTag });
+  if (remoteTags.size === 0) {
+    return { fetched: [] };
+  }
+
+  const localTags = readLocalSemverTags(exec);
+  const missingTags = [];
+
+  for (const [tagName, remoteEntry] of [...remoteTags.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const localEntry = localTags.get(tagName);
+    if (!localEntry) {
+      missingTags.push(tagName);
+      continue;
+    }
+
+    let localPeeledSha = localEntry.peeledSha;
+    if (localPeeledSha !== remoteEntry.peeledSha) {
+      localPeeledSha = resolveLocalTagPeeledSha(exec, tagName, localPeeledSha);
+    }
+    if (localPeeledSha !== remoteEntry.peeledSha) {
+      throw new Error(
+        `Local tag ${tagName} (${localPeeledSha.slice(0, 7)}) conflicts with origin (${remoteEntry.peeledSha.slice(0, 7)}). Reconcile local tags before cutting a release.`,
+      );
+    }
+  }
+
+  const batchSize = 50;
+  for (let index = 0; index < missingTags.length; index += batchSize) {
+    const batch = missingTags.slice(index, index + batchSize);
+    const refspecs = batch.map((tagName) => `refs/tags/${tagName}:refs/tags/${tagName}`);
+    exec('git', ['fetch', '--no-tags', 'origin', ...refspecs], {
+      capture: true,
+      timeout: RELEASE_GIT_FETCH_TIMEOUT_MS,
+    });
+  }
+
+  return { fetched: missingTags };
+}
 
 function assertValidObjectSha(sha, label) {
   if (!OBJECT_SHA_PATTERN.test(sha)) {
@@ -898,6 +1018,8 @@ export async function main(
       `Local master moved during preflight (${initialHeadSha.slice(0, 7)} -> ${preCheckMasterSha.slice(0, 7)}). Re-run from a stable worktree.`,
     );
   }
+
+  syncRemoteSemverTags(exec, { targetTag: tag });
 
   const releaseInputs = await evaluateReleaseInputs({
     argv: ['--head', preCheckHeadSha],
