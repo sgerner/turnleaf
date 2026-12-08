@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
+
 ## 0.9.0
 
 - fix: defer inactive root views and download modules
