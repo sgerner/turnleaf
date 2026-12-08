@@ -169,12 +169,14 @@ describe('columnsForLibraryWidth', () => {
 
   it('reduces grid columns at 200% text size before card overlays overlap', () => {
     expect(columnsForLibraryWidth(288, 'grid', 32)).toBe(1);
-    expect(columnsForLibraryWidth(380, 'grid', 32)).toBe(1);
+    expect(columnsForLibraryWidth(447, 'grid', 32)).toBe(1);
+    expect(columnsForLibraryWidth(448, 'grid', 32)).toBe(2);
     expect(columnsForLibraryWidth(520, 'grid', 32)).toBe(2);
-    expect(columnsForLibraryWidth(720, 'grid', 32)).toBe(3);
+    expect(columnsForLibraryWidth(680, 'grid', 32)).toBe(3);
     expect(columnsForLibraryWidth(768, 'grid', 32)).toBe(3);
-    expect(columnsForLibraryWidth(976, 'grid', 32)).toBe(4);
-    expect(columnsForLibraryWidth(1024, 'grid', 32)).toBe(5);
+    expect(columnsForLibraryWidth(912, 'grid', 32)).toBe(4);
+    expect(columnsForLibraryWidth(1024, 'grid', 32)).toBe(4);
+    expect(columnsForLibraryWidth(1144, 'grid', 32)).toBe(5);
   });
 });
 
@@ -1630,7 +1632,7 @@ describe('Library virtual DOM caching and containment', () => {
       expect(host.querySelector('[data-reader-back]')).not.toBeNull();
     });
 
-    // Change window width to 1024px (5 columns) while #library-results is unmounted
+    // Change window width to 1024px (4 columns at 32px root font with MIN_GRID_CARD_REM = 6.75) while #library-results is unmounted
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 });
     document.documentElement.style.fontSize = '32px';
 
@@ -1643,7 +1645,50 @@ describe('Library virtual DOM caching and containment', () => {
 
     const remountedResults = host.querySelector<HTMLElement>('#library-results')!;
     expect((remountedResults.firstElementChild as HTMLElement).style.height).toBe(
-      `${rowHeightFor(1024, 5, 'grid', 32, 1.067)}px`,
+      `${rowHeightFor(1024, 4, 'grid', 32, 1.067)}px`,
     );
+  });
+
+  it('renders list actions inside .library-list-card-inner with flex layout instead of pr-16 and absolute positioning', async () => {
+    const stage = document.createElement('div');
+    stage.className = 'app-stage';
+    Object.defineProperty(stage, 'clientWidth', { configurable: true, get: () => 320 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, get: () => 568 });
+    document.body.append(stage);
+
+    mockState.preferences = new Map([['libraryView', 'list']]);
+    mountedInstance = mount(Library, {
+      target: stage,
+      props: {
+        server,
+        apiKey: 'test-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange: vi.fn(),
+        onModeChange: vi.fn(),
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(stage.querySelector('#library-results article')).not.toBeNull();
+    });
+    await flushFrames();
+
+    const firstCard = stage.querySelector<HTMLElement>('#library-results [data-book-index="0"]')!;
+    const inner = firstCard.querySelector<HTMLElement>('.library-list-card-inner')!;
+    const actionsWrapper = inner.querySelector<HTMLElement>('.library-list-card-actions')!;
+    const actionsButton = actionsWrapper.querySelector<HTMLButtonElement>('[data-book-actions]')!;
+
+    expect(inner.className).not.toContain('pr-16');
+    expect(inner.contains(actionsWrapper)).toBe(true);
+    expect(actionsWrapper.className).toContain('relative');
+    expect(actionsWrapper.className).toContain('z-10');
+    expect(actionsWrapper.className).toContain('shrink-0');
+    expect(actionsWrapper.className).not.toContain('absolute');
+    expect(actionsButton.className).toContain('h-11');
+    expect(actionsButton.className).toContain('w-11');
   });
 });
