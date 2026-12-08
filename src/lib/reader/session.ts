@@ -8823,12 +8823,39 @@ export class ReaderSession {
       start.href,
       start.index,
     );
-    const sectionProgress = pageIndex / pageCount;
-    const atSectionEnd =
-      pageIndex >= pageCount - 1 ||
-      (location.end?.index === start.index &&
-        start.displayed.total > 0 &&
-        (location.end.displayed?.page ?? 0) >= start.displayed.total);
+    let sectionProgress: number;
+    let atSectionEnd: boolean;
+    if (this.isScrolledFlow()) {
+      const container = this.bindEpubContainer();
+      const pageHeight = container ? this.resolveScrolledPageHeight(container) : 0;
+      const geometry =
+        container && pageHeight > 0
+          ? this.resolveScrolledSectionGeometry(container, start.href, start.index)
+          : null;
+      if (container && pageHeight > 0 && geometry && geometry.sectionHeight > 0) {
+        const relativeScrollTop = Math.max(0, container.scrollTop - geometry.viewTop);
+        const maxScrollable = Math.max(0, geometry.sectionHeight - pageHeight);
+        if (maxScrollable <= 1) {
+          sectionProgress = 0;
+          atSectionEnd = true;
+        } else {
+          atSectionEnd = relativeScrollTop >= maxScrollable - 1;
+          sectionProgress = atSectionEnd
+            ? 1
+            : Math.min(1, Math.max(0, relativeScrollTop / maxScrollable));
+        }
+      } else {
+        sectionProgress = pageIndex / pageCount;
+        atSectionEnd = pageIndex >= pageCount - 1;
+      }
+    } else {
+      sectionProgress = pageIndex / pageCount;
+      atSectionEnd =
+        pageIndex >= pageCount - 1 ||
+        (location.end?.index === start.index &&
+          start.displayed.total > 0 &&
+          (location.end.displayed?.page ?? 0) >= start.displayed.total);
+    }
     const atLinearEnd =
       linearIndex !== undefined &&
       linearSections.length > 0 &&
@@ -10297,6 +10324,10 @@ export class ReaderSession {
 
   applyAppearance(value: Appearance): void {
     const previous = this.appearance;
+    const flowChanged = previous !== null && previous.flow !== value.flow;
+    if (flowChanged) {
+      this.flushPendingNavigation(false);
+    }
     this.appearance = { ...value };
     const rendition = this.rendition;
     if (!rendition) return;
@@ -10315,7 +10346,6 @@ export class ReaderSession {
       searchHighlight: palette.searchHighlight,
     });
 
-    const flowChanged = previous !== null && previous.flow !== value.flow;
     if (flowChanged) {
       const anchorCfi =
         this.resolveCurrentLocation()?.start.cfi ??
@@ -10487,7 +10517,11 @@ export class ReaderSession {
 
   flushPendingNavigation(allowReflow = true): void {
     const activeOps = this.pendingNavigations.filter((operation) => !operation.aborted);
-    if (activeOps.length === 0 || !this.rendition || !this.applyRelocation) return;
+    const dirtyScrolled =
+      activeOps.length === 0 && this.isScrolledFlow() && this.userScrolledSinceRelocation;
+    if ((activeOps.length === 0 && !dirtyScrolled) || !this.rendition || !this.applyRelocation) {
+      return;
+    }
     let located: Location | undefined = this.readCurrentRenditionLocation() ?? undefined;
     if (!located) {
       const renditionWithInternals = this.rendition as Rendition & {
@@ -10513,6 +10547,34 @@ export class ReaderSession {
       }
     }
     if (!located?.start?.cfi) return;
+    if (dirtyScrolled) {
+      const prevStart = this.current?.start ?? null;
+      const scrolledChanged =
+        prevStart !== null &&
+        (prevStart.cfi !== located.start.cfi ||
+          prevStart.index !== located.start.index ||
+          prevStart.displayed.page !== located.start.displayed.page);
+      try {
+        this.pendingReports.length = 0;
+        if (scrolledChanged) {
+          this.applyRelocation(located, allowReflow);
+        } else {
+          this.userScrolledSinceRelocation = false;
+          this.current = located;
+          this.initialDisplayTarget = null;
+          if (this.rendition && 'manager' in this.rendition) {
+            (this.rendition as { location?: Location }).location = located;
+          }
+          this.syncScrollLock();
+          this.flushPreReflowCaptures();
+          this.syncVisibleColumnLinks();
+          this.reportLocation(located, 'page', null);
+        }
+      } catch {
+        // Ignore flush errors when tearing down an incomplete rendition.
+      }
+      return;
+    }
     const firstOp = activeOps[0]!;
     const settledOps = activeOps.filter((operation) => operation.completed || operation.dispatched);
     const effectiveOp = settledOps.at(-1) ?? firstOp;
@@ -11834,7 +11896,7 @@ export class ReaderSession {
       }
     });
     if (!matchedLiveView) return;
-    if (targetAxis !== this.appliedStageAxis) {
+    if (!this.isScrolledFlow() && targetAxis !== this.appliedStageAxis) {
       const appearance = this.appearance ?? defaultAppearance;
       const viewportWidth = this.viewportSize?.width ?? 0;
       const viewportHeight = this.viewportSize?.height ?? 0;
@@ -16363,38 +16425,27 @@ export class ReaderSession {
     return this.viewportSize?.height ?? 0;
   }
 
-  private resolveScrolledSectionViewTop(
+  private resolveScrolledSectionGeometry(
     container: HTMLElement,
     expectedHref: string | null = null,
     expectedIndex: number | null = null,
-  ): number {
-    const manager = (
-      this.rendition as unknown as {
-        manager?: {
-          views?: {
-            forEach?: (
-              callback: (view: {
-                displayed?: boolean;
-                element?: HTMLElement;
-                section?: { href?: string; index?: number };
-              }) => void,
-            ) => void;
-            first?: () =>
-              | {
-                  displayed?: boolean;
-                  element?: HTMLElement;
-                  section?: { href?: string; index?: number };
-                }
-              | undefined;
-          };
-        };
-      } | null
-    )?.manager;
+  ): { viewTop: number; sectionHeight: number } {
     type ScrolledView = {
       displayed?: boolean;
       element?: HTMLElement;
       section?: { href?: string; index?: number };
+      height?: () => number;
     };
+    const manager = (
+      this.rendition as unknown as {
+        manager?: {
+          views?: {
+            forEach?: (callback: (view: ScrolledView) => void) => void;
+            first?: () => ScrolledView | undefined;
+          };
+        };
+      } | null
+    )?.manager;
     let matchedView: ScrolledView | null = null;
     manager?.views?.forEach?.((view) => {
       if (!view || view.displayed === false) return;
@@ -16413,21 +16464,49 @@ export class ReaderSession {
     });
     const targetView: ScrolledView | undefined = matchedView ?? manager?.views?.first?.();
     const element = targetView?.element;
-    if (!element) return 0;
-    const containerRect = container.getBoundingClientRect?.();
-    const viewRect = element.getBoundingClientRect?.();
-    const hasLayoutRects = Boolean(
-      containerRect &&
-      viewRect &&
-      (containerRect.height > 0 ||
-        viewRect.height > 0 ||
-        viewRect.top !== 0 ||
-        containerRect.top !== 0),
-    );
-    if (hasLayoutRects) {
-      return Math.max(0, Math.round(viewRect!.top - containerRect!.top + container.scrollTop));
+    let viewTop = 0;
+    if (element) {
+      const containerRect = container.getBoundingClientRect?.();
+      const viewRect = element.getBoundingClientRect?.();
+      const hasLayoutRects = Boolean(
+        containerRect &&
+        viewRect &&
+        (containerRect.height > 0 ||
+          viewRect.height > 0 ||
+          viewRect.top !== 0 ||
+          containerRect.top !== 0),
+      );
+      viewTop = hasLayoutRects
+        ? Math.max(0, Math.round(viewRect!.top - containerRect!.top + container.scrollTop))
+        : Math.max(0, element.offsetTop ?? 0);
     }
-    return Math.max(0, element.offsetTop ?? 0);
+    let sectionHeight = 0;
+    if (targetView) {
+      const candidates = [
+        typeof targetView.height === 'function' ? targetView.height() : 0,
+        element?.getBoundingClientRect?.().height ?? 0,
+        element?.offsetHeight ?? 0,
+        element?.scrollHeight ?? 0,
+      ];
+      for (const candidate of candidates) {
+        if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+          sectionHeight = candidate;
+          break;
+        }
+      }
+    }
+    if (sectionHeight <= 0 && container.scrollHeight > 0) {
+      sectionHeight = container.scrollHeight;
+    }
+    return { viewTop, sectionHeight };
+  }
+
+  private resolveScrolledSectionViewTop(
+    container: HTMLElement,
+    expectedHref: string | null = null,
+    expectedIndex: number | null = null,
+  ): number {
+    return this.resolveScrolledSectionGeometry(container, expectedHref, expectedIndex).viewTop;
   }
 
   private async moveToSectionPage(

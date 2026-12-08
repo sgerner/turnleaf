@@ -1640,6 +1640,7 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
+    commitPendingJumpExcursion();
     flushPendingAppearance();
     session?.destroy();
     session = null;

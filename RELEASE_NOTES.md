@@ -17,6 +17,7 @@
 - Persist sync conflict holds in SQLite sync_queue and surface review flow
 - refactor(reader): extract shared section match scanner helper
 - feat(reader): invert hardware buttons and clamp iOS volume
+- fix(reader): add scrolled-flow guards and synchronous state flushes
 
 ## 0.10.0
 
