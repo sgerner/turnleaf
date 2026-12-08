@@ -350,6 +350,120 @@ describe('offline shelf and co-author persistence', () => {
     expect([...mixedOrderMap.entries()]).toEqual([['b3', 1]]);
   });
 
+  it('keeps computeReadingListBookOrder and deriveShelfCatalog identical across duplicate orders, duplicate chapters, empty lists, negative chapterIds, and mixed fallbacks', () => {
+    const books = [
+      makeBook({ id: 's10-c101', libraryId: 2, seriesId: 10, chapterId: 101, title: 'S10 Ch101' }),
+      makeBook({
+        id: 's10-c102-a',
+        libraryId: 2,
+        seriesId: 10,
+        chapterId: 102,
+        title: 'S10 Ch102 A',
+      }),
+      makeBook({
+        id: 's10-c102-b',
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 102,
+        title: 'S10 Ch102 B',
+      }),
+      makeBook({ id: 's20-c201', libraryId: 1, seriesId: 20, chapterId: 201, title: 'S20 Ch201' }),
+      makeBook({ id: 's20-c202', libraryId: 1, seriesId: 20, chapterId: 202, title: 'S20 Ch202' }),
+      makeBook({ id: 's30-c301', libraryId: 3, seriesId: 30, chapterId: 301, title: 'S30 Ch301' }),
+      makeBook({ id: 's40-c0', libraryId: 3, seriesId: 40, chapterId: 0, title: 'S40 Ch0' }),
+    ];
+
+    const readingLists = [
+      {
+        id: 101,
+        title: 'Duplicate Orders & Shared Chapters',
+        promoted: false,
+        items: [
+          // Duplicate direct chapter items pick the minimum order (2 over 7)
+          { order: 7, seriesId: 10, chapterId: 102 },
+          { order: 2, seriesId: 10, chapterId: 102 },
+          // Series 10 also has a fallback, which must be suppressed because 10:102 matched directly
+          // even though s10-c101 appears earlier in books than s10-c102-a
+          { order: 0, seriesId: 10, chapterId: 0 },
+          // Duplicate fallback items for series 20 pick the minimum order (4 over 9)
+          // Missing chapter 999 does not suppress series 20 fallback
+          { order: 1, seriesId: 20, chapterId: 999 },
+          { order: 9, seriesId: 20, chapterId: 0 },
+          { order: 4, seriesId: 20, chapterId: 0 },
+          // Negative chapterId items must be ignored
+          { order: 0, seriesId: 30, chapterId: -5 },
+          // Fallback matches books whose chapterId is 0
+          { order: 3, seriesId: 40, chapterId: 0 },
+        ],
+      },
+      {
+        id: 102,
+        title: 'Empty List',
+        promoted: false,
+        items: [],
+      },
+      {
+        id: 103,
+        title: 'Negative Only List',
+        promoted: false,
+        items: [{ order: 0, seriesId: 10, chapterId: -1 }],
+      },
+    ];
+
+    expect(computeReadingListBookOrder(undefined, books).size).toBe(0);
+    expect(computeReadingListBookOrder(readingLists[0], []).size).toBe(0);
+
+    const catalog = deriveShelfCatalog(
+      {
+        ...emptyServerShelves(),
+        wantToReadSeriesIds: [10, 20, 10],
+        readingLists,
+        collections: [{ id: 1, title: 'All', promoted: false, seriesIds: [10, 40] }],
+      },
+      books,
+    );
+
+    // Exact Map entry order matches books array order
+    const expectedList101: Array<[string, number]> = [
+      ['s10-c102-a', 2],
+      ['s10-c102-b', 2],
+      ['s20-c201', 4],
+      ['s20-c202', 4],
+      ['s40-c0', 3],
+    ];
+    expect([...computeReadingListBookOrder(readingLists[0], books).entries()]).toEqual(
+      expectedList101,
+    );
+    expect([...(catalog.readingListMemberships.get(101)?.entries() ?? [])]).toEqual(
+      expectedList101,
+    );
+
+    // Empty and negative-only lists produce empty maps in both code paths
+    expect([...computeReadingListBookOrder(readingLists[1], books).entries()]).toEqual([]);
+    expect([...(catalog.readingListMemberships.get(102)?.entries() ?? [])]).toEqual([]);
+    expect([...computeReadingListBookOrder(readingLists[2], books).entries()]).toEqual([]);
+    expect([...(catalog.readingListMemberships.get(103)?.entries() ?? [])]).toEqual([]);
+
+    // Counts and distinctBookLibraryIds stay accurate when readingLists are present or absent
+    expect(catalog.distinctBookLibraryIds).toEqual([1, 2, 3]);
+    expect(catalog.wantToReadBookCount).toBe(5);
+    expect(catalog.collectionBookCounts.get(1)).toBe(4);
+
+    const catalogWithoutReadingLists = deriveShelfCatalog(
+      {
+        ...emptyServerShelves(),
+        wantToReadSeriesIds: [10, 20, 10],
+        readingLists: [],
+        collections: [{ id: 1, title: 'All', promoted: false, seriesIds: [10, 40] }],
+      },
+      books,
+    );
+    expect(catalogWithoutReadingLists.distinctBookLibraryIds).toEqual([1, 2, 3]);
+    expect(catalogWithoutReadingLists.wantToReadBookCount).toBe(5);
+    expect(catalogWithoutReadingLists.collectionBookCounts.get(1)).toBe(4);
+    expect(catalogWithoutReadingLists.readingListMemberships.size).toBe(0);
+  });
+
   it('derives populated custom shelf counts, hides zero-EPUB custom shelves, and persists remoteItemCount', async () => {
     const books = [
       makeBook({ id: 'b1', libraryId: 1, seriesId: 10, chapterId: 101, title: 'Dune' }),

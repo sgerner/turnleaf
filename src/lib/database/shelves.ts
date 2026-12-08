@@ -70,25 +70,42 @@ export function writersOfBook(book: Pick<BookRecord, 'author' | 'writers'>): str
   ];
 }
 
-export function computeReadingListBookOrder(
-  list: StoredReadingListShelf | undefined,
-  books: readonly Pick<BookRecord, 'id' | 'seriesId' | 'chapterId'>[],
+interface IndexedBook {
+  readonly id: string;
+  readonly index: number;
+}
+
+interface ReadingListBookIndex {
+  readonly booksBySeries: ReadonlyMap<number, readonly IndexedBook[]>;
+  readonly booksBySeriesAndChapter: ReadonlyMap<
+    number,
+    ReadonlyMap<number, readonly IndexedBook[]>
+  >;
+}
+
+function computeReadingListBookOrderFromIndex(
+  list: StoredReadingListShelf,
+  index: ReadingListBookIndex,
 ): ReadonlyMap<string, number> {
-  if (!list) return new Map<string, number>();
-  const catalogSeriesChapters = new Set(books.map((book) => `${book.seriesId}:${book.chapterId}`));
-  const chapterOrder = new Map<string, number>();
-  const seriesWithDirectChapterMatch = new Set<number>();
+  if (list.items.length === 0 || index.booksBySeries.size === 0) {
+    return new Map<string, number>();
+  }
+
+  const chapterOrderBySeries = new Map<number, Map<number, number>>();
   const seriesFallbackOrder = new Map<number, number>();
 
   for (const item of list.items) {
     if (item.chapterId > 0) {
-      const chapterKey = `${item.seriesId}:${item.chapterId}`;
-      if (catalogSeriesChapters.has(chapterKey)) {
-        seriesWithDirectChapterMatch.add(item.seriesId);
-        const existing = chapterOrder.get(chapterKey);
-        if (existing === undefined || item.order < existing) {
-          chapterOrder.set(chapterKey, item.order);
-        }
+      const seriesChapters = index.booksBySeriesAndChapter.get(item.seriesId);
+      if (!seriesChapters?.has(item.chapterId)) continue;
+      let chapterOrders = chapterOrderBySeries.get(item.seriesId);
+      if (!chapterOrders) {
+        chapterOrders = new Map<number, number>();
+        chapterOrderBySeries.set(item.seriesId, chapterOrders);
+      }
+      const existing = chapterOrders.get(item.chapterId);
+      if (existing === undefined || item.order < existing) {
+        chapterOrders.set(item.chapterId, item.order);
       }
     } else if (item.chapterId === 0) {
       const existing = seriesFallbackOrder.get(item.seriesId);
@@ -98,15 +115,109 @@ export function computeReadingListBookOrder(
     }
   }
 
+  const matched: Array<{ id: string; index: number; order: number }> = [];
+
+  for (const [seriesId, chapterOrders] of chapterOrderBySeries) {
+    const seriesChapters = index.booksBySeriesAndChapter.get(seriesId);
+    if (!seriesChapters) continue;
+    for (const [chapterId, order] of chapterOrders) {
+      const chapterBooks = seriesChapters.get(chapterId);
+      if (!chapterBooks) continue;
+      for (const book of chapterBooks) {
+        matched.push({ id: book.id, index: book.index, order });
+      }
+    }
+  }
+
+  for (const [seriesId, order] of seriesFallbackOrder) {
+    if (chapterOrderBySeries.has(seriesId)) continue;
+    const seriesBooks = index.booksBySeries.get(seriesId);
+    if (!seriesBooks) continue;
+    for (const book of seriesBooks) {
+      matched.push({ id: book.id, index: book.index, order });
+    }
+  }
+
+  if (matched.length === 0) return new Map<string, number>();
+  if (matched.length > 1) {
+    matched.sort((a, b) => a.index - b.index);
+  }
+
   const bookOrder = new Map<string, number>();
+  for (const entry of matched) {
+    bookOrder.set(entry.id, entry.order);
+  }
+  return bookOrder;
+}
+
+export function computeReadingListBookOrder(
+  list: StoredReadingListShelf | undefined,
+  books: readonly Pick<BookRecord, 'id' | 'seriesId' | 'chapterId'>[],
+): ReadonlyMap<string, number> {
+  if (!list || list.items.length === 0 || books.length === 0) {
+    return new Map<string, number>();
+  }
+
+  const requestedChapterOrderBySeries = new Map<number, Map<number, number>>();
+  const seriesFallbackOrder = new Map<number, number>();
+
+  for (const item of list.items) {
+    if (item.chapterId > 0) {
+      let chapterOrders = requestedChapterOrderBySeries.get(item.seriesId);
+      if (!chapterOrders) {
+        chapterOrders = new Map<number, number>();
+        requestedChapterOrderBySeries.set(item.seriesId, chapterOrders);
+      }
+      const existing = chapterOrders.get(item.chapterId);
+      if (existing === undefined || item.order < existing) {
+        chapterOrders.set(item.chapterId, item.order);
+      }
+    } else if (item.chapterId === 0) {
+      const existing = seriesFallbackOrder.get(item.seriesId);
+      if (existing === undefined || item.order < existing) {
+        seriesFallbackOrder.set(item.seriesId, item.order);
+      }
+    }
+  }
+
+  if (requestedChapterOrderBySeries.size === 0 && seriesFallbackOrder.size === 0) {
+    return new Map<string, number>();
+  }
+
+  const seriesWithDirectChapterMatch = new Set<number>();
+  let tentativeFallbackIdsBySeries: Map<number, string[]> | undefined;
+  const bookOrder = new Map<string, number>();
+
   for (const book of books) {
-    const directOrder = chapterOrder.get(`${book.seriesId}:${book.chapterId}`);
+    const requestedChapters = requestedChapterOrderBySeries.get(book.seriesId);
+    const directOrder = book.chapterId > 0 ? requestedChapters?.get(book.chapterId) : undefined;
     if (directOrder !== undefined) {
+      if (!seriesWithDirectChapterMatch.has(book.seriesId)) {
+        seriesWithDirectChapterMatch.add(book.seriesId);
+        const tentativeIds = tentativeFallbackIdsBySeries?.get(book.seriesId);
+        if (tentativeIds) {
+          for (const tentativeId of tentativeIds) {
+            bookOrder.delete(tentativeId);
+          }
+          tentativeFallbackIdsBySeries?.delete(book.seriesId);
+        }
+      }
       bookOrder.set(book.id, directOrder);
     } else if (!seriesWithDirectChapterMatch.has(book.seriesId)) {
       const fallbackOrder = seriesFallbackOrder.get(book.seriesId);
       if (fallbackOrder !== undefined) {
         bookOrder.set(book.id, fallbackOrder);
+        if (requestedChapters !== undefined) {
+          if (!tentativeFallbackIdsBySeries) {
+            tentativeFallbackIdsBySeries = new Map<number, string[]>();
+          }
+          let tentativeIds = tentativeFallbackIdsBySeries.get(book.seriesId);
+          if (!tentativeIds) {
+            tentativeIds = [];
+            tentativeFallbackIdsBySeries.set(book.seriesId, tentativeIds);
+          }
+          tentativeIds.push(book.id);
+        }
       }
     }
   }
@@ -126,25 +237,67 @@ export function deriveShelfCatalog(
   books: readonly Pick<BookRecord, 'id' | 'libraryId' | 'seriesId' | 'chapterId'>[],
 ): DerivedShelfCatalog {
   const bookCountByLibraryId = new Map<number, number>();
-  const bookCountBySeriesId = new Map<number, number>();
-  for (const book of books) {
+  const hasReadingLists = shelves.readingLists.length > 0;
+  const bookCountBySeriesId = hasReadingLists ? undefined : new Map<number, number>();
+  const booksBySeries = hasReadingLists ? new Map<number, IndexedBook[]>() : undefined;
+  const booksBySeriesAndChapter = hasReadingLists
+    ? new Map<number, Map<number, IndexedBook[]>>()
+    : undefined;
+
+  for (let index = 0; index < books.length; index += 1) {
+    const book = books[index]!;
     bookCountByLibraryId.set(book.libraryId, (bookCountByLibraryId.get(book.libraryId) ?? 0) + 1);
-    bookCountBySeriesId.set(book.seriesId, (bookCountBySeriesId.get(book.seriesId) ?? 0) + 1);
+    if (booksBySeries && booksBySeriesAndChapter) {
+      const indexedBook: IndexedBook = { id: book.id, index };
+      let seriesBooks = booksBySeries.get(book.seriesId);
+      if (!seriesBooks) {
+        seriesBooks = [];
+        booksBySeries.set(book.seriesId, seriesBooks);
+      }
+      seriesBooks.push(indexedBook);
+
+      if (book.chapterId > 0) {
+        let seriesChapters = booksBySeriesAndChapter.get(book.seriesId);
+        if (!seriesChapters) {
+          seriesChapters = new Map<number, IndexedBook[]>();
+          booksBySeriesAndChapter.set(book.seriesId, seriesChapters);
+        }
+        let chapterBooks = seriesChapters.get(book.chapterId);
+        if (!chapterBooks) {
+          chapterBooks = [];
+          seriesChapters.set(book.chapterId, chapterBooks);
+        }
+        chapterBooks.push(indexedBook);
+      }
+    } else if (bookCountBySeriesId) {
+      bookCountBySeriesId.set(book.seriesId, (bookCountBySeriesId.get(book.seriesId) ?? 0) + 1);
+    }
   }
+
   const distinctBookLibraryIds = [...bookCountByLibraryId.keys()].sort((a, b) => a - b);
+  const getSeriesBookCount = (seriesId: number): number =>
+    booksBySeries
+      ? (booksBySeries.get(seriesId)?.length ?? 0)
+      : (bookCountBySeriesId?.get(seriesId) ?? 0);
+
   let wantToReadBookCount = 0;
   for (const seriesId of new Set(shelves.wantToReadSeriesIds)) {
-    wantToReadBookCount += bookCountBySeriesId.get(seriesId) ?? 0;
+    wantToReadBookCount += getSeriesBookCount(seriesId);
   }
+
   const readingListMemberships = new Map<number, ReadonlyMap<string, number>>();
-  for (const list of shelves.readingLists) {
-    readingListMemberships.set(list.id, computeReadingListBookOrder(list, books));
+  if (booksBySeries && booksBySeriesAndChapter) {
+    const bookIndex: ReadingListBookIndex = { booksBySeries, booksBySeriesAndChapter };
+    for (const list of shelves.readingLists) {
+      readingListMemberships.set(list.id, computeReadingListBookOrderFromIndex(list, bookIndex));
+    }
   }
+
   const collectionBookCounts = new Map<number, number>();
   for (const collection of shelves.collections) {
     let count = 0;
     for (const seriesId of new Set(collection.seriesIds)) {
-      count += bookCountBySeriesId.get(seriesId) ?? 0;
+      count += getSeriesBookCount(seriesId);
     }
     collectionBookCounts.set(collection.id, count);
   }
