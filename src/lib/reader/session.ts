@@ -1021,12 +1021,23 @@ export function resolveReaderPaginationLayout(
     };
   }
 
-  if (axis === 'vertical' || appearance.flow === 'scrolled') {
+  if (axis === 'vertical') {
     return {
       columns: 1,
       gap,
       minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
       stageWidth: Math.max(1, normalizedWidth),
+      stageHeight: normalizedHeight,
+    };
+  }
+
+  const maxSingleStageWidth = maxColumnWidth + gap;
+  if (appearance.flow === 'scrolled') {
+    return {
+      columns: 1,
+      gap,
+      minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
+      stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
       stageHeight: normalizedHeight,
     };
   }
@@ -1043,7 +1054,6 @@ export function resolveReaderPaginationLayout(
     };
   }
 
-  const maxSingleStageWidth = maxColumnWidth + gap;
   return {
     columns: 1,
     gap,
@@ -8779,9 +8789,11 @@ export class ReaderSession {
       const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
       const isRtl = this.getDirection() === 'rtl';
       const delta = direction === 'next' ? (isRtl ? -step : step) : isRtl ? step : -step;
+      const currentLeft = container.scrollLeft;
       const nextLeft = isRtl
-        ? Math.max(-maxLeft, Math.min(0, container.scrollLeft + delta))
-        : Math.max(0, Math.min(maxLeft, container.scrollLeft + delta));
+        ? Math.max(-maxLeft, Math.min(0, currentLeft + delta))
+        : Math.max(0, Math.min(maxLeft, currentLeft + delta));
+      if (Math.abs(nextLeft - currentLeft) < 1) return false;
       if (typeof container.scrollTo === 'function') {
         container.scrollTo({ top: container.scrollTop, left: nextLeft, behavior: 'smooth' });
       } else {

@@ -534,22 +534,38 @@ describe('TurnleafContinuousViewManager', () => {
 });
 
 describe('Continuous scroll layout, completion gating, and jumps', () => {
-  it('uses full single-column width on 760px and keeps single-column on 1000px in scrolled flow', () => {
-    const scrolledAppearance = { ...defaultAppearance, flow: 'scrolled' as const };
+  it('preserves #590 single-column measure for horizontal scrolled text and full width for vertical-rl scrolled text', () => {
+    const scrolledAppearance = {
+      ...defaultAppearance,
+      fontSize: 18,
+      margin: 24,
+      flow: 'scrolled' as const,
+    };
     const layout760 = resolveReaderPaginationLayout(760, 800, scrolledAppearance, 'horizontal');
     expect(layout760.columns).toBe(1);
-    expect(layout760.stageWidth).toBe(760);
+    expect(layout760.stageWidth).toBe(588);
 
     const layout1000 = resolveReaderPaginationLayout(1000, 800, scrolledAppearance, 'horizontal');
     expect(layout1000.columns).toBe(1);
-    expect(layout1000.stageWidth).toBe(1000);
+    expect(layout1000.stageWidth).toBe(588);
     expect(layout1000.minSpreadWidth).toBeGreaterThan(1000);
+
+    // vertical-rl scrolled chapters retain full viewport width for horizontal scrolling
+    const verticalScrolled1000 = resolveReaderPaginationLayout(
+      1000,
+      800,
+      scrolledAppearance,
+      'vertical',
+    );
+    expect(verticalScrolled1000.columns).toBe(1);
+    expect(verticalScrolled1000.stageWidth).toBe(1000);
+    expect(verticalScrolled1000.minSpreadWidth).toBeGreaterThan(1000);
 
     // Paginated flow on 1000px still produces 2-column spreads as before
     const paginated1000 = resolveReaderPaginationLayout(
       1000,
       800,
-      { ...defaultAppearance, flow: 'paginated' },
+      { ...defaultAppearance, fontSize: 18, margin: 24, flow: 'paginated' },
       'horizontal',
     );
     expect(paginated1000.columns).toBe(2);
@@ -897,5 +913,134 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
     } finally {
       harness.cleanup();
     }
+  });
+
+  it('scrolls horizontally for vertical-rl scrolled books and returns false at horizontal boundaries', () => {
+    const session = new ReaderSession('book.epub');
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
+    Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 2400 });
+    container.scrollLeft = 0;
+    container.scrollTo = vi.fn((options?: ScrollToOptions | number) => {
+      if (typeof options === 'object' && options !== null && typeof options.left === 'number') {
+        container.scrollLeft = options.left;
+      }
+    }) as typeof container.scrollTo;
+
+    const reportLocation = vi.fn(() => Promise.resolve());
+    const internal = session as unknown as {
+      appearance: typeof defaultAppearance;
+      epubContainer: HTMLElement;
+      appliedStageAxis: 'horizontal' | 'vertical';
+      rendition: {
+        reportLocation: typeof reportLocation;
+        manager: {
+          writingMode: string;
+          settings: { direction: string; rtlScrollType: string };
+        };
+      };
+      scrollContinuousBy: (direction: 'next' | 'previous') => boolean;
+    };
+    internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+    internal.epubContainer = container;
+    internal.appliedStageAxis = 'vertical';
+    internal.rendition = {
+      reportLocation,
+      manager: {
+        writingMode: 'vertical-rl',
+        settings: { direction: 'rtl', rtlScrollType: 'negative' },
+      },
+    };
+
+    // Mid-chapter RTL horizontal scroll advances by -680px (85% of 800px)
+    expect(internal.scrollContinuousBy('next')).toBe(true);
+    expect(container.scrollLeft).toBe(-680);
+
+    // At the RTL end boundary (-1600), next returns false so next() can turn spine sections
+    container.scrollLeft = -1600;
+    expect(internal.scrollContinuousBy('next')).toBe(false);
+
+    // At the RTL start boundary (0), previous returns false so previous() can turn spine sections
+    container.scrollLeft = 0;
+    expect(internal.scrollContinuousBy('previous')).toBe(false);
+
+    session.destroy();
+  });
+
+  it('gates atLinearEnd on horizontal scroll end for vertical-rl RTL scrolled books while leaving paginated mode unchanged', () => {
+    const session = new ReaderSession('book.epub');
+    const container = document.createElement('div');
+    Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
+    Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 2400 });
+    container.scrollLeft = -400;
+
+    const reported: Array<{ atLinearEnd: boolean; percentage: number }> = [];
+    const internal = session as unknown as {
+      appearance: typeof defaultAppearance;
+      epubContainer: HTMLElement;
+      appliedStageAxis: 'horizontal' | 'vertical';
+      rendition: {
+        manager: {
+          writingMode: string;
+          settings: { direction: string; rtlScrollType: string };
+        };
+      };
+      onLocation: (loc: { atLinearEnd: boolean; percentage: number }) => void;
+      book: {
+        navigation: { toc: [] };
+        spine: { each: (cb: (s: { href: string; index: number; linear: string }) => void) => void };
+      };
+      reportLocation: (location: Location, origin: 'page') => void;
+    };
+    internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+    internal.epubContainer = container;
+    internal.appliedStageAxis = 'vertical';
+    internal.rendition = {
+      manager: {
+        writingMode: 'vertical-rl',
+        settings: { direction: 'rtl', rtlScrollType: 'negative' },
+      },
+    };
+    internal.onLocation = (loc) => reported.push(loc);
+    internal.book = {
+      navigation: { toc: [] },
+      spine: {
+        each: (cb) => {
+          cb({ href: 'chapter-1.xhtml', index: 0, linear: 'yes' });
+        },
+      },
+    };
+
+    const endSectionLocation = {
+      start: {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/20/1:0)',
+        displayed: { page: 3, total: 3 },
+      },
+      end: {
+        href: 'chapter-1.xhtml',
+        index: 0,
+        cfi: 'epubcfi(/6/2!/4/20/1:50)',
+        displayed: { page: 3, total: 3 },
+      },
+    } as unknown as Location;
+
+    // Not physically at horizontal RTL end (-400 vs -1600): must NOT report atLinearEnd
+    internal.reportLocation(endSectionLocation, 'page');
+    expect(reported.at(-1)?.atLinearEnd).toBe(false);
+
+    // Physically at horizontal RTL end (-1600): reports atLinearEnd = true
+    container.scrollLeft = -1600;
+    internal.reportLocation(endSectionLocation, 'page');
+    expect(reported.at(-1)?.atLinearEnd).toBe(true);
+
+    // Paginated mode still uses atSectionEnd directly regardless of scrolled container state
+    container.scrollLeft = 0;
+    internal.appearance = { ...defaultAppearance, flow: 'paginated' };
+    internal.reportLocation(endSectionLocation, 'page');
+    expect(reported.at(-1)?.atLinearEnd).toBe(true);
+
+    session.destroy();
   });
 });
