@@ -1120,4 +1120,93 @@ describe('reading notes backup', () => {
     expect(markdown).toContain('- **64% · Chapter 3: Lantern Watch** *(');
     expect(markdown).toContain('  > The bell tolled across the canal.');
   });
+
+  it('exports staged_reading_notes entries alongside live preferences and round-trips colliding sourceBookIds cleanly', () => {
+    const stagedNotes = [
+      {
+        stagedId: 'staged-uuid-1',
+        serverId: 'primary',
+        sourceBookId: 'primary:10:20:500',
+        title: 'Dune',
+        author: 'Frank Herbert',
+        series: 'Dune Chronicles',
+        chapterKey: 'isbn:9780441172719',
+        fileName: null,
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 20,
+        fileId: 500,
+        bookmarksJson: JSON.stringify([
+          {
+            id: 'bm-dune',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'dune.xhtml',
+            percentage: 0.12,
+            label: 'Dune bookmark',
+            savedAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+        annotationsJson: '[]',
+      },
+      {
+        stagedId: 'staged-uuid-2',
+        serverId: 'primary',
+        sourceBookId: 'primary:10:20:500',
+        title: 'Foundation',
+        author: 'Isaac Asimov',
+        series: 'Foundation',
+        chapterKey: null,
+        fileName: null,
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 20,
+        fileId: 500,
+        bookmarksJson: '[]',
+        annotationsJson: JSON.stringify([
+          {
+            id: 'ann-found',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            excerpt: 'Violence is the last refuge of the incompetent.',
+            note: 'Salvor Hardin',
+            createdAt: '2026-10-02T00:00:00.000Z',
+          },
+        ]),
+      },
+      {
+        stagedId: 'staged-uuid-other',
+        serverId: 'secondary',
+        sourceBookId: 'secondary:1:2',
+        title: 'Other Server Book',
+        author: null,
+        series: null,
+        bookmarksJson: JSON.stringify([
+          {
+            id: 'bm-other',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'other.xhtml',
+            percentage: 0.5,
+            label: 'Other server',
+            savedAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+        annotationsJson: '[]',
+      },
+    ];
+
+    const exported = collectLibraryReadingNotes({}, [], 'primary', undefined, stagedNotes);
+    expect(exported).toHaveLength(2);
+    expect(exported.map((book) => book.title)).toEqual(['Dune', 'Foundation']);
+    expect(new Set(exported.map((book) => book.bookId)).size).toBe(2);
+
+    const roundTripped = parseReadingNotesBackup(
+      serializeReadingNotesBackup(exported, 'a'.repeat(64)),
+    );
+    expect(roundTripped.books).toHaveLength(2);
+    expect(roundTripped.books.find((book) => book.title === 'Dune')?.bookmarks).toEqual([
+      expect.objectContaining({ id: 'bm-dune', label: 'Dune bookmark' }),
+    ]);
+    expect(roundTripped.books.find((book) => book.title === 'Foundation')?.annotations).toEqual([
+      expect.objectContaining({ id: 'ann-found', note: 'Salvor Hardin' }),
+    ]);
+  });
 });

@@ -12,6 +12,8 @@ export const V16_MIGRATION_VERSION = 16;
 export const SERIES_FINGERPRINTS_MIGRATION_VERSION = V16_MIGRATION_VERSION;
 export const V17_MIGRATION_VERSION = 17;
 export const BOOKMARK_METADATA_MIGRATION_VERSION = V17_MIGRATION_VERSION;
+export const V18_MIGRATION_VERSION = 18;
+export const STAGED_READING_NOTES_MIGRATION_VERSION = V18_MIGRATION_VERSION;
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -69,6 +71,10 @@ export const V17_READING_HISTORY_COLUMNS = [
 export const BOOKS_SERIES_SERVER_INDEX_NAME = 'books_series_server_idx';
 
 export const BOOKS_SERIES_SERVER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${BOOKS_SERIES_SERVER_INDEX_NAME} ON books(series_id, server_id, remote_available);`;
+
+export const STAGED_READING_NOTES_SERVER_INDEX_NAME = 'staged_reading_notes_server_idx';
+
+export const STAGED_READING_NOTES_SERVER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS ${STAGED_READING_NOTES_SERVER_INDEX_NAME} ON staged_reading_notes(server_id, updated_at);`;
 
 export const migrations = [
   {
@@ -378,6 +384,31 @@ export const migrations = [
       ALTER TABLE bookmarks ADD COLUMN chapter_title TEXT;
       ALTER TABLE reading_history ADD COLUMN chapter_title TEXT;
       ALTER TABLE reading_history ADD COLUMN excerpt TEXT;
+    `,
+  },
+  {
+    version: V18_MIGRATION_VERSION,
+    statements: `
+      CREATE TABLE IF NOT EXISTS staged_reading_notes (
+        staged_id TEXT PRIMARY KEY NOT NULL,
+        server_id TEXT NOT NULL,
+        source_book_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        author TEXT,
+        series TEXT,
+        chapter_key TEXT,
+        file_name TEXT,
+        library_id INTEGER,
+        series_id INTEGER,
+        chapter_id INTEGER,
+        file_id INTEGER,
+        bookmarks_json TEXT NOT NULL DEFAULT '[]',
+        annotations_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(server_id) REFERENCES server_config(id) ON DELETE CASCADE
+      );
+
+      ${STAGED_READING_NOTES_SERVER_INDEX_SQL}
     `,
   },
 ] as const;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(database): store staged reading notes in dedicated table
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
