@@ -22,6 +22,7 @@ import {
   type StoredReaderLocation,
 } from '../reader/bookmarks';
 import { readerPreferenceKeys } from '../reader/preferences';
+import { ItemHeightCache } from '../reader/panel-virtualization';
 import type { ReaderSearchResult } from '../reader/search';
 import type * as SessionModule from '../reader/session';
 import type {
@@ -8566,6 +8567,140 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       expect(reopenCall[3]).toBe(0.44);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('appends incremental addedResults batches and defers searchHeightCache.prune on empty chapter progress updates', async () => {
+    const pruneSpy = vi.spyOn(ItemHeightCache.prototype, 'prune');
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:incremental-search-prune',
+          bookId: 'book-incremental-search-prune',
+          title: 'Incremental Search Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await settle();
+
+      currentHandlers()!.onRelocated(makeLocation(), 'restore');
+      await settle();
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      await settle();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+      await settle();
+
+      let resolveStream: ((value: ReaderSearchProgress) => void) | null = null;
+      let emitProgress: ((progress: ReaderSearchProgress) => void) | null = null;
+      streamSearchMock.mockImplementationOnce((_query, options) => {
+        emitProgress = options?.onProgress ?? null;
+        return new Promise<ReaderSearchProgress>((resolve) => {
+          resolveStream = resolve;
+        });
+      });
+
+      const dialog = target.querySelector<HTMLElement>('#reader-search')!;
+      const queryInput = dialog.querySelector<HTMLInputElement>('#reader-search-query')!;
+      queryInput.value = 'lantern';
+      queryInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+
+      pruneSpy.mockClear();
+      dialog.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
+      await settle();
+
+      const accumulated: ReaderSearchResult[] = [];
+      const match1: ReaderSearchResult = {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        excerpt: 'Chapter 1 lantern glow.',
+        segments: [
+          { text: 'Chapter 1 ', match: false },
+          { text: 'lantern', match: true },
+          { text: ' glow.', match: false },
+        ],
+        href: 'chapter-1.xhtml',
+        spineIndex: 0,
+      };
+      const match2: ReaderSearchResult = {
+        cfi: 'epubcfi(/6/10!/4/2/1:0)',
+        excerpt: 'Chapter 5 lantern light.',
+        segments: [
+          { text: 'Chapter 5 ', match: false },
+          { text: 'lantern', match: true },
+          { text: ' light.', match: false },
+        ],
+        href: 'chapter-5.xhtml',
+        spineIndex: 4,
+      };
+
+      // Emit empty chapter progress, then match 1, then multiple empty chapters, then match 2
+      emitProgress!({
+        results: accumulated,
+        addedResults: [],
+        scannedChapters: 1,
+        totalChapters: 10,
+        truncated: false,
+        limit: 1000,
+      });
+      await settle();
+
+      accumulated.push(match1);
+      emitProgress!({
+        results: accumulated,
+        addedResults: [match1],
+        scannedChapters: 2,
+        totalChapters: 10,
+        truncated: false,
+        limit: 1000,
+      });
+      await settle();
+
+      for (const scannedChapters of [3, 4, 5]) {
+        emitProgress!({
+          results: accumulated,
+          addedResults: [],
+          scannedChapters,
+          totalChapters: 10,
+          truncated: false,
+          limit: 1000,
+        });
+        await settle();
+      }
+
+      accumulated.push(match2);
+      emitProgress!({
+        results: accumulated,
+        addedResults: [match2],
+        scannedChapters: 6,
+        totalChapters: 10,
+        truncated: false,
+        limit: 1000,
+      });
+      await settle();
+
+      // While searching is active, searchHeightCache.prune is deferred across all progress ticks
+      expect(pruneSpy).toHaveBeenCalledTimes(0);
+      expect(dialog.querySelectorAll('ol button')).toHaveLength(2);
+
+      // Once search completes, prune runs to reconcile the final results
+      resolveStream!({
+        results: accumulated,
+        scannedChapters: 10,
+        totalChapters: 10,
+        truncated: false,
+        limit: 1000,
+        nextCursor: null,
+      });
+      await settle();
+
+      expect(pruneSpy).toHaveBeenCalledTimes(1);
+      expect(dialog.querySelectorAll('ol button')).toHaveLength(2);
+    } finally {
+      pruneSpy.mockRestore();
     }
   });
 });

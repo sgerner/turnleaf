@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { crc32 } from 'node:zlib';
 import { EpubCFI } from 'epubjs';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -13,7 +14,7 @@ import {
   selectChapterStepMatch,
   sortChapterSearchMatches,
 } from './search';
-import { ReaderSession } from './session';
+import { ReaderSession, sanitizeEpubDocument, type ReaderSearchProgress } from './session';
 
 function parseXhtml(markup: string): Document {
   return new DOMParser().parseFromString(markup, 'application/xhtml+xml');
@@ -1405,5 +1406,446 @@ describe('reader search helpers', () => {
       { text: ' match and suffix words.', match: false },
     ]);
     expect(clipReaderSearchExcerpt(rawBlock)).not.toMatch(/[\u00AD\u200B\u2060\uFEFF]/);
+  });
+
+  function buildTestEpubArchive(entries: Array<[string, string | Uint8Array]>): ArrayBuffer {
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+
+    for (const [name, content] of entries) {
+      const nameBytes = Buffer.from(name, 'utf8');
+      const dataBytes =
+        typeof content === 'string' ? Buffer.from(content, 'utf8') : Buffer.from(content);
+      const checksum = crc32(dataBytes);
+      const flags = name === 'mimetype' ? 0 : 0x0800;
+
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(flags, 6);
+      local.writeUInt16LE(0, 8);
+      local.writeUInt32LE(checksum, 14);
+      local.writeUInt32LE(dataBytes.length, 18);
+      local.writeUInt32LE(dataBytes.length, 22);
+      local.writeUInt16LE(nameBytes.length, 26);
+      localParts.push(local, nameBytes, dataBytes);
+
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 4);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt16LE(flags, 8);
+      central.writeUInt16LE(0, 10);
+      central.writeUInt32LE(checksum, 16);
+      central.writeUInt32LE(dataBytes.length, 20);
+      central.writeUInt32LE(dataBytes.length, 24);
+      central.writeUInt16LE(nameBytes.length, 28);
+      central.writeUInt32LE(offset, 42);
+      centralParts.push(central, nameBytes);
+
+      offset += 30 + nameBytes.length + dataBytes.length;
+    }
+
+    const centralDirectory = Buffer.concat(centralParts);
+    const endOfCentralDirectory = Buffer.alloc(22);
+    endOfCentralDirectory.writeUInt32LE(0x06054b50, 0);
+    endOfCentralDirectory.writeUInt16LE(entries.length, 8);
+    endOfCentralDirectory.writeUInt16LE(entries.length, 10);
+    endOfCentralDirectory.writeUInt32LE(centralDirectory.length, 12);
+    endOfCentralDirectory.writeUInt32LE(offset, 16);
+
+    return new Uint8Array(Buffer.concat([...localParts, centralDirectory, endOfCentralDirectory]))
+      .buffer;
+  }
+
+  it('skips spine sanitization for unloaded offscreen chapters during streamSearch, search, and stepSearch while keeping section.load and section.render sanitized', async () => {
+    const epub = buildTestEpubArchive([
+      ['mimetype', 'application/epub+zip'],
+      [
+        'META-INF/container.xml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+      ],
+      [
+        'OEBPS/styles/book.css',
+        'body { color: #222; } p { background: url("https://attacker.example/leak.png"); }',
+      ],
+      [
+        'OEBPS/text/ch1.xhtml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Chapter 1</title>
+    <link rel="stylesheet" type="text/css" href="../styles/book.css"/>
+  </head>
+  <body>
+    <script>window.__xss = true;</script>
+    <p>First harbor lantern glows.</p>
+  </body>
+</html>`,
+      ],
+      [
+        'OEBPS/text/ch2.xhtml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Chapter 2</title>
+    <link rel="stylesheet" type="text/css" href="../styles/book.css"/>
+  </head>
+  <body>
+    <iframe src="https://attacker.example/frame"></iframe>
+    <p>Second harbor lantern shines.</p>
+  </body>
+</html>`,
+      ],
+      [
+        'OEBPS/content.opf',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:offscreen-isolation</dc:identifier>
+    <dc:title>Offscreen Isolation Test</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="css" href="styles/book.css" media-type="text/css"/>
+    <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`,
+      ],
+    ]);
+
+    const session = new ReaderSession(epub);
+    try {
+      const book = (
+        session as unknown as {
+          book: {
+            ready: Promise<unknown>;
+            load: (url: string) => Promise<Document>;
+            spine: {
+              spineItems: Array<{
+                document?: Document;
+                contents?: Element;
+                output?: string;
+                load: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+                render: (request: (url: string) => Promise<Document>) => Promise<string>;
+              }>;
+              hooks: { content: { trigger: (...args: unknown[]) => Promise<unknown> } };
+            };
+          };
+        }
+      ).book;
+      await book.ready;
+
+      const contentTriggerSpy = vi.spyOn(book.spine.hooks.content, 'trigger');
+      const loadSpies = book.spine.spineItems.map((section) => vi.spyOn(section, 'load'));
+
+      const streamed = await session.streamSearch('harbor lantern');
+      expect(streamed.results).toHaveLength(2);
+
+      const searched = await session.search('harbor lantern');
+      expect(searched).toHaveLength(2);
+
+      const stepped = await session.stepSearch('harbor lantern', {
+        direction: 'next',
+        inclusive: true,
+      });
+      expect(stepped.match?.spineIndex).toBe(0);
+
+      expect(contentTriggerSpy).toHaveBeenCalledTimes(0);
+      for (const spy of loadSpies) {
+        expect(spy).toHaveBeenCalledTimes(0);
+      }
+      for (const section of book.spine.spineItems) {
+        expect(section.document).toBeUndefined();
+        expect(section.contents).toBeUndefined();
+        expect(section.output).toBeUndefined();
+      }
+
+      // Calling section.load and section.render still runs full spine sanitization
+      const boundLoad = book.load.bind(book);
+      await book.spine.spineItems[0]!.load(boundLoad);
+      expect(contentTriggerSpy).toHaveBeenCalledTimes(1);
+      expect(book.spine.spineItems[0]!.document?.querySelector('script')).toBeNull();
+      expect(
+        book.spine.spineItems[0]!.document?.querySelector(
+          'meta[http-equiv="Content-Security-Policy"]',
+        ),
+      ).not.toBeNull();
+
+      const renderedHtml = await book.spine.spineItems[1]!.render(boundLoad);
+      expect(contentTriggerSpy).toHaveBeenCalledTimes(2);
+      expect(renderedHtml).not.toContain('<iframe');
+      expect(renderedHtml).not.toContain('attacker.example');
+      expect(renderedHtml).toContain('Content-Security-Policy');
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('produces identical EpubCFIs for offscreen chapters with forbidden elements, comments, and CDATA nodes before matches', async () => {
+    const rawChapterMarkup = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <title>Hostile Chapter</title>
+  </head>
+  <body>
+    <!-- leading comment -->
+    <?xml-stylesheet type="text/css" href="ignored.css"?>
+    <script>alert("xss")</script>
+    <noscript><p>No script fallback</p></noscript>
+    <iframe src="https://attacker.example/embed"></iframe>
+    <p><![CDATA[Before ]]>target lantern<![CDATA[ after]]></p>
+    <!-- middle comment -->
+    <p>Second target lantern paragraph.</p>
+  </body>
+</html>`;
+
+    const epub = buildTestEpubArchive([
+      ['mimetype', 'application/epub+zip'],
+      [
+        'META-INF/container.xml',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+      ],
+      ['OEBPS/text/ch1.xhtml', rawChapterMarkup],
+      [
+        'OEBPS/content.opf',
+        `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:cfi-parity</dc:identifier>
+    <dc:title>CFI Parity</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`,
+      ],
+    ]);
+
+    const session = new ReaderSession(epub);
+    try {
+      const book = (
+        session as unknown as {
+          book: {
+            ready: Promise<unknown>;
+            load: (url: string) => Promise<Document>;
+            spine: {
+              spineItems: Array<{
+                cfiFromRange: (range: Range) => string;
+                document?: Document;
+                load: (request: (url: string) => Promise<Document>) => Promise<unknown>;
+              }>;
+            };
+          };
+        }
+      ).book;
+      await book.ready;
+
+      const offscreenResults = await session.search('target lantern');
+      expect(offscreenResults).toHaveLength(2);
+
+      // Compare against fully sanitized rendered DOM
+      const sanitizedDoc = parseXhtml(rawChapterMarkup);
+      await sanitizeEpubDocument(sanitizedDoc);
+      const section = book.spine.spineItems[0]!;
+      const sanitizedMatches = searchSectionMatches(
+        sanitizedDoc,
+        'target lantern',
+        (range) => section.cfiFromRange(range),
+        { includeSegments: true },
+      ).matches;
+
+      expect(offscreenResults.map((r) => r.cfi)).toEqual(sanitizedMatches.map((m) => m.cfi));
+      for (const result of offscreenResults) {
+        expect(new EpubCFI(result.cfi).toRange(sanitizedDoc)?.toString()).toBe('target lantern');
+      }
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('pipelines offscreen chapter loads with bounded concurrency <= 4, strict spine order, deterministic limit/nextCursor, and AbortSignal cancellation', async () => {
+    const chapterCount = 10;
+    const docs = new Map<string, string>();
+    const sections = Array.from({ length: chapterCount }, (_, index) => {
+      const url = `/OEBPS/text/ch-${index}.xhtml`;
+      docs.set(
+        url,
+        `<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Ch${index} lantern 1</p><p>Ch${index} lantern 2</p></body></html>`,
+      );
+      return {
+        href: `text/ch-${index}.xhtml`,
+        url,
+        index,
+        document: undefined as Document | undefined,
+        contents: undefined as Element | undefined,
+        load: vi.fn(),
+        cfiFromRange: (range: Range) =>
+          new EpubCFI(range, `/6/${(index + 1) * 2}[s${index}]`).toString(),
+        unload: vi.fn(),
+      };
+    });
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const fetchedUrls: string[] = [];
+
+      internalBook.load = vi.fn(async (url: string) => {
+        fetchedUrls.push(url);
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        // Resolve odd chapters faster than even chapters to verify strict spine-order commits
+        const match = /ch-(\d+)/.exec(url);
+        const idx = match ? Number(match[1]) : 0;
+        await new Promise((resolve) => setTimeout(resolve, idx % 2 === 0 ? 12 : 2));
+        inFlight -= 1;
+        return parseXhtml(docs.get(url)!);
+      });
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (section: unknown) => void) => {
+          for (const sec of sections) visit(sec);
+        },
+        destroy: vi.fn(),
+      };
+
+      // 1. Full scan preserves strict spine order and bounds concurrency to <= 4
+      const all = await session.streamSearch('lantern', { limit: 100 });
+      expect(all.results).toHaveLength(20);
+      expect(maxInFlight).toBeGreaterThan(1);
+      expect(maxInFlight).toBeLessThanOrEqual(4);
+      expect(all.results.map((r) => r.excerpt)).toEqual(
+        Array.from({ length: chapterCount }, (_, i) => [
+          `Ch${i} lantern 1`,
+          `Ch${i} lantern 2`,
+        ]).flat(),
+      );
+
+      // 2. Limit stops scheduling new fetches early and returns deterministic nextCursor
+      fetchedUrls.length = 0;
+      const capped = await session.streamSearch('lantern', { limit: 5 });
+      expect(capped.results).toHaveLength(5);
+      expect(capped.truncated).toBe(true);
+      expect(capped.nextCursor).not.toBeNull();
+      expect(capped.nextCursor?.sectionIndex).toBe(2);
+      expect(fetchedUrls.length).toBeLessThan(chapterCount);
+
+      const resumed = await session.streamSearch('lantern', {
+        limit: 100,
+        cursor: capped.nextCursor,
+      });
+      expect(resumed.results).toHaveLength(15);
+      expect(resumed.truncated).toBe(false);
+      expect(resumed.nextCursor).toBeNull();
+      expect([...capped.results, ...resumed.results].map((r) => r.cfi)).toEqual(
+        all.results.map((r) => r.cfi),
+      );
+
+      // 3. AbortSignal cancels pending fetches cleanly
+      fetchedUrls.length = 0;
+      const abortController = new AbortController();
+      const gates: Array<() => void> = [];
+      internalBook.load = vi.fn(
+        (url: string) =>
+          new Promise<Document>((resolve) => {
+            fetchedUrls.push(url);
+            gates.push(() => resolve(parseXhtml(docs.get(url)!)));
+          }),
+      );
+      const pending = session.streamSearch('lantern', {
+        limit: 100,
+        signal: abortController.signal,
+      });
+      await vi.waitFor(() => {
+        expect(fetchedUrls).toHaveLength(4);
+      });
+      abortController.abort();
+      for (const release of gates) release();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(fetchedUrls).toHaveLength(4);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('emits incremental addedResults without cloning cumulative results and skips redundant empty-chapter snapshots', async () => {
+    const chapterMarkup = [
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>First lantern</p></body></html>',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Empty chapter one</p></body></html>',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Empty chapter two</p></body></html>',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Empty chapter three</p></body></html>',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Final lantern</p></body></html>',
+    ];
+    const sections = chapterMarkup.map((_, index) => ({
+      href: `text/ch-${index}.xhtml`,
+      url: `/OEBPS/text/ch-${index}.xhtml`,
+      index,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      load: vi.fn(),
+      cfiFromRange: (range: Range) =>
+        new EpubCFI(range, `/6/${(index + 1) * 2}[s${index}]`).toString(),
+      unload: vi.fn(),
+    }));
+
+    const session = new ReaderSession('');
+    try {
+      const internalBook = (session as unknown as { book: Record<string, unknown> }).book;
+      internalBook.load = vi.fn(async (url: string) => {
+        const idx = Number(/ch-(\d+)/.exec(url)![1]);
+        return parseXhtml(chapterMarkup[idx]!);
+      });
+      const existingSpineHooks = (internalBook.spine as { hooks?: unknown } | undefined)?.hooks;
+      internalBook.spine = {
+        hooks: existingSpineHooks,
+        each: (visit: (section: unknown) => void) => {
+          for (const sec of sections) visit(sec);
+        },
+        destroy: vi.fn(),
+      };
+
+      const progressEvents: ReaderSearchProgress[] = [];
+      const finalProgress = await session.streamSearch('lantern', {
+        limit: 100,
+        onProgress: (progress) => {
+          progressEvents.push(progress);
+        },
+      });
+
+      expect(finalProgress.results).toHaveLength(2);
+      // Only chapters with matches emitted (empty chapters 1, 2, 3 did not emit redundant snapshots)
+      expect(progressEvents).toHaveLength(2);
+      expect(progressEvents[0]!.addedResults?.map((r) => r.excerpt)).toEqual(['First lantern']);
+      expect(progressEvents[1]!.addedResults?.map((r) => r.excerpt)).toEqual(['Final lantern']);
+      // Cumulative results array is shared by reference rather than cloned per chapter tick
+      expect(progressEvents[0]!.results).toBe(finalProgress.results);
+      expect(progressEvents[1]!.results).toBe(finalProgress.results);
+    } finally {
+      session.destroy();
+    }
   });
 });

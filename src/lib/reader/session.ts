@@ -120,6 +120,7 @@ export type ReaderSearchDirection = ReaderSearchStepDirection;
 
 export interface ReaderSearchProgress {
   results: ReaderSearchResult[];
+  addedResults?: ReaderSearchResult[] | undefined;
   scannedChapters: number;
   totalChapters: number;
   truncated: boolean;
@@ -5895,6 +5896,73 @@ function sanitizeXmlToHtmlHazards(document: Document): void {
   normalizeXmlElementNamespaces(document);
 }
 
+const OFFSCREEN_SEARCH_CONCURRENCY = 4;
+const EMPTY_PROGRESS_THROTTLE_MS = 50;
+
+function normalizeOffscreenSearchDocument(document: Document): void {
+  const root = document.documentElement;
+  if (!root) {
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubXmlParseFailed' },
+      'EPUB document root element is missing.',
+    );
+  }
+  if (isParserErrorElement(root)) {
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubXmlParseFailed' },
+      'EPUB document contains XML parser error.',
+    );
+  }
+
+  const walker = document.createTreeWalker(
+    document,
+    NodeFilter.SHOW_ELEMENT |
+      NodeFilter.SHOW_COMMENT |
+      NodeFilter.SHOW_PROCESSING_INSTRUCTION |
+      NodeFilter.SHOW_CDATA_SECTION,
+  );
+  const cdataNodes: Node[] = [];
+  const nodesToRemove: Node[] = [];
+  let current = walker.nextNode();
+  while (current) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      const element = current as Element;
+      if (isParserErrorElement(element)) {
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubXmlParseFailed' },
+          'EPUB document contains XML parser error.',
+        );
+      }
+      if (FORBIDDEN_EPUB_ELEMENTS.has(element.localName.toLowerCase())) {
+        nodesToRemove.push(element);
+      }
+    } else if (current.nodeType === Node.CDATA_SECTION_NODE) {
+      cdataNodes.push(current);
+    } else {
+      nodesToRemove.push(current);
+    }
+    current = walker.nextNode();
+  }
+
+  for (const node of nodesToRemove) {
+    if (node.parentNode) {
+      node.parentNode.removeChild(node);
+    }
+  }
+  for (const node of cdataNodes) {
+    if (node.isConnected && node.parentNode) {
+      node.parentNode.replaceChild(document.createTextNode(node.nodeValue ?? ''), node);
+    }
+  }
+
+  if (
+    !document.head &&
+    ![...root.children].some((element) => element.localName.toLowerCase() === 'head')
+  ) {
+    root.insertBefore(createEpubElement(document, 'head'), root.firstChild);
+  }
+}
+
 function getAttributeCaseInsensitive(element: Element, targetName: string): string | null {
   const direct = element.getAttribute(targetName);
   if (direct !== null) return direct;
@@ -9505,6 +9573,69 @@ export class ReaderSession {
     })();
   }
 
+  private canUseIsolatedOffscreenSearch(section: SpineSection): boolean {
+    return (
+      !section.document &&
+      !section.contents &&
+      !this.isSectionRendered(section.index) &&
+      typeof section.url === 'string' &&
+      section.url.length > 0
+    );
+  }
+
+  private async loadOffscreenSearchDocument(
+    section: SpineSection,
+    request: (url: string) => Promise<Document>,
+    signal: AbortSignal,
+  ): Promise<Document | null> {
+    if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+    const raw = await request(section.url!);
+    if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+    if (!raw || typeof raw !== 'object' || !('documentElement' in raw)) {
+      return null;
+    }
+    normalizeOffscreenSearchDocument(raw);
+    return raw;
+  }
+
+  private scanPreparedSectionDocument(
+    section: SpineSection,
+    document: Document | null,
+    normalizedQuery: string,
+    signal: AbortSignal,
+    limit: number,
+    onHasMore?: (hasMore: boolean) => void,
+    cursor?: ReaderSectionSearchCursor | null,
+    onNextCursor?: (cursor: ReaderSectionSearchCursor | null) => void,
+  ): ReaderSearchResult[] {
+    if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+    if (!document) {
+      onHasMore?.(false);
+      onNextCursor?.(null);
+      return [];
+    }
+    const batch = searchSectionMatches(
+      document,
+      normalizedQuery,
+      (range) => section.cfiFromRange(range),
+      { limit, signal, includeSegments: true, cursor },
+    );
+    onHasMore?.(batch.hasMore);
+    onNextCursor?.(batch.nextCursor);
+    return batch.matches.map((match) => {
+      const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
+        ? [{ text: match.excerpt, match: false }]
+        : [];
+      return {
+        cfi: match.cfi,
+        excerpt: match.excerpt,
+        segments: match.segments ?? fallbackSegments,
+        href: section.href,
+        spineIndex: section.index,
+      };
+    });
+  }
+
   private async scanSpineSectionMatches(
     section: SpineSection,
     normalizedQuery: string,
@@ -9516,36 +9647,214 @@ export class ReaderSession {
     onNextCursor?: (cursor: ReaderSectionSearchCursor | null) => void,
   ): Promise<ReaderSearchResult[]> {
     if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+    if (section.document) {
+      return this.scanPreparedSectionDocument(
+        section,
+        section.document,
+        normalizedQuery,
+        signal,
+        limit,
+        onHasMore,
+        cursor,
+        onNextCursor,
+      );
+    }
+    if (this.canUseIsolatedOffscreenSearch(section)) {
+      const offscreenDoc = await this.loadOffscreenSearchDocument(section, request, signal);
+      return this.scanPreparedSectionDocument(
+        section,
+        offscreenDoc,
+        normalizedQuery,
+        signal,
+        limit,
+        onHasMore,
+        cursor,
+        onNextCursor,
+      );
+    }
     const wasLoaded = Boolean(section.contents);
     try {
       await section.load(request);
       if (signal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
-      if (!section.document) {
-        onHasMore?.(false);
-        return [];
-      }
-      const batch = searchSectionMatches(
-        section.document,
+      return this.scanPreparedSectionDocument(
+        section,
+        section.document ?? null,
         normalizedQuery,
-        (range) => section.cfiFromRange(range),
-        { limit, signal, includeSegments: true, cursor },
+        signal,
+        limit,
+        onHasMore,
+        cursor,
+        onNextCursor,
       );
-      onHasMore?.(batch.hasMore);
-      onNextCursor?.(batch.nextCursor);
-      return batch.matches.map((match) => {
-        const fallbackSegments: ReaderSearchExcerptSegment[] = match.excerpt
-          ? [{ text: match.excerpt, match: false }]
-          : [];
-        return {
-          cfi: match.cfi,
-          excerpt: match.excerpt,
-          segments: match.segments ?? fallbackSegments,
-          href: section.href,
-          spineIndex: section.index,
-        };
-      });
     } finally {
       this.unloadTemporarySection(section, wasLoaded);
+    }
+  }
+
+  private async runPipelinedSpineSearch(
+    sections: readonly SpineSection[],
+    startSection: number,
+    request: (url: string) => Promise<Document>,
+    taskSignal: AbortSignal,
+    commitSection: (
+      sectionIdx: number,
+      section: SpineSection,
+      doc: Document | null,
+    ) => 'continue' | 'stop',
+  ): Promise<void> {
+    const remainingCount = sections.length - startSection;
+    if (remainingCount <= 0) return;
+
+    let canPipeline = remainingCount > 1;
+    if (canPipeline) {
+      for (let idx = startSection; idx < sections.length; idx += 1) {
+        const section = sections[idx]!;
+        if (!section.document && !this.canUseIsolatedOffscreenSearch(section)) {
+          canPipeline = false;
+          break;
+        }
+      }
+    }
+
+    if (!canPipeline) {
+      for (let sectionIdx = startSection; sectionIdx < sections.length; sectionIdx += 1) {
+        if (taskSignal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+        const section = sections[sectionIdx]!;
+        if (section.document) {
+          if (commitSection(sectionIdx, section, section.document) === 'stop') break;
+          continue;
+        }
+        if (this.canUseIsolatedOffscreenSearch(section)) {
+          const doc = await this.loadOffscreenSearchDocument(section, request, taskSignal);
+          if (commitSection(sectionIdx, section, doc) === 'stop') break;
+          continue;
+        }
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (taskSignal.aborted || this.destroyed) throw new DOMException('Aborted', 'AbortError');
+          if (commitSection(sectionIdx, section, section.document ?? null) === 'stop') break;
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
+      }
+      return;
+    }
+
+    type ReadyEntry = { ok: true; doc: Document | null } | { ok: false; error: unknown };
+    const workerCount = Math.min(OFFSCREEN_SEARCH_CONCURRENCY, remainingCount);
+    const ready = new Map<number, ReadyEntry>();
+    let nextFetchIndex = startSection;
+    let nextCommitIndex = startSection;
+    let stopScheduling = false;
+    let hasCommitError = false;
+    let commitError: unknown = null;
+    let windowWaiters: Array<() => void> = [];
+
+    const notifyWindow = (): void => {
+      if (windowWaiters.length === 0) return;
+      const waiters = windowWaiters;
+      windowWaiters = [];
+      for (const wake of waiters) wake();
+    };
+    const waitForWindow = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        windowWaiters.push(resolve);
+      });
+    const onAbort = (): void => {
+      stopScheduling = true;
+      ready.clear();
+      notifyWindow();
+    };
+    taskSignal.addEventListener('abort', onAbort, { once: true });
+
+    const drainReadyCommits = (): void => {
+      while (
+        !stopScheduling &&
+        !taskSignal.aborted &&
+        !this.destroyed &&
+        ready.has(nextCommitIndex)
+      ) {
+        const idx = nextCommitIndex;
+        const entry = ready.get(idx)!;
+        ready.delete(idx);
+        nextCommitIndex += 1;
+        if (!entry.ok) {
+          hasCommitError = true;
+          commitError = entry.error;
+          stopScheduling = true;
+          ready.clear();
+          break;
+        }
+        try {
+          const action = commitSection(idx, sections[idx]!, entry.doc);
+          if (action === 'stop') {
+            stopScheduling = true;
+            ready.clear();
+            break;
+          }
+        } catch (error) {
+          hasCommitError = true;
+          commitError = error;
+          stopScheduling = true;
+          ready.clear();
+          break;
+        }
+      }
+      notifyWindow();
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (!stopScheduling && !taskSignal.aborted && !this.destroyed) {
+            while (
+              !stopScheduling &&
+              !taskSignal.aborted &&
+              !this.destroyed &&
+              nextFetchIndex - nextCommitIndex >= workerCount
+            ) {
+              await waitForWindow();
+            }
+            if (stopScheduling || taskSignal.aborted || this.destroyed) break;
+            const sectionIdx = nextFetchIndex;
+            if (sectionIdx >= sections.length) break;
+            nextFetchIndex += 1;
+            const section = sections[sectionIdx]!;
+            let entry: ReadyEntry;
+            try {
+              const doc = section.document
+                ? section.document
+                : await this.loadOffscreenSearchDocument(section, request, taskSignal);
+              entry = { ok: true, doc };
+            } catch (error) {
+              if (taskSignal.aborted || this.destroyed) {
+                stopScheduling = true;
+                notifyWindow();
+                break;
+              }
+              entry = { ok: false, error };
+            }
+            if (stopScheduling || taskSignal.aborted || this.destroyed) {
+              notifyWindow();
+              break;
+            }
+            ready.set(sectionIdx, entry);
+            drainReadyCommits();
+          }
+        }),
+      );
+    } finally {
+      taskSignal.removeEventListener('abort', onAbort);
+      ready.clear();
+      notifyWindow();
+    }
+
+    if (taskSignal.aborted || this.destroyed) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (hasCommitError) {
+      throw commitError;
     }
   }
 
@@ -9584,88 +9893,98 @@ export class ReaderSession {
       const startSection = cursor?.sectionIndex ?? 0;
       let scannedChapters = 0;
       let nextCursor: ReaderSearchCursor | null = null;
+      let lastProgressEmitAt = 0;
 
-      for (let sectionIdx = startSection; sectionIdx < sections.length; sectionIdx += 1) {
-        if (taskSignal.aborted) throw new DOMException('Aborted', 'AbortError');
-        const section = sections[sectionIdx]!;
-        const remaining = limit - results.length;
-        if (remaining <= 0) {
-          const probe = await this.scanSpineSectionMatches(
-            section,
-            normalizedQuery,
-            request,
-            taskSignal,
-            1,
-          );
-          scannedChapters += 1;
-          if (probe.length > 0) {
-            nextCursor = { query: normalizedQuery, sectionIndex: sectionIdx, sectionCursor: null };
-            onProgress?.({
-              results: [...results],
-              scannedChapters,
-              totalChapters,
-              truncated: true,
-              limit,
-              nextCursor,
-            });
-            break;
-          }
-          onProgress?.({
-            results: [...results],
-            scannedChapters,
-            totalChapters,
-            truncated: false,
-            limit,
-            nextCursor: null,
-          });
-          continue;
+      const emitProgress = (
+        addedResults: ReaderSearchResult[],
+        truncated: boolean,
+        cursorValue: ReaderSearchCursor | null,
+      ): void => {
+        if (!onProgress) return;
+        const now = performance.now();
+        if (
+          addedResults.length === 0 &&
+          !truncated &&
+          now - lastProgressEmitAt < EMPTY_PROGRESS_THROTTLE_MS
+        ) {
+          return;
         }
-
-        let sectionHasMore = false;
-        let nextSectionCursor: ReaderSectionSearchCursor | null = null;
-        const chapterMatches = await this.scanSpineSectionMatches(
-          section,
-          normalizedQuery,
-          request,
-          taskSignal,
-          remaining,
-          (hasMore) => {
-            sectionHasMore = hasMore;
-          },
-          sectionIdx === startSection ? cursor?.sectionCursor : null,
-          (sectionCursor) => {
-            nextSectionCursor = sectionCursor;
-          },
-        );
-        scannedChapters += 1;
-        results.push(...chapterMatches);
-
-        if (results.length >= limit && sectionHasMore) {
-          nextCursor = {
-            query: normalizedQuery,
-            sectionIndex: sectionIdx,
-            sectionCursor: nextSectionCursor,
-          };
-          onProgress?.({
-            results: [...results],
-            scannedChapters,
-            totalChapters,
-            truncated: true,
-            limit,
-            nextCursor,
-          });
-          break;
-        }
-
-        onProgress?.({
-          results: [...results],
+        lastProgressEmitAt = now;
+        onProgress({
+          results,
+          addedResults,
           scannedChapters,
           totalChapters,
-          truncated: false,
+          truncated,
           limit,
-          nextCursor: null,
+          nextCursor: cursorValue,
         });
-      }
+      };
+
+      await this.runPipelinedSpineSearch(
+        sections,
+        startSection,
+        request,
+        taskSignal,
+        (sectionIdx, section, doc) => {
+          const remaining = limit - results.length;
+          if (remaining <= 0) {
+            const probe = this.scanPreparedSectionDocument(
+              section,
+              doc,
+              normalizedQuery,
+              taskSignal,
+              1,
+            );
+            scannedChapters += 1;
+            if (probe.length > 0) {
+              nextCursor = {
+                query: normalizedQuery,
+                sectionIndex: sectionIdx,
+                sectionCursor: null,
+              };
+              emitProgress([], true, nextCursor);
+              return 'stop';
+            }
+            emitProgress([], false, null);
+            return 'continue';
+          }
+
+          let sectionHasMore = false;
+          let nextSectionCursor: ReaderSectionSearchCursor | null = null;
+          const chapterMatches = this.scanPreparedSectionDocument(
+            section,
+            doc,
+            normalizedQuery,
+            taskSignal,
+            remaining,
+            (hasMore) => {
+              sectionHasMore = hasMore;
+            },
+            sectionIdx === startSection ? cursor?.sectionCursor : null,
+            (sectionCursor) => {
+              nextSectionCursor = sectionCursor;
+            },
+          );
+          scannedChapters += 1;
+          if (chapterMatches.length > 0) {
+            results.push(...chapterMatches);
+          }
+
+          if (results.length >= limit && sectionHasMore) {
+            nextCursor = {
+              query: normalizedQuery,
+              sectionIndex: sectionIdx,
+              sectionCursor: nextSectionCursor,
+            };
+            emitProgress(chapterMatches, true, nextCursor);
+            return 'stop';
+          }
+
+          emitProgress(chapterMatches, false, null);
+          return 'continue';
+        },
+      );
 
       return {
         results,
@@ -9775,13 +10094,22 @@ export class ReaderSession {
         }
       } else {
         this.clearActiveChapterSearch();
-        const pivotWasLoaded = Boolean(pivotSection.contents);
+        const pivotPreloaded = Boolean(pivotSection.document);
+        const pivotIsolated = !pivotPreloaded && this.canUseIsolatedOffscreenSearch(pivotSection);
+        const pivotWasLoaded = pivotPreloaded || Boolean(pivotSection.contents);
         try {
-          await pivotSection.load(request);
-          if (taskSignal.aborted || this.destroyed) {
-            throw new DOMException('Aborted', 'AbortError');
+          let pivotDoc: Document | null = null;
+          if (pivotPreloaded) {
+            pivotDoc = pivotSection.document ?? null;
+          } else if (pivotIsolated) {
+            pivotDoc = await this.loadOffscreenSearchDocument(pivotSection, request, taskSignal);
+          } else {
+            await pivotSection.load(request);
+            if (taskSignal.aborted || this.destroyed) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            pivotDoc = pivotSection.document ?? null;
           }
-          const pivotDoc = pivotSection.document;
           const pivotIndex = pivotDoc
             ? createChapterSearchMatchIndex(
                 pivotDoc,
@@ -9800,7 +10128,7 @@ export class ReaderSession {
               taskSignal,
             ) ?? null;
           if (initialCandidate && pivotDoc && pivotIndex) {
-            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+            if (!pivotIsolated && this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
               this.cacheActiveChapterSearchIndex(
                 pivotSection,
                 pivotDoc,
@@ -9821,7 +10149,7 @@ export class ReaderSession {
           if (pivotDoc && pivotIndex && pivotIndex.getMatchCount() > 0) {
             const wrapIdx = direction === 'next' ? 0 : pivotIndex.getMatchCount() - 1;
             pivotWrapFallback = pivotIndex.materializeMatchAt(wrapIdx, direction, taskSignal);
-            if (this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
+            if (!pivotIsolated && this.canCacheChapterSearchSection(pivotSection, pivotWasLoaded)) {
               this.cacheActiveChapterSearchIndex(
                 pivotSection,
                 pivotDoc,
@@ -9831,7 +10159,9 @@ export class ReaderSession {
             }
           }
         } finally {
-          this.unloadTemporarySection(pivotSection, pivotWasLoaded);
+          if (!pivotPreloaded && !pivotIsolated) {
+            this.unloadTemporarySection(pivotSection, pivotWasLoaded);
+          }
         }
       }
 
@@ -9844,14 +10174,23 @@ export class ReaderSession {
         const wrapped =
           direction === 'next' ? startPos + offset >= totalChapters : startPos - offset < 0;
         const section = sections[nextPos]!;
-        const wasLoaded = Boolean(section.contents);
+        const preloaded = Boolean(section.document);
+        const isolated = !preloaded && this.canUseIsolatedOffscreenSearch(section);
+        const wasLoaded = preloaded || Boolean(section.contents);
         try {
-          await section.load(request);
-          if (taskSignal.aborted || this.destroyed) {
-            throw new DOMException('Aborted', 'AbortError');
+          let doc: Document | null = null;
+          if (preloaded) {
+            doc = section.document ?? null;
+          } else if (isolated) {
+            doc = await this.loadOffscreenSearchDocument(section, request, taskSignal);
+          } else {
+            await section.load(request);
+            if (taskSignal.aborted || this.destroyed) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            doc = section.document ?? null;
           }
           scannedChapters += 1;
-          const doc = section.document;
           if (!doc) continue;
           const chapterIndex = createChapterSearchMatchIndex(
             doc,
@@ -9865,7 +10204,7 @@ export class ReaderSession {
           const chosen = chapterIndex.materializeMatchAt(chosenIndex, direction, taskSignal);
           if (!chosen) continue;
 
-          if (this.canCacheChapterSearchSection(section, wasLoaded)) {
+          if (!isolated && this.canCacheChapterSearchSection(section, wasLoaded)) {
             this.cacheActiveChapterSearchIndex(section, doc, normalizedQuery, chapterIndex);
           } else {
             this.clearActiveChapterSearch();
@@ -9879,7 +10218,9 @@ export class ReaderSession {
             totalChapters,
           };
         } finally {
-          this.unloadTemporarySection(section, wasLoaded);
+          if (!preloaded && !isolated) {
+            this.unloadTemporarySection(section, wasLoaded);
+          }
         }
       }
 
@@ -9921,22 +10262,28 @@ export class ReaderSession {
       const { sections } = this.getSpine();
       const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
 
-      for (const section of sections) {
-        if (taskSignal.aborted) throw new DOMException('Aborted', 'AbortError');
-        const remaining = limit - results.length;
-        if (remaining <= 0) break;
-        const chapterMatches = await this.scanSpineSectionMatches(
-          section,
-          normalizedQuery,
-          request,
-          taskSignal,
-          remaining,
-        );
-        for (const match of chapterMatches) {
-          results.push(match);
-          if (results.length >= limit) return results;
-        }
-      }
+      await this.runPipelinedSpineSearch(
+        sections,
+        0,
+        request,
+        taskSignal,
+        (_sectionIdx, section, doc) => {
+          const remaining = limit - results.length;
+          if (remaining <= 0) return 'stop';
+          const chapterMatches = this.scanPreparedSectionDocument(
+            section,
+            doc,
+            normalizedQuery,
+            taskSignal,
+            remaining,
+          );
+          for (const match of chapterMatches) {
+            results.push(match);
+            if (results.length >= limit) return 'stop';
+          }
+          return results.length >= limit ? 'stop' : 'continue';
+        },
+      );
       return results;
     });
   }

@@ -1536,6 +1536,7 @@
   });
 
   $effect(() => {
+    if (searching) return;
     searchHeightCache.prune(virtualSearchItems.map((entry) => entry.id));
   });
 
@@ -6145,6 +6146,7 @@
       focusedSearchIndex = -1;
       searchScrollTop = 0;
       if (searchScrollContainer) searchScrollContainer.scrollTop = 0;
+      searchHeightCache.clear();
       searchResults = [];
       searchTruncated = false;
       searchNextCursor = null;
@@ -6156,6 +6158,7 @@
       activeSearchQuery = trimmed;
     }
     try {
+      let receivedIncrementalProgress = false;
       const finalProgress = await performSessionStreamSearch(
         trimmed,
         controller.signal,
@@ -6164,15 +6167,36 @@
           searchScannedChapters = progress.scannedChapters;
           searchTotalChapters = progress.totalChapters;
           if (!cursor) {
-            searchResults = progress.results;
-            searchTruncated = progress.truncated;
-            searchNextCursor = progress.nextCursor ?? null;
+            if (progress.addedResults !== undefined) {
+              receivedIncrementalProgress = true;
+              if (progress.addedResults.length > 0) {
+                searchResults.push(...progress.addedResults);
+              }
+            } else if (
+              progress.results !== searchResults &&
+              (progress.results.length > 0 || searchResults.length > 0)
+            ) {
+              searchResults = progress.results;
+            }
+            if (searchTruncated !== progress.truncated) {
+              searchTruncated = progress.truncated;
+            }
+            const next = progress.nextCursor ?? null;
+            if (searchNextCursor !== next) {
+              searchNextCursor = next;
+            }
           }
         },
         cursor,
       );
       if (searchController === controller) {
-        searchResults = [...priorResults, ...finalProgress.results];
+        if (!cursor && receivedIncrementalProgress) {
+          if (searchResults.length < finalProgress.results.length) {
+            searchResults.push(...finalProgress.results.slice(searchResults.length));
+          }
+        } else {
+          searchResults = [...priorResults, ...finalProgress.results];
+        }
         searchScannedChapters = finalProgress.scannedChapters;
         searchTotalChapters = finalProgress.totalChapters;
         searchTruncated = finalProgress.truncated;
