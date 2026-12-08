@@ -1,4 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
+import ts from 'typescript';
 import {
   ALL_SCALAR_NODE_TYPES,
   ANDROID_RELEASE_ENVIRONMENT_NAME,
@@ -20,6 +24,118 @@ import {
 } from './workflow-yaml-ast.mjs';
 
 const ANDROID_RELEASE_WORKFLOW_PATTERN = /(?:^|[\\/])android-release\.ya?ml$/;
+const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLISH_REQUIRED_ENTRYPOINT_SCRIPTS = [
+  'scripts/github-release.mjs',
+  'scripts/verify-release-apk.mjs',
+];
+const PUBLISH_REQUIRED_DATA_PATHS = ['android/variables.gradle', 'package.json'];
+
+function normalizeRepoRelativePath(rawPath) {
+  return String(rawPath ?? '')
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/^(?:\.\/|\/)+/, '');
+}
+
+function getStaticStringValue(node) {
+  if (!node) return null;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  return null;
+}
+
+function extractLocalModuleSpecifiers(sourceText, relativeFilePath) {
+  const scriptKind = relativeFilePath.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS;
+  const sourceFile = ts.createSourceFile(
+    relativeFilePath,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKind,
+  );
+  const specifiers = [];
+
+  function recordIfLocal(value) {
+    if (typeof value === 'string' && value.startsWith('.')) {
+      specifiers.push(value);
+    }
+  }
+
+  function visit(node) {
+    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) {
+      recordIfLocal(getStaticStringValue(node.moduleSpecifier));
+    } else if (ts.isCallExpression(node) && node.arguments[0]) {
+      const argText = getStaticStringValue(node.arguments[0]);
+      if (argText !== null) {
+        if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          recordIfLocal(argText);
+        } else if (ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+          recordIfLocal(argText);
+        } else if (
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'resolve' &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === 'require'
+        ) {
+          recordIfLocal(argText);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+  return specifiers;
+}
+
+export function collectPublishSparseCheckoutClosure(
+  repoRoot = DEFAULT_REPO_ROOT,
+  publishSteps = [],
+) {
+  const entrypoints = new Set(PUBLISH_REQUIRED_ENTRYPOINT_SCRIPTS);
+  for (const step of publishSteps) {
+    if (!step.run) continue;
+    for (const match of step.run.matchAll(/\bnode\s+(?:\.\/)?(scripts\/[A-Za-z0-9_.-]+\.mjs)\b/g)) {
+      entrypoints.add(normalizeRepoRelativePath(match[1]));
+    }
+  }
+
+  const visited = new Set();
+  const requiredPaths = new Set(PUBLISH_REQUIRED_DATA_PATHS);
+  const missingLocalFiles = [];
+  const queue = Array.from(entrypoints);
+
+  while (queue.length > 0) {
+    const currentRel = queue.shift();
+    if (!currentRel || visited.has(currentRel)) continue;
+    visited.add(currentRel);
+    requiredPaths.add(currentRel);
+
+    const absPath = join(repoRoot, currentRel);
+    if (!existsSync(absPath)) {
+      missingLocalFiles.push(currentRel);
+      continue;
+    }
+
+    const sourceText = readFileSync(absPath, 'utf8');
+    for (const specifier of extractLocalModuleSpecifiers(sourceText, currentRel)) {
+      const resolvedRel = relative(repoRoot, resolve(dirname(absPath), specifier)).replaceAll(
+        '\\',
+        '/',
+      );
+      if (!visited.has(resolvedRel)) {
+        queue.push(resolvedRel);
+      }
+    }
+  }
+
+  return {
+    requiredPaths: Array.from(requiredPaths).sort(),
+    missingLocalFiles: missingLocalFiles.sort(),
+  };
+}
 
 export function isAndroidReleaseWorkflowPath(filePath) {
   return typeof filePath === 'string' && ANDROID_RELEASE_WORKFLOW_PATTERN.test(filePath);
@@ -408,6 +524,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     ast: providedAst = null,
     aliasContext: providedAliasContext = null,
     skipAliasDiagnostics = false,
+    repoRoot = DEFAULT_REPO_ROOT,
   } = options;
   const violations = [];
 
@@ -1312,6 +1429,10 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
         'publish-github-release must run actions/checkout pinned to ref: ${{ needs.build-release-apk.outputs.tested_revision }} before repository scripts and attestation verification',
     });
   } else {
+    const { requiredPaths, missingLocalFiles } = collectPublishSparseCheckoutClosure(
+      repoRoot,
+      publishSteps,
+    );
     for (const { step } of checkoutSteps) {
       const checkoutRef = step.with.get('ref') ?? '';
       if (
@@ -1324,6 +1445,48 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
           reason:
             'actions/checkout in publish-github-release must run unconditionally and pin ref to ${{ needs.build-release-apk.outputs.tested_revision }}',
         });
+      }
+
+      const sparseConeMode = step.with.get('sparse-checkout-cone-mode');
+      if (sparseConeMode !== 'false') {
+        violations.push({
+          filePath,
+          line: step.line,
+          reason:
+            'actions/checkout in publish-github-release must set sparse-checkout-cone-mode: false',
+        });
+      }
+
+      const rawSparseCheckout = step.with.get('sparse-checkout') ?? '';
+      const sparsePaths = new Set(
+        rawSparseCheckout
+          .split(/\r?\n/)
+          .map((entry) => normalizeRepoRelativePath(entry))
+          .filter(Boolean),
+      );
+      if (sparsePaths.size === 0) {
+        violations.push({
+          filePath,
+          line: step.line,
+          reason:
+            'actions/checkout in publish-github-release must declare a non-empty sparse-checkout list covering the release verification and publish closure',
+        });
+      } else {
+        const missingFromSparse = requiredPaths.filter((reqPath) => !sparsePaths.has(reqPath));
+        if (missingFromSparse.length > 0) {
+          violations.push({
+            filePath,
+            line: step.line,
+            reason: `actions/checkout sparse-checkout in publish-github-release is missing required closure path(s): ${missingFromSparse.join(', ')}`,
+          });
+        }
+        if (missingLocalFiles.length > 0) {
+          violations.push({
+            filePath,
+            line: step.line,
+            reason: `publish-github-release sparse-checkout closure references missing local file(s): ${missingLocalFiles.join(', ')}`,
+          });
+        }
       }
     }
   }

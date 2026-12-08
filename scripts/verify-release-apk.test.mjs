@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { collectPublishSparseCheckoutClosure } from './check-android-release-workflow.mjs';
 import {
   ALLOWED_APK_STATIC_PERMISSIONS,
   APK_TOOL_TIMEOUT_MS,
@@ -1188,6 +1189,8 @@ describe('Android release APK verification', () => {
       .trim()
       .split('\n')
       .map((line) => line.trim());
+    const { requiredPaths } = collectPublishSparseCheckoutClosure(projectRoot);
+    expect([...sparsePaths].sort()).toEqual(requiredPaths);
     expect(sparsePaths).toEqual([
       'scripts/github-release.mjs',
       'scripts/verify-release-apk.mjs',
@@ -1231,5 +1234,19 @@ describe('Android release APK verification', () => {
     expect(sparseProbe.status).toBe(1);
     expect(sparseProbe.stderr).toContain('Release APK not found');
     expect(sparseProbe.stderr).not.toContain('ERR_MODULE_NOT_FOUND');
+
+    const githubReleaseProbe = spawnSync(
+      process.execPath,
+      [join(isolatedCheckoutDir, 'scripts', 'github-release.mjs')],
+      {
+        cwd: isolatedCheckoutDir,
+        encoding: 'utf8',
+      },
+    );
+    expect(githubReleaseProbe.status).toBe(1);
+    expect(githubReleaseProbe.stderr).toContain(
+      'Usage: node scripts/github-release.mjs <preflight|publish>',
+    );
+    expect(githubReleaseProbe.stderr).not.toContain('ERR_MODULE_NOT_FOUND');
   });
 });

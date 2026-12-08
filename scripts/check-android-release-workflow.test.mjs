@@ -1,10 +1,13 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it, vi } from 'vitest';
 import {
   auditAndroidReleaseWorkflow,
+  collectPublishSparseCheckoutClosure,
   isAndroidReleaseWorkflowPath,
 } from './check-android-release-workflow.mjs';
 import { auditWorkflowContent } from './check-workflow-pins.mjs';
@@ -628,7 +631,12 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    permissions: { contents: write, attestations: read }',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-      '        with: { ref: "${{ needs.build-release-apk.outputs.tested_revision }}", persist-credentials: false }',
+      '        with:',
+      '          ref: "${{ needs.build-release-apk.outputs.tested_revision }}"',
+      '          persist-credentials: false',
+      '          sparse-checkout-cone-mode: false',
+      '          sparse-checkout: |',
+      ...collectPublishSparseCheckoutClosure().requiredPaths.map((entry) => `            ${entry}`),
       '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
       '        with: { name: turnleaf-release, path: release-payload }',
       '      - name: Verify release provenance',
@@ -819,7 +827,12 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    permissions: { contents: write, attestations: read }',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-      '        with: { ref: "${{ needs.build-release-apk.outputs.tested_revision }}", persist-credentials: false }',
+      '        with:',
+      '          ref: "${{ needs.build-release-apk.outputs.tested_revision }}"',
+      '          persist-credentials: false',
+      '          sparse-checkout-cone-mode: false',
+      '          sparse-checkout: |',
+      ...collectPublishSparseCheckoutClosure().requiredPaths.map((entry) => `            ${entry}`),
       '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
       '        with: { name: turnleaf-release, path: release-payload }',
       '      - name: Verify release provenance',
@@ -1112,6 +1125,103 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
           reason: expect.stringContaining('without --ignore-garbage or -i'),
         }),
       ]);
+    }
+  });
+
+  it('enforces sparse-checkout-cone-mode: false and full transitive sparse-checkout closure in publish-github-release', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+
+    const coneModeTrue = validRelease.replace(
+      '          sparse-checkout-cone-mode: false\n',
+      '          sparse-checkout-cone-mode: true\n',
+    );
+    expect(
+      auditAndroidReleaseWorkflow(coneModeTrue, '.github/workflows/android-release.yml'),
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('sparse-checkout-cone-mode: false'),
+      }),
+    ]);
+
+    const missingConeMode = validRelease.replace(
+      '          sparse-checkout-cone-mode: false\n',
+      '',
+    );
+    expect(
+      auditAndroidReleaseWorkflow(missingConeMode, '.github/workflows/android-release.yml'),
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('sparse-checkout-cone-mode: false'),
+      }),
+    ]);
+
+    const missingSparseList = validRelease.replace(/ {10}sparse-checkout: \|\n(?: {12}.+\n)+/, '');
+    expect(
+      auditAndroidReleaseWorkflow(missingSparseList, '.github/workflows/android-release.yml'),
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('non-empty sparse-checkout list'),
+      }),
+    ]);
+
+    const missingTransitiveScript = validRelease.replace('            scripts/ios-sync.mjs\n', '');
+    expect(
+      auditAndroidReleaseWorkflow(missingTransitiveScript, '.github/workflows/android-release.yml'),
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('scripts/ios-sync.mjs'),
+      }),
+    ]);
+
+    const missingDataFiles = validRelease
+      .replace('            android/variables.gradle\n', '')
+      .replace('            package.json\n', '');
+    expect(
+      auditAndroidReleaseWorkflow(missingDataFiles, '.github/workflows/android-release.yml'),
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('android/variables.gradle, package.json'),
+      }),
+    ]);
+
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'turnleaf-sparse-closure-'));
+    try {
+      mkdirSync(join(fixtureRoot, 'scripts'), { recursive: true });
+      mkdirSync(join(fixtureRoot, 'android'), { recursive: true });
+      writeFileSync(
+        join(fixtureRoot, 'scripts', 'github-release.mjs'),
+        "import './run-command.mjs';\n",
+      );
+      writeFileSync(join(fixtureRoot, 'scripts', 'run-command.mjs'), 'export {};\n');
+      writeFileSync(
+        join(fixtureRoot, 'scripts', 'verify-release-apk.mjs'),
+        "import './extra-release-helper.mjs';\n",
+      );
+      writeFileSync(join(fixtureRoot, 'scripts', 'extra-release-helper.mjs'), 'export {};\n');
+      writeFileSync(join(fixtureRoot, 'android', 'variables.gradle'), 'ext {}\n');
+      writeFileSync(join(fixtureRoot, 'package.json'), '{"name":"turnleaf"}\n');
+
+      expect(
+        auditAndroidReleaseWorkflow(validRelease, '.github/workflows/android-release.yml', {
+          repoRoot: fixtureRoot,
+        }),
+      ).toEqual([
+        expect.objectContaining({
+          reason: expect.stringContaining('scripts/extra-release-helper.mjs'),
+        }),
+      ]);
+
+      const updatedWorkflow = validRelease.replace(
+        '            scripts/run-command.mjs\n',
+        '            scripts/run-command.mjs\n            scripts/extra-release-helper.mjs\n',
+      );
+      expect(
+        auditAndroidReleaseWorkflow(updatedWorkflow, '.github/workflows/android-release.yml', {
+          repoRoot: fixtureRoot,
+        }),
+      ).toEqual([]);
+    } finally {
+      rmSync(fixtureRoot, { recursive: true, force: true });
     }
   });
 });

@@ -11,7 +11,17 @@ let cachedJsdomConstructor = null;
 function getJsdomConstructor() {
   if (!cachedJsdomConstructor) {
     const req = createRequire(import.meta.url);
-    cachedJsdomConstructor = req('jsdom').JSDOM;
+    try {
+      cachedJsdomConstructor = req('jsdom').JSDOM;
+    } catch (error) {
+      if (error && (error.code === 'MODULE_NOT_FOUND' || error.code === 'ERR_MODULE_NOT_FOUND')) {
+        throw new Error(
+          'jsdom is required for XML/plist parsing; run "npm ci" before invoking XML manifest checks.',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
   }
   return cachedJsdomConstructor;
 }
@@ -409,9 +419,9 @@ export function parseXmlDocument(xmlContent, label = 'xml') {
     };
   }
 
+  const JSDOM = getJsdomConstructor();
   let dom;
   try {
-    const JSDOM = getJsdomConstructor();
     dom = new JSDOM(xmlContent, { contentType: 'application/xml' });
     const { document } = dom.window;
     const root = document.documentElement;
@@ -452,9 +462,9 @@ export function parseXmlPlist(xmlContent, label = 'plist') {
     };
   }
 
+  const JSDOM = getJsdomConstructor();
   let dom;
   try {
-    const JSDOM = getJsdomConstructor();
     dom = new JSDOM(xmlContent, { contentType: 'application/xml' });
     const { document } = dom.window;
     const root = document.documentElement;
@@ -509,9 +519,9 @@ function inspectCordovaPluginXml(pluginXmlContent, pluginId) {
     return { ios: false, android: false };
   }
 
+  const JSDOM = getJsdomConstructor();
   let dom;
   try {
-    const JSDOM = getJsdomConstructor();
     dom = new JSDOM(pluginXmlContent, { contentType: 'application/xml' });
     const { document } = dom.window;
     const platforms = Array.from(document.getElementsByTagName('platform'));

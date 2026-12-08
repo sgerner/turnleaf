@@ -1,11 +1,24 @@
+import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
+import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parsers } from 'prettier/plugins/yaml';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { runCommand, runPipedCommand } from './run-command.mjs';
+import {
+  ALL_SCALAR_NODE_TYPES,
+  buildAliasContext,
+  collectMappingEntries,
+  getEntryMap,
+  isMappingNode,
+  isSequenceNode,
+  unwrapNode,
+} from './workflow-yaml-ast.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -598,6 +611,64 @@ export function inspectScriptSubprocessCalls(sourceText, relativeFilePath) {
   return { violations, checkedCalls };
 }
 
+const MODULE_SPECIFIERS = new Set(['node:module', 'module']);
+const APPROVED_LAZY_PRE_INSTALL_LOADS = [
+  {
+    file: 'scripts/capacitor-plugins.mjs',
+    enclosingFunction: 'getJsdomConstructor',
+    kind: 'require',
+    specifier: 'jsdom',
+    isDynamicSpecifier: false,
+  },
+  {
+    file: 'scripts/capacitor-plugins.mjs',
+    enclosingFunction: 'resolveDependencyPackageJsonPath',
+    kind: 'require.resolve',
+    specifier: null,
+    isDynamicSpecifier: true,
+  },
+];
+
+function createSpecifierScope(parent = null) {
+  return {
+    parent,
+    createRequireFns: new Set(),
+    moduleNamespaces: new Set(),
+    requireFns: new Set(),
+    requireResolveFns: new Set(),
+  };
+}
+
+function hasScopedBinding(scope, bucket, name) {
+  for (let cur = scope; cur; cur = cur.parent) {
+    if (cur[bucket].has(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getEnclosingFunctionName(node) {
+  if (
+    (ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isMethodDeclaration(node)) &&
+    node.name &&
+    ts.isIdentifier(node.name)
+  ) {
+    return node.name.text;
+  }
+  if (
+    (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) &&
+    node.parent &&
+    ts.isVariableDeclaration(node.parent) &&
+    ts.isIdentifier(node.parent.name)
+  ) {
+    return node.parent.name.text;
+  }
+  return '<anonymous>';
+}
+
 function collectModuleSpecifiers(sourceText, relativeFilePath) {
   const scriptKind = relativeFilePath.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS;
   const sourceFile = ts.createSourceFile(
@@ -607,28 +678,353 @@ function collectModuleSpecifiers(sourceText, relativeFilePath) {
     true,
     scriptKind,
   );
-  const specifiers = [];
+  const records = [];
+  const functionStack = [];
 
-  function visit(node) {
+  function isCreateRequireExpr(expr, scope) {
+    const unwrapped = unwrapExpression(expr);
+    if (!unwrapped) return false;
+    if (ts.isIdentifier(unwrapped)) {
+      return hasScopedBinding(scope, 'createRequireFns', unwrapped.text);
+    }
+    if (
+      ts.isPropertyAccessExpression(unwrapped) &&
+      unwrapped.name.text === 'createRequire' &&
+      ts.isIdentifier(unwrapped.expression)
+    ) {
+      return hasScopedBinding(scope, 'moduleNamespaces', unwrapped.expression.text);
+    }
+    return false;
+  }
+
+  function isCreateRequireCall(expr, scope) {
+    const unwrapped = unwrapExpression(expr);
+    return Boolean(
+      unwrapped &&
+      ts.isCallExpression(unwrapped) &&
+      isCreateRequireExpr(unwrapped.expression, scope),
+    );
+  }
+
+  function isRequireFnExpr(expr, scope) {
+    const unwrapped = unwrapExpression(expr);
+    if (!unwrapped) return false;
+    if (isCreateRequireCall(unwrapped, scope)) return true;
+    if (ts.isIdentifier(unwrapped)) {
+      return unwrapped.text === 'require' || hasScopedBinding(scope, 'requireFns', unwrapped.text);
+    }
+    return false;
+  }
+
+  function isRequireResolveExpr(expr, scope) {
+    const unwrapped = unwrapExpression(expr);
+    if (!unwrapped) return false;
+    if (ts.isIdentifier(unwrapped)) {
+      return hasScopedBinding(scope, 'requireResolveFns', unwrapped.text);
+    }
+    if (
+      ts.isPropertyAccessExpression(unwrapped) &&
+      unwrapped.name.text === 'resolve' &&
+      isRequireFnExpr(unwrapped.expression, scope)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function recordCallArgument(kind, argNode, callNode) {
+    const unwrappedArg = argNode ? unwrapExpression(argNode) : null;
+    const isStaticString = Boolean(
+      unwrappedArg &&
+      (ts.isStringLiteral(unwrappedArg) || ts.isNoSubstitutionTemplateLiteral(unwrappedArg)),
+    );
+    records.push({
+      kind,
+      specifier: isStaticString ? unwrappedArg.text : null,
+      rawArgument: isStaticString
+        ? unwrappedArg.text
+        : unwrappedArg
+          ? unwrappedArg.getText(sourceFile)
+          : '',
+      isDynamicSpecifier: !isStaticString,
+      isTopLevel: functionStack.length === 0,
+      enclosingFunction: functionStack.at(-1) ?? null,
+      location: formatNodeLocation(sourceFile, callNode),
+    });
+  }
+
+  function visit(node, scope) {
+    const createsFunctionScope =
+      ts.isFunctionDeclaration(node) ||
+      ts.isFunctionExpression(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node) ||
+      ts.isConstructorDeclaration(node);
+
+    const createsBlockScope = ts.isBlock(node) && !createsFunctionScope;
+
+    if (createsFunctionScope) {
+      functionStack.push(getEnclosingFunctionName(node));
+      const fnScope = createSpecifierScope(scope);
+      ts.forEachChild(node, (child) => visit(child, fnScope));
+      functionStack.pop();
+      return;
+    }
+
+    if (createsBlockScope) {
+      const blockScope = createSpecifierScope(scope);
+      ts.forEachChild(node, (child) => visit(child, blockScope));
+      return;
+    }
+
     if (
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
       node.moduleSpecifier &&
       ts.isStringLiteral(node.moduleSpecifier)
     ) {
-      specifiers.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0] &&
-      ts.isStringLiteral(node.arguments[0])
-    ) {
-      specifiers.push(node.arguments[0].text);
+      const specifier = node.moduleSpecifier.text;
+      records.push({
+        kind: ts.isImportDeclaration(node) ? 'import' : 'export',
+        specifier,
+        rawArgument: specifier,
+        isDynamicSpecifier: false,
+        isTopLevel: true,
+        enclosingFunction: null,
+        location: formatNodeLocation(sourceFile, node),
+      });
+
+      if (ts.isImportDeclaration(node) && MODULE_SPECIFIERS.has(specifier) && node.importClause) {
+        if (node.importClause.name) {
+          scope.moduleNamespaces.add(node.importClause.name.text);
+        }
+        const bindings = node.importClause.namedBindings;
+        if (bindings) {
+          if (ts.isNamespaceImport(bindings)) {
+            scope.moduleNamespaces.add(bindings.name.text);
+          } else if (ts.isNamedImports(bindings)) {
+            for (const element of bindings.elements) {
+              const importedName = element.propertyName?.text ?? element.name.text;
+              if (importedName === 'createRequire') {
+                scope.createRequireFns.add(element.name.text);
+              }
+            }
+          }
+        }
+      }
+    } else if (ts.isVariableDeclaration(node) && node.initializer) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isIdentifier(node.name)) {
+        if (isCreateRequireExpr(init, scope)) {
+          scope.createRequireFns.add(node.name.text);
+        } else if (isCreateRequireCall(init, scope)) {
+          scope.requireFns.add(node.name.text);
+        } else if (isRequireResolveExpr(init, scope)) {
+          scope.requireResolveFns.add(node.name.text);
+        }
+      } else if (ts.isObjectBindingPattern(node.name)) {
+        const initIsModuleNs = Boolean(
+          init && ts.isIdentifier(init) && hasScopedBinding(scope, 'moduleNamespaces', init.text),
+        );
+        const initIsRequireFn = isRequireFnExpr(init, scope);
+        for (const element of node.name.elements) {
+          if (!ts.isIdentifier(element.name)) continue;
+          const propName =
+            element.propertyName && ts.isIdentifier(element.propertyName)
+              ? element.propertyName.text
+              : element.name.text;
+          if (initIsModuleNs && propName === 'createRequire') {
+            scope.createRequireFns.add(element.name.text);
+          } else if (initIsRequireFn && propName === 'resolve') {
+            scope.requireResolveFns.add(element.name.text);
+          }
+        }
+      }
+    } else if (ts.isCallExpression(node)) {
+      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        recordCallArgument('dynamic-import', node.arguments[0], node);
+      } else if (isRequireResolveExpr(node.expression, scope)) {
+        recordCallArgument('require.resolve', node.arguments[0], node);
+      } else if (isRequireFnExpr(node.expression, scope)) {
+        recordCallArgument('require', node.arguments[0], node);
+      }
     }
-    ts.forEachChild(node, visit);
+
+    ts.forEachChild(node, (child) => visit(child, scope));
   }
 
-  visit(sourceFile);
-  return specifiers;
+  visit(sourceFile, createSpecifierScope(null));
+  return records;
+}
+
+function isApprovedLazyPreInstallLoad(relativeFilePath, record) {
+  if (record.isTopLevel) return false;
+  return APPROVED_LAZY_PRE_INSTALL_LOADS.some(
+    (entry) =>
+      entry.file === relativeFilePath &&
+      entry.enclosingFunction === record.enclosingFunction &&
+      entry.kind === record.kind &&
+      entry.isDynamicSpecifier === record.isDynamicSpecifier &&
+      entry.specifier === record.specifier,
+  );
+}
+
+function auditPreInstallScriptSpecifiers(sourceText, relativeFilePath) {
+  const localImports = [];
+  const violations = [];
+
+  for (const record of collectModuleSpecifiers(sourceText, relativeFilePath)) {
+    if (!record.isDynamicSpecifier && record.specifier?.startsWith('.')) {
+      localImports.push(record.specifier);
+      continue;
+    }
+    if (
+      !record.isDynamicSpecifier &&
+      record.specifier?.startsWith('node:') &&
+      isBuiltin(record.specifier)
+    ) {
+      continue;
+    }
+    if (isApprovedLazyPreInstallLoad(relativeFilePath, record)) {
+      continue;
+    }
+
+    const scopeLabel = record.isTopLevel
+      ? 'top-level'
+      : `unapproved function "${record.enclosingFunction}"`;
+    const targetLabel = record.isDynamicSpecifier
+      ? `dynamic specifier (${record.rawArgument})`
+      : `"${record.specifier}"`;
+    violations.push(
+      `${record.location}: Disallowed ${scopeLabel} ${record.kind} of ${targetLabel}`,
+    );
+  }
+
+  return { localImports, violations };
+}
+
+function readYamlScalarString(entry, aliasCtx) {
+  const rawNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) return null;
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (
+    invalidAlias ||
+    !node ||
+    !ALL_SCALAR_NODE_TYPES.has(node.type) ||
+    typeof node.value !== 'string'
+  ) {
+    return null;
+  }
+  return node.value;
+}
+
+function expandNpmScriptEntrypoints(
+  scriptName,
+  pkgScripts,
+  entrypoints,
+  visitedScripts = new Set(),
+) {
+  if (!scriptName || visitedScripts.has(scriptName)) return;
+  visitedScripts.add(scriptName);
+  const scriptCmd = pkgScripts?.[scriptName] ?? '';
+  if (!scriptCmd) return;
+
+  for (const match of scriptCmd.matchAll(/\bnode\s+(?:\.\/)?(scripts\/[A-Za-z0-9_.-]+\.mjs)\b/g)) {
+    entrypoints.add(match[1]);
+  }
+  for (const match of scriptCmd.matchAll(/\bnpm\s+run\s+(?:--silent\s+)?([A-Za-z0-9:_-]+)\b/g)) {
+    expandNpmScriptEntrypoints(match[1], pkgScripts, entrypoints, visitedScripts);
+  }
+}
+
+function collectPreInstallEntrypointsFromShellText(shellText, pkgScripts, entrypoints) {
+  if (!shellText) return false;
+  for (const rawLine of shellText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const npmCiMatch = /(?:^|[;&|()])\s*npm\s+ci(?=$|[\s;&|()])/.exec(rawLine);
+    const segment = npmCiMatch ? rawLine.slice(0, npmCiMatch.index) : rawLine;
+
+    for (const match of segment.matchAll(/\bnode\s+(?:\.\/)?(scripts\/[A-Za-z0-9_.-]+\.mjs)\b/g)) {
+      entrypoints.add(match[1]);
+    }
+    for (const match of segment.matchAll(/\bnpm\s+run\s+(?:--silent\s+)?([A-Za-z0-9:_-]+)\b/g)) {
+      expandNpmScriptEntrypoints(match[1], pkgScripts, entrypoints);
+    }
+
+    if (npmCiMatch) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function discoverPreInstallWorkflowEntrypoints(workflowSources, pkg) {
+  const entrypoints = new Set(['scripts/install-githooks.mjs']);
+  expandNpmScriptEntrypoints('postinstall', pkg.scripts, entrypoints);
+
+  for (const { filePath, content } of workflowSources) {
+    const ast = parsers.yaml.parse(content);
+    const documentNode = ast.children?.[0];
+    if (!documentNode) continue;
+
+    const aliasCtx = buildAliasContext(documentNode, filePath, [], false);
+    const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
+    const rootNode = bodyNode?.children?.[0] ?? null;
+    const { node: resolvedRoot, invalidAlias } = unwrapNode(rootNode, aliasCtx);
+    if (invalidAlias || !isMappingNode(resolvedRoot)) continue;
+
+    const rootEntries = getEntryMap(collectMappingEntries(resolvedRoot, aliasCtx));
+    const rawJobsNode = rootEntries.get('jobs')?.valueWrapper?.children?.[0] ?? null;
+    const { node: jobsNode, invalidAlias: invalidJobsAlias } = unwrapNode(rawJobsNode, aliasCtx);
+    if (invalidJobsAlias || !isMappingNode(jobsNode)) continue;
+
+    for (const jobEntry of collectMappingEntries(jobsNode, aliasCtx)) {
+      const rawJobNode = jobEntry.valueWrapper?.children?.[0] ?? null;
+      const { node: jobNode, invalidAlias: invalidJobAlias } = unwrapNode(rawJobNode, aliasCtx);
+      if (invalidJobAlias || !isMappingNode(jobNode)) continue;
+
+      const jobFields = getEntryMap(collectMappingEntries(jobNode, aliasCtx));
+      const rawStepsNode = jobFields.get('steps')?.valueWrapper?.children?.[0] ?? null;
+      const { node: stepsNode, invalidAlias: invalidStepsAlias } = unwrapNode(
+        rawStepsNode,
+        aliasCtx,
+      );
+      if (invalidStepsAlias || !isSequenceNode(stepsNode)) continue;
+
+      for (const seqItem of stepsNode.children ?? []) {
+        const rawStepNode = seqItem.children?.[0] ?? null;
+        const { node: stepNode, invalidAlias: invalidStepAlias } = unwrapNode(
+          rawStepNode,
+          aliasCtx,
+        );
+        if (invalidStepAlias || !isMappingNode(stepNode)) continue;
+
+        const stepFields = getEntryMap(collectMappingEntries(stepNode, aliasCtx));
+        const runText = readYamlScalarString(stepFields.get('run'), aliasCtx);
+        if (collectPreInstallEntrypointsFromShellText(runText, pkg.scripts, entrypoints)) {
+          break;
+        }
+
+        const rawWithNode = stepFields.get('with')?.valueWrapper?.children?.[0] ?? null;
+        const { node: withNode, invalidAlias: invalidWithAlias } = unwrapNode(
+          rawWithNode,
+          aliasCtx,
+        );
+        if (!invalidWithAlias && isMappingNode(withNode)) {
+          const withFields = getEntryMap(collectMappingEntries(withNode, aliasCtx));
+          const withScriptText = readYamlScalarString(withFields.get('script'), aliasCtx);
+          if (collectPreInstallEntrypointsFromShellText(withScriptText, pkg.scripts, entrypoints)) {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(entrypoints).sort();
 }
 
 function evaluateCodeqlEvent({
@@ -1265,35 +1661,38 @@ describe('TypeScript AST subprocess timeout and pre-npm-ci import guardrails', (
     expect(allViolations).toEqual([]);
     expect(totalCheckedCalls).toBeGreaterThanOrEqual(25);
 
-    const [releaseWorkflowYaml, rawPackageJson] = await Promise.all([
-      readFile(join(projectRoot, '.github', 'workflows', 'android-release.yml'), 'utf8'),
+    const workflowsDir = join(projectRoot, '.github', 'workflows');
+    const [workflowEntries, rawPackageJson] = await Promise.all([
+      readdir(workflowsDir),
       readFile(join(projectRoot, 'package.json'), 'utf8'),
     ]);
     const pkg = JSON.parse(rawPackageJson);
-    const npmCiIndex = releaseWorkflowYaml.indexOf('run: npm ci');
-    expect(npmCiIndex).toBeGreaterThan(0);
-    const preInstallSection = releaseWorkflowYaml.slice(0, npmCiIndex);
+    const workflowFiles = workflowEntries
+      .filter((name) => name.endsWith('.yml') || name.endsWith('.yaml'))
+      .sort();
+    expect(workflowFiles.length).toBeGreaterThanOrEqual(3);
 
-    const preInstallEntrypoints = new Set(['scripts/install-githooks.mjs']);
-    for (const match of preInstallSection.matchAll(/\bnode\s+(scripts\/[A-Za-z0-9_.-]+\.mjs)\b/g)) {
-      preInstallEntrypoints.add(match[1]);
-    }
-    for (const match of preInstallSection.matchAll(/\bnpm\s+run\s+([A-Za-z0-9:_-]+)\b/g)) {
-      const scriptCmd = pkg.scripts?.[match[1]] ?? '';
-      for (const scriptMatch of scriptCmd.matchAll(/\bnode\s+(scripts\/[A-Za-z0-9_.-]+\.mjs)\b/g)) {
-        preInstallEntrypoints.add(scriptMatch[1]);
-      }
-    }
+    const workflowSources = await Promise.all(
+      workflowFiles.map(async (fileName) => ({
+        filePath: posix.join('.github/workflows', fileName),
+        content: await readFile(join(workflowsDir, fileName), 'utf8'),
+      })),
+    );
+    const preInstallEntrypoints = discoverPreInstallWorkflowEntrypoints(workflowSources, pkg);
 
-    expect(Array.from(preInstallEntrypoints).sort()).toEqual([
+    expect(preInstallEntrypoints).toEqual([
+      'scripts/android-reading-journey.mjs',
       'scripts/check-release-inputs.mjs',
+      'scripts/detect-ios-changes.mjs',
       'scripts/github-release.mjs',
       'scripts/install-githooks.mjs',
+      'scripts/ios-sync.mjs',
+      'scripts/verify-release-apk.mjs',
     ]);
 
     const visitedScripts = new Set();
-    const queue = Array.from(preInstallEntrypoints);
-    const nonBuiltinImports = [];
+    const queue = [...preInstallEntrypoints];
+    const nonBuiltinViolations = [];
 
     while (queue.length > 0) {
       const currentRel = queue.shift();
@@ -1301,21 +1700,21 @@ describe('TypeScript AST subprocess timeout and pre-npm-ci import guardrails', (
       visitedScripts.add(currentRel);
 
       const sourceText = await readFile(join(projectRoot, currentRel), 'utf8');
-      for (const specifier of collectModuleSpecifiers(sourceText, currentRel)) {
-        if (specifier.startsWith('.')) {
-          const resolvedRel = relative(
-            projectRoot,
-            resolve(dirname(join(projectRoot, currentRel)), specifier),
-          ).replaceAll('\\', '/');
-          queue.push(resolvedRel);
-        } else if (!specifier.startsWith('node:') || !isBuiltin(specifier)) {
-          nonBuiltinImports.push(`${currentRel} -> ${specifier}`);
-        }
+      const { localImports, violations } = auditPreInstallScriptSpecifiers(sourceText, currentRel);
+      nonBuiltinViolations.push(...violations);
+      for (const specifier of localImports) {
+        const resolvedRel = relative(
+          projectRoot,
+          resolve(dirname(join(projectRoot, currentRel)), specifier),
+        ).replaceAll('\\', '/');
+        queue.push(resolvedRel);
       }
     }
 
     expect(visitedScripts.has('scripts/run-command.mjs')).toBe(true);
-    expect(nonBuiltinImports).toEqual([]);
+    expect(visitedScripts.has('scripts/capacitor-plugins.mjs')).toBe(true);
+    expect(visitedScripts.size).toBeGreaterThanOrEqual(16);
+    expect(nonBuiltinViolations).toEqual([]);
   });
 
   it('rejects direct spawn usage, omitted timeouts, non-positive timeouts, and bounded capacitor-open mutations via AST inspection', () => {
@@ -1384,5 +1783,162 @@ describe('TypeScript AST subprocess timeout and pre-npm-ci import guardrails', (
         'Interactive launcher in scripts/capacitor-open.mjs must omit timeoutMs',
       ),
     ]);
+  });
+
+  it('rejects unguarded require, createRequire, and dynamic import loads in pre-install scripts and stops workflow scanning at npm ci', () => {
+    expect(
+      auditPreInstallScriptSpecifiers(
+        [
+          "import { createRequire } from 'node:module';",
+          'const req = createRequire(import.meta.url);',
+          "req('jsdom');",
+        ].join('\n'),
+        'scripts/example.mjs',
+      ).violations,
+    ).toEqual([expect.stringContaining('Disallowed top-level require of "jsdom"')]);
+
+    expect(
+      auditPreInstallScriptSpecifiers(
+        [
+          "import { createRequire as makeRequire } from 'node:module';",
+          "makeRequire(import.meta.url)('prettier');",
+          "import * as nodeModule from 'node:module';",
+          'function helper() {',
+          '  const req = nodeModule.createRequire(import.meta.url);',
+          "  req.resolve('vitest');",
+          '}',
+          "require('eslint');",
+          "require.resolve('typescript');",
+          "await import('jsdom');",
+        ].join('\n'),
+        'scripts/example.mjs',
+      ).violations,
+    ).toEqual([
+      expect.stringContaining('Disallowed top-level require of "prettier"'),
+      expect.stringContaining(
+        'Disallowed unapproved function "helper" require.resolve of "vitest"',
+      ),
+      expect.stringContaining('Disallowed top-level require of "eslint"'),
+      expect.stringContaining('Disallowed top-level require.resolve of "typescript"'),
+      expect.stringContaining('Disallowed top-level dynamic-import of "jsdom"'),
+    ]);
+
+    expect(
+      auditPreInstallScriptSpecifiers(
+        [
+          "import { createRequire } from 'node:module';",
+          'function getJsdomConstructor() {',
+          '  const req = createRequire(import.meta.url);',
+          "  return req('jsdom').JSDOM;",
+          '}',
+          'function resolveDependencyPackageJsonPath(rootDir, depName) {',
+          "  const req = createRequire(rootDir + '/package.json');",
+          '  return req.resolve(`${depName}/package.json`);',
+          '}',
+        ].join('\n'),
+        'scripts/capacitor-plugins.mjs',
+      ).violations,
+    ).toEqual([]);
+
+    const syntheticWorkflow = [
+      'name: Synthetic',
+      'on: [workflow_dispatch]',
+      'jobs:',
+      '  multi-line-install:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: |',
+      '          node scripts/early-a.mjs',
+      '          npm ci',
+      '          node scripts/post-install-only.mjs',
+      '      - run: node scripts/later-step.mjs',
+      '  no-install-with-script:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d',
+      '        with:',
+      '          script: npm run custom:journey',
+    ].join('\n');
+
+    expect(
+      discoverPreInstallWorkflowEntrypoints(
+        [{ filePath: '.github/workflows/synthetic.yml', content: syntheticWorkflow }],
+        {
+          scripts: {
+            postinstall: 'node scripts/install-githooks.mjs',
+            'custom:journey': 'node scripts/journey-entry.mjs',
+          },
+        },
+      ),
+    ).toEqual(['scripts/early-a.mjs', 'scripts/install-githooks.mjs', 'scripts/journey-entry.mjs']);
+  });
+
+  it('imports capacitor-plugins.mjs without node_modules and fails explicitly with cause when jsdom is missing', () => {
+    const isolatedDir = mkdtempSync(join(tmpdir(), 'turnleaf-no-node-modules-'));
+    try {
+      mkdirSync(join(isolatedDir, 'scripts'), { recursive: true });
+      cpSync(
+        join(projectRoot, 'scripts', 'capacitor-plugins.mjs'),
+        join(isolatedDir, 'scripts', 'capacitor-plugins.mjs'),
+      );
+      cpSync(
+        join(projectRoot, 'scripts', 'detect-ios-changes.mjs'),
+        join(isolatedDir, 'scripts', 'detect-ios-changes.mjs'),
+      );
+      cpSync(join(projectRoot, 'package.json'), join(isolatedDir, 'package.json'));
+
+      const probe = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          [
+            "import { parseXmlDocument, parseXmlPlist } from './scripts/capacitor-plugins.mjs';",
+            "import './scripts/detect-ios-changes.mjs';",
+            'const results = [];',
+            'for (const [name, fn] of [',
+            "  ['parseXmlDocument', () => parseXmlDocument('<root/>', 'test.xml')],",
+            "  ['parseXmlPlist', () => parseXmlPlist('<plist><dict/></plist>', 'test.plist')],",
+            ']) {',
+            '  try {',
+            '    fn();',
+            '    results.push({ name, threw: false });',
+            '  } catch (error) {',
+            '    results.push({',
+            '      name,',
+            '      threw: true,',
+            '      message: error.message,',
+            '      causeCode: error.cause?.code ?? null,',
+            '    });',
+            '  }',
+            '}',
+            'console.log(JSON.stringify(results));',
+          ].join('\n'),
+        ],
+        {
+          cwd: isolatedDir,
+          encoding: 'utf8',
+        },
+      );
+
+      expect(probe.status).toBe(0);
+      const parsedResults = JSON.parse(probe.stdout.trim());
+      expect(parsedResults).toEqual([
+        {
+          name: 'parseXmlDocument',
+          threw: true,
+          message: expect.stringContaining('jsdom is required for XML/plist parsing'),
+          causeCode: 'MODULE_NOT_FOUND',
+        },
+        {
+          name: 'parseXmlPlist',
+          threw: true,
+          message: expect.stringContaining('jsdom is required for XML/plist parsing'),
+          causeCode: 'MODULE_NOT_FOUND',
+        },
+      ]);
+    } finally {
+      rmSync(isolatedDir, { recursive: true, force: true });
+    }
   });
 });
