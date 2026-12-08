@@ -8136,7 +8136,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(tocBody.scrollTop).toBe(0);
   });
 
-  it('hides reading chrome on search jump, dismisses chrome before search dock on Escape, makes search dock keyboard-scrollable, and reapplies search highlight on flow switch', async () => {
+  it('hides reading chrome on search jump, dismisses chrome before search dock on Escape, makes search dock keyboard-scrollable, and keeps the search match on flow switch', async () => {
     const matchCfi = 'epubcfi(/6/4!/4/2/1:5)';
     const stepOutcome: ReaderSearchStepOutcome = {
       match: {
@@ -8215,12 +8215,12 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('header.reader-top')).toBeNull();
     expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
 
-    // Switch flow mode (paginated -> scrolled) while search dock is active -> setSearchHighlight reapplied
+    // Switch flow mode (paginated -> scrolled) while the search dock is active
     target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
     await settle();
-    setSearchHighlightMock.mockClear();
+    applyAppearanceMock.mockClear();
 
     const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
     const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
@@ -8229,10 +8229,11 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(modeSelect).not.toBeNull();
     modeSelect!.value = 'scrolled';
     modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(2));
+    expect(applyAppearanceMock).toHaveBeenCalledWith(expect.objectContaining({ flow: 'scrolled' }));
+    expect(openSessionMock).toHaveBeenCalledTimes(1);
     await settle();
 
-    expect(setSearchHighlightMock).toHaveBeenCalledWith(matchCfi);
+    expect(setSearchHighlightMock).toHaveBeenLastCalledWith(matchCfi);
     expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
 
     // Close appearance, dismiss controls, then second Escape dismisses search dock

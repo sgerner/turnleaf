@@ -385,9 +385,7 @@ describe('ConfirmDialog', () => {
     Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 400 });
     body.scrollTop = 0;
     window.dispatchEvent(new Event('resize'));
-    await tick();
-
-    expect(body.getAttribute('tabindex')).toBe('0');
+    await vi.waitFor(() => expect(body.getAttribute('tabindex')).toBe('0'));
     expect(body.getAttribute('role')).toBe('region');
     expect(body.getAttribute('aria-labelledby')).toBe(dialog.getAttribute('aria-labelledby'));
     expect(body.getAttribute('data-scroll-fade-bottom')).toBe('true');
