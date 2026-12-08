@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(reader): enrich bookmark metadata and add Marks sheet filters
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
