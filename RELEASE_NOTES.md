@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 - feat: classify storage-full errors and surface persisted book sizes
 
 ## 0.9.0

@@ -193,6 +193,47 @@ describe('i18n locale resolution and fallback', () => {
     expect(xmlLocales).toEqual(SUPPORTED_LOCALES.map((entry) => entry.code));
   });
 
+  it('keeps ios/App/App/Info.plist CFBundleLocalizations in exact parity with SUPPORTED_LOCALES', () => {
+    const plistSource = readFileSync(join(process.cwd(), 'ios/App/App/Info.plist'), 'utf8');
+    const parsed = new DOMParser().parseFromString(plistSource, 'application/xml');
+    expect(parsed.getElementsByTagName('parsererror').length).toBe(0);
+
+    const root = parsed.documentElement;
+    expect(root.tagName).toBe('plist');
+    expect(root.children.length).toBe(1);
+
+    const dict = root.children[0];
+    expect(dict?.tagName).toBe('dict');
+
+    const entries = new Map<string, Element>();
+    const dictChildren = Array.from(dict?.children ?? []);
+    expect(dictChildren.length % 2).toBe(0);
+    for (let index = 0; index < dictChildren.length; index += 2) {
+      const keyNode = dictChildren[index];
+      const valueNode = dictChildren[index + 1];
+      expect(keyNode?.tagName).toBe('key');
+      if (keyNode && valueNode) {
+        entries.set((keyNode.textContent ?? '').trim(), valueNode);
+      }
+    }
+
+    const devRegion = entries.get('CFBundleDevelopmentRegion');
+    expect(devRegion?.tagName).toBe('string');
+    expect(devRegion?.textContent?.trim()).toBe('en');
+
+    const localizations = entries.get('CFBundleLocalizations');
+    expect(localizations?.tagName).toBe('array');
+
+    const stringChildren = Array.from(localizations?.children ?? []);
+    for (const child of stringChildren) {
+      expect(child.tagName).toBe('string');
+      expect(child.children.length).toBe(0);
+    }
+
+    const plistLocales = stringChildren.map((child) => (child.textContent ?? '').trim());
+    expect(plistLocales).toEqual(SUPPORTED_LOCALES.map((entry) => entry.code));
+  });
+
   it('deduplicates concurrent in-flight loadLocale requests and retries cleanly after failure', async () => {
     await expect(loadLocale('en')).resolves.toBe(true);
     await expect(loadLocale('ko')).resolves.toBe(false);
