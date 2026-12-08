@@ -901,6 +901,85 @@ function indexSectionDocumentText(
   };
 }
 
+interface SectionTextMatch {
+  startSegmentIndex: number;
+  endSegmentIndex: number;
+  startSegment: TextSegment;
+  endSegment: TextSegment;
+  rawStartOffset: number;
+  rawEndOffset: number;
+  clampedStartOffset: number;
+  clampedEndOffset: number;
+  nextSearchFrom: number;
+  minSegmentIndex: number;
+}
+
+function scanSectionTextMatches(
+  sectionLower: string,
+  segments: readonly TextSegment[],
+  queryLower: string,
+  startSearchFrom: number,
+  startMinSegmentIndex: number,
+  signal: AbortSignal | undefined,
+  onMatch: (match: SectionTextMatch) => boolean | void,
+): void {
+  if (!queryLower) return;
+
+  let searchFrom = startSearchFrom;
+  let minSegmentIndex = startMinSegmentIndex;
+
+  while (searchFrom <= sectionLower.length - queryLower.length) {
+    throwIfAborted(signal);
+    const matchStart = sectionLower.indexOf(queryLower, searchFrom);
+    if (matchStart === -1) break;
+
+    const matchEnd = matchStart + queryLower.length;
+    searchFrom = matchEnd;
+
+    const startSegmentIndex = findSegmentIndex(segments, matchStart, minSegmentIndex);
+    if (startSegmentIndex === -1) continue;
+    minSegmentIndex = startSegmentIndex;
+
+    const startSegment = segments[startSegmentIndex];
+    if (!startSegment) continue;
+
+    const endSegmentIndex =
+      matchEnd <= startSegment.lowerEnd
+        ? startSegmentIndex
+        : findSegmentIndex(segments, matchEnd - 1, startSegmentIndex);
+    if (endSegmentIndex === -1) continue;
+
+    const endSegment = segments[endSegmentIndex];
+    if (!endSegment) continue;
+
+    const rawStartOffset = mapSegmentOffsetToRaw(
+      startSegment,
+      matchStart - startSegment.lowerStart,
+      false,
+    );
+    const rawEndOffset = mapSegmentOffsetToRaw(endSegment, matchEnd - endSegment.lowerStart, true);
+    const clampedStartOffset = Math.min(startSegment.node.length, Math.max(0, rawStartOffset));
+    const clampedEndOffset = Math.min(endSegment.node.length, Math.max(0, rawEndOffset));
+
+    if (
+      onMatch({
+        startSegmentIndex,
+        endSegmentIndex,
+        startSegment,
+        endSegment,
+        rawStartOffset,
+        rawEndOffset,
+        clampedStartOffset,
+        clampedEndOffset,
+        nextSearchFrom: searchFrom,
+        minSegmentIndex,
+      }) === false
+    ) {
+      break;
+    }
+  }
+}
+
 interface ChapterMatchSpan {
   startSegmentIndex: number;
   endSegmentIndex: number;
@@ -966,49 +1045,15 @@ export function createChapterSearchMatchIndex(
 
   const { blocks, segments, sectionLower, resolveSegmentNodePath } = textIndex;
   const spans: ChapterMatchSpan[] = [];
-  let searchFrom = 0;
-  let minSegmentIndex = 0;
   let needsSort = false;
 
-  while (searchFrom <= sectionLower.length - queryLower.length) {
-    throwIfAborted(signal);
-    const matchStart = sectionLower.indexOf(queryLower, searchFrom);
-    if (matchStart === -1) break;
-
-    const matchEnd = matchStart + queryLower.length;
-    searchFrom = matchEnd;
-
-    const startSegmentIndex = findSegmentIndex(segments, matchStart, minSegmentIndex);
-    if (startSegmentIndex === -1) continue;
-    minSegmentIndex = startSegmentIndex;
-
-    const startSegment = segments[startSegmentIndex];
-    if (!startSegment) continue;
-
-    const endSegmentIndex =
-      matchEnd <= startSegment.lowerEnd
-        ? startSegmentIndex
-        : findSegmentIndex(segments, matchEnd - 1, startSegmentIndex);
-    if (endSegmentIndex === -1) continue;
-
-    const endSegment = segments[endSegmentIndex];
-    if (!endSegment) continue;
-
-    const rawStartOffset = Math.min(
-      startSegment.node.length,
-      Math.max(0, mapSegmentOffsetToRaw(startSegment, matchStart - startSegment.lowerStart, false)),
-    );
-    const rawEndOffset = Math.min(
-      endSegment.node.length,
-      Math.max(0, mapSegmentOffsetToRaw(endSegment, matchEnd - endSegment.lowerStart, true)),
-    );
-
+  scanSectionTextMatches(sectionLower, segments, queryLower, 0, 0, signal, (match) => {
     const span: ChapterMatchSpan = {
-      startSegmentIndex,
-      endSegmentIndex,
-      rawStartOffset,
-      rawEndOffset,
-      nodePath: resolveSegmentNodePath(startSegment),
+      startSegmentIndex: match.startSegmentIndex,
+      endSegmentIndex: match.endSegmentIndex,
+      rawStartOffset: match.clampedStartOffset,
+      rawEndOffset: match.clampedEndOffset,
+      nodePath: resolveSegmentNodePath(match.startSegment),
       domOrder: spans.length,
       cfi: null,
       trimmedCfi: null,
@@ -1021,7 +1066,7 @@ export function createChapterSearchMatchIndex(
       needsSort = true;
     }
     spans.push(span);
-  }
+  });
 
   if (needsSort) {
     spans.sort(compareChapterMatchSpans);
@@ -1321,80 +1366,58 @@ export function searchSectionMatches(
     cursor.segmentIndex >= 0 &&
     cursor.segmentIndex < segments.length;
   const matches: ReaderSectionSearchMatch[] = [];
-  let searchFrom = validCursor ? cursor.lowerOffset : 0;
-  let minSegmentIndex = validCursor ? cursor.segmentIndex : 0;
+  const initialSearchFrom = validCursor ? cursor.lowerOffset : 0;
+  const initialMinSegmentIndex = validCursor ? cursor.segmentIndex : 0;
+  let hasMore = false;
+  let nextCursor: ReaderSectionSearchCursor | null = null;
 
-  while (searchFrom <= sectionLower.length - queryLower.length) {
-    throwIfAborted(signal);
-    const matchStart = sectionLower.indexOf(queryLower, searchFrom);
-    if (matchStart === -1) break;
+  scanSectionTextMatches(
+    sectionLower,
+    segments,
+    queryLower,
+    initialSearchFrom,
+    initialMinSegmentIndex,
+    signal,
+    (match) => {
+      let cfi: string;
+      try {
+        const range = document.createRange();
+        range.setStart(match.startSegment.node, match.clampedStartOffset);
+        range.setEnd(match.endSegment.node, match.clampedEndOffset);
+        cfi = cfiFromRange(range);
+      } catch {
+        return;
+      }
+      throwIfAborted(signal);
+      if (!cfi) return;
 
-    const matchEnd = matchStart + queryLower.length;
-    searchFrom = matchEnd;
-
-    const startSegmentIndex = findSegmentIndex(segments, matchStart, minSegmentIndex);
-    if (startSegmentIndex === -1) continue;
-    minSegmentIndex = startSegmentIndex;
-
-    const startSegment = segments[startSegmentIndex];
-    if (!startSegment) continue;
-
-    const endSegmentIndex =
-      matchEnd <= startSegment.lowerEnd
-        ? startSegmentIndex
-        : findSegmentIndex(segments, matchEnd - 1, startSegmentIndex);
-    if (endSegmentIndex === -1) continue;
-
-    const endSegment = segments[endSegmentIndex];
-    if (!endSegment) continue;
-
-    const rawStartOffset = mapSegmentOffsetToRaw(
-      startSegment,
-      matchStart - startSegment.lowerStart,
-      false,
-    );
-    const rawEndOffset = mapSegmentOffsetToRaw(endSegment, matchEnd - endSegment.lowerStart, true);
-
-    let cfi: string;
-    try {
-      const range = document.createRange();
-      range.setStart(
-        startSegment.node,
-        Math.min(startSegment.node.length, Math.max(0, rawStartOffset)),
+      const blockText = blocks[match.startSegment.blockIndex] ?? '';
+      const built = buildBlockExcerptSegments(
+        blockText,
+        match.startSegment.rawOffsetInBlock + match.rawStartOffset,
+        match.endSegment.rawOffsetInBlock + match.rawEndOffset,
       );
-      range.setEnd(endSegment.node, Math.min(endSegment.node.length, Math.max(0, rawEndOffset)));
-      cfi = cfiFromRange(range);
-    } catch {
-      continue;
-    }
-    throwIfAborted(signal);
-    if (!cfi) continue;
 
-    const blockText = blocks[startSegment.blockIndex] ?? '';
-    const built = buildBlockExcerptSegments(
-      blockText,
-      startSegment.rawOffsetInBlock + rawStartOffset,
-      endSegment.rawOffsetInBlock + rawEndOffset,
-    );
+      if (includeSegments) {
+        matches.push({ cfi, excerpt: built.excerpt, segments: built.segments });
+      } else {
+        matches.push({ cfi, excerpt: built.excerpt });
+      }
+      if (matches.length >= limit) {
+        hasMore = sectionLower.indexOf(queryLower, match.nextSearchFrom) !== -1;
+        nextCursor = hasMore
+          ? {
+              query: normalizedQuery,
+              lowerOffset: match.nextSearchFrom,
+              segmentIndex: match.minSegmentIndex,
+            }
+          : null;
+        return false;
+      }
+    },
+  );
 
-    if (includeSegments) {
-      matches.push({ cfi, excerpt: built.excerpt, segments: built.segments });
-    } else {
-      matches.push({ cfi, excerpt: built.excerpt });
-    }
-    if (matches.length >= limit) {
-      const hasMore = sectionLower.indexOf(queryLower, searchFrom) !== -1;
-      return {
-        matches,
-        hasMore,
-        nextCursor: hasMore
-          ? { query: normalizedQuery, lowerOffset: searchFrom, segmentIndex: minSegmentIndex }
-          : null,
-      };
-    }
-  }
-
-  return { matches, hasMore: false, nextCursor: null };
+  return { matches, hasMore, nextCursor };
 }
 
 export function searchSectionDocument(
