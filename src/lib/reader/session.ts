@@ -1098,13 +1098,25 @@ interface ViewportMetrics {
 
 type FocusableContentElement = HTMLElement | SVGElement;
 
+type PendingScrollFlushHandle =
+  { kind: 'raf'; id: number } | { kind: 'timeout'; id: ReturnType<typeof setTimeout> };
+
 interface IndexedLink {
   link: FocusableContentElement;
   rects: DOMRect[];
+  bucketSlots: Map<number, number>;
+  wideIndex: number;
 }
 
 interface ContentLinkState {
   links: FocusableContentElement[];
+  indexedLinksByElement: Map<FocusableContentElement, IndexedLink>;
+  containerLinksCache: Map<Element, IndexedLink[]>;
+  containerLinksCacheGeneration: number;
+  containerLinksCacheLinks: FocusableContentElement[];
+  pendingScrollDirtyContainers: Set<Element>;
+  pendingScrollFullReindex: boolean;
+  pendingScrollFlushHandle: PendingScrollFlushHandle | null;
   visibleLinks: Set<FocusableContentElement>;
   buckets: Map<number, IndexedLink[]>;
   wideLinks: IndexedLink[];
@@ -11436,6 +11448,11 @@ export class ReaderSession {
     disableEpubSelectionListeners(contents as unknown as EpubRuntimeContents);
     const preHardeningLinks = this.contentLinkStates.get(contents);
     if (preHardeningLinks) {
+      this.cancelPendingContentScrollFlush(preHardeningLinks);
+      preHardeningLinks.pendingScrollDirtyContainers.clear();
+      preHardeningLinks.pendingScrollFullReindex = false;
+      preHardeningLinks.containerLinksCache.clear();
+      preHardeningLinks.indexedLinksByElement.clear();
       for (const link of preHardeningLinks.links) {
         this.restoreSavedTabIndex(link);
       }
@@ -13456,6 +13473,10 @@ export class ReaderSession {
     this.invalidateVisualIndex(contents.document);
     const state = this.contentLinkStates.get(contents);
     if (state) {
+      this.cancelPendingContentScrollFlush(state);
+      state.pendingScrollDirtyContainers.clear();
+      state.pendingScrollFullReindex = false;
+      state.containerLinksCache.clear();
       state.layoutRevision += 1;
       state.hasSynced = false;
     }
@@ -13531,6 +13552,7 @@ export class ReaderSession {
     if (!doc?.addEventListener) return;
 
     const handleFocusIn = (event: FocusEvent) => {
+      this.flushPendingScrollForContents(contents);
       const rawTarget = event.target as Element | null;
       if (!rawTarget || rawTarget.nodeType !== 1 || rawTarget === this.aligningFocusTarget) return;
       if (rawTarget === doc.documentElement || rawTarget === doc.body) return;
@@ -13618,15 +13640,45 @@ export class ReaderSession {
       );
       if (distance > POINTER_DRAG_THRESHOLD_PX) this.pointerGesture.moved = true;
     };
-    const handleContentScroll = () => {
+    const handleContentScroll = (event: Event) => {
       this.lastContentScrollAt = Date.now();
       if (!this.trackedContents.has(contents) || this.hardeningContents.has(contents)) return;
-      const state = this.contentLinkStates.get(contents);
-      if (state) {
-        state.layoutRevision += 1;
-        state.hasSynced = false;
+      const target = event.target as Node | null;
+      const isInnerElement =
+        target !== null &&
+        typeof target === 'object' &&
+        target.nodeType === 1 &&
+        target !== doc.documentElement &&
+        target !== doc.body;
+      let state = this.contentLinkStates.get(contents);
+      if (!state) {
+        state = this.getOrCreateContentLinkState(contents) ?? undefined;
+        if (!state) return;
       }
-      this.syncVisibleColumnLinks();
+      if (isInnerElement) {
+        const container = target as Element;
+        if (state.links.length === 0) return;
+        if (!state.indexed) {
+          const hasMatchingLink =
+            typeof container.querySelector === 'function'
+              ? Boolean(
+                  container.matches?.(FOCUSABLE_CONTENT_SELECTOR) ||
+                  container.querySelector(FOCUSABLE_CONTENT_SELECTOR),
+                )
+              : state.links.some((link) => container.contains?.(link));
+          if (!hasMatchingLink) return;
+          state.pendingScrollFullReindex = true;
+          this.scheduleContentScrollFlush(contents, state);
+          return;
+        }
+        const entries = this.getIndexedLinksInContainer(state, container);
+        if (entries.length === 0) return;
+        state.pendingScrollDirtyContainers.add(container);
+        this.scheduleContentScrollFlush(contents, state);
+        return;
+      }
+      state.pendingScrollFullReindex = true;
+      this.scheduleContentScrollFlush(contents, state);
     };
 
     const handleSelectionGuard = () => {
@@ -13660,6 +13712,7 @@ export class ReaderSession {
     };
 
     const handleActivationKeyDown = (event: KeyboardEvent) => {
+      this.flushPendingScrollForContents(contents);
       if (event.key === 'Enter' || event.key === ' ') {
         this.mouseGesture = null;
         this.cancelMouseClickUntil = 0;
@@ -14257,6 +14310,11 @@ export class ReaderSession {
     }
     const linkState = this.contentLinkStates.get(contents);
     if (linkState) {
+      this.cancelPendingContentScrollFlush(linkState);
+      linkState.pendingScrollDirtyContainers.clear();
+      linkState.pendingScrollFullReindex = false;
+      linkState.containerLinksCache.clear();
+      linkState.indexedLinksByElement.clear();
       for (const link of linkState.links) {
         this.restoreSavedTabIndex(link);
       }
@@ -14318,6 +14376,13 @@ export class ReaderSession {
       }
       state = {
         links,
+        indexedLinksByElement: new Map(),
+        containerLinksCache: new Map(),
+        containerLinksCacheGeneration: this.layoutGeneration,
+        containerLinksCacheLinks: links,
+        pendingScrollDirtyContainers: new Set(),
+        pendingScrollFullReindex: false,
+        pendingScrollFlushHandle: null,
         visibleLinks: new Set(),
         buckets: new Map(),
         wideLinks: [],
@@ -14349,6 +14414,256 @@ export class ReaderSession {
     return state;
   }
 
+  private removeIndexedLinkFromBuckets(state: ContentLinkState, entry: IndexedLink): void {
+    if (entry.bucketSlots.size > 0) {
+      for (const [bucket, slot] of entry.bucketSlots) {
+        const bucketEntries = state.buckets.get(bucket);
+        if (bucketEntries && bucketEntries[slot] === entry) {
+          const last = bucketEntries.pop()!;
+          if (last !== entry) {
+            bucketEntries[slot] = last;
+            last.bucketSlots.set(bucket, slot);
+          }
+          if (bucketEntries.length === 0) {
+            state.buckets.delete(bucket);
+          }
+        }
+      }
+      entry.bucketSlots.clear();
+    }
+    if (entry.wideIndex >= 0) {
+      const slot = entry.wideIndex;
+      if (state.wideLinks[slot] === entry) {
+        const last = state.wideLinks.pop()!;
+        if (last !== entry) {
+          state.wideLinks[slot] = last;
+          last.wideIndex = slot;
+        }
+      }
+      entry.wideIndex = -1;
+    }
+  }
+
+  private addIndexedLinkToBuckets(
+    state: ContentLinkState,
+    entry: IndexedLink,
+    useVerticalBuckets: boolean,
+    bucketSize: number,
+  ): void {
+    const { rects } = entry;
+    if (rects.length === 0 || bucketSize <= 0) return;
+    for (let r = 0; r < rects.length; r += 1) {
+      const rect = rects[r]!;
+      const startCoord = useVerticalBuckets ? rect.top : rect.left;
+      const endCoord = useVerticalBuckets ? rect.bottom : rect.right;
+      if (!Number.isFinite(startCoord) || !Number.isFinite(endCoord)) continue;
+      const startBucket = Math.floor(startCoord / bucketSize);
+      const endBucket = endCoord > startCoord ? Math.ceil(endCoord / bucketSize) - 1 : startBucket;
+      if (endBucket - startBucket > MAX_LINK_BUCKET_SPAN) {
+        if (entry.wideIndex < 0) {
+          entry.wideIndex = state.wideLinks.length;
+          state.wideLinks.push(entry);
+        }
+        continue;
+      }
+      for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
+        if (entry.bucketSlots.has(bucket)) continue;
+        let bucketEntries = state.buckets.get(bucket);
+        if (!bucketEntries) {
+          bucketEntries = [entry];
+          state.buckets.set(bucket, bucketEntries);
+          entry.bucketSlots.set(bucket, 0);
+        } else {
+          entry.bucketSlots.set(bucket, bucketEntries.length);
+          bucketEntries.push(entry);
+        }
+      }
+    }
+  }
+
+  private getIndexedLinksInContainer(state: ContentLinkState, container: Element): IndexedLink[] {
+    if (
+      state.containerLinksCacheGeneration !== this.layoutGeneration ||
+      state.containerLinksCacheLinks !== state.links
+    ) {
+      state.containerLinksCache.clear();
+      state.containerLinksCacheGeneration = this.layoutGeneration;
+      state.containerLinksCacheLinks = state.links;
+    }
+    const cached = state.containerLinksCache.get(container);
+    if (cached !== undefined) return cached;
+
+    const entries: IndexedLink[] = [];
+    if (state.indexedLinksByElement.size > 0) {
+      const selfEntry = state.indexedLinksByElement.get(container as FocusableContentElement);
+      if (selfEntry) entries.push(selfEntry);
+      if (typeof container.querySelectorAll === 'function') {
+        const matched = container.querySelectorAll<FocusableContentElement>(
+          FOCUSABLE_CONTENT_SELECTOR,
+        );
+        for (let i = 0; i < matched.length; i += 1) {
+          const entry = state.indexedLinksByElement.get(matched[i]!);
+          if (entry && entry !== selfEntry) entries.push(entry);
+        }
+      } else {
+        for (let i = 0; i < state.links.length; i += 1) {
+          const link = state.links[i]!;
+          if (link === container || !container.contains?.(link)) continue;
+          const entry = state.indexedLinksByElement.get(link);
+          if (entry) entries.push(entry);
+        }
+      }
+    }
+    state.containerLinksCache.set(container, entries);
+    return entries;
+  }
+
+  private scheduleContentScrollFlush(contents: Contents, state: ContentLinkState): void {
+    if (state.pendingScrollFlushHandle !== null) return;
+    let handle: PendingScrollFlushHandle | null = null;
+    const runFlush = () => {
+      if (state.pendingScrollFlushHandle !== handle) return;
+      state.pendingScrollFlushHandle = null;
+      if (
+        !this.rendition ||
+        !this.trackedContents.has(contents) ||
+        this.unloadedContents.has(contents) ||
+        this.hardeningContents.has(contents) ||
+        this.contentLinkStates.get(contents) !== state
+      ) {
+        return;
+      }
+      this.flushPendingContentScroll(contents, state, true);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      handle = { kind: 'raf', id: requestAnimationFrame(runFlush) };
+    } else {
+      handle = { kind: 'timeout', id: setTimeout(runFlush, 16) };
+    }
+    state.pendingScrollFlushHandle = handle;
+  }
+
+  private cancelPendingContentScrollFlush(state: ContentLinkState): void {
+    const handle = state.pendingScrollFlushHandle;
+    if (!handle) return;
+    state.pendingScrollFlushHandle = null;
+    if (handle.kind === 'raf') {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(handle.id);
+      }
+    } else {
+      clearTimeout(handle.id);
+    }
+  }
+
+  private flushPendingScrollForContents(contents: Contents): void {
+    const state = this.contentLinkStates.get(contents);
+    if (!state) return;
+    if (!state.pendingScrollFullReindex && state.pendingScrollDirtyContainers.size === 0) {
+      return;
+    }
+    this.flushPendingContentScroll(contents, state, true);
+  }
+
+  private flushPendingContentScroll(
+    contents: Contents,
+    state: ContentLinkState,
+    syncIfFullReindex: boolean,
+  ): void {
+    this.cancelPendingContentScrollFlush(state);
+    const needsFullReindex = state.pendingScrollFullReindex;
+    const hasDirtyContainers = state.pendingScrollDirtyContainers.size > 0;
+    if (!needsFullReindex && !hasDirtyContainers) return;
+
+    state.pendingScrollFullReindex = false;
+    const dirtyContainers = hasDirtyContainers ? [...state.pendingScrollDirtyContainers] : [];
+    state.pendingScrollDirtyContainers.clear();
+
+    if (needsFullReindex) {
+      state.layoutRevision += 1;
+      state.hasSynced = false;
+      if (syncIfFullReindex) {
+        this.syncContentsVisibleColumnLinks(contents);
+      }
+      return;
+    }
+
+    if (this.hardeningContents.has(contents)) return;
+    const metrics = this.getViewportMetrics(contents);
+    if (!metrics) return;
+
+    const desiredAxis: 'x' | 'y' = this.isScrolledFlow() && metrics.viewportHeight > 0 ? 'y' : 'x';
+    const layoutNeedsFullReindex =
+      !state.indexed ||
+      state.bucketWidth <= 0 ||
+      state.bucketAxis !== desiredAxis ||
+      state.indexedLayoutGeneration !== this.layoutGeneration ||
+      state.indexedLayoutRevision !== state.layoutRevision ||
+      state.indexedFrameWidth !== metrics.frameWidth ||
+      state.indexedFrameHeight !== metrics.frameHeight ||
+      state.indexedViewportWidth !== metrics.viewportWidth ||
+      state.indexedViewportHeight !== metrics.viewportHeight;
+
+    if (layoutNeedsFullReindex) {
+      if (syncIfFullReindex) {
+        this.syncContentsVisibleColumnLinks(contents);
+      }
+      return;
+    }
+
+    const useVerticalBuckets = state.bucketAxis === 'y';
+    let affectedEntries: Iterable<IndexedLink>;
+    if (dirtyContainers.length === 1) {
+      affectedEntries = this.getIndexedLinksInContainer(state, dirtyContainers[0]!);
+    } else {
+      const uniqueEntries = new Set<IndexedLink>();
+      for (let i = 0; i < dirtyContainers.length; i += 1) {
+        const containerEntries = this.getIndexedLinksInContainer(state, dirtyContainers[i]!);
+        for (let j = 0; j < containerEntries.length; j += 1) {
+          uniqueEntries.add(containerEntries[j]!);
+        }
+      }
+      affectedEntries = uniqueEntries;
+    }
+
+    const doc = contents.document;
+    this.syncingColumnLinksDepth += 1;
+    try {
+      for (const entry of affectedEntries) {
+        const rects = this.getElementRects(entry.link);
+        this.removeIndexedLinkFromBuckets(state, entry);
+        entry.rects = rects;
+        this.addIndexedLinkToBuckets(state, entry, useVerticalBuckets, state.bucketWidth);
+
+        const isVisible = this.areRectsVisibleInViewport(rects, metrics);
+        const wasVisible = state.visibleLinks.has(entry.link);
+        if (isVisible && !wasVisible) {
+          state.visibleLinks.add(entry.link);
+          this.restoreSavedTabIndex(entry.link);
+        } else if (!isVisible && wasVisible) {
+          state.visibleLinks.delete(entry.link);
+          this.disableOffscreenLink(entry.link);
+        }
+      }
+      if (doc) {
+        this.sectionTextNodeCache.get(doc)?.drainMutations?.();
+      }
+    } finally {
+      this.syncingColumnLinksDepth = Math.max(0, this.syncingColumnLinksDepth - 1);
+    }
+
+    if (
+      syncIfFullReindex &&
+      (!state.hasSynced ||
+        state.syncedFrameOffsetLeft !== metrics.frameOffsetLeft ||
+        state.syncedFrameOffsetTop !== metrics.frameOffsetTop ||
+        state.syncedScrollLeft !== metrics.scrollLeft ||
+        state.syncedScrollTop !== metrics.scrollTop)
+    ) {
+      this.syncContentsVisibleColumnLinks(contents);
+    }
+  }
+
   private syncContentsVisibleColumnLinks(contents: Contents): void {
     if (this.hardeningContents.has(contents)) return;
     const doc = contents.document;
@@ -14358,6 +14673,9 @@ export class ReaderSession {
 
     const currentFallback = t('reader.imageViewer.illustrationAlt');
     let state = this.contentLinkStates.get(contents);
+    if (state && (state.pendingScrollFullReindex || state.pendingScrollDirtyContainers.size > 0)) {
+      this.flushPendingContentScroll(contents, state, false);
+    }
     if (
       state?.hasSynced &&
       state.syncedIllustrationFallback === currentFallback &&
@@ -14435,6 +14753,10 @@ export class ReaderSession {
     const bucketSize = useVerticalBuckets ? metrics.viewportHeight : metrics.viewportWidth;
     state.buckets.clear();
     state.wideLinks.length = 0;
+    state.indexedLinksByElement.clear();
+    state.containerLinksCache.clear();
+    state.containerLinksCacheGeneration = this.layoutGeneration;
+    state.containerLinksCacheLinks = state.links;
     state.bucketWidth = bucketSize;
     state.bucketAxis = useVerticalBuckets ? 'y' : 'x';
     if (initialMeasurement) state.visibleLinks.clear();
@@ -14442,35 +14764,14 @@ export class ReaderSession {
     for (let i = 0; i < state.links.length; i += 1) {
       const link = state.links[i]!;
       const rects = this.getElementRects(link);
-      if (rects.length > 0) {
-        const entry: IndexedLink = { link, rects };
-        let placedWide = false;
-        for (let r = 0; r < rects.length; r += 1) {
-          const rect = rects[r]!;
-          const startCoord = useVerticalBuckets ? rect.top : rect.left;
-          const endCoord = useVerticalBuckets ? rect.bottom : rect.right;
-          if (!Number.isFinite(startCoord) || !Number.isFinite(endCoord)) continue;
-          const startBucket = Math.floor(startCoord / bucketSize);
-          const endBucket =
-            endCoord > startCoord ? Math.ceil(endCoord / bucketSize) - 1 : startBucket;
-          if (endBucket - startBucket > MAX_LINK_BUCKET_SPAN) {
-            if (!placedWide) {
-              state.wideLinks.push(entry);
-              placedWide = true;
-            }
-            continue;
-          }
-          for (let bucket = startBucket; bucket <= endBucket; bucket += 1) {
-            let bucketEntries = state.buckets.get(bucket);
-            if (!bucketEntries) {
-              bucketEntries = [entry];
-              state.buckets.set(bucket, bucketEntries);
-            } else if (bucketEntries[bucketEntries.length - 1] !== entry) {
-              bucketEntries.push(entry);
-            }
-          }
-        }
-      }
+      const entry: IndexedLink = {
+        link,
+        rects,
+        bucketSlots: new Map(),
+        wideIndex: -1,
+      };
+      state.indexedLinksByElement.set(link, entry);
+      this.addIndexedLinkToBuckets(state, entry, useVerticalBuckets, bucketSize);
 
       if (initialMeasurement) {
         if (this.areRectsVisibleInViewport(rects, metrics)) {

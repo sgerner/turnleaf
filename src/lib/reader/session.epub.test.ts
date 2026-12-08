@@ -6820,10 +6820,12 @@ describe('ReaderSession', () => {
       expect(linkPushed.getAttribute('tabindex')).toBe('0');
 
       // Stage 3b: Capture-phase scroll inside the chapter document (e.g. a horizontally scrolled
-      // inline table) re-indexes link rects even when viewport and iframe metrics stay unchanged.
+      // inline table) re-indexes link rects for the scrolled container on the next animation frame
+      // even when viewport and iframe metrics stay unchanged.
       for (const spy of rectSpies.values()) spy.mockClear();
       rectsByLink.set(linkPriority, [new DOMRect(60, 20, 90, 18)]);
       host.dispatchEvent(new Event('scroll', { bubbles: false }));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
       for (const spy of rectSpies.values()) {
         expect(spy).toHaveBeenCalledTimes(1);
       }
@@ -6973,6 +6975,366 @@ describe('ReaderSession', () => {
 
     nowSpy.mockRestore();
     session.destroy();
+  });
+
+  it('skips geometry reads and re-indexing on 60 scroll events over a link-free table in a 500-link chapter', async () => {
+    const onTap = vi.fn();
+    const viewport = document.createElement('div');
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const frame = document.createElement('iframe');
+    viewport.append(frame);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 780, 844));
+
+    const doc = document.implementation.createHTMLDocument('link-free-table-scroll');
+    const linksHtml = Array.from(
+      { length: 500 },
+      (_, idx) => `<p><a id="ext-link-${idx}" href="#ext-${idx}">Link ${idx}</a></p>`,
+    ).join('');
+    doc.body.innerHTML = `
+      <table id="link-free-table"><tbody><tr><td>Col 1</td><td>Col 2</td></tr></tbody></table>
+      ${linksHtml}
+    `;
+
+    const table = doc.getElementById('link-free-table') as HTMLElement;
+    const allLinks = [...doc.querySelectorAll<HTMLAnchorElement>('a[href]')];
+    expect(allLinks).toHaveLength(500);
+
+    const rectSpies = allLinks.map((link, idx) =>
+      vi
+        .spyOn(link, 'getClientRects')
+        .mockImplementation(
+          () =>
+            [
+              new DOMRect(idx < 20 ? 20 : 440, 20 + (idx % 20) * 24, 80, 18),
+            ] as unknown as DOMRectList,
+        ),
+    );
+
+    const contents = {
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      },
+      document: doc,
+      sectionIndex: 0,
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      expect(prepareContents).toBeTypeOf('function');
+      await prepareContents!(contents);
+
+      const indexSpy = vi.spyOn(
+        session as unknown as { indexContentLinks: (...args: unknown[]) => void },
+        'indexContentLinks',
+      );
+      for (const spy of rectSpies) spy.mockClear();
+
+      let now = 20_000;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      for (let i = 0; i < 60; i += 1) {
+        now += 1;
+        table.dispatchEvent(new Event('scroll', { bubbles: false }));
+      }
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+
+      for (const spy of rectSpies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+      expect(indexSpy).not.toHaveBeenCalled();
+
+      // Tap suppression guard still recorded the latest scroll timestamp synchronously.
+      const click = getRenditionListener('click');
+      now += 40;
+      click({ target: table, clientX: 340, clientY: 200 }, contents);
+      expect(onTap).not.toHaveBeenCalled();
+
+      nowSpy.mockRestore();
+      session.destroy();
+    } finally {
+      viewport.remove();
+    }
+  });
+
+  it('re-measures only the 5 table links once per frame during a 60-event scroll burst in a 500-link chapter', async () => {
+    const viewport = document.createElement('div');
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const frame = document.createElement('iframe');
+    viewport.append(frame);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 780, 844));
+
+    const doc = document.implementation.createHTMLDocument('linked-table-scroll');
+    const outsideHtml = Array.from(
+      { length: 495 },
+      (_, idx) => `<p><a id="ext-${idx}" href="#ext-${idx}">Outside ${idx}</a></p>`,
+    ).join('');
+    const tableLinksHtml = Array.from(
+      { length: 5 },
+      (_, idx) =>
+        `<td><a id="tbl-${idx}" href="#tbl-${idx}" tabindex="${idx === 2 ? '2' : '0'}">Table ${idx}</a></td>`,
+    ).join('');
+    doc.body.innerHTML = `
+      <table id="linked-table"><tbody><tr>${tableLinksHtml}</tr></tbody></table>
+      ${outsideHtml}
+    `;
+
+    const table = doc.getElementById('linked-table') as HTMLElement;
+    const tableLinks = Array.from(
+      { length: 5 },
+      (_, idx) => doc.getElementById(`tbl-${idx}`) as HTMLAnchorElement,
+    );
+    const outsideLinks = Array.from(
+      { length: 495 },
+      (_, idx) => doc.getElementById(`ext-${idx}`) as HTMLAnchorElement,
+    );
+
+    const rectsByLink = new Map<HTMLElement, DOMRect[]>();
+    // Initially tbl-0 and tbl-1 are visible in column 0; tbl-2..4 are offscreen to the right.
+    tableLinks.forEach((link, idx) => {
+      rectsByLink.set(link, [new DOMRect(idx < 2 ? 30 + idx * 90 : 480 + idx * 90, 40, 80, 18)]);
+    });
+    outsideLinks.forEach((link, idx) => {
+      rectsByLink.set(link, [new DOMRect(idx < 10 ? 20 : 500, 120 + (idx % 10) * 24, 80, 18)]);
+    });
+
+    const tableSpies = tableLinks.map((link) =>
+      vi
+        .spyOn(link, 'getClientRects')
+        .mockImplementation(() => (rectsByLink.get(link) ?? []) as unknown as DOMRectList),
+    );
+    const outsideSpies = outsideLinks.map((link) =>
+      vi
+        .spyOn(link, 'getClientRects')
+        .mockImplementation(() => (rectsByLink.get(link) ?? []) as unknown as DOMRectList),
+    );
+
+    const contents = {
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      },
+      document: doc,
+      sectionIndex: 0,
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents!(contents);
+
+      expect(tableLinks[0]!.getAttribute('tabindex')).toBe('0');
+      expect(tableLinks[2]!.getAttribute('tabindex')).toBe('-1');
+      expect(tableLinks[2]!.getAttribute('data-turnleaf-tabindex')).toBe('2');
+
+      const indexSpy = vi.spyOn(
+        session as unknown as { indexContentLinks: (...args: unknown[]) => void },
+        'indexContentLinks',
+      );
+      for (const spy of [...tableSpies, ...outsideSpies]) spy.mockClear();
+      rafCallbacks.length = 0;
+
+      // Simulate horizontal table scroll hiding tbl-0 and revealing tbl-2.
+      rectsByLink.set(tableLinks[0]!, [new DOMRect(-140, 40, 80, 18)]);
+      rectsByLink.set(tableLinks[2]!, [new DOMRect(120, 40, 80, 18)]);
+
+      for (let i = 0; i < 60; i += 1) {
+        table.dispatchEvent(new Event('scroll', { bubbles: false }));
+      }
+
+      // Coalesced to a single animation frame; nothing measured yet before the frame fires.
+      expect(rafCallbacks).toHaveLength(1);
+      for (const spy of [...tableSpies, ...outsideSpies]) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+
+      // Flush the single animation frame.
+      rafCallbacks.shift()!(16);
+
+      for (const spy of tableSpies) {
+        expect(spy).toHaveBeenCalledTimes(1);
+      }
+      for (const spy of outsideSpies) {
+        expect(spy).not.toHaveBeenCalled();
+      }
+      expect(indexSpy).not.toHaveBeenCalled();
+
+      // Exact tabindex and data-turnleaf-tabindex semantics preserved.
+      expect(tableLinks[0]!.getAttribute('tabindex')).toBe('-1');
+      expect(tableLinks[0]!.getAttribute('data-turnleaf-tabindex')).toBe('0');
+      expect(tableLinks[2]!.getAttribute('tabindex')).toBe('2');
+      expect(tableLinks[2]!.hasAttribute('data-turnleaf-tabindex')).toBe(false);
+
+      session.destroy();
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      viewport.remove();
+    }
+  });
+
+  it('flushes pending dirty table links synchronously on Tab keydown and focusin, coalesces document scrolls, and cancels on unload', async () => {
+    const viewport = document.createElement('div');
+    document.body.append(viewport);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 844));
+
+    const frame = document.createElement('iframe');
+    viewport.append(frame);
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 780, 844));
+
+    const doc = document.implementation.createHTMLDocument('sync-flush-scroll');
+    doc.body.innerHTML = `
+      <table id="scroll-table">
+        <tbody>
+          <tr>
+            <td><a id="tbl-hidden" href="#hidden" tabindex="0">Hidden Footnote</a></td>
+            <td><a id="tbl-shown" href="#shown" tabindex="0">Shown Footnote</a></td>
+          </tr>
+        </tbody>
+      </table>
+      <p><a id="outside-link" href="#outside">Outside Link</a></p>
+    `;
+
+    const table = doc.getElementById('scroll-table') as HTMLElement;
+    const tblHidden = doc.getElementById('tbl-hidden') as HTMLAnchorElement;
+    const tblShown = doc.getElementById('tbl-shown') as HTMLAnchorElement;
+    const outsideLink = doc.getElementById('outside-link') as HTMLAnchorElement;
+
+    const rectsByLink = new Map<HTMLElement, DOMRect[]>([
+      [tblHidden, [new DOMRect(520, 40, 90, 18)]],
+      [tblShown, [new DOMRect(40, 40, 90, 18)]],
+      [outsideLink, [new DOMRect(40, 120, 90, 18)]],
+    ]);
+    const hiddenSpy = vi
+      .spyOn(tblHidden, 'getClientRects')
+      .mockImplementation(() => (rectsByLink.get(tblHidden) ?? []) as unknown as DOMRectList);
+    const shownSpy = vi
+      .spyOn(tblShown, 'getClientRects')
+      .mockImplementation(() => (rectsByLink.get(tblShown) ?? []) as unknown as DOMRectList);
+    const outsideSpy = vi
+      .spyOn(outsideLink, 'getClientRects')
+      .mockImplementation(() => (rectsByLink.get(outsideLink) ?? []) as unknown as DOMRectList);
+
+    const contents = {
+      window: {
+        frameElement: frame,
+        innerWidth: 390,
+        getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      cfiFromNode: () => 'epubcfi(/6/2!/4/2)',
+    } as unknown as Contents;
+    mockRendition.getContents.mockReturnValue([contents]);
+
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
+
+    try {
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepareContents!(contents);
+
+      expect(tblHidden.getAttribute('tabindex')).toBe('-1');
+      expect(tblShown.getAttribute('tabindex')).toBe('0');
+
+      // 1. Tab keydown flushes pending dirty table synchronously before focus moves.
+      hiddenSpy.mockClear();
+      shownSpy.mockClear();
+      outsideSpy.mockClear();
+      rectsByLink.set(tblHidden, [new DOMRect(80, 40, 90, 18)]);
+      rectsByLink.set(tblShown, [new DOMRect(-140, 40, 90, 18)]);
+      table.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rafCallbacks.size).toBe(1);
+      expect(tblHidden.getAttribute('tabindex')).toBe('-1');
+
+      doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+      expect(rafCallbacks.size).toBe(0);
+      expect(hiddenSpy).toHaveBeenCalledTimes(1);
+      expect(shownSpy).toHaveBeenCalledTimes(1);
+      expect(outsideSpy).not.toHaveBeenCalled();
+      expect(tblHidden.getAttribute('tabindex')).toBe('0');
+      expect(tblShown.getAttribute('tabindex')).toBe('-1');
+
+      // 2. focusin also flushes pending dirty table synchronously.
+      hiddenSpy.mockClear();
+      shownSpy.mockClear();
+      outsideSpy.mockClear();
+      rectsByLink.set(tblShown, [new DOMRect(60, 40, 90, 18)]);
+      table.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rafCallbacks.size).toBe(1);
+      tblShown.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      expect(rafCallbacks.size).toBe(0);
+      expect(shownSpy).toHaveBeenCalledTimes(2); // 1x flush + 1x isElementVisibleInViewport in handleFocusIn
+      expect(tblShown.getAttribute('tabindex')).toBe('0');
+      expect(outsideSpy).not.toHaveBeenCalled();
+
+      // 3. Document-level scroll events coalesce to a single full re-index per frame.
+      hiddenSpy.mockClear();
+      shownSpy.mockClear();
+      outsideSpy.mockClear();
+      doc.dispatchEvent(new Event('scroll', { bubbles: false }));
+      doc.documentElement.dispatchEvent(new Event('scroll', { bubbles: false }));
+      doc.body.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rafCallbacks.size).toBe(1);
+      const firstEntry = rafCallbacks.entries().next().value;
+      expect(firstEntry).toBeDefined();
+      if (!firstEntry) throw new Error('Expected pending document scroll rAF');
+      const [docRafId, docRafCb] = firstEntry;
+      rafCallbacks.delete(docRafId);
+      docRafCb(32);
+      expect(hiddenSpy).toHaveBeenCalledTimes(1);
+      expect(shownSpy).toHaveBeenCalledTimes(1);
+      expect(outsideSpy).toHaveBeenCalledTimes(1);
+
+      // 4. Unloading contents cancels any pending rAF flush so no stale reads run.
+      hiddenSpy.mockClear();
+      shownSpy.mockClear();
+      outsideSpy.mockClear();
+      table.dispatchEvent(new Event('scroll', { bubbles: false }));
+      expect(rafCallbacks.size).toBe(1);
+      const unloadedHook = mockRendition.hooks.unloaded.register.mock.calls[0]?.[0];
+      expect(unloadedHook).toBeTypeOf('function');
+      unloadedHook!({ contents });
+      expect(cancelRafSpy).toHaveBeenCalled();
+      expect(rafCallbacks.size).toBe(0);
+      expect(hiddenSpy).not.toHaveBeenCalled();
+      expect(shownSpy).not.toHaveBeenCalled();
+      expect(outsideSpy).not.toHaveBeenCalled();
+
+      session.destroy();
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      viewport.remove();
+    }
   });
 
   it('opens the modal viewer for standalone img and svg taps across all zones while keeping linked images navigable', async () => {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(reader): scope scroll link indexing to scrolled containers with frame coalescing
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
