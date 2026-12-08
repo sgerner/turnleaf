@@ -750,5 +750,130 @@ it('falls back to queueMicrotask when requestAnimationFrame and ResizeObserver a
   expect(region.getAttribute('tabindex')).toBe('0');
   expect(region.getAttribute('role')).toBe('region');
 
+  // Without ResizeObserver, characterData mutations also fall back to MutationObserver sync
+  const textNode = document.createTextNode('Short');
+  details.append(textNode);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  scrollHeight = 160;
+  textNode.data = 'Collapsed text';
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.hasAttribute('role')).toBe(false);
+
   handle.destroy();
+});
+
+it('caches applied region state to skip redundant DOM attribute checks during steady-state scrolling and disabled lifecycles', () => {
+  const pendingFrames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 1;
+  const rafStub = vi.fn((callback: FrameRequestCallback) => {
+    const id = nextFrameId;
+    nextFrameId += 1;
+    pendingFrames.set(id, callback);
+    return id;
+  });
+  const cancelRafStub = vi.fn((id: number) => {
+    pendingFrames.delete(id);
+  });
+  vi.stubGlobal('requestAnimationFrame', rafStub);
+  vi.stubGlobal('cancelAnimationFrame', cancelRafStub);
+
+  const flushStubbedFrames = (): void => {
+    const callbacks = Array.from(pendingFrames.values());
+    pendingFrames.clear();
+    for (const cb of callbacks) {
+      cb(performance.now());
+    }
+  };
+
+  // Disabled region performs zero attribute reads/writes across mount, sync, update, and destroy
+  const disabledRegion = document.createElement('div');
+  dialog.insertBefore(disabledRegion, last);
+  const disabledGetAttr = vi.spyOn(disabledRegion, 'getAttribute');
+  const disabledHasAttr = vi.spyOn(disabledRegion, 'hasAttribute');
+  const disabledSetAttr = vi.spyOn(disabledRegion, 'setAttribute');
+  const disabledRemoveAttr = vi.spyOn(disabledRegion, 'removeAttribute');
+
+  const disabledHandle = observeScrollableRegion(disabledRegion, {
+    enabled: false,
+    labelledBy: 'modal-heading',
+  });
+  expect(disabledHandle.sync()).toBe(false);
+  disabledHandle.update({ enabled: false, labelledBy: 'modal-heading' });
+  disabledHandle.destroy();
+
+  expect(disabledGetAttr).not.toHaveBeenCalled();
+  expect(disabledHasAttr).not.toHaveBeenCalled();
+  expect(disabledSetAttr).not.toHaveBeenCalled();
+  expect(disabledRemoveAttr).not.toHaveBeenCalled();
+
+  // Enabled overflowing region caches attributes and skips redundant checks across scroll frames
+  const region = document.createElement('div');
+  dialog.insertBefore(region, last);
+  let layoutReads = 0;
+  Object.defineProperty(region, 'clientHeight', {
+    get: () => {
+      layoutReads += 1;
+      return 200;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => 1000,
+    configurable: true,
+  });
+
+  const handle = observeScrollableRegion(region, { labelledBy: 'modal-heading' });
+  flushStubbedFrames();
+
+  // Scroll into middle so both top and bottom fades are active
+  region.scrollTop = 200;
+  region.dispatchEvent(new Event('scroll'));
+  flushStubbedFrames();
+  expect(region.getAttribute('data-scroll-fade-top')).toBe('true');
+  expect(region.getAttribute('data-scroll-fade-bottom')).toBe('true');
+
+  const getAttrSpy = vi.spyOn(region, 'getAttribute');
+  const hasAttrSpy = vi.spyOn(region, 'hasAttribute');
+  const setAttrSpy = vi.spyOn(region, 'setAttribute');
+  const removeAttrSpy = vi.spyOn(region, 'removeAttribute');
+
+  // 120 scroll ticks within one frame collapse into one layout read and zero attribute operations
+  layoutReads = 0;
+  for (let tick = 0; tick < 120; tick += 1) {
+    region.scrollTop = 200 + tick;
+    region.dispatchEvent(new Event('scroll'));
+  }
+  expect(layoutReads).toBe(0);
+  flushStubbedFrames();
+  expect(layoutReads).toBe(1);
+  expect(getAttrSpy).not.toHaveBeenCalled();
+  expect(hasAttrSpy).not.toHaveBeenCalled();
+  expect(setAttrSpy).not.toHaveBeenCalled();
+  expect(removeAttrSpy).not.toHaveBeenCalled();
+
+  // Crossing only the bottom boundary removes only data-scroll-fade-bottom
+  region.scrollTop = 800;
+  region.dispatchEvent(new Event('scroll'));
+  flushStubbedFrames();
+  expect(removeAttrSpy).toHaveBeenCalledTimes(1);
+  expect(removeAttrSpy).toHaveBeenCalledWith('data-scroll-fade-bottom');
+  expect(setAttrSpy).not.toHaveBeenCalled();
+
+  // destroy() cancels any queued animation frame so stale callbacks cannot run
+  layoutReads = 0;
+  cancelRafStub.mockClear();
+  region.scrollTop = 400;
+  region.dispatchEvent(new Event('scroll'));
+  expect(pendingFrames.size).toBe(1);
+  const queuedId = Array.from(pendingFrames.keys())[0];
+
+  handle.destroy();
+  expect(cancelRafStub).toHaveBeenCalledWith(queuedId);
+  expect(pendingFrames.size).toBe(0);
+  flushStubbedFrames();
+  expect(layoutReads).toBe(0);
 });

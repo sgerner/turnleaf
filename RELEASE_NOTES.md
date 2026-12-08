@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(a11y): cache scrollable region state and restore characterData fallback
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore

@@ -72,6 +72,13 @@ export function observeScrollableRegion(
   let resizeObserver: ResizeObserver | null = null;
   let mutationObserver: MutationObserver | null = null;
   const observedChildren = new Set<Element>();
+  let cachedEnabled: boolean | undefined;
+  let cachedOverflowing: boolean | undefined;
+  let cachedRole: string | null | undefined;
+  let cachedLabelledBy: string | null | undefined;
+  let cachedAriaLabel: string | null | undefined;
+  let cachedFadeTop: boolean | undefined;
+  let cachedFadeBottom: boolean | undefined;
 
   const cancelScheduledSync = (): void => {
     if (pendingFrameId !== null && typeof cancelAnimationFrame === 'function') {
@@ -85,14 +92,32 @@ export function observeScrollableRegion(
   };
 
   const clearManagedRegionState = (): void => {
-    removeAttributeIfPresent(node, 'tabindex');
-    if (!options.preserveRegion) {
-      removeAttributeIfPresent(node, 'role');
-      removeAttributeIfPresent(node, 'aria-labelledby');
-      removeAttributeIfPresent(node, 'aria-label');
+    if (cachedOverflowing !== false) {
+      removeAttributeIfPresent(node, 'tabindex');
+      cachedOverflowing = false;
     }
-    removeAttributeIfPresent(node, 'data-scroll-fade-top');
-    removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+    if (!options.preserveRegion) {
+      if (cachedRole !== null) {
+        removeAttributeIfPresent(node, 'role');
+        cachedRole = null;
+      }
+      if (cachedLabelledBy !== null) {
+        removeAttributeIfPresent(node, 'aria-labelledby');
+        cachedLabelledBy = null;
+      }
+      if (cachedAriaLabel !== null) {
+        removeAttributeIfPresent(node, 'aria-label');
+        cachedAriaLabel = null;
+      }
+    }
+    if (cachedFadeTop !== false) {
+      removeAttributeIfPresent(node, 'data-scroll-fade-top');
+      cachedFadeTop = false;
+    }
+    if (cachedFadeBottom !== false) {
+      removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+      cachedFadeBottom = false;
+    }
   };
 
   const sync = (): boolean => {
@@ -100,9 +125,15 @@ export function observeScrollableRegion(
     cancelScheduledSync();
     const enabled = options.enabled !== false;
     if (enabled) {
-      setAttributeIfChanged(node, 'data-scrollable-region', '');
+      if (cachedEnabled !== true) {
+        setAttributeIfChanged(node, 'data-scrollable-region', '');
+        cachedEnabled = true;
+      }
     } else {
-      removeAttributeIfPresent(node, 'data-scrollable-region');
+      if (cachedEnabled !== false) {
+        removeAttributeIfPresent(node, 'data-scrollable-region');
+        cachedEnabled = false;
+      }
       clearManagedRegionState();
       return false;
     }
@@ -117,35 +148,60 @@ export function observeScrollableRegion(
       return false;
     }
 
-    setAttributeIfChanged(node, 'tabindex', '0');
+    if (cachedOverflowing !== true) {
+      setAttributeIfChanged(node, 'tabindex', '0');
+      cachedOverflowing = true;
+    }
+
     const resolvedRole = options.role?.trim() || 'region';
-    setAttributeIfChanged(node, 'role', resolvedRole);
+    if (cachedRole !== resolvedRole) {
+      setAttributeIfChanged(node, 'role', resolvedRole);
+      cachedRole = resolvedRole;
+    }
 
     const labelledBy = options.labelledBy?.trim() || '';
     const ariaLabel = options.ariaLabel?.trim() || '';
-    if (labelledBy) {
-      setAttributeIfChanged(node, 'aria-labelledby', labelledBy);
-      removeAttributeIfPresent(node, 'aria-label');
-    } else if (ariaLabel) {
-      setAttributeIfChanged(node, 'aria-label', ariaLabel);
-      removeAttributeIfPresent(node, 'aria-labelledby');
-    } else {
-      removeAttributeIfPresent(node, 'aria-labelledby');
-      removeAttributeIfPresent(node, 'aria-label');
+    const nextLabelledBy = labelledBy || null;
+    const nextAriaLabel = labelledBy ? null : ariaLabel || null;
+
+    if (cachedLabelledBy !== nextLabelledBy) {
+      if (nextLabelledBy) {
+        setAttributeIfChanged(node, 'aria-labelledby', nextLabelledBy);
+      } else {
+        removeAttributeIfPresent(node, 'aria-labelledby');
+      }
+      cachedLabelledBy = nextLabelledBy;
+    }
+
+    if (cachedAriaLabel !== nextAriaLabel) {
+      if (nextAriaLabel) {
+        setAttributeIfChanged(node, 'aria-label', nextAriaLabel);
+      } else {
+        removeAttributeIfPresent(node, 'aria-label');
+      }
+      cachedAriaLabel = nextAriaLabel;
     }
 
     const maxScrollTop = Math.max(0, overflowDelta);
     const scrollTop = Math.max(0, node.scrollTop);
-    if (scrollTop > SCROLL_FADE_TOLERANCE_PX) {
-      setAttributeIfChanged(node, 'data-scroll-fade-top', 'true');
-    } else {
-      removeAttributeIfPresent(node, 'data-scroll-fade-top');
+    const nextFadeTop = scrollTop > SCROLL_FADE_TOLERANCE_PX;
+    if (cachedFadeTop !== nextFadeTop) {
+      if (nextFadeTop) {
+        setAttributeIfChanged(node, 'data-scroll-fade-top', 'true');
+      } else {
+        removeAttributeIfPresent(node, 'data-scroll-fade-top');
+      }
+      cachedFadeTop = nextFadeTop;
     }
 
-    if (maxScrollTop - scrollTop > SCROLL_FADE_TOLERANCE_PX) {
-      setAttributeIfChanged(node, 'data-scroll-fade-bottom', 'true');
-    } else {
-      removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+    const nextFadeBottom = maxScrollTop - scrollTop > SCROLL_FADE_TOLERANCE_PX;
+    if (cachedFadeBottom !== nextFadeBottom) {
+      if (nextFadeBottom) {
+        setAttributeIfChanged(node, 'data-scroll-fade-bottom', 'true');
+      } else {
+        removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
+      }
+      cachedFadeBottom = nextFadeBottom;
     }
 
     return true;
@@ -228,6 +284,7 @@ export function observeScrollableRegion(
       subtree: true,
       attributes: true,
       attributeFilter: SCROLLABLE_MUTATION_ATTRIBUTES,
+      ...(resizeObserver ? {} : { characterData: true }),
     });
 
     if (typeof window !== 'undefined') {
@@ -253,7 +310,15 @@ export function observeScrollableRegion(
     sync();
     scheduleSync();
   } else {
-    sync();
+    cachedEnabled = false;
+    cachedOverflowing = false;
+    cachedFadeTop = false;
+    cachedFadeBottom = false;
+    if (!options.preserveRegion) {
+      cachedRole = null;
+      cachedLabelledBy = null;
+      cachedAriaLabel = null;
+    }
   }
 
   return {
@@ -275,7 +340,12 @@ export function observeScrollableRegion(
       cancelScheduledSync();
       scrollableRegionSyncRegistry.delete(node);
       detachObservers();
-      removeAttributeIfPresent(node, 'data-scrollable-region');
+      resizeObserver = null;
+      mutationObserver = null;
+      if (cachedEnabled !== false) {
+        removeAttributeIfPresent(node, 'data-scrollable-region');
+        cachedEnabled = false;
+      }
       clearManagedRegionState();
     },
   };

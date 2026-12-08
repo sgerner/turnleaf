@@ -441,4 +441,96 @@ describe('DialogShell', () => {
     expect(suppressed.bodyContainer.hasAttribute('role')).toBe(false);
     expect(suppressed.bodyContainer.hasAttribute('aria-labelledby')).toBe(false);
   });
+
+  it('coalesces rapid .dialog-body scroll bursts into one rAF sync, caches steady-state attributes, and skips scroll observer work when scrollableBodyFocus is false', async () => {
+    const pendingFrames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    const rafStub = vi.fn((callback: FrameRequestCallback) => {
+      const id = nextFrameId;
+      nextFrameId += 1;
+      pendingFrames.set(id, callback);
+      return id;
+    });
+    const cancelRafStub = vi.fn((id: number) => {
+      pendingFrames.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', rafStub);
+    vi.stubGlobal('cancelAnimationFrame', cancelRafStub);
+
+    const flushFrames = (): void => {
+      const callbacks = Array.from(pendingFrames.values());
+      pendingFrames.clear();
+      for (const cb of callbacks) {
+        cb(performance.now());
+      }
+    };
+
+    try {
+      const { bodyContainer, onBodyScroll } = mountShell();
+      await Promise.resolve();
+      let layoutReads = 0;
+      Object.defineProperty(bodyContainer, 'clientHeight', {
+        get: () => {
+          layoutReads += 1;
+          return 200;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(bodyContainer, 'scrollHeight', {
+        get: () => 900,
+        configurable: true,
+      });
+      expect(bodyContainer.hasAttribute('data-scrollable-region')).toBe(true);
+      flushFrames();
+
+      bodyContainer.scrollTop = 200;
+      bodyContainer.dispatchEvent(new Event('scroll'));
+      flushFrames();
+
+      const getAttrSpy = vi.spyOn(bodyContainer, 'getAttribute');
+      const hasAttrSpy = vi.spyOn(bodyContainer, 'hasAttribute');
+      const setAttrSpy = vi.spyOn(bodyContainer, 'setAttribute');
+      const removeAttrSpy = vi.spyOn(bodyContainer, 'removeAttribute');
+
+      layoutReads = 0;
+      rafStub.mockClear();
+      for (let i = 0; i < 60; i += 1) {
+        bodyContainer.scrollTop = 200 + i;
+        bodyContainer.dispatchEvent(new Event('scroll'));
+      }
+      expect(onBodyScroll).toHaveBeenCalledTimes(61);
+      expect(rafStub).toHaveBeenCalledTimes(1);
+      expect(layoutReads).toBe(0);
+
+      flushFrames();
+      expect(layoutReads).toBe(1);
+      expect(getAttrSpy).not.toHaveBeenCalled();
+      expect(hasAttrSpy).not.toHaveBeenCalled();
+      expect(setAttrSpy).not.toHaveBeenCalled();
+      expect(removeAttrSpy).not.toHaveBeenCalled();
+
+      // Disabled sheet mounts with zero rAF scheduling and zero layout reads on scroll
+      rafStub.mockClear();
+      const disabledMount = mountShell({
+        id: 'reader-contents',
+        variant: 'reader-sheet',
+        scrollableBodyFocus: false,
+      });
+      await Promise.resolve();
+      let disabledReads = 0;
+      Object.defineProperty(disabledMount.bodyContainer, 'clientHeight', {
+        get: () => {
+          disabledReads += 1;
+          return 200;
+        },
+        configurable: true,
+      });
+      disabledMount.bodyContainer.scrollTop = 100;
+      disabledMount.bodyContainer.dispatchEvent(new Event('scroll'));
+      expect(rafStub).not.toHaveBeenCalled();
+      expect(disabledReads).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
