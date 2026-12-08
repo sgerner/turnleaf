@@ -14,6 +14,7 @@ import {
   toSeriesFingerprint,
 } from '../src/lib/kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
+import { resolveContinueReading } from '../src/lib/library/continue-reading';
 import {
   assertLaunchMode,
   attachNetworkMonitor,
@@ -30,6 +31,9 @@ import {
   isSameChapterPosition,
   isOutboundWebViewRequest,
   jumpViaContents,
+  mixedFormatSeriesTitle,
+  mixedFormatVolumeOneTitle,
+  mixedFormatVolumeTwoTitle,
   readSqliteSeriesFingerprints,
   returnFromExcursion,
   seriesTitle,
@@ -1133,6 +1137,161 @@ describe('Android reading journey fixture', () => {
     ).resolves.toBeUndefined();
     expect(fixture.downloads).toBe(1);
     expect(fixture.cancelledDownloads).toBe(1);
+  });
+
+  it('serves a mixed-format EPUB-plus-PDF chapter fixture that keeps completion local across SQLite refresh and advances Continue Reading', async () => {
+    const fixture = await startFixture({ mixedFormatSeries: true });
+    fixtures.push(fixture);
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const seriesJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
+    ).json();
+    const mixedSeriesRaw = seriesJson.find((item) => item.id === 3);
+    expect(mixedSeriesRaw).toMatchObject({
+      id: 3,
+      name: mixedFormatSeriesTitle,
+      pages: 322,
+      pagesRead: 0,
+    });
+
+    const detailJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=3`, {
+        headers,
+      })
+    ).json();
+    expect(detailJson.volumes).toHaveLength(2);
+    expect(detailJson.volumes[0].chapters[0]).toMatchObject({
+      id: 4,
+      title: mixedFormatVolumeOneTitle,
+      pages: 320,
+      pagesRead: 12,
+    });
+    expect(detailJson.volumes[0].chapters[0].files).toHaveLength(2);
+
+    const metadataRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Series/metadata?seriesId=3`,
+      { headers },
+    );
+    expect(metadataRes.status).toBe(200);
+    expect(fixture.notFoundPaths).toEqual([]);
+
+    const mapped = mapSeriesToBooks(
+      testServer.id,
+      normalizeSeriesPage([mixedSeriesRaw])[0],
+      normalizeSeriesDetail(detailJson),
+    );
+    expect(mapped).toHaveLength(2);
+    expect(mapped[0]).toMatchObject({
+      id: `${testServer.id}:3:4`,
+      title: mixedFormatVolumeOneTitle,
+      pages: 12,
+      pagesRead: 0,
+      lastReadAt: null,
+      multiFileChapter: true,
+      syncProgress: false,
+      remoteProgressKnown: false,
+      remoteReadDateKnown: false,
+    });
+    expect(mapped[1]).toMatchObject({
+      id: `${testServer.id}:3:5`,
+      title: mixedFormatVolumeTwoTitle,
+      pages: 2,
+      pagesRead: 0,
+      multiFileChapter: false,
+      syncProgress: true,
+    });
+
+    const { db, adapter } = await createMemorySqliteDatabase(testServer);
+    try {
+      await reconcileBooksInTransaction(adapter, testServer.id, mapped);
+
+      // Complete the mixed-format EPUB locally without queuing a Kavita progress upload
+      const completedAt = '2026-09-09T12:00:00.000Z';
+      db.prepare('UPDATE books SET pages_read = ?, last_read_at = ? WHERE id = ?').run(
+        12,
+        completedAt,
+        mapped[0].id,
+      );
+
+      // Reconcile a fresh catalog snapshot from the fixture and verify local completion survives
+      const refreshedDetail = await (
+        await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=3`, {
+          headers,
+        })
+      ).json();
+      const refreshedMapped = mapSeriesToBooks(
+        testServer.id,
+        normalizeSeriesPage([mixedSeriesRaw])[0],
+        normalizeSeriesDetail(refreshedDetail),
+      );
+      await reconcileBooksInTransaction(adapter, testServer.id, refreshedMapped);
+
+      const storedRows = db
+        .prepare(
+          'SELECT id, title, pages, pages_read, last_read_at, multi_file_chapter, sync_progress, sort_order, min_number, volume_number FROM books WHERE series_id = 3 ORDER BY chapter_id',
+        )
+        .all();
+      expect(storedRows).toHaveLength(2);
+      expect(storedRows[0]).toMatchObject({
+        id: mapped[0].id,
+        pages: 12,
+        pages_read: 12,
+        last_read_at: completedAt,
+        multi_file_chapter: 1,
+        sync_progress: 0,
+      });
+      expect(storedRows[1]).toMatchObject({
+        id: mapped[1].id,
+        pages: 2,
+        pages_read: 0,
+        multi_file_chapter: 0,
+        sync_progress: 1,
+      });
+      expect(db.prepare('SELECT COUNT(*) AS count FROM sync_queue').get()).toEqual({
+        count: 0,
+      });
+      expect(fixture.uploads).toEqual([]);
+
+      const booksForContinueReading = refreshedMapped.map((book, index) => ({
+        ...book,
+        pagesRead: Number(storedRows[index].pages_read),
+        lastReadAt: storedRows[index].last_read_at,
+      }));
+      expect(resolveContinueReading(booksForContinueReading, false)).toMatchObject({
+        source: 'next-volume',
+        available: true,
+        book: expect.objectContaining({
+          id: mapped[1].id,
+          title: mixedFormatVolumeTwoTitle,
+        }),
+      });
+
+      const dom = new JSDOM(
+        `<main>
+          <div data-continue-reading-banner>
+            <button type="button" data-continue-reading>
+              <span>
+                <span><span>Continue reading · Next volume</span></span>
+                <span data-continue-title>${mixedFormatVolumeTwoTitle}</span>
+              </span>
+            </button>
+          </div>
+          <article>
+            <button data-book-open aria-label="Open ${mixedFormatVolumeTwoTitle}, 0% complete"></button>
+          </article>
+        </main>`,
+        { runScripts: 'outside-only' },
+      );
+      expect(
+        dom.window.eval(
+          continueReadingNextVolume(mixedFormatVolumeTwoTitle, mixedFormatVolumeOneTitle),
+        ),
+      ).toBe(true);
+      dom.window.close();
+    } finally {
+      db.close();
+    }
   });
 });
 

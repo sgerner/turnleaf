@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(kavita): keep mixed-format chapter progress local only
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
