@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: unify notes backup busy guard, focus retention, and live regions
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
