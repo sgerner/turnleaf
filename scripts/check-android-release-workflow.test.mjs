@@ -578,6 +578,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    <<: *runner_defaults',
       "    '<<': ignored-quoted-merge-literal",
       "    'if': github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'",
+      '    environment: android-release',
       '    timeout-minutes: 35',
       '    permissions: { contents: read }',
       '    outputs:',
@@ -762,6 +763,8 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       "      github.event_name == 'workflow_dispatch' &&",
       "      github.ref == 'refs/heads/master'",
       '    runs-on: ubuntu-latest',
+      '    environment:',
+      '      name: android-release',
       '    timeout-minutes: 35',
       '    permissions: { contents: read }',
       '    outputs:',
@@ -1020,5 +1023,173 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
         ),
       }),
     ]);
+  });
+
+  it('enforces environment: android-release on build-release-apk, forbids signing secrets elsewhere, and bans base64 --ignore-garbage or -i', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+
+    // 1. Omitting environment: android-release on build-release-apk fails closed
+    const missingBuildEnvironment = validRelease.replace('    environment: android-release\n', '');
+    expect(
+      auditWorkflowContent(missingBuildEnvironment, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: 'build-release-apk must declare environment: android-release',
+      }),
+    ]);
+
+    // Wrong environment name on build-release-apk fails closed
+    const wrongBuildEnvironment = validRelease.replace(
+      '    environment: android-release\n',
+      '    environment: production\n',
+    );
+    expect(
+      auditWorkflowContent(wrongBuildEnvironment, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: 'build-release-apk must declare environment: android-release',
+      }),
+    ]);
+
+    // Mapping form environment: { name: android-release } is accepted
+    const mappingBuildEnvironment = validRelease.replace(
+      '    environment: android-release\n',
+      '    environment:\n      name: android-release\n',
+    );
+    expect(
+      auditWorkflowContent(mappingBuildEnvironment, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([]);
+
+    // 2. Keeping attest-release-apk and publish-github-release outside android-release
+    const attestWithSigningEnv = validRelease.replace(
+      '  attest-release-apk:\n    needs: build-release-apk\n',
+      '  attest-release-apk:\n    needs: build-release-apk\n    environment: android-release\n',
+    );
+    expect(
+      auditWorkflowContent(attestWithSigningEnv, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('job "attest-release-apk" must not target environment'),
+      }),
+    ]);
+    expect(auditAndroidReleaseWorkflow(attestWithSigningEnv, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('job "attest-release-apk" must not target environment'),
+      }),
+    ]);
+
+    const publishWithSigningEnv = validRelease.replace(
+      '  publish-github-release:\n    needs:\n',
+      '  publish-github-release:\n    environment: android-release\n    needs:\n',
+    );
+    expect(
+      auditWorkflowContent(publishWithSigningEnv, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('job "publish-github-release" must not target environment'),
+      }),
+    ]);
+
+    // 3. Forbidding ANDROID_KEYSTORE_* and ANDROID_KEY_* in other jobs or workflows without duplicate reporting
+    const publishWithSigningSecret = validRelease.replace(
+      '        env:\n          GH_TOKEN: ${{ github.token }}\n          RELEASE_TAG: ${{ needs.build-release-apk.outputs.release_tag }}',
+      '        env:\n          GH_TOKEN: ${{ github.token }}\n          LEAKED: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}\n          RELEASE_TAG: ${{ needs.build-release-apk.outputs.release_tag }}',
+    );
+    expect(
+      auditWorkflowContent(publishWithSigningSecret, '.github/workflows/android-release.yml')
+        .violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'job "publish-github-release" must not reference Android release signing secret "ANDROID_KEYSTORE_BASE64"',
+        ),
+      }),
+    ]);
+    expect(auditAndroidReleaseWorkflow(publishWithSigningSecret, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'job "publish-github-release" must not reference Android release signing secret "ANDROID_KEYSTORE_BASE64"',
+        ),
+      }),
+    ]);
+
+    const otherWorkflowWithSecret = [
+      'name: Untrusted Branch Workflow',
+      'on: [workflow_dispatch]',
+      'permissions:',
+      '  contents: read',
+      'concurrency:',
+      '  group: other-workflow',
+      '  cancel-in-progress: true',
+      'jobs:',
+      '  exfil:',
+      '    runs-on: ubuntu-latest',
+      '    environment: android-release',
+      '    timeout-minutes: 5',
+      '    permissions:',
+      '      contents: read',
+      '    steps:',
+      '      - name: Leak signing secret',
+      '        env:',
+      '          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}',
+      "          KEY_ALIAS: ${{ secrets['ANDROID_KEY_ALIAS'] }}",
+      '        run: echo "nope"',
+    ].join('\n');
+    expect(
+      auditWorkflowContent(otherWorkflowWithSecret, '.github/workflows/other.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'job "exfil" must not target environment "android-release"',
+        ),
+      }),
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'job "exfil" must not reference Android release signing secret "ANDROID_KEY_PASSWORD"',
+        ),
+      }),
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'job "exfil" must not reference Android release signing secret "ANDROID_KEY_ALIAS"',
+        ),
+      }),
+    ]);
+
+    // Workflow-level env referencing signing secret is rejected
+    const rootEnvWithSecret = validRelease.replace(
+      'permissions:\n  contents: read\n',
+      'permissions:\n  contents: read\nenv:\n  LEAKED: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}\n',
+    );
+    expect(
+      auditWorkflowContent(rootEnvWithSecret, '.github/workflows/android-release.yml').violations,
+    ).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'workflow-level env must not reference Android release signing secret "ANDROID_KEYSTORE_PASSWORD"',
+        ),
+      }),
+    ]);
+
+    // 4. Banning --ignore-garbage, -i, and combined short flags like -di on base64
+    for (const badDecode of [
+      'base64 --decode --ignore-garbage',
+      'base64 --decode -i',
+      'base64 -di',
+      'base64 -id',
+    ]) {
+      const badWorkflow = validRelease.replace('base64 --decode >', `${badDecode} >`);
+      expect(
+        auditWorkflowContent(badWorkflow, '.github/workflows/android-release.yml').violations,
+      ).toEqual([
+        expect.objectContaining({
+          reason: expect.stringContaining('without --ignore-garbage or -i'),
+        }),
+      ]);
+    }
   });
 });

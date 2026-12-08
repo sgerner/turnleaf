@@ -1157,8 +1157,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     await flushAll();
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
 
-    // 4. Open dialogs (Appearance range slider, TOC list, Search input, Notes dialog, Sync alert)
-    // pause native interception so WebView owns PageUp/PageDown without turning pages
+    // 4. Open dialogs keep native page buttons enabled for panel scrolling unless a range or
+    // multi-line editor holds focus; focusing a range slider pauses native interception so WebView owns it
     host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
     await flushAll();
     const fontSizeSlider = host.querySelector<HTMLInputElement>(
@@ -1173,7 +1173,8 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
     await flushAll();
     const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
-    await assertPageKeysSuppressedWithWebViewPassThrough(tocDialog);
+    expect(tocDialog).toBeTruthy();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
     host.querySelector<HTMLButtonElement>('[aria-label="Close table of contents"]')!.click();
     await flushAll();
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
@@ -1181,8 +1182,20 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     host.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
     await flushAll();
     const searchInput = host.querySelector<HTMLInputElement>('#reader-search-query')!;
+    const searchBody = host.querySelector<HTMLElement>('#reader-search .dialog-body')!;
+    Object.defineProperty(searchBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(searchBody, 'scrollHeight', { value: 1200, configurable: true });
+    searchBody.scrollTop = 0;
     searchInput.focus();
-    await assertPageKeysSuppressedWithWebViewPassThrough(searchInput);
+    await flushAll();
+    // Single-line search input keeps native page buttons enabled and scrolls #reader-search
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+    mocks.nextSpy.mockClear();
+    const searchPageDown = new Event('turnleafPageButton');
+    Object.assign(searchPageDown, { direction: 'next' });
+    window.dispatchEvent(searchPageDown);
+    expect(mocks.nextSpy).not.toHaveBeenCalled();
+    expect(searchBody.scrollTop).toBe(210);
     host.querySelector<HTMLButtonElement>('[aria-label="Close book search"]')!.click();
     await flushAll();
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
@@ -1192,7 +1205,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     const closeNotesButton = host.querySelector<HTMLButtonElement>(
       '[aria-label="Close highlights and notes"]',
     )!;
-    await assertPageKeysSuppressedWithWebViewPassThrough(closeNotesButton);
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
     closeNotesButton.click();
     await flushAll();
     // closeAnnotations restores focus to the toolbar Notes button, keeping native page keys paused while focused
@@ -1207,7 +1220,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     const stayHereButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
       (btn) => btn.textContent?.trim() === 'Stay here',
     )!;
-    await assertPageKeysSuppressedWithWebViewPassThrough(stayHereButton);
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
     stayHereButton.click();
     await flushAll();
     // closeSyncConfirmation restores focus to the toolbar first button, keeping native page keys paused while focused
@@ -1218,7 +1231,7 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
   });
 
-  it('scrolls a focused scrollable reader dialog immediately on PageDown during an in-flight Android bridge operation without turning pages', async () => {
+  it('keeps native page buttons active across open reader dialogs and scrolls without turning pages while pausing on range sliders', async () => {
     mocks.setPlatform('android', true);
 
     mounted = mount(Reader, {
@@ -1237,106 +1250,80 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
     host.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
     await flushAll();
 
-    let releaseSetPageButtons = null as (() => void) | null;
-    try {
-      // Hold ReaderChrome.setPageButtons in flight on the Android bridge when #reader-appearance opens.
-      mocks.setPageButtonsSpy.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseSetPageButtons = resolve;
-          }),
-      );
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    });
 
-      flushSync(() => {
-        host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
-      });
+    // Native page buttons stay enabled when opening #reader-appearance so hardware page keys scroll the sheet.
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
 
-      // setPageButtons({ enabled: false }) must be dispatched synchronously when the dialog opens,
-      // even before async microtasks or bridge callbacks settle.
-      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+    const appearanceDialog = host.querySelector<HTMLElement>('#reader-appearance')!;
+    expect(appearanceDialog).toBeTruthy();
+    Object.defineProperty(appearanceDialog, 'clientHeight', { value: 300, configurable: true });
+    Object.defineProperty(appearanceDialog, 'scrollHeight', { value: 1200, configurable: true });
+    appearanceDialog.scrollTop = 0;
 
-      const appearanceDialog = host.querySelector<HTMLElement>('#reader-appearance')!;
-      expect(appearanceDialog).toBeTruthy();
-      Object.defineProperty(appearanceDialog, 'clientHeight', { value: 300, configurable: true });
-      Object.defineProperty(appearanceDialog, 'scrollHeight', { value: 1200, configurable: true });
-      appearanceDialog.scrollTop = 0;
+    appearanceDialog.focus();
+    mocks.nextSpy.mockClear();
+    mocks.previousSpy.mockClear();
 
-      // Focus the scrollable dialog and immediately press hardware PageDown while
-      // ReaderChrome.setPageButtons({ enabled: false }) is still in flight on the Android bridge
-      // (so MainActivity.dispatchKeyEvent still consumes KEYCODE_PAGE_DOWN and emits turnleafPageButton).
-      appearanceDialog.focus();
-      mocks.nextSpy.mockClear();
-      mocks.previousSpy.mockClear();
+    const inFlightPageDown = new Event('turnleafPageButton');
+    Object.assign(inFlightPageDown, { direction: 'next' });
+    window.dispatchEvent(inFlightPageDown);
 
-      const inFlightPageDown = new Event('turnleafPageButton');
-      Object.assign(inFlightPageDown, { direction: 'next' });
-      window.dispatchEvent(inFlightPageDown);
+    expect(mocks.nextSpy).not.toHaveBeenCalled();
+    expect(appearanceDialog.scrollTop).toBe(263);
 
-      expect(mocks.nextSpy).not.toHaveBeenCalled();
-      expect(appearanceDialog.scrollTop).toBe(263);
+    const inFlightPageUp = new Event('turnleafPageButton');
+    Object.assign(inFlightPageUp, { direction: 'previous' });
+    window.dispatchEvent(inFlightPageUp);
 
-      const inFlightPageUp = new Event('turnleafPageButton');
-      Object.assign(inFlightPageUp, { direction: 'previous' });
-      window.dispatchEvent(inFlightPageUp);
+    expect(mocks.previousSpy).not.toHaveBeenCalled();
+    expect(appearanceDialog.scrollTop).toBe(0);
 
-      expect(mocks.previousSpy).not.toHaveBeenCalled();
-      expect(appearanceDialog.scrollTop).toBe(0);
-
-      // Focusing a range slider inside the dialog must not scroll the dialog container on PageDown.
-      const fontSizeSlider =
-        appearanceDialog.querySelector<HTMLInputElement>('input[type="range"]')!;
-      fontSizeSlider.focus();
-      const sliderPageDown = new Event('turnleafPageButton');
-      Object.assign(sliderPageDown, { direction: 'next' });
-      window.dispatchEvent(sliderPageDown);
-      expect(appearanceDialog.scrollTop).toBe(0);
-      expect(mocks.nextSpy).not.toHaveBeenCalled();
-
-      releaseSetPageButtons?.();
-      releaseSetPageButtons = null as (() => void) | null;
-      await flushAll();
-
-      // Close appearance, return focus to body so page buttons re-enable, then hold setPageButtons in flight
-      // and immediately open #reader-contents and press PageDown while the bridge call is in flight.
-      host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
-      (document.activeElement as HTMLElement | null)?.blur();
-      document.body.focus();
-      await flushAll();
-      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
-
-      mocks.setPageButtonsSpy.mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            releaseSetPageButtons = resolve;
-          }),
-      );
-      flushSync(() => {
-        host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
-      });
-      expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
-
-      const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
-      const tocScroll = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
-      Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
-      Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
-      tocScroll.scrollTop = 0;
-
-      const closeTocButton = host.querySelector<HTMLButtonElement>(
-        '[aria-label="Close table of contents"]',
-      )!;
-      closeTocButton.focus();
-
-      const tocInFlightPageDown = new Event('turnleafPageButton');
-      Object.assign(tocInFlightPageDown, { direction: 'next' });
-      window.dispatchEvent(tocInFlightPageDown);
-
-      expect(mocks.nextSpy).not.toHaveBeenCalled();
-      expect(tocScroll.scrollTop).toBe(210);
-    } finally {
-      releaseSetPageButtons?.();
-    }
+    // Focusing a range slider inside the dialog pauses native page buttons and does not scroll on PageDown.
+    await flushAll();
+    const fontSizeSlider = appearanceDialog.querySelector<HTMLInputElement>('input[type="range"]')!;
+    fontSizeSlider.focus();
     await flushAll();
     expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: false });
+    const sliderPageDown = new Event('turnleafPageButton');
+    Object.assign(sliderPageDown, { direction: 'next' });
+    window.dispatchEvent(sliderPageDown);
+    expect(appearanceDialog.scrollTop).toBe(0);
+    expect(mocks.nextSpy).not.toHaveBeenCalled();
+
+    // Close appearance, return focus to body, then open #reader-contents and scroll via hardware PageDown.
+    host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
+    (document.activeElement as HTMLElement | null)?.blur();
+    document.body.focus();
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    flushSync(() => {
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    });
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
+
+    const tocDialog = host.querySelector<HTMLElement>('#reader-contents')!;
+    const tocScroll = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(tocScroll, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(tocScroll, 'scrollHeight', { value: 1200, configurable: true });
+    tocScroll.scrollTop = 0;
+
+    const closeTocButton = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Close table of contents"]',
+    )!;
+    closeTocButton.focus();
+
+    const tocInFlightPageDown = new Event('turnleafPageButton');
+    Object.assign(tocInFlightPageDown, { direction: 'next' });
+    window.dispatchEvent(tocInFlightPageDown);
+
+    expect(mocks.nextSpy).not.toHaveBeenCalled();
+    expect(tocScroll.scrollTop).toBe(210);
+    await flushAll();
+    expect(mocks.setPageButtonsSpy).toHaveBeenLastCalledWith({ enabled: true });
   });
 
   it('flushes final page-turn progress synchronously before reader ownership clears and detaches EPUB iframe key/focus listeners on close', async () => {

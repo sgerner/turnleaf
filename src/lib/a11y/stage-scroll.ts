@@ -23,14 +23,13 @@ const INTERACTIVE_STAGE_TARGET_SELECTOR = [
 ].join(',');
 
 const DIALOG_SCROLL_CONFLICT_SELECTOR = [
-  'input',
+  'input[type]:not([type="checkbox"]):not([type="text"]):not([type="search"]):not([type="url"]):not([type="email"]):not([type="tel"]):not([type="password"])',
   'select',
   'textarea',
   'audio',
   'video',
   '[contenteditable="true"]',
-  '[role="textbox"]',
-  '[role="searchbox"]',
+  '[role="textbox"][aria-multiline="true"]',
   '[role="combobox"]',
   '[role="listbox"]',
   '[role="slider"]',
@@ -43,8 +42,76 @@ const DIALOG_SCROLL_CONFLICT_SELECTOR = [
   '[role="menubar"]',
 ].join(',');
 
+const DIALOG_SINGLE_LINE_INPUT_SELECTOR = [
+  'input:not([type])',
+  'input[type="text"]',
+  'input[type="search"]',
+  'input[type="url"]',
+  'input[type="email"]',
+  'input[type="tel"]',
+  'input[type="password"]',
+  '[role="searchbox"]',
+  '[role="textbox"]:not([aria-multiline="true"])',
+].join(',');
+
 const LINE_SCROLL_PX = 40;
 const PAGE_SCROLL_RATIO = 0.875;
+const PROGRAMMATIC_SCROLL_IDLE_MS = 250;
+const PROGRAMMATIC_SCROLL_MAX_MS = 1200;
+
+interface ProgrammaticScrollTracker {
+  cleanup: () => void;
+}
+
+const programmaticScrollTrackers = new WeakMap<HTMLElement, ProgrammaticScrollTracker>();
+
+export function isProgrammaticScrollSettling(container: HTMLElement | null): boolean {
+  if (!container || !container.isConnected) return false;
+  return programmaticScrollTrackers.has(container);
+}
+
+function clearProgrammaticScrollSettling(container: HTMLElement): void {
+  const existing = programmaticScrollTrackers.get(container);
+  if (!existing) return;
+  programmaticScrollTrackers.delete(container);
+  existing.cleanup();
+}
+
+function trackProgrammaticScrollSettling(container: HTMLElement): void {
+  clearProgrammaticScrollSettling(container);
+  if (typeof window === 'undefined') return;
+
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let maxTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const finish = (): void => {
+    clearProgrammaticScrollSettling(container);
+  };
+
+  const resetIdleTimer = (): void => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(finish, PROGRAMMATIC_SCROLL_IDLE_MS);
+  };
+
+  const cleanup = (): void => {
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    if (maxTimer !== null) clearTimeout(maxTimer);
+    container.removeEventListener('scroll', resetIdleTimer);
+    container.removeEventListener('scrollend', finish);
+    container.removeEventListener('wheel', finish);
+    container.removeEventListener('pointerdown', finish);
+    container.removeEventListener('touchstart', finish);
+  };
+
+  programmaticScrollTrackers.set(container, { cleanup });
+  container.addEventListener('scroll', resetIdleTimer, { passive: true });
+  container.addEventListener('scrollend', finish, { passive: true, once: true });
+  container.addEventListener('wheel', finish, { passive: true, once: true });
+  container.addEventListener('pointerdown', finish, { passive: true, once: true });
+  container.addEventListener('touchstart', finish, { passive: true, once: true });
+  resetIdleTimer();
+  maxTimer = setTimeout(finish, PROGRAMMATIC_SCROLL_MAX_MS);
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -52,6 +119,14 @@ function prefersReducedMotion(): boolean {
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
+}
+
+function isEinkTheme(): boolean {
+  return typeof document !== 'undefined' && document.documentElement?.dataset.theme === 'eink';
+}
+
+function resolveScrollBehavior(): ScrollBehavior {
+  return prefersReducedMotion() || isEinkTheme() ? 'auto' : 'smooth';
 }
 
 function isInertSubtree(element: HTMLElement): boolean {
@@ -68,7 +143,8 @@ function applyScrollTarget(
   delta: number | null,
   absoluteTop: number | null,
 ): void {
-  const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
+  const behavior: ScrollBehavior = resolveScrollBehavior();
+  trackProgrammaticScrollSettling(container);
 
   if (absoluteTop !== null) {
     if (typeof container.scrollTo === 'function') {
@@ -131,6 +207,10 @@ export function forwardDialogScrollKey(event: KeyboardEvent, body: HTMLElement |
   if (target?.closest(DIALOG_SCROLL_CONFLICT_SELECTOR)) {
     return false;
   }
+  const isPageKey = event.key === 'PageDown' || event.key === 'PageUp';
+  if (!isPageKey && target?.closest(DIALOG_SINGLE_LINE_INPUT_SELECTOR)) {
+    return false;
+  }
 
   const maxScrollTop = Math.max(0, body.scrollHeight - body.clientHeight);
   if (maxScrollTop <= 0) {
@@ -188,7 +268,8 @@ export function scrollElementByPage(
 
   const pageStep = Math.max(LINE_SCROLL_PX, Math.round(clientHeight * PAGE_SCROLL_RATIO));
   const delta = direction === 'next' ? pageStep : -pageStep;
-  const behavior: ScrollBehavior = prefersReducedMotion() ? 'auto' : 'smooth';
+  const behavior: ScrollBehavior = resolveScrollBehavior();
+  trackProgrammaticScrollSettling(container);
 
   if (typeof container.scrollBy === 'function') {
     container.scrollBy({ top: delta, behavior });

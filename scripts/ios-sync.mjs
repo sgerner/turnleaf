@@ -1679,6 +1679,53 @@ export function validateIosManifests({
     }
   }
 
+  if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
+    const projectSection = extractPbxprojSection(pbxprojContent, 'PBXProject');
+    const knownRegionsMatch = /\bknownRegions\s*=\s*\(([^)]*)\)\s*;/.exec(
+      stripCodeComments(projectSection),
+    );
+    if (!knownRegionsMatch) {
+      errors.push(
+        'ios/App/App.xcodeproj/project.pbxproj PBXProject must define knownRegions matching src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES.',
+      );
+    } else {
+      const rawRegions = knownRegionsMatch[1]
+        .split(',')
+        .map((token) => token.trim())
+        .filter(Boolean)
+        .map((token) => token.replace(/^"(.*)"$/, '$1'));
+      const seenRegions = new Set();
+      let hasBase = false;
+      const localeRegions = [];
+      for (const region of rawRegions) {
+        if (seenRegions.has(region)) {
+          errors.push(
+            `ios/App/App.xcodeproj/project.pbxproj knownRegions declares duplicate region "${region}".`,
+          );
+        }
+        seenRegions.add(region);
+        if (region === 'Base') {
+          hasBase = true;
+        } else {
+          localeRegions.push(region);
+        }
+      }
+      if (!hasBase) {
+        errors.push(
+          'ios/App/App.xcodeproj/project.pbxproj knownRegions must include Base for Base.lproj storyboards.',
+        );
+      }
+      const matchesExactly =
+        localeRegions.length === expectedLocales.length &&
+        localeRegions.every((code, index) => code === expectedLocales[index]);
+      if (!matchesExactly) {
+        errors.push(
+          `ios/App/App.xcodeproj/project.pbxproj knownRegions [${localeRegions.join(', ')}] do not match src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES [${expectedLocales.join(', ')}].`,
+        );
+      }
+    }
+  }
+
   if (!privacyManifestExists) {
     errors.push('Missing privacy manifest at ios/App/App/PrivacyInfo.xcprivacy.');
   } else {

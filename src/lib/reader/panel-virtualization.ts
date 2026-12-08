@@ -34,6 +34,7 @@ export interface ScrollAnchorParams {
   listOffsetTop: number;
   scrollTop: number;
   focusedIndex?: number;
+  suppressAnchoring?: boolean;
 }
 
 export type PanelScrollAlignment = 'nearest' | 'start' | 'end';
@@ -197,9 +198,10 @@ export function anchorPanelScrollTop({
   listOffsetTop,
   scrollTop,
   focusedIndex = -1,
+  suppressAnchoring = false,
 }: ScrollAnchorParams): number {
   const safeScrollTop = Math.max(0, Number.isFinite(scrollTop) ? scrollTop : 0);
-  if (items.length === 0 || changes.length === 0) return safeScrollTop;
+  if (suppressAnchoring || items.length === 0 || changes.length === 0) return safeScrollTop;
 
   const fallbackHeight = Math.max(1, Number.isFinite(estimatedHeightPx) ? estimatedHeightPx : 1);
   const safeGap = Math.max(0, Number.isFinite(gapPx) ? gapPx : 0);
@@ -354,7 +356,11 @@ export function calculateVariableHeightWindow(
   return { startIndex, endIndex };
 }
 
-export function getRenderedPanelIndices(itemCount: number, window: VariableHeightWindow): number[] {
+export function getRenderedPanelIndices(
+  itemCount: number,
+  window: VariableHeightWindow,
+  pinnedIndices?: readonly number[],
+): number[] {
   const count = Math.max(0, Math.floor(Number.isFinite(itemCount) ? itemCount : 0));
   if (count === 0) return [];
 
@@ -363,10 +369,54 @@ export function getRenderedPanelIndices(itemCount: number, window: VariableHeigh
   const start = Math.min(count - 1, Math.max(0, rawStart));
   const end = Math.min(count, Math.max(start + 1, rawEnd));
 
-  const indices = new Array<number>(end - start);
-  for (let index = start; index < end; index += 1) {
-    indices[index - start] = index;
+  if (!pinnedIndices || pinnedIndices.length === 0) {
+    const indices = new Array<number>(end - start);
+    for (let index = start; index < end; index += 1) {
+      indices[index - start] = index;
+    }
+    return indices;
   }
+
+  const validPinned: number[] = [];
+  for (const pinned of pinnedIndices) {
+    if (Number.isInteger(pinned) && pinned >= 0 && pinned < count) {
+      validPinned.push(pinned);
+    }
+  }
+  if (validPinned.length === 0) {
+    const indices = new Array<number>(end - start);
+    for (let index = start; index < end; index += 1) {
+      indices[index - start] = index;
+    }
+    return indices;
+  }
+  if (validPinned.length > 1) {
+    validPinned.sort((left, right) => left - right);
+  }
+
+  const indices: number[] = [];
+  const push = (index: number) => {
+    if (indices.length === 0 || indices[indices.length - 1]! < index) {
+      indices.push(index);
+    }
+  };
+
+  let pinnedCursor = 0;
+  while (pinnedCursor < validPinned.length && validPinned[pinnedCursor]! < start) {
+    push(validPinned[pinnedCursor]!);
+    pinnedCursor += 1;
+  }
+  for (let index = start; index < end; index += 1) {
+    push(index);
+  }
+  while (pinnedCursor < validPinned.length) {
+    const pinned = validPinned[pinnedCursor]!;
+    if (pinned >= end) {
+      push(pinned);
+    }
+    pinnedCursor += 1;
+  }
+
   return indices;
 }
 

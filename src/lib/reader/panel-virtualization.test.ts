@@ -237,6 +237,66 @@ describe('panel-virtualization', () => {
     expect(disconnect).toHaveBeenCalledOnce();
   });
 
+  it('pins focused and editing indices outside the virtual window while preserving overscan bounds and total height', () => {
+    const items = Array.from({ length: 200 }, (_, index) => ({ id: `note-${index}` }));
+    const cache = new ItemHeightCache();
+    cache.set('note-5', 220);
+    cache.set('note-190', 260);
+    const layout = computeVariableHeightLayout(
+      items,
+      cache,
+      ANNOTATION_ESTIMATED_HEIGHT_PX,
+      PANEL_LIST_GAP_PX,
+    );
+    const midWindow = calculateVariableHeightWindow(layout, layout.offsets[100]!, 360, 2);
+
+    const rendered = getRenderedPanelIndices(items.length, midWindow, [190, 5, -1, 5, 100, 999]);
+    expect(rendered[0]).toBe(5);
+    expect(rendered.at(-1)).toBe(190);
+    expect(rendered).toContain(100);
+    // Unpinned offscreen items remain unmounted
+    expect(rendered).not.toContain(0);
+    expect(rendered).not.toContain(40);
+    expect(rendered).not.toContain(150);
+    expect(rendered).not.toContain(199);
+    // Strictly ascending with no duplicates
+    for (let i = 1; i < rendered.length; i += 1) {
+      expect(rendered[i]!).toBeGreaterThan(rendered[i - 1]!);
+    }
+
+    const segments = buildVirtualListSegments(items, layout, rendered, PANEL_LIST_GAP_PX);
+    const sumHeights = segments.reduce(
+      (sum, segment) =>
+        sum + (segment.kind === 'spacer' ? segment.height : layout.heights[segment.index]!),
+      0,
+    );
+    const totalRenderedHeight = sumHeights + Math.max(0, segments.length - 1) * PANEL_LIST_GAP_PX;
+    expect(totalRenderedHeight).toBe(layout.totalHeight);
+  });
+
+  it('suppresses anchorPanelScrollTop overrides while a programmatic scroll target settles', () => {
+    const items = Array.from({ length: 10 }, (_, index) => ({ id: `card-${index}` }));
+    const cache = new ItemHeightCache();
+    cache.set('card-1', 240);
+    cache.set('card-4', 280);
+
+    const suppressed = anchorPanelScrollTop({
+      items,
+      changes: [
+        { id: 'card-1', previousCachedHeight: undefined, nextHeight: 240 },
+        { id: 'card-4', previousCachedHeight: undefined, nextHeight: 280 },
+      ],
+      heightCache: cache,
+      estimatedHeightPx: 100,
+      gapPx: 8,
+      listOffsetTop: 50,
+      scrollTop: 350,
+      focusedIndex: 6,
+      suppressAnchoring: true,
+    });
+    expect(suppressed).toBe(350);
+  });
+
   it('clips annotation aria-label excerpts to 60 characters with normalized whitespace', () => {
     expect(clipAnnotationAriaExcerpt('  Short   passage  ')).toBe('Short passage');
     const longExcerpt = 'A'.repeat(500);

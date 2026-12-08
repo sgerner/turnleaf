@@ -1,6 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -234,6 +242,9 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       group: 'android-apk-release-publish',
       'cancel-in-progress': false,
     });
+    expect(buildJob.environment).toBe('android-release');
+    expect(attestJob.environment).toBeUndefined();
+    expect(publishJob.environment).toBeUndefined();
     expect(buildJob.permissions).toEqual({
       contents: 'read',
     });
@@ -725,5 +736,57 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       bundleContent,
     );
     expect(readFileSync(githubOutputPath, 'utf8')).toBe(`bundle_sha256=${expectedBundleSha}\n`);
+  });
+
+  it('decodes ANDROID_KEYSTORE_BASE64 strictly with base64 --decode and rejects corrupted or URL-safe Base64 inputs', () => {
+    const buildJob = workflow.jobs['build-release-apk'];
+    const restoreStep = buildJob.steps.find((step) => step.name === 'Restore signing key');
+    const cleanupStep = buildJob.steps.find((step) => step.name === 'Clean up signing files');
+
+    expect(restoreStep?.run).toBeTruthy();
+    expect(restoreStep.run).toContain('base64 --decode');
+    expect(restoreStep.run).not.toContain('--ignore-garbage');
+    expect(restoreStep.run).not.toMatch(/\bbase64\b[^\n]*(?:\s-i\b|\s-[A-Za-z]*i[A-Za-z]*\b)/);
+    expect(cleanupStep?.if).toBe('always()');
+    expect(cleanupStep?.run).toContain('shred -u');
+
+    const runRestore = (keystoreBase64) => {
+      const runnerTemp = createTempDir();
+      const result = spawnSync('sh', ['-c', restoreStep.run], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+          RUNNER_TEMP: runnerTemp,
+          ANDROID_KEYSTORE_BASE64: keystoreBase64,
+        },
+      });
+      return {
+        ...result,
+        keystorePath: join(runnerTemp, 'turnleaf-release.jks'),
+      };
+    };
+
+    // Valid standard Base64 succeeds and writes 0600 keystore bytes
+    const rawKeystore = Buffer.from([0xfe, 0xed, 0xfe, 0xed, 0x00, 0x00, 0x00, 0x02]);
+    const validRun = runRestore(rawKeystore.toString('base64'));
+    expect(validRun.status).toBe(0);
+    expect(readFileSync(validRun.keystorePath)).toEqual(rawKeystore);
+    expect(statSync(validRun.keystorePath).mode & 0o777).toBe(0o600);
+
+    // Corrupted Base64 fails before Gradle runs
+    const corruptedRun = runRestore('!!!not-valid-base64!!!');
+    expect(corruptedRun.status).not.toBe(0);
+
+    // URL-safe Base64 (- and _) fails strict base64 --decode
+    const urlSafeBytes = Buffer.from([0xfb, 0xff, 0xbf, 0xfe]);
+    const urlSafeBase64 = urlSafeBytes.toString('base64url');
+    expect(urlSafeBase64).toMatch(/[-_]/);
+    const urlSafeRun = runRestore(urlSafeBase64);
+    expect(urlSafeRun.status).not.toBe(0);
+
+    // Empty secret fails explicitly
+    const emptyRun = runRestore('');
+    expect(emptyRun.status).toBe(1);
+    expect(emptyRun.stderr).toContain('Missing ANDROID_KEYSTORE_BASE64 secret');
   });
 });

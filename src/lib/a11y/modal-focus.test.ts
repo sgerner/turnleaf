@@ -397,6 +397,10 @@ it('restores focus across connected iframes for HTML and SVG controls and falls 
   expect(document.activeElement).toBe(fallback);
 });
 
+async function flushAnimationFrame(): Promise<void> {
+  await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+}
+
 it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edge fades, and observer cleanup around the 1px overflow threshold', async () => {
   const resizeCallbacks: Array<() => void> = [];
   const disconnectResize = vi.fn();
@@ -429,7 +433,7 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   });
 
   const handle = observeScrollableRegion(region, { labelledBy: 'modal-heading' });
-  await Promise.resolve();
+  await flushAnimationFrame();
 
   expect(region.hasAttribute('tabindex')).toBe(false);
   expect(region.hasAttribute('role')).toBe(false);
@@ -440,6 +444,7 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   // Exceeding clientHeight by > 1px activates tabindex="0", role="region", aria-labelledby, and bottom fade
   scrollHeight = 202;
   resizeCallbacks.forEach((cb) => cb());
+  await flushAnimationFrame();
   expect(region.getAttribute('tabindex')).toBe('0');
   expect(region.getAttribute('role')).toBe('region');
   expect(region.getAttribute('aria-labelledby')).toBe('modal-heading');
@@ -451,11 +456,13 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   window.dispatchEvent(new Event('resize'));
   region.scrollTop = 120;
   region.dispatchEvent(new Event('scroll'));
+  await flushAnimationFrame();
   expect(region.getAttribute('data-scroll-fade-top')).toBe('true');
   expect(region.getAttribute('data-scroll-fade-bottom')).toBe('true');
 
   region.scrollTop = 300;
   region.dispatchEvent(new Event('scroll'));
+  await flushAnimationFrame();
   expect(region.getAttribute('data-scroll-fade-top')).toBe('true');
   expect(region.hasAttribute('data-scroll-fade-bottom')).toBe(false);
 
@@ -466,6 +473,7 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   extraChild.remove();
   scrollHeight = 180;
   await Promise.resolve();
+  await flushAnimationFrame();
   expect(unobserveResize).toHaveBeenCalledWith(extraChild);
   expect(region.hasAttribute('tabindex')).toBe(false);
   expect(region.hasAttribute('role')).toBe(false);
@@ -480,6 +488,7 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   expect(region.hasAttribute('aria-labelledby')).toBe(false);
 
   handle.update({ enabled: false, ariaLabel: 'Illustration caption' });
+  expect(disconnectResize).toHaveBeenCalledTimes(1);
   expect(region.hasAttribute('tabindex')).toBe(false);
   expect(region.hasAttribute('role')).toBe(false);
   expect(region.hasAttribute('aria-label')).toBe(false);
@@ -503,9 +512,243 @@ it('toggles scrollable region focusability, ARIA landmark attributes, scroll-edg
   expect(document.activeElement).toBe(region);
 
   handle.destroy();
-  expect(disconnectResize).toHaveBeenCalledTimes(1);
+  expect(disconnectResize).toHaveBeenCalledTimes(2);
   expect(region.hasAttribute('tabindex')).toBe(false);
   expect(region.hasAttribute('role')).toBe(false);
   expect(region.hasAttribute('aria-labelledby')).toBe(false);
   expect(region.hasAttribute('data-scrollable-region')).toBe(false);
+});
+
+it('observeScrollableRegion preserves existing landmark role and aria-label when preserveRegion is true', () => {
+  const region = document.createElement('div');
+  region.setAttribute('role', 'region');
+  region.setAttribute('aria-label', 'Search matches');
+  document.body.append(region);
+
+  let scrollHeight = 80;
+  Object.defineProperty(region, 'clientHeight', { value: 120, configurable: true });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => scrollHeight,
+    configurable: true,
+  });
+
+  const handle = observeScrollableRegion(region, {
+    ariaLabel: 'Search matches',
+    preserveRegion: true,
+  });
+
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  scrollHeight = 200;
+  expect(handle.sync()).toBe(true);
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  scrollHeight = 80;
+  expect(handle.sync()).toBe(false);
+  expect(region.hasAttribute('tabindex')).toBe(false);
+  expect(region.getAttribute('role')).toBe('region');
+  expect(region.getAttribute('aria-label')).toBe('Search matches');
+
+  handle.destroy();
+});
+
+it('disconnects observers when disabled, coalesces callbacks into one rAF, ignores characterData/style/class edits, and flushes pending syncs synchronously on Tab', async () => {
+  const resizeCallbacks: Array<() => void> = [];
+  const observeResize = vi.fn();
+  const unobserveResize = vi.fn();
+  const disconnectResize = vi.fn();
+  class ResizeObserverStub {
+    constructor(callback: ResizeObserverCallback) {
+      resizeCallbacks.push(() => callback([], this as unknown as ResizeObserver));
+    }
+    observe = observeResize;
+    unobserve = unobserveResize;
+    disconnect = disconnectResize;
+  }
+  vi.stubGlobal('ResizeObserver', ResizeObserverStub);
+
+  const pendingFrames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 1;
+  const rafStub = vi.fn((callback: FrameRequestCallback) => {
+    const id = nextFrameId;
+    nextFrameId += 1;
+    pendingFrames.set(id, callback);
+    return id;
+  });
+  const cancelRafStub = vi.fn((id: number) => {
+    pendingFrames.delete(id);
+  });
+  vi.stubGlobal('requestAnimationFrame', rafStub);
+  vi.stubGlobal('cancelAnimationFrame', cancelRafStub);
+
+  const flushStubbedFrames = (): void => {
+    const callbacks = Array.from(pendingFrames.values());
+    pendingFrames.clear();
+    for (const cb of callbacks) {
+      cb(performance.now());
+    }
+  };
+
+  const region = document.createElement('div');
+  const wrapper = document.createElement('div');
+  const textNode = document.createTextNode('Initial readout');
+  wrapper.append(textNode);
+  region.append(wrapper);
+  dialog.insertBefore(region, last);
+
+  let scrollHeight = 200;
+  let layoutReads = 0;
+  Object.defineProperty(region, 'clientHeight', {
+    get: () => {
+      layoutReads += 1;
+      return 200;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => scrollHeight,
+    configurable: true,
+  });
+
+  const addWindowListenerSpy = vi.spyOn(window, 'addEventListener');
+  const removeWindowListenerSpy = vi.spyOn(window, 'removeEventListener');
+  const addNodeListenerSpy = vi.spyOn(region, 'addEventListener');
+  const removeNodeListenerSpy = vi.spyOn(region, 'removeEventListener');
+
+  // Initial enabled: false attaches zero observers/listeners and performs zero layout reads
+  const handle = observeScrollableRegion(region, { enabled: false, labelledBy: 'modal-heading' });
+  expect(observeResize).not.toHaveBeenCalled();
+  expect(addWindowListenerSpy).not.toHaveBeenCalledWith('resize', expect.any(Function));
+  expect(addNodeListenerSpy).not.toHaveBeenCalledWith(
+    'scroll',
+    expect.any(Function),
+    expect.anything(),
+  );
+  expect(rafStub).not.toHaveBeenCalled();
+  expect(layoutReads).toBe(0);
+
+  // Enabling attaches observers and performs one synchronous sync
+  handle.update({ enabled: true, labelledBy: 'modal-heading' });
+  expect(observeResize).toHaveBeenCalledWith(region);
+  expect(observeResize).toHaveBeenCalledWith(wrapper);
+  expect(addWindowListenerSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+  expect(addNodeListenerSpy).toHaveBeenCalledWith('scroll', expect.any(Function), {
+    passive: true,
+  });
+  expect(layoutReads).toBe(1);
+
+  // characterData, style, and class mutations do not schedule rAF or force layout reads
+  layoutReads = 0;
+  rafStub.mockClear();
+  textNode.data = 'Updated slider readout';
+  wrapper.style.opacity = '0.8';
+  wrapper.classList.add('active');
+  await Promise.resolve();
+  expect(rafStub).not.toHaveBeenCalled();
+  expect(layoutReads).toBe(0);
+
+  // Descendant childList edits schedule a coalesced rAF without churning ResizeObserver children
+  observeResize.mockClear();
+  unobserveResize.mockClear();
+  const nestedSpan = document.createElement('span');
+  wrapper.append(nestedSpan);
+  await Promise.resolve();
+  expect(observeResize).not.toHaveBeenCalled();
+  expect(unobserveResize).not.toHaveBeenCalled();
+  expect(rafStub).toHaveBeenCalledTimes(1);
+
+  // Additional resize, scroll, and ResizeObserver callbacks coalesce into the same pending frame
+  scrollHeight = 420;
+  window.dispatchEvent(new Event('resize'));
+  region.dispatchEvent(new Event('scroll'));
+  resizeCallbacks.forEach((cb) => cb());
+  expect(rafStub).toHaveBeenCalledTimes(1);
+  expect(layoutReads).toBe(0);
+
+  flushStubbedFrames();
+  expect(layoutReads).toBe(1);
+  expect(region.getAttribute('tabindex')).toBe('0');
+
+  // Pressing Tab before the queued rAF fires flushes sync synchronously and cancels the pending frame
+  layoutReads = 0;
+  rafStub.mockClear();
+  cancelRafStub.mockClear();
+  scrollHeight = 200;
+  window.dispatchEvent(new Event('resize'));
+  expect(rafStub).toHaveBeenCalledTimes(1);
+  const queuedFrameId = rafStub.mock.results[0]?.value as number;
+  expect(region.getAttribute('tabindex')).toBe('0');
+
+  last.remove();
+  scrollHeight = 360;
+  first.focus();
+  const tabEvent = new KeyboardEvent('keydown', {
+    key: 'Tab',
+    shiftKey: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  trapModalKeydown(tabEvent, dialog, vi.fn());
+  expect(cancelRafStub).toHaveBeenCalledWith(queuedFrameId);
+  expect(pendingFrames.size).toBe(0);
+  expect(layoutReads).toBe(1);
+  expect(tabEvent.defaultPrevented).toBe(true);
+  expect(document.activeElement).toBe(region);
+
+  // Disabling disconnects all observers/listeners and ignores subsequent DOM/window events
+  layoutReads = 0;
+  rafStub.mockClear();
+  handle.update({ enabled: false, labelledBy: 'modal-heading' });
+  expect(disconnectResize).toHaveBeenCalledTimes(1);
+  expect(removeWindowListenerSpy).toHaveBeenCalledWith('resize', expect.any(Function));
+  expect(removeNodeListenerSpy).toHaveBeenCalledWith('scroll', expect.any(Function));
+
+  const extraChild = document.createElement('p');
+  region.append(extraChild);
+  window.dispatchEvent(new Event('resize'));
+  region.dispatchEvent(new Event('scroll'));
+  await Promise.resolve();
+  expect(rafStub).not.toHaveBeenCalled();
+  expect(layoutReads).toBe(0);
+
+  handle.destroy();
+});
+
+it('falls back to queueMicrotask when requestAnimationFrame and ResizeObserver are unavailable', async () => {
+  vi.stubGlobal('ResizeObserver', undefined);
+  vi.stubGlobal('requestAnimationFrame', undefined);
+  vi.stubGlobal('cancelAnimationFrame', undefined);
+
+  const region = document.createElement('div');
+  const details = document.createElement('details');
+  region.append(details);
+  dialog.insertBefore(region, last);
+
+  let scrollHeight = 160;
+  Object.defineProperty(region, 'clientHeight', {
+    get: () => 160,
+    configurable: true,
+  });
+  Object.defineProperty(region, 'scrollHeight', {
+    get: () => scrollHeight,
+    configurable: true,
+  });
+
+  const handle = observeScrollableRegion(region, { labelledBy: 'modal-heading' });
+  await Promise.resolve();
+  expect(region.hasAttribute('tabindex')).toBe(false);
+
+  // Toggling open attribute triggers MutationObserver -> queueMicrotask fallback sync
+  scrollHeight = 420;
+  details.setAttribute('open', '');
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(region.getAttribute('tabindex')).toBe('0');
+  expect(region.getAttribute('role')).toBe('region');
+
+  handle.destroy();
 });
