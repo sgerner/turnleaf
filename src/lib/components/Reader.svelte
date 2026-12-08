@@ -32,6 +32,7 @@
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
+    resolveReaderHardwareAction,
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
     resolveReaderSwipeAction,
@@ -7293,7 +7294,7 @@
     if (destroyed || !appearance.volumeButtons || hasOpenReaderPanel()) return;
     const direction = readHardwareButtonDirection(event);
     if (direction) {
-      void turn(direction);
+      void turn(resolveReaderHardwareAction(direction, appearance.invertHardwareButtons));
     }
   }
 
@@ -7434,7 +7435,7 @@
       return;
     }
     if (hasInteractiveReaderFocus(null, viewport)) return;
-    void turn(direction);
+    void turn(resolveReaderHardwareAction(direction, appearance.invertHardwareButtons));
   }
 
   function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
@@ -8897,6 +8898,16 @@
                     updateAppearance({ volumeButtons: event.currentTarget.checked })}
                 />
                 {t('reader.appearance.volumeButtons')}
+              </label>
+              <label class="mt-4 flex min-h-12 items-center gap-3">
+                <input
+                  class="checkbox shrink-0"
+                  type="checkbox"
+                  checked={appearance.invertHardwareButtons}
+                  onchange={(event) =>
+                    updateAppearance({ invertHardwareButtons: event.currentTarget.checked })}
+                />
+                {t('reader.appearance.invertHardwareButtons')}
               </label>
             {/if}
           </DialogShell>

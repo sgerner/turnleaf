@@ -16,6 +16,7 @@
 - fix(reader): patch scroll state, seams, and vertical link bucketing
 - Persist sync conflict holds in SQLite sync_queue and surface review flow
 - refactor(reader): extract shared section match scanner helper
+- feat(reader): invert hardware buttons and clamp iOS volume
 
 ## 0.10.0
 
