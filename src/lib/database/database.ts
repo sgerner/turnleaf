@@ -1162,31 +1162,38 @@ async function runNativeStatementSet(
   return Number(result.changes?.changes ?? 0);
 }
 
+type NativeStatementUnit = capTask | readonly capTask[];
+
 async function runChunkedNativeStatementSet(
   db: Pick<SQLiteDBConnection, 'executeSet'>,
-  tasks: readonly capTask[],
+  tasks: readonly NativeStatementUnit[],
   isEpochActive: () => boolean,
 ): Promise<boolean> {
   if (tasks.length === 0) return isEpochActive();
-  const statementSet = toNativeStatementSet(tasks);
   let batch: capSQLiteSet[] = [];
   let batchBytes = 2;
 
-  for (const entry of statementSet) {
-    const entryBytes = estimateStatementSetEntryBytes(entry);
+  for (const unit of tasks) {
+    const entries = toNativeStatementSet(Array.isArray(unit) ? unit : [unit]);
+    if (entries.length === 0) continue;
+    const unitBytes = entries.reduce(
+      (sum, entry, index) => sum + (index > 0 ? 1 : 0) + estimateStatementSetEntryBytes(entry),
+      0,
+    );
     const separatorBytes = batch.length > 0 ? 1 : 0;
     if (
       batch.length > 0 &&
-      (batch.length >= NATIVE_RESTORE_STATEMENT_BATCH_LIMIT ||
-        batchBytes + separatorBytes + entryBytes > NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES)
+      (batch.length + entries.length > NATIVE_RESTORE_STATEMENT_BATCH_LIMIT ||
+        batchBytes + separatorBytes + unitBytes > NATIVE_RESTORE_STATEMENT_BATCH_MAX_BYTES)
     ) {
       if (!isEpochActive()) return false;
       await db.executeSet(batch);
       batch = [];
       batchBytes = 2;
     }
-    batch.push(entry);
-    batchBytes += (batch.length > 1 ? 1 : 0) + entryBytes;
+    const nextSeparatorBytes = batch.length > 0 ? 1 : 0;
+    batch.push(...entries);
+    batchBytes += nextSeparatorBytes + unitBytes;
   }
 
   if (batch.length > 0) {
@@ -8105,12 +8112,20 @@ function getBrowserSyncRows(
   const booksById = new Map(state.books.map((book) => [book.id, book]));
   return Object.entries(state.syncQueue).flatMap(([bookId, row]) => {
     const book = booksById.get(bookId);
+    const readingState = state.readingState[bookId];
+    const readingRevision =
+      typeof readingState?.syncRevision === 'number' && Number.isFinite(readingState.syncRevision)
+        ? readingState.syncRevision
+        : null;
     if (
       !book ||
       book.serverId !== serverId ||
       book.remoteAvailable === false ||
       book.syncProgress === false ||
-      row.serverId !== book.serverId
+      row.serverId !== book.serverId ||
+      !readingState ||
+      !readingState.pendingSync ||
+      (readingRevision !== null && readingRevision !== row.revision)
     ) {
       return [];
     }
@@ -8195,7 +8210,9 @@ async function queryNativePendingSyncItems(
         books.pages,books.pages_read,books.downloaded_pages,books.download_path,books.download_status,
         reading_state.percentage
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+      INNER JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+        AND reading_state.pending_sync=1
+        AND reading_state.sync_revision=sync_queue.revision
       WHERE ${whereClause}${suffix}`,
       values,
     );
@@ -8206,6 +8223,8 @@ async function queryNativePendingSyncItems(
       `SELECT sync_queue.book_id,sync_queue.payload_json,sync_queue.updated_at,sync_queue.revision,
         books.library_id,books.series_id,books.volume_id,books.chapter_id
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+      INNER JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+        AND reading_state.pending_sync=1
       WHERE ${whereClause}${suffix}`,
       values,
     );
@@ -8412,7 +8431,9 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
         reading_state.percentage,reading_state.server_page_num,
         reading_state.server_xpath,reading_state.server_updated_at
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
-      LEFT JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+      INNER JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+        AND reading_state.pending_sync=1
+        AND reading_state.sync_revision=sync_queue.revision
       WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
       ORDER BY sync_queue.updated_at DESC`,
       [serverId],
@@ -8423,6 +8444,8 @@ export async function getSyncStatus(serverId: string): Promise<SyncStatus> {
       db,
       `SELECT sync_queue.updated_at,sync_queue.last_error,sync_queue.last_error_key,sync_queue.last_error_params
       FROM sync_queue CROSS JOIN books ON books.id=sync_queue.book_id
+      INNER JOIN reading_state ON reading_state.book_id=sync_queue.book_id
+        AND reading_state.pending_sync=1
       WHERE books.server_id=? AND books.remote_available=1 AND books.sync_progress=1
       ORDER BY sync_queue.updated_at DESC`,
       [serverId],
@@ -8968,19 +8991,29 @@ export async function confirmSync(
       }
       const baseline = uploadedBaseline ?? parseSyncPayloadBaseline(queued.payloadJson);
       delete state.syncQueue[bookId];
-      if (state.readingState[bookId]) {
-        const current = state.readingState[bookId];
-        const hasBaselineUpdate = baseline.pageNum !== null || baseline.bookScrollId !== null;
-        state.readingState[bookId] = {
-          ...current,
-          pendingSync: false,
-          syncedLocalUpdatedAt: expectedUpdatedAt,
-          localSyncedAt,
-          serverPageNum: hasBaselineUpdate ? baseline.pageNum : (current.serverPageNum ?? null),
-          serverXpath: hasBaselineUpdate ? baseline.bookScrollId : (current.serverXpath ?? null),
-          serverUpdatedAt: normalizedServerUpdatedAt,
-          syncRevision: expectedRevision,
-        };
+      const current = state.readingState[bookId];
+      if (current) {
+        const currentRevision =
+          typeof current.syncRevision === 'number' && Number.isFinite(current.syncRevision)
+            ? current.syncRevision
+            : null;
+        if (
+          current.pendingSync &&
+          current.localUpdatedAt === expectedUpdatedAt &&
+          (currentRevision === null || currentRevision === expectedRevision)
+        ) {
+          const hasBaselineUpdate = baseline.pageNum !== null || baseline.bookScrollId !== null;
+          state.readingState[bookId] = {
+            ...current,
+            pendingSync: false,
+            syncedLocalUpdatedAt: expectedUpdatedAt,
+            localSyncedAt,
+            serverPageNum: hasBaselineUpdate ? baseline.pageNum : (current.serverPageNum ?? null),
+            serverXpath: hasBaselineUpdate ? baseline.bookScrollId : (current.serverXpath ?? null),
+            serverUpdatedAt: normalizedServerUpdatedAt,
+            syncRevision: Math.max(currentRevision ?? 0, expectedRevision),
+          };
+        }
       }
     });
     return;
@@ -9007,7 +9040,7 @@ export async function confirmSync(
         statement: `UPDATE reading_state SET pending_sync=0,synced_local_updated_at=?,local_synced_at=?,
           server_page_num=CASE WHEN ? THEN ? ELSE server_page_num END,
           server_xpath=CASE WHEN ? THEN ? ELSE server_xpath END,
-          server_updated_at=? WHERE book_id=? AND local_updated_at=?
+          server_updated_at=? WHERE book_id=? AND pending_sync=1 AND sync_revision=? AND local_updated_at=?
           AND EXISTS (SELECT 1 FROM sync_queue WHERE book_id=? AND updated_at=? AND revision=?)`,
         values: [
           expectedUpdatedAt,
@@ -9018,6 +9051,7 @@ export async function confirmSync(
           baseline.bookScrollId,
           normalizedServerUpdatedAt,
           bookId,
+          expectedRevision,
           expectedUpdatedAt,
           bookId,
           expectedUpdatedAt,
@@ -10083,7 +10117,7 @@ type NativeNotesBackupPrepareResult<TResult, TContext> =
 
 interface NativeNotesBackupPlan<TResult> {
   updates: Map<string, string>;
-  extraTasks?: capTask[];
+  extraTasks?: NativeStatementUnit[];
   result: TResult;
   afterCommit?: () => void;
 }
@@ -10302,7 +10336,7 @@ export async function restoreReadingNotesBackupForCatalog(
       typeof window !== 'undefined' &&
       window.localStorage.getItem(BROWSER_BOOKS_STORAGE_KEY) !== null;
     const applyBrowserRestore = (
-      state: Pick<BrowserReadingStateSlice, 'preferences' | 'readingState'>,
+      state: Pick<BrowserReadingStateSlice, 'preferences' | 'readingState' | 'syncQueue'>,
       activeBooks: readonly CatalogNotesBook[],
     ): boolean => {
       const activeBookIds = new Set(
@@ -10359,12 +10393,18 @@ export async function restoreReadingNotesBackupForCatalog(
           chapterLabel: normalizeChapterLabel(rs.chapterLabel),
           localUpdatedAt: rs.localUpdatedAt,
           syncedLocalUpdatedAt: previous?.syncedLocalUpdatedAt ?? null,
+          localSyncedAt: previous?.localSyncedAt ?? previous?.syncedLocalUpdatedAt ?? null,
           serverPageNum: previous?.serverPageNum ?? null,
           serverXpath: previous?.serverXpath ?? null,
           serverUpdatedAt: previous?.serverUpdatedAt ?? null,
           pendingSync: false,
-          syncRevision: (previous?.syncRevision ?? 0) + 1,
+          syncRevision:
+            Math.max(
+              Number(previous?.syncRevision ?? 0),
+              Number(state.syncQueue[bookId]?.revision ?? 0),
+            ) + 1,
         };
+        delete state.syncQueue[bookId];
       }
       return true;
     };
@@ -10490,7 +10530,7 @@ export async function restoreReadingNotesBackupForCatalog(
       }
       if (!isEpochActive()) return null;
 
-      const readingStateTasks: capTask[] = [];
+      const readingStateTasks: NativeStatementUnit[] = [];
       const restoredPositionBookIds = new Set<string>();
       for (const book of remapped.backup.books) {
         if (!activeBookIds.has(book.bookId) || !book.readingState) continue;
@@ -10499,7 +10539,7 @@ export async function restoreReadingNotesBackupForCatalog(
           !currentUpdatedAt ||
           isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentUpdatedAt)
         ) {
-          readingStateTasks.push(
+          readingStateTasks.push([
             createReadingStateTask(
               book.bookId,
               book.readingState.cfi,
@@ -10509,7 +10549,11 @@ export async function restoreReadingNotesBackupForCatalog(
               book.readingState.localUpdatedAt,
               false,
             ),
-          );
+            {
+              statement: 'DELETE FROM sync_queue WHERE book_id=?',
+              values: [book.bookId],
+            },
+          ]);
           restoredPositionBookIds.add(book.bookId);
         }
       }

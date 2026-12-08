@@ -754,7 +754,26 @@ it('reports pending and failed browser sync work for recovery UI', async () => {
         { ...existingBook, id: 'book-1' },
         { ...existingBook, id: 'book-2' },
       ],
-      readingState: {},
+      readingState: {
+        'book-1': {
+          cfi: 'cfi-1',
+          xpath: null,
+          percentage: 0.1,
+          localUpdatedAt: '2026-09-07T00:00:01.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+        },
+        'book-2': {
+          cfi: 'cfi-2',
+          xpath: null,
+          percentage: 0.2,
+          localUpdatedAt: '2026-09-07T00:00:02.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+        },
+      },
       syncQueue: {
         'book-1': {
           bookId: 'book-1',
@@ -802,7 +821,28 @@ it('routes browser progress queues through current books and ignores orphaned ro
     JSON.stringify({
       serverConfig: { id: 'server' },
       books: [existingBook, otherBook],
-      readingState: {},
+      readingState: {
+        [existingBook.id]: {
+          cfi: 'cfi-existing',
+          xpath: null,
+          percentage: 0.2,
+          localUpdatedAt: '2026-09-07T00:00:00.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+          syncRevision: 1,
+        },
+        [otherBook.id]: {
+          cfi: 'cfi-other',
+          xpath: null,
+          percentage: 0.8,
+          localUpdatedAt: '2026-09-07T00:00:02.000Z',
+          syncedLocalUpdatedAt: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+          syncRevision: 2,
+        },
+      },
       syncQueue: {
         [existingBook.id]: {
           bookId: existingBook.id,
