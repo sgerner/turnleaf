@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
+- fix(reader): patch scroll state, seams, and vertical link bucketing
 - fix(reader): add Turnleaf continuous scroll view manager and separate scroll axis
 
 ## 0.10.0
