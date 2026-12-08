@@ -3,6 +3,9 @@
 ## Unreleased
 
 - refactor(reader): extract shared section match scanner helper
+- fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
+- fix(reader): patch scroll state, seams, and vertical link bucketing
 
 ## 0.10.0
 
