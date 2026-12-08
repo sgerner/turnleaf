@@ -1268,4 +1268,130 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       preStartupHarness.cleanup();
     }
   });
+
+  it('starts in and switches between column and flow layouts without unhandled epub.js Rendition.start teardown errors', async () => {
+    const unhandledErrors: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledErrors.push(reason);
+    };
+    const onWindowError = (event: ErrorEvent) => {
+      unhandledErrors.push(event.error ?? event.message);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+    window.addEventListener('error', onWindowError);
+
+    const flushAnimationFrames = async () => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+    };
+
+    const wideHarness = installRealEpubJsDomHarness(epubBytes, {
+      shellWidth: 1280,
+      shellHeight: 800,
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+    });
+    const shell = document.createElement('div');
+    shell.className = 'reader-shell';
+    const viewport = document.createElement('div');
+    viewport.className = 'reader-viewport';
+    shell.append(viewport);
+    document.body.append(shell);
+
+    try {
+      // 1. Start directly in paginated 'single' column on wide screen -> 588px single column
+      const singleStartSession = new ReaderSession(wideHarness.epubUrl);
+      await singleStartSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, columns: 'single', flow: 'paginated' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(viewport)?.style.columnWidth).toBe('588px');
+      });
+
+      // Switch in-session: paginated single -> scrolled -> back to paginated single -> paginated two
+      singleStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'single',
+        flow: 'scrolled',
+      });
+      await vi.waitFor(() => {
+        const container = viewport.querySelector<HTMLElement>('.epub-container');
+        expect(container?.style.width).toBe('588px');
+        expect(getActiveIframeBody(viewport)?.textContent).toContain('Chapter 1');
+      });
+
+      singleStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'single',
+        flow: 'paginated',
+      });
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(viewport)?.style.columnWidth).toBe('588px');
+      });
+
+      singleStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'two',
+        flow: 'paginated',
+      });
+      await vi.waitFor(() => {
+        expect(getActiveIframeBody(viewport)?.style.columnWidth).toBe('540px');
+      });
+
+      // Trigger rapid flow swaps and immediately destroy before Rendition.start's rAF fires
+      singleStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'two',
+        flow: 'scrolled',
+      });
+      singleStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'single',
+        flow: 'paginated',
+      });
+      singleStartSession.destroy();
+      await flushAnimationFrames();
+
+      // 2. Start directly in 'scrolled' mode and tear down immediately after switching to paginated
+      viewport.innerHTML = '';
+      const scrolledStartSession = new ReaderSession(wideHarness.epubUrl);
+      await scrolledStartSession.open(
+        viewport,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, columns: 'single', flow: 'scrolled' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await vi.waitFor(() => {
+        const container = viewport.querySelector<HTMLElement>('.epub-container');
+        expect(container?.style.width).toBe('588px');
+      });
+      scrolledStartSession.applyAppearance({
+        ...defaultAppearance,
+        columns: 'single',
+        flow: 'paginated',
+      });
+      scrolledStartSession.destroy();
+      await flushAnimationFrames();
+
+      expect(unhandledErrors).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      window.removeEventListener('error', onWindowError);
+      shell.remove();
+      wideHarness.cleanup();
+    }
+  });
 });

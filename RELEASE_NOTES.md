@@ -2,7 +2,9 @@
 
 ## Unreleased
 
+- fix(reader): integrate #590 in-session flow swap and stop rendition queue on teardown
 - feat(reader): add paginated column preference to reading appearance
+- fix(reader): implement in-session continuous scroll engine and single-column layout
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
