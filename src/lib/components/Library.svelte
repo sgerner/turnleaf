@@ -1278,8 +1278,11 @@
   let downloadCommitting = $state(false);
   let openWork: Promise<void> | null = null;
   let downloadWork: Promise<void> | null = null;
-  let openingBookId: string | null = null;
-  let openingBookStartedDownloaded = false;
+  let openingBookId = $state<string | null>(null);
+  let openingBookStartedDownloaded = $state(false);
+  const showOpeningBanner = $derived(
+    resolvingOpenProgress && (openingBookStartedDownloaded || !downloadActive),
+  );
   let openGeneration = $state(0);
   let localProgressWriteGeneration = 0;
   let readingSessionSeq = 0;
@@ -2483,6 +2486,20 @@
       layoutMetricsDirty = true;
       scheduleVirtualWindow();
     });
+  });
+
+  let observedStickyBannerKey = '';
+  $effect(() => {
+    const nextKey = `${showOpeningBanner ? '1' : '0'}:${downloadingBookId ? '1' : '0'}`;
+    if (nextKey === observedStickyBannerKey) return;
+    const hadKey = observedStickyBannerKey !== '';
+    observedStickyBannerKey = nextKey;
+    if (hadKey) {
+      untrack(() => {
+        layoutMetricsDirty = true;
+        scheduleVirtualWindow();
+      });
+    }
   });
 
   $effect(() => {
@@ -7911,7 +7928,7 @@
                 return progress;
               } catch (cause) {
                 if (
-                  !downloadActive &&
+                  downloadingBookId !== book.id &&
                   !isCancelled() &&
                   !probe.signal.aborted &&
                   disconnectRevision === probeGeneration &&
@@ -7925,7 +7942,7 @@
           ]);
           if (
             timedOut &&
-            !downloadActive &&
+            downloadingBookId !== book.id &&
             !isCancelled() &&
             disconnectRevision === probeGeneration
           ) {
@@ -8010,6 +8027,11 @@
     try {
       const canPreemptUncommittedOpenDownload = () =>
         Boolean(book.downloadPath) && hasUncommittedOpenDownload(book.id);
+      const canPreemptStalledDownloadedOpen = () =>
+        Boolean(book.downloadPath) &&
+        resolvingOpenProgress &&
+        openingBookStartedDownloaded &&
+        openingBookId !== book.id;
       const canEnterOpen = () => {
         const openWaitingOnDownloadProbe =
           resolvingOpenProgress &&
@@ -8022,6 +8044,7 @@
           conflict ||
           (resolvingOpenProgress &&
             !canPreemptUncommittedOpenDownload() &&
+            !canPreemptStalledDownloadedOpen() &&
             (Boolean(book.downloadPath) || !openWaitingOnDownloadProbe)) ||
           deletingServer ||
           localAccessBlocked ||
@@ -8071,6 +8094,8 @@
       }
       if (canPreemptUncommittedOpenDownload()) {
         activeDownloadController?.abort();
+        cancelActiveOpen();
+      } else if (canPreemptStalledDownloadedOpen()) {
         cancelActiveOpen();
       }
       const controller = new AbortController();
@@ -12547,7 +12572,7 @@
         downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
       {#if showDownloadControls || showRetryControl}
         <div
-          class="pointer-events-none flex flex-wrap items-center gap-2 {barClass}"
+          class="pointer-events-none flex flex-wrap items-center {barClass}"
           data-card-transfer-bar
         >
           {#if showDownloadControls}
@@ -12603,8 +12628,12 @@
       {/if}
     {/snippet}
 
-    {#snippet cardActionsButton(book: BookRecord, bookIndex: number)}
-      <div class="absolute right-3 top-3 z-20 flex items-center">
+    {#snippet cardActionsButton(
+      book: BookRecord,
+      bookIndex: number,
+      containerClass = 'absolute right-3 top-3 z-20 flex items-center',
+    )}
+      <div class={containerClass}>
         <button
           class="btn btn-sm preset-tonal-tertiary h-11 w-11 !p-0 shadow-md"
           type="button"
@@ -13198,51 +13227,6 @@
           {offlineMessage}
         </div>
       {/if}
-      {#if resolvingOpenProgress && !downloadActive}
-        <div class="alert preset-tonal-surface mt-4 flex flex-wrap items-center gap-3">
-          <p role="status">{t('library.openingDownloadedBook')}</p>
-          {#if openProgressProbe}
-            <button
-              type="button"
-              class="btn min-h-11 preset-tonal-primary"
-              onclick={() => openProgressProbe?.abort()}
-            >
-              {t('library.openOffline')}
-            </button>
-          {/if}
-        </div>
-      {/if}
-      {#if downloadingBookId}
-        <div
-          class="alert preset-tonal-surface sticky top-0 z-20 mt-4 flex flex-wrap items-center justify-between gap-3"
-          data-banner="active-download"
-          role="status"
-          transition:fade
-        >
-          <p class="min-w-0 flex-1">
-            {t('library.msg.downloadingBook', { title: activeDownloadBook?.title ?? '' })}
-          </p>
-          <div class="flex shrink-0 items-center gap-2">
-            {@render downloadProgressBar(
-              activeDownloadBook,
-              'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
-            )}
-            <span class="min-w-8 text-right text-xs tabular-nums">
-              {downloadPercent === null ? '…' : `${downloadPercent}%`}
-            </span>
-            {#if downloadCardCancellable && !downloadCommitting && activeDownloadBook}
-              <button
-                class="btn btn-sm preset-tonal-surface min-h-11"
-                type="button"
-                onclick={() => cancelActiveDownload(activeDownloadBook.title)}
-                aria-label={t('bookLabels.cancelDownloadFor', { title: activeDownloadBook.title })}
-              >
-                {t('common.cancel')}
-              </button>
-            {/if}
-          </div>
-        </div>
-      {/if}
       {#if downloadFailureBook}
         <div
           class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
@@ -13389,6 +13373,61 @@
       {/if}
     </div>
 
+    {#if showOpeningBanner || downloadingBookId}
+      <div class="sticky top-0 z-20 mt-4 flex flex-col gap-3" data-sticky-banners>
+        {#if showOpeningBanner}
+          <div
+            class="alert preset-tonal-surface flex flex-wrap items-center gap-3 shadow-md"
+            data-banner="opening-book"
+          >
+            <p role="status">{t('library.openingDownloadedBook')}</p>
+            {#if openProgressProbe}
+              <button
+                type="button"
+                class="btn min-h-11 preset-tonal-primary"
+                onclick={() => openProgressProbe?.abort()}
+              >
+                {t('library.openOffline')}
+              </button>
+            {/if}
+          </div>
+        {/if}
+        {#if downloadingBookId}
+          <div
+            class="alert preset-tonal-surface flex flex-wrap items-center justify-between gap-3 shadow-md"
+            data-banner="active-download"
+            role="status"
+            transition:fade
+          >
+            <p class="min-w-0 flex-1">
+              {t('library.msg.downloadingBook', { title: activeDownloadBook?.title ?? '' })}
+            </p>
+            <div class="flex shrink-0 items-center gap-2">
+              {@render downloadProgressBar(
+                activeDownloadBook,
+                'h-2 w-24 overflow-hidden rounded-full bg-surface-300-700',
+              )}
+              <span class="min-w-8 text-right text-xs tabular-nums">
+                {downloadPercent === null ? '…' : `${downloadPercent}%`}
+              </span>
+              {#if downloadCardCancellable && !downloadCommitting && activeDownloadBook}
+                <button
+                  class="btn btn-sm preset-tonal-surface min-h-11"
+                  type="button"
+                  onclick={() => cancelActiveDownload(activeDownloadBook.title)}
+                  aria-label={t('bookLabels.cancelDownloadFor', {
+                    title: activeDownloadBook.title,
+                  })}
+                >
+                  {t('common.cancel')}
+                </button>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
+
     {#if loading || (displayableBooks.length === 0 && refreshing)}
       <div
         id="library-results"
@@ -13523,11 +13562,14 @@
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
               {@const bookSize = formatBookFileSize(book, getResolvedLocale())}
+              {@const isOpeningBook =
+                resolvingOpenProgress && openingBookId === book.id && downloadingBookId !== book.id}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
                 data-book-id={book.id}
                 data-book-index={bookIndex}
+                aria-busy={isOpeningBook ? 'true' : undefined}
                 oncontextmenu={(event) => {
                   event.preventDefault();
                   openMenu(book);
@@ -13537,7 +13579,7 @@
                   <div class="library-list-card group relative">
                     {@render cardOpenButton(book, bookIndex, false)}
                     <div
-                      class="library-list-card-inner preset-tonal-surface pointer-events-none relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="library-list-card-inner preset-tonal-surface pointer-events-none relative flex min-h-24 items-center gap-4 rounded-lg p-3 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
                         {#if bookCover}
@@ -13586,6 +13628,24 @@
                             {t('library.updateAvailable')}
                           </p>
                         {/if}
+                        {#if isOpeningBook}
+                          <p
+                            class="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-primary-700-300"
+                            data-opening-indicator
+                          >
+                            <svg
+                              aria-hidden="true"
+                              viewBox="0 0 24 24"
+                              class="h-3.5 w-3.5 shrink-0 animate-spin"
+                            >
+                              <path
+                                fill="currentColor"
+                                d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
+                              />
+                            </svg>
+                            <span>{t('library.openingDownloadedBook')}</span>
+                          </p>
+                        {/if}
                         {#if downloadingBookId === book.id}
                           {@render downloadProgressBar(
                             book,
@@ -13596,10 +13656,14 @@
                           book,
                           'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
                         )}
-                        {@render cardTransferControls(book, bookIndex, 'relative z-20 mt-2')}
+                        {@render cardTransferControls(book, bookIndex, 'relative z-20 mt-2 gap-2')}
                       </div>
+                      {@render cardActionsButton(
+                        book,
+                        bookIndex,
+                        'library-list-card-actions pointer-events-auto relative z-10 shrink-0 flex items-center',
+                      )}
                     </div>
-                    {@render cardActionsButton(book, bookIndex)}
                   </div>
                 {:else}
                   <div class="group relative">
@@ -13634,11 +13698,24 @@
                             />
                           </svg>
                         </span>
+                      {:else if isOpeningBook}
+                        <span
+                          class="badge-icon preset-filled-primary-600-400 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
+                          data-opening-indicator
+                          aria-hidden="true"
+                        >
+                          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 animate-spin">
+                            <path
+                              fill="currentColor"
+                              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
+                            />
+                          </svg>
+                        </span>
                       {/if}
                       {@render cardTransferControls(
                         book,
                         bookIndex,
-                        'absolute inset-x-2 bottom-3 z-20 justify-end',
+                        'absolute inset-x-1.5 bottom-3 z-20 justify-end gap-1.5',
                       )}
                       {@render readingProgressBar(
                         book,
@@ -15156,10 +15233,15 @@
     .library-list-card-inner {
       flex-wrap: wrap;
       align-items: flex-start;
-      padding-right: 0.75rem;
+    }
+
+    .library-list-card-actions {
+      order: 2;
+      margin-left: auto;
     }
 
     .library-list-card-body {
+      order: 3;
       flex-basis: 100%;
     }
   }

@@ -2922,4 +2922,294 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
       percentage: 0.88,
     });
   });
+
+  it('pins sticky Open offline outside libraryChrome during concurrent downloads, marks opening card busy, and marks Kavita unreachable on unrelated probe timeout', async () => {
+    const downloadingBook: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:10',
+      seriesId: 1,
+      chapterId: 10,
+      title: 'Background Download Book',
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    const downloadedBookA: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:2:20',
+      seriesId: 2,
+      chapterId: 20,
+      title: 'Downloaded Book Alpha',
+      downloadPath: 'books/server-1-2-20.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    const downloadedBookB: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:3:30',
+      seriesId: 3,
+      chapterId: 30,
+      title: 'Downloaded Book Beta',
+      downloadPath: 'books/server-1-3-30.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    await reconcileBooks(server.id, [downloadingBook, downloadedBookA, downloadedBookB]);
+
+    const downloadStarted = deferred<void>();
+    const downloadGate = deferred<DownloadedBookFile>();
+    downloadEpubMock.mockImplementationOnce(async () => {
+      downloadStarted.resolve();
+      return downloadGate.promise;
+    });
+    verifyDownloadedEpubMock.mockImplementation(async (path) => ({
+      relativePath: path,
+      nativeUri: `file:///${path}`,
+      webViewUrl: `blob:${path}`,
+      size: 2048,
+    }));
+
+    const progressSignals: Array<{ chapterId: string | null; signal?: AbortSignal | undefined }> =
+      [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Reader/get-progress') {
+        progressSignals.push({
+          chapterId: url.searchParams.get('chapterId'),
+          signal: init?.signal ?? undefined,
+        });
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([
+          seriesListItem(downloadingBook),
+          seriesListItem(downloadedBookA),
+          seriesListItem(downloadedBookB),
+        ]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        const book =
+          seriesId === 2 ? downloadedBookA : seriesId === 3 ? downloadedBookB : downloadingBook;
+        return jsonResponse(seriesDetailPayload(book));
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 3);
+
+    // Start a background download via the Book Actions menu on downloadingBook.
+    const downloadCard = target.querySelector<HTMLElement>(
+      `article[data-book-id="${downloadingBook.id}"]`,
+    )!;
+    downloadCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    flushSync();
+    const downloadMenuButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.includes('Download for offline'),
+    );
+    expect(downloadMenuButton).toBeDefined();
+    downloadMenuButton!.click();
+    flushSync();
+    await downloadStarted.promise;
+
+    const main = target.querySelector<HTMLElement>('main')!;
+    const libraryChrome = main.firstElementChild as HTMLElement;
+    const stickyContainer = main.querySelector<HTMLElement>('[data-sticky-banners]')!;
+    expect(stickyContainer).not.toBeNull();
+    expect(libraryChrome.contains(stickyContainer)).toBe(false);
+    expect(stickyContainer.className).toContain('sticky');
+    expect(stickyContainer.className).toContain('top-0');
+    expect(stickyContainer.className).toContain('z-20');
+    expect(stickyContainer.querySelector('[data-banner="active-download"]')).not.toBeNull();
+    expect(stickyContainer.querySelector('[data-banner="opening-book"]')).toBeNull();
+
+    // Tap downloadedBookA while downloadingBook is actively downloading ->
+    // sticky Open offline banner appears alongside active-download, and card A is aria-busy with [data-opening-indicator].
+    const cardA = target.querySelector<HTMLElement>(
+      `article[data-book-id="${downloadedBookA.id}"]`,
+    )!;
+    cardA.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() =>
+      Boolean(
+        [...stickyContainer.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === 'Open offline',
+        ),
+      ),
+    );
+    expect(stickyContainer.querySelector('[data-banner="opening-book"]')).not.toBeNull();
+    expect(cardA.getAttribute('aria-busy')).toBe('true');
+    expect(cardA.querySelector('[data-opening-indicator]')).not.toBeNull();
+    expect(stickyContainer.querySelector('[data-banner="active-download"]')).not.toBeNull();
+    const openOfflineBtn = [...stickyContainer.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Open offline',
+    );
+    expect(openOfflineBtn).toBeDefined();
+
+    // Tapping downloadedBookB while downloadedBookA is stalled cancels A's probe without aborting downloadingBook's download.
+    const cardB = target.querySelector<HTMLElement>(
+      `article[data-book-id="${downloadedBookB.id}"]`,
+    )!;
+    cardB.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+    flushSync();
+
+    await waitForCondition(() => progressSignals.length >= 2);
+    expect(progressSignals[0]?.chapterId).toBe('20');
+    expect(progressSignals[0]?.signal?.aborted).toBe(true);
+    expect(progressSignals[1]?.chapterId).toBe('30');
+    expect(cardA.getAttribute('aria-busy')).toBeNull();
+    expect(cardA.querySelector('[data-opening-indicator]')).toBeNull();
+    expect(cardB.getAttribute('aria-busy')).toBe('true');
+    expect(cardB.querySelector('[data-opening-indicator]')).not.toBeNull();
+    expect(stickyContainer.querySelector('[data-banner="active-download"]')).not.toBeNull();
+
+    // Clicking Open offline opens downloadedBookB immediately.
+    const openOfflineBtnB = [...stickyContainer.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Open offline',
+    )!;
+    openOfflineBtnB.click();
+    await waitForCondition(() => openedBookUrls.includes(`blob:${downloadedBookB.downloadPath}`));
+
+    // Finish background download so cleanup settles cleanly.
+    downloadGate.resolve(downloadedFileFixture);
+  });
+
+  it('marks Kavita unreachable when a downloaded book probe times out while another book is downloading', async () => {
+    const downloadingBook: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:10',
+      seriesId: 1,
+      chapterId: 10,
+      title: 'Background Download Book',
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    const downloadedBook: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:2:20',
+      seriesId: 2,
+      chapterId: 20,
+      title: 'Downloaded Timeout Book',
+      downloadPath: 'books/server-1-2-20.epub',
+      downloadStatus: 'available',
+      fileSize: 2048,
+    };
+    await reconcileBooks(server.id, [downloadingBook, downloadedBook]);
+
+    const downloadStarted = deferred<void>();
+    const downloadGate = deferred<DownloadedBookFile>();
+    downloadEpubMock.mockImplementationOnce(async () => {
+      downloadStarted.resolve();
+      return downloadGate.promise;
+    });
+    verifyDownloadedEpubMock.mockResolvedValue({
+      relativePath: downloadedBook.downloadPath!,
+      nativeUri: `file:///${downloadedBook.downloadPath}`,
+      webViewUrl: `blob:${downloadedBook.downloadPath}`,
+      size: 2048,
+    });
+
+    let progressFetchCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Reader/get-progress') {
+        progressFetchCount += 1;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          );
+        });
+      }
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(downloadingBook), seriesListItem(downloadedBook)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        return jsonResponse(seriesDetailPayload(seriesId === 2 ? downloadedBook : downloadingBook));
+      }
+      return jsonResponse({});
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+
+    // Start background download on downloadingBook.
+    target
+      .querySelector<HTMLElement>(
+        `article[data-book-id="${downloadingBook.id}"] [data-book-actions]`,
+      )!
+      .click();
+    flushSync();
+    const downloadMenuButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.includes('Download for offline'),
+    )!;
+    downloadMenuButton.click();
+    flushSync();
+    await downloadStarted.promise;
+
+    // Open downloadedBook while downloadingBook is downloading; advance past 1,500ms timeout.
+    vi.useFakeTimers();
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${downloadedBook.id}"] [data-book-open]`,
+      )!
+      .click();
+    flushSync();
+
+    await vi.advanceTimersByTimeAsync(1_600);
+    vi.useRealTimers();
+
+    await waitForCondition(() => openedBookUrls.includes(`blob:${downloadedBook.downloadPath}`));
+    expect(progressFetchCount).toBe(1);
+
+    // Close Reader and reopen downloadedBook: Kavita was marked unreachable, so no second stalled probe is sent.
+    await waitForCondition(() =>
+      Boolean(
+        target.querySelector<HTMLButtonElement>(
+          'button[aria-label="Back to library"], button[aria-label="Show reading controls"]',
+        ),
+      ),
+    );
+    const showControlsButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show reading controls"]',
+    );
+    if (showControlsButton) {
+      showControlsButton.click();
+      flushSync();
+    }
+    await waitForCondition(() =>
+      Boolean(target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')),
+    );
+    const backButton = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Back to library"]',
+    );
+    expect(backButton).toBeDefined();
+    backButton!.click();
+    flushSync();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 2);
+
+    target
+      .querySelector<HTMLButtonElement>(
+        `article[data-book-id="${downloadedBook.id}"] [data-book-open]`,
+      )!
+      .click();
+    flushSync();
+    await waitForCondition(() => openedBookUrls.length === 2);
+    expect(progressFetchCount).toBe(1);
+
+    downloadGate.resolve(downloadedFileFixture);
+  });
 });

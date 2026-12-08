@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(library): contain card download controls and pin offline escape
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
