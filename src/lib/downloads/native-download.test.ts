@@ -87,6 +87,7 @@ import {
   deleteDownloadedEpub,
   downloadEpub,
   EpubTransferError,
+  getCoverCacheStorageBytes,
   hasRasterCoverSignature,
   isServerBookDownloadPath,
   isServerBookFileName,
@@ -3305,5 +3306,145 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     expect(session.targetPath).toMatch(/^books\/primary-1-10\.dl-[a-z0-9-]+\.epub$/i);
     expect(sessionFile.relativePath).toBe(session.targetPath);
     expect(sessionFile.relativePath).not.toBe(downloaded.relativePath);
+  });
+
+  it('classifies OS-PLUG-FLTR-0012, iOS NSFileWriteOutOfSpaceError, ENOSPC/EDQUOT, and QuotaExceededError as non-retryable storageFull without retrying', async () => {
+    const cases: Array<{ label: string; error: unknown }> = [
+      {
+        label: 'Android OS-PLUG-FLTR-0012',
+        error: { code: 'OS-PLUG-FLTR-0012', message: 'Insufficient storage space on device.' },
+      },
+      {
+        label: 'iOS NSFileWriteOutOfSpaceError wrapped in OS-PLUG-FLTR-0011',
+        error: {
+          code: 'OS-PLUG-FLTR-0011',
+          message: 'Error Domain=NSCocoaErrorDomain Code=640 NSFileWriteOutOfSpaceError',
+        },
+      },
+      {
+        label: 'POSIX ENOSPC',
+        error: Object.assign(new Error('write ENOSPC: no space left on device'), {
+          code: 'ENOSPC',
+        }),
+      },
+      {
+        label: 'POSIX EDQUOT',
+        error: Object.assign(new Error('EDQUOT: disk quota exceeded'), {
+          code: 'EDQUOT',
+        }),
+      },
+      {
+        label: 'QuotaExceededError DOMException',
+        error: new DOMException('Quota exceeded', 'QuotaExceededError'),
+      },
+    ];
+
+    for (const testCase of cases) {
+      vi.mocked(FileTransfer.downloadFile).mockClear();
+      vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce(testCase.error);
+
+      let caught: unknown = null;
+      try {
+        await downloadEpub(
+          'https://books.example.com/api/Download/chapter?chapterId=99',
+          'secret',
+          'storage-full-book',
+          undefined,
+          'https://books.example.com',
+        );
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught, testCase.label).toBeInstanceOf(EpubTransferError);
+      const transferError = caught as EpubTransferError;
+      expect(transferError.storageFull, testCase.label).toBe(true);
+      expect(transferError.connectionFailed, testCase.label).toBe(false);
+      expect(transferError.status, testCase.label).toBeUndefined();
+      expect(FileTransfer.downloadFile, testCase.label).toHaveBeenCalledTimes(1);
+    }
+
+    // Cover downloads also map storage-full failures to CoverTransferError with storageFull=true and connectionFailed=false.
+    vi.mocked(FileTransfer.downloadFile).mockClear();
+    vi.mocked(FileTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0012',
+      message: 'Insufficient storage space on device.',
+    });
+    let coverCaught: unknown = null;
+    try {
+      await cacheCover(
+        ['https://books.example.com/api/Image/series-cover?seriesId=5'],
+        'secret',
+        'series:5',
+        undefined,
+        'primary',
+        true,
+        'https://books.example.com',
+      );
+    } catch (error) {
+      coverCaught = error;
+    }
+    expect(coverCaught).toBeInstanceOf(CoverTransferError);
+    expect((coverCaught as CoverTransferError).storageFull).toBe(true);
+    expect((coverCaught as CoverTransferError).connectionFailed).toBe(false);
+  });
+
+  it('maps post-download renameDataPath out-of-space failures to non-retryable EpubTransferError with storageFull', async () => {
+    const sampleEpub = readFileSync('dev/kavita/data/Books/lorem-ipsum.epub');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async () => {
+      native.body = sampleEpub;
+      return {} as never;
+    });
+    vi.mocked(Filesystem.rename).mockRejectedValueOnce(
+      Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }),
+    );
+
+    let caught: unknown = null;
+    try {
+      await downloadEpub(
+        'https://books.example.com/api/Download/chapter?chapterId=101',
+        'secret',
+        'rename-enospc',
+        undefined,
+        'https://books.example.com',
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(EpubTransferError);
+    const transferError = caught as EpubTransferError;
+    expect(transferError.storageFull).toBe(true);
+    expect(transferError.connectionFailed).toBe(false);
+    expect(FileTransfer.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('exports cover cache byte totals from coverDirectoryIndexes lazily and resets to 0 after clearCoverCache', async () => {
+    await clearCoverCache('cover-bytes-ns');
+    vi.mocked(Filesystem.readdir).mockClear();
+
+    vi.mocked(Filesystem.readdir).mockResolvedValueOnce({
+      files: [
+        { name: 'series-1.img', type: 'file', size: 120_000, mtime: 1000, uri: 'file:///1' },
+        { name: 'series-2.img', type: 'file', size: 280_000, mtime: 2000, uri: 'file:///2' },
+        { name: 'series-3.img.partial', type: 'file', size: 99_000, mtime: 3000, uri: 'file:///3' },
+      ],
+    } as never);
+
+    // First call lazily indexes covers/cover-bytes-ns via readdir.
+    const firstTotal = await getCoverCacheStorageBytes('cover-bytes-ns');
+    expect(firstTotal).toBe(400_000);
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+
+    // Second call serves from coverDirectoryIndexes without touching Filesystem.readdir again.
+    const cachedTotal = await getCoverCacheStorageBytes('cover-bytes-ns');
+    expect(cachedTotal).toBe(400_000);
+    expect(Filesystem.readdir).toHaveBeenCalledTimes(1);
+
+    // Clearing cover cache invalidates the index; subsequent lookup sees empty/missing dir -> 0.
+    await clearCoverCache('cover-bytes-ns');
+    vi.mocked(Filesystem.readdir).mockRejectedValueOnce({ code: 'OS-PLUG-FILE-0008' });
+    const afterClear = await getCoverCacheStorageBytes('cover-bytes-ns');
+    expect(afterClear).toBe(0);
   });
 });

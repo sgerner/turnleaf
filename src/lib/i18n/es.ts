@@ -276,6 +276,7 @@ export const es: PartialMessages = {
   'library.sortAuthor': 'Autor',
   'library.sortRecent': 'Leídos recientemente',
   'library.sortAdded': 'Añadidos recientemente',
+  'library.sortSize': 'Tamaño de archivo',
   'library.sortSequence': 'Orden de la lista de lectura',
   'library.shelvesAriaLabel': 'Estantes de la biblioteca',
   'library.shelfAll': 'Todos los libros',
@@ -391,6 +392,8 @@ export const es: PartialMessages = {
   'library.msg.downloadValidationFailed': 'El archivo descargado no es un archivo EPUB válido.',
   'library.msg.downloadTransferFailed': 'Error en la transferencia del archivo.',
   'library.msg.downloadSaveFailed': 'Turnleaf no pudo guardar el libro en este dispositivo.',
+  'library.msg.downloadStorageFull':
+    'No hay suficiente espacio de almacenamiento en este dispositivo para guardar este libro. Libera espacio e inténtalo de nuevo.',
   'library.msg.downloadCleanupFailed':
     'Turnleaf no pudo guardar el libro ni eliminar su archivo local. Reintenta la limpieza.',
   'library.msg.downloadStatusUnconfirmed':
@@ -459,7 +462,8 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
-  'bookActions.savedOnThisDevice': 'Guardado en este dispositivo',
+  'bookActions.savedOnThisDevice':
+    'El progreso de los capítulos con varios EPUB se guarda en este dispositivo.',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
   'bookActions.filterBySeries': 'Filtrar por serie: {series}',
   'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
@@ -478,6 +482,14 @@ export const es: PartialMessages = {
     'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
   'library.confirm.removePermanentTitle': '¿Eliminar «{title}» permanentemente?',
   'library.confirm.removePermanentBody':
     'Kavita ya no ofrece este libro, por lo que Turnleaf no puede volver a descargar este EPUB. Eliminar la única copia local elimina este libro permanentemente de tu biblioteca.',
@@ -577,7 +589,10 @@ export const es: PartialMessages = {
   'settings.clearCoverCache': 'Borrar caché de portadas',
   'settings.removeAllDownloads': 'Eliminar todos los libros descargados',
   'settings.downloadedStorage': 'Espacio de descargas',
+  'settings.coverCacheStorage': 'Caché de portadas',
+  'settings.totalStorage': 'Almacenamiento local total',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'Actualizaciones de la aplicación',
   'settings.updatesDescription':
     'Versión instalada: {version}. Comprueba GitHub Releases para buscar un APK de Android firmado más reciente.',
@@ -653,6 +668,8 @@ export const es: PartialMessages = {
   'reader.toolbar.searchTitle': 'Buscar en este libro',
   'reader.toolbar.search': 'Buscar',
   'reader.toolbar.syncTitle': 'Sincronizar última posición de lectura',
+  'reader.toolbar.syncLocalOnlyTitle':
+    'El progreso de los capítulos con varios EPUB se guarda en este dispositivo',
   'reader.toolbar.sync': 'Sincronizar',
   'reader.showReadingDetails': 'Mostrar detalles de lectura',
   'reader.hideReadingDetails': 'Ocultar detalles de lectura',
@@ -774,6 +791,9 @@ export const es: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Los cambios de página recientes aparecerán aquí.',
   'reader.bookmarks.currentPage': 'página actual',
   'reader.bookmarks.markdownHeading': 'Marcadores de {title}',
+  'reader.bookmarks.searchLabel': 'Buscar marcadores',
+  'reader.bookmarks.searchPlaceholder': 'Buscar marcadores, fragmentos o capítulos',
+  'reader.bookmarks.noMatches': 'Ningún marcador coincide con tus filtros.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Resaltados y notas',
@@ -851,6 +871,13 @@ export const es: PartialMessages = {
   'reader.error.readerProblem': 'Problema del lector',
   'reader.error.epubOpenFailed':
     'No se pudo abrir este EPUB. La descarga puede estar incompleta o dañada.',
+  'reader.error.epubOpenTimedOut': 'Se agotó el tiempo de espera al abrir este EPUB.',
+  'reader.error.epubStartupDisplayFailed':
+    'Este EPUB no pudo terminar de mostrar su página inicial.',
+  'reader.error.epubXmlParseFailed':
+    'No se pudo mostrar este capítulo porque su marcado XHTML no es válido.',
+  'reader.error.epubSecurityVerificationFailed':
+    'No se pudo mostrar este capítulo porque no superó la verificación de seguridad.',
   'reader.error.epubRetryFailed': 'No se pudo abrir el EPUB tras reintentar la descarga.',
   'reader.error.retryingDownload': 'Reintentando descarga…',
   'reader.error.retryDownload': 'Reintentar descarga',

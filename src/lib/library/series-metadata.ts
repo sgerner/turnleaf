@@ -1,7 +1,8 @@
 import type { BookRecord } from '../database/database';
 import { usableSequenceNumber } from '../kavita/normalization';
+import { resolveBookSizeBytes } from './book-size';
 
-export type LibrarySortOrder = 'title' | 'author' | 'recent' | 'added' | 'sequence';
+export type LibrarySortOrder = 'title' | 'author' | 'recent' | 'added' | 'size' | 'sequence';
 
 const collatorsByLocale = new Map<string, Intl.Collator>();
 
@@ -90,6 +91,17 @@ export function sortLibraryBooks(
       const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
       const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
       if (orderA !== orderB) return orderA - orderB;
+      if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
+      return (
+        compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale) ||
+        compareBooksInSeries(a, b, locale)
+      );
+    }
+
+    if (sortOrder === 'size') {
+      const sizeA = resolveBookSizeBytes(a) ?? -1;
+      const sizeB = resolveBookSizeBytes(b) ?? -1;
+      if (sizeA !== sizeB) return sizeB - sizeA;
       if (sameBookSeries(a, b)) return compareBooksInSeries(a, b, locale);
       return (
         compareNaturalText(seriesGroupLabel(a), seriesGroupLabel(b), locale) ||

@@ -826,30 +826,66 @@ describe('Library Settings reading notes backup and native export', () => {
     await flushUi();
     findButton(dialog, 'Restore pasted JSON')?.click();
 
-    // Inline confirmation card appears BEFORE any notes are written
+    // Modal confirmation dialog appears over inert Settings BEFORE any notes are written
     await vi.waitFor(() => {
-      expect(dialog.querySelector('#notes-backup-mismatch-title')?.textContent).toBe(
+      const alertDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(alertDialog?.querySelector('h2')?.textContent?.trim()).toBe(
         'Restore backup from another server or account?',
       );
     });
-    const confirmBtn = findButton(dialog, 'Restore matching books');
-    const cancelBtn = findButton(dialog, 'Cancel');
+    const alertDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const settingsBackdrop = dialog.parentElement as HTMLElement | null;
+    expect(
+      Boolean(
+        dialog.closest('[inert]') || settingsBackdrop?.inert || (dialog as HTMLElement).inert,
+      ),
+    ).toBe(true);
+    const confirmBtn = findButton(alertDialog, 'Restore matching books');
+    const cancelBtn = findButton(alertDialog, 'Cancel');
     expect(confirmBtn?.className).toContain('min-h-11');
     expect(cancelBtn?.className).toContain('min-h-11');
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
 
-    // Cancel aborts with zero writes
+    // Cancel aborts with zero writes while keeping Settings, pasted JSON, and opener focus intact
+    const restorePastedBtn = findButton(dialog, 'Restore pasted JSON');
     cancelBtn?.click();
     await flushUi();
-    expect(dialog.querySelector('#notes-backup-mismatch-title')).toBeNull();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(mismatchedPayload);
+    expect(document.activeElement).toBe(restorePastedBtn);
     expect((await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES)).size).toBe(0);
 
-    // Trigger again and confirm Restore matching books
-    findButton(dialog, 'Restore pasted JSON')?.click();
+    // Trigger again and confirm Escape closes only the modal prompt without clearing pasted JSON
+    restorePastedBtn?.click();
     await vi.waitFor(() => {
-      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+      expect(target.querySelector('[role="alertdialog"]')).not.toBeNull();
     });
-    findButton(dialog, 'Restore matching books')?.click();
+    target
+      .querySelector<HTMLElement>('[role="alertdialog"]')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    await flushUi();
+    expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(mismatchedPayload);
+    expect(document.activeElement).toBe(restorePastedBtn);
+
+    // Trigger again and confirm Restore matching books
+    restorePastedBtn?.click();
+    await vi.waitFor(() => {
+      expect(
+        findButton(
+          target.querySelector<HTMLElement>('[role="alertdialog"]')!,
+          'Restore matching books',
+        ),
+      ).not.toBeNull();
+    });
+    findButton(
+      target.querySelector<HTMLElement>('[role="alertdialog"]')!,
+      'Restore matching books',
+    )?.click();
 
     const backupSection = dialog.querySelector<HTMLElement>(
       '[aria-labelledby="library-settings-notes-backup-title"]',
@@ -934,9 +970,13 @@ describe('Library Settings reading notes backup and native export', () => {
     findButton(dialog, 'Restore pasted JSON')?.click();
 
     await vi.waitFor(() => {
-      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+      const alertDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(alertDialog && findButton(alertDialog, 'Restore matching books')).not.toBeNull();
     });
-    findButton(dialog, 'Restore matching books')?.click();
+    findButton(
+      target.querySelector<HTMLElement>('[role="alertdialog"]')!,
+      'Restore matching books',
+    )?.click();
 
     const backupSection = dialog.querySelector<HTMLElement>(
       '[aria-labelledby="library-settings-notes-backup-title"]',
@@ -1148,9 +1188,13 @@ describe('Library Settings reading notes backup and native export', () => {
     findButton(dialog, 'Restore pasted JSON')?.click();
 
     await vi.waitFor(() => {
-      expect(findButton(dialog, 'Restore matching books')).not.toBeNull();
+      const alertDialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(alertDialog && findButton(alertDialog, 'Restore matching books')).not.toBeNull();
     });
-    findButton(dialog, 'Restore matching books')?.click();
+    findButton(
+      target.querySelector<HTMLElement>('[role="alertdialog"]')!,
+      'Restore matching books',
+    )?.click();
 
     await vi.waitFor(() => {
       const card = dialog.querySelector<HTMLElement>('[data-purpose="restore-summary-card"]');

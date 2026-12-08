@@ -355,4 +355,66 @@ describe('ConfirmDialog', () => {
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     expect(onCancel).toHaveBeenCalledOnce();
   });
+
+  it('splits header and scrollable body, exposes keyboard scroll region on overflow, and forwards scroll keys', async () => {
+    mounted = mount(ConfirmDialog, {
+      target: host,
+      props: {
+        title: 'Reset local library for this server?',
+        description: 'Long warning copy that overflows on compact screens at 200% text.',
+        confirmLabel: 'Reset local data',
+        onConfirm: vi.fn(),
+        onCancel: vi.fn(),
+      },
+    });
+    await tick();
+
+    const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const header = dialog.querySelector<HTMLElement>(':scope > .confirm-dialog-header')!;
+    const body = dialog.querySelector<HTMLElement>(':scope > .confirm-dialog-body')!;
+    const footer = body.querySelector<HTMLElement>('.confirm-dialog-footer')!;
+    expect(header).not.toBeNull();
+    expect(body).not.toBeNull();
+    expect(footer).not.toBeNull();
+    expect(header.classList.contains('shrink-0')).toBe(true);
+    expect(body.hasAttribute('data-scrollable-region')).toBe(true);
+    expect(body.scrollTop).toBe(0);
+
+    // Simulate vertical overflow on body
+    Object.defineProperty(body, 'clientHeight', { configurable: true, value: 120 });
+    Object.defineProperty(body, 'scrollHeight', { configurable: true, value: 400 });
+    body.scrollTop = 0;
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => expect(body.getAttribute('tabindex')).toBe('0'));
+    expect(body.getAttribute('role')).toBe('region');
+    expect(body.getAttribute('aria-labelledby')).toBe(dialog.getAttribute('aria-labelledby'));
+    expect(body.getAttribute('data-scroll-fade-bottom')).toBe('true');
+
+    // ArrowDown from focused Cancel button forwards scroll to body
+    const cancelButton = footer.querySelector<HTMLButtonElement>('button')!;
+    cancelButton.focus();
+    const arrowDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    cancelButton.dispatchEvent(arrowDown);
+    expect(arrowDown.defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBeGreaterThan(0);
+
+    // End and Home scroll to bottom and top
+    const endEvent = new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true });
+    cancelButton.dispatchEvent(endEvent);
+    expect(endEvent.defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(280);
+
+    const homeEvent = new KeyboardEvent('keydown', {
+      key: 'Home',
+      bubbles: true,
+      cancelable: true,
+    });
+    cancelButton.dispatchEvent(homeEvent);
+    expect(homeEvent.defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(0);
+  });
 });

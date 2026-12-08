@@ -14,6 +14,13 @@
   text-rendering: optimizeLegibility;
 }
 
+:root:lang(zh-Hant) {
+  --turnleaf-font-sans:
+    'Avenir Next', Avenir, 'Segoe UI', 'PingFang TC', 'Noto Sans CJK TC', sans-serif;
+  --font-serif:
+    ui-serif, Georgia, Cambria, 'Times New Roman', Times, 'Songti TC', 'Noto Serif CJK TC', serif;
+}
+
 :root,
 [data-mode='light'] {
   color-scheme: light;

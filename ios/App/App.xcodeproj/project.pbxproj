@@ -125,6 +125,14 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				"zh-Hans",
+				"zh-Hant",
+				es,
+				fr,
+				hi,
+				pt,
+				de,
+				ja,
 				Base,
 			);
 			mainGroup = 504EC2FB1FED79650016851F;
@@ -316,7 +324,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-			MARKETING_VERSION = 0.9.0;
+			MARKETING_VERSION = 0.10.0;
 				OTHER_SWIFT_FLAGS = "$(inherited) \"-DDEBUG\"";
 				PRODUCT_BUNDLE_IDENTIFIER = app.turnleaf.reader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -340,7 +348,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-			MARKETING_VERSION = 0.9.0;
+			MARKETING_VERSION = 0.10.0;
 				PRODUCT_BUNDLE_IDENTIFIER = app.turnleaf.reader;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";

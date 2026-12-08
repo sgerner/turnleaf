@@ -186,6 +186,7 @@ export const en = {
   'library.sortAuthor': 'Author',
   'library.sortRecent': 'Recently read',
   'library.sortAdded': 'Recently added',
+  'library.sortSize': 'File size',
   'library.sortSequence': 'Reading list order',
   'library.shelvesAriaLabel': 'Library shelves',
   'library.shelfAll': 'All books',
@@ -298,6 +299,8 @@ export const en = {
   'library.msg.downloadValidationFailed': 'The downloaded file is not a valid EPUB archive.',
   'library.msg.downloadTransferFailed': 'The file transfer failed.',
   'library.msg.downloadSaveFailed': 'Turnleaf could not save the book on this device.',
+  'library.msg.downloadStorageFull':
+    'Not enough storage space on this device to save this book. Free up space and try again.',
   'library.msg.downloadCleanupFailed':
     'Turnleaf could not save the book or remove its local file. Retry cleanup.',
   'library.msg.downloadStatusUnconfirmed':
@@ -363,7 +366,7 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
-  'bookActions.savedOnThisDevice': 'Saved on this device',
+  'bookActions.savedOnThisDevice': 'Progress for multi-EPUB chapters is saved on this device.',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
   'bookActions.filterByAuthor': 'Filter by author: {author}',
@@ -382,6 +385,14 @@ export const en = {
     'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
   'library.confirm.removePermanentTitle': 'Remove “{title}” permanently?',
   'library.confirm.removePermanentBody':
     'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
@@ -481,7 +492,10 @@ export const en = {
   'settings.clearCoverCache': 'Clear cover cache',
   'settings.removeAllDownloads': 'Remove all downloaded books',
   'settings.downloadedStorage': 'Downloaded storage',
+  'settings.coverCacheStorage': 'Cover cache',
+  'settings.totalStorage': 'Total local storage',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'App updates',
   'settings.updatesDescription':
     'Installed version: {version}. Check GitHub Releases for a newer signed Android APK.',
@@ -561,6 +575,7 @@ export const en = {
   'reader.toolbar.searchTitle': 'Search this book',
   'reader.toolbar.search': 'Search',
   'reader.toolbar.syncTitle': 'Sync latest reading position',
+  'reader.toolbar.syncLocalOnlyTitle': 'Progress for multi-EPUB chapters is saved on this device',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Show reading details',
   'reader.hideReadingDetails': 'Hide reading details',
@@ -682,6 +697,9 @@ export const en = {
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
   'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
+  'reader.bookmarks.searchLabel': 'Search bookmarks',
+  'reader.bookmarks.searchPlaceholder': 'Search bookmarks, snippets, or chapters',
+  'reader.bookmarks.noMatches': 'No bookmarks match your filters.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -759,6 +777,13 @@ export const en = {
   'reader.error.readerProblem': 'Reader problem',
   'reader.error.epubOpenFailed':
     'This EPUB could not be opened. The download may be incomplete or corrupted.',
+  'reader.error.epubOpenTimedOut': 'Opening this EPUB timed out.',
+  'reader.error.epubStartupDisplayFailed':
+    'This EPUB could not finish displaying its starting page.',
+  'reader.error.epubXmlParseFailed':
+    'This chapter could not be displayed because its XHTML markup is invalid.',
+  'reader.error.epubSecurityVerificationFailed':
+    'This chapter could not be displayed because it failed safety verification.',
   'reader.error.epubRetryFailed': 'The EPUB could not be opened after retrying the download.',
   'reader.error.retryingDownload': 'Retrying download…',
   'reader.error.retryDownload': 'Retry download',

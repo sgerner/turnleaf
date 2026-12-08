@@ -10,6 +10,8 @@ export const V14_MIGRATION_VERSION = 14;
 export const V15_MIGRATION_VERSION = 15;
 export const V16_MIGRATION_VERSION = 16;
 export const SERIES_FINGERPRINTS_MIGRATION_VERSION = V16_MIGRATION_VERSION;
+export const V17_MIGRATION_VERSION = 17;
+export const BOOKMARK_METADATA_MIGRATION_VERSION = V17_MIGRATION_VERSION;
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -56,6 +58,13 @@ export const V13_SYNC_QUEUE_COLUMNS = [
 export const V14_BOOK_COLUMNS = [{ name: 'has_cover_image', definition: 'INTEGER' }] as const;
 
 export const V15_READING_STATE_COLUMNS = [{ name: 'local_synced_at', definition: 'TEXT' }] as const;
+
+export const V17_BOOKMARK_COLUMNS = [{ name: 'chapter_title', definition: 'TEXT' }] as const;
+
+export const V17_READING_HISTORY_COLUMNS = [
+  { name: 'chapter_title', definition: 'TEXT' },
+  { name: 'excerpt', definition: 'TEXT' },
+] as const;
 
 export const BOOKS_SERIES_SERVER_INDEX_NAME = 'books_series_server_idx';
 
@@ -361,6 +370,14 @@ export const migrations = [
       );
 
       ${BOOKS_SERIES_SERVER_INDEX_SQL}
+    `,
+  },
+  {
+    version: V17_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE bookmarks ADD COLUMN chapter_title TEXT;
+      ALTER TABLE reading_history ADD COLUMN chapter_title TEXT;
+      ALTER TABLE reading_history ADD COLUMN excerpt TEXT;
     `,
   },
 ] as const;

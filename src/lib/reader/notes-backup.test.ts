@@ -1289,4 +1289,75 @@ describe('reading notes backup', () => {
       normalizeSpy.mockRestore();
     }
   });
+
+  it('preserves bookmark chapter and excerpt across JSON backup restore and renders chapter + snippet in Markdown without raw filenames', () => {
+    const legacyBookmark = {
+      id: 'epubcfi(/6/4!/4/2)|OEBPS/Text/ch02.xhtml',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'OEBPS/Text/ch02.xhtml',
+      percentage: 0.36,
+      label: '36% · ch02.xhtml',
+      savedAt: '2026-09-01T10:00:00.000Z',
+    };
+    const enrichedBookmark = {
+      ...legacyBookmark,
+      chapter: 'Chapter 2: The Archive',
+      excerpt: 'Dust motes hung above the ledger table.',
+      label: 'Favorite ledger scene',
+      savedAt: '2026-09-02T10:00:00.000Z',
+    };
+    const nonCustomEnriched = {
+      id: 'epubcfi(/6/6!/4/2)|OEBPS/Text/ch03.xhtml',
+      cfi: 'epubcfi(/6/6!/4/2)',
+      href: 'OEBPS/Text/ch03.xhtml',
+      percentage: 0.64,
+      label: '64% · ch03.xhtml',
+      chapter: 'Chapter 3: Lantern Watch',
+      excerpt: 'The bell tolled across the canal.',
+      savedAt: '2026-09-03T10:00:00.000Z',
+    };
+
+    const parsed = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'server:1:2',
+          title: 'The Archive',
+          author: 'A. Writer',
+          series: null,
+          bookmarks: [enrichedBookmark, nonCustomEnriched],
+          annotations: [],
+        },
+      ]),
+    );
+    expect(parsed.books[0]?.bookmarks).toEqual([enrichedBookmark, nonCustomEnriched]);
+
+    const restore = buildRestorePreferencesUpdate(parsed, {
+      [bookmarksPreferenceKey('server:1:2')]: JSON.stringify([legacyBookmark]),
+    });
+    const restoredBookmarks = JSON.parse(
+      restore.updates.get(bookmarksPreferenceKey('server:1:2')) ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(restoredBookmarks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: legacyBookmark.id,
+          label: 'Favorite ledger scene',
+          chapter: 'Chapter 2: The Archive',
+          excerpt: 'Dust motes hung above the ledger table.',
+        }),
+        expect.objectContaining({
+          id: nonCustomEnriched.id,
+          chapter: 'Chapter 3: Lantern Watch',
+          excerpt: 'The bell tolled across the canal.',
+        }),
+      ]),
+    );
+
+    const markdown = libraryReadingNotesMarkdown(parsed.books);
+    expect(markdown).not.toContain('ch03.xhtml');
+    expect(markdown).toContain('- **Favorite ledger scene** *(Chapter 2: The Archive · 36% ·');
+    expect(markdown).toContain('  > Dust motes hung above the ledger table.');
+    expect(markdown).toContain('- **64% · Chapter 3: Lantern Watch** *(');
+    expect(markdown).toContain('  > The bell tolled across the canal.');
+  });
 });

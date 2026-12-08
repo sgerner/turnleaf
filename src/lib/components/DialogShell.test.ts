@@ -360,6 +360,7 @@ describe('DialogShell', () => {
       configurable: true,
     });
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
 
     expect(bodyContainer.hasAttribute('tabindex')).toBe(false);
     expect(bodyContainer.hasAttribute('role')).toBe(false);
@@ -371,6 +372,7 @@ describe('DialogShell', () => {
     extraParagraph.textContent = 'Additional overflowing help copy';
     bodyContainer.append(extraParagraph);
     await Promise.resolve();
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
 
     expect(bodyContainer.getAttribute('tabindex')).toBe('0');
     expect(bodyContainer.getAttribute('role')).toBe('region');
@@ -433,7 +435,7 @@ describe('DialogShell', () => {
       configurable: true,
     });
     window.dispatchEvent(new Event('resize'));
-    await Promise.resolve();
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
 
     expect(suppressed.bodyContainer.hasAttribute('tabindex')).toBe(false);
     expect(suppressed.bodyContainer.hasAttribute('role')).toBe(false);

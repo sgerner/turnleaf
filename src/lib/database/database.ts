@@ -69,6 +69,7 @@ import {
   V12_MIGRATION_VERSION,
   V14_BOOK_COLUMNS,
   V14_MIGRATION_VERSION,
+  V17_MIGRATION_VERSION,
 } from './schema';
 import {
   migrateLegacyPreferenceEntries,
@@ -2856,8 +2857,8 @@ function buildBookSchemaReconciliationStatements(
 }
 
 const LEGACY_ANNOTATION_COLUMN_COUNT = 23;
-const LEGACY_BOOKMARK_COLUMN_COUNT = 19;
-const LEGACY_HISTORY_COLUMN_COUNT = 7;
+const LEGACY_BOOKMARK_COLUMN_COUNT = 20;
+const LEGACY_HISTORY_COLUMN_COUNT = 9;
 
 function legacyAnnotationValues(record: LegacyAnnotationRecord): unknown[] {
   return [
@@ -2898,6 +2899,7 @@ function legacyBookmarkValues(record: LegacyBookmarkRecord): unknown[] {
     record.percentage,
     record.pageNumber,
     record.label,
+    record.chapterTitle,
     record.excerpt,
     record.remoteTitle,
     record.remotePageNumber,
@@ -2919,6 +2921,8 @@ function legacyHistoryValues(record: LegacyHistoryRecord): unknown[] {
     record.entry.href,
     record.entry.percentage,
     record.entry.label,
+    record.entry.chapter?.replace(/\s+/g, ' ').trim() || null,
+    record.entry.excerpt?.replace(/\s+/g, ' ').trim() || null,
     record.entry.savedAt,
   ];
 }
@@ -2960,22 +2964,68 @@ function insertLegacyAnnotationTask(record: LegacyAnnotationRecord): capTask {
   };
 }
 
-function insertLegacyBookmarkTask(record: LegacyBookmarkRecord): capTask {
+function insertLegacyBookmarkTask(record: LegacyBookmarkRecord, includeV17Columns = true): capTask {
+  if (!includeV17Columns) {
+    return {
+      statement: `INSERT INTO bookmarks
+        (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
+         excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
+         sync_revision, attempt_count, last_attempt_at, last_error)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      values: [
+        record.id,
+        record.bookId,
+        record.remoteId,
+        record.cfi,
+        record.xpath,
+        record.href,
+        record.percentage,
+        record.pageNumber,
+        record.label,
+        record.excerpt,
+        record.remoteTitle,
+        record.remotePageNumber,
+        record.savedAt,
+        record.updatedAt,
+        record.syncState,
+        record.syncRevision,
+        record.attemptCount,
+        record.lastAttemptAt,
+        record.lastError,
+      ],
+    };
+  }
   return {
     statement: `INSERT INTO bookmarks
       (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
-       excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
+       chapter_title, excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
        sync_revision, attempt_count, last_attempt_at, last_error)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     values: legacyBookmarkValues(record),
   };
 }
 
-function insertLegacyHistoryTask(record: LegacyHistoryRecord): capTask {
+function insertLegacyHistoryTask(record: LegacyHistoryRecord, includeV17Columns = true): capTask {
+  if (!includeV17Columns) {
+    return {
+      statement: `INSERT INTO reading_history
+        (book_id, id, cfi, href, percentage, label, saved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      values: [
+        record.bookId,
+        record.entry.id,
+        record.entry.cfi,
+        record.entry.href,
+        record.entry.percentage,
+        record.entry.label,
+        record.entry.savedAt,
+      ],
+    };
+  }
   return {
     statement: `INSERT INTO reading_history
-      (book_id, id, cfi, href, percentage, label, saved_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      (book_id, id, cfi, href, percentage, label, chapter_title, excerpt, saved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     values: legacyHistoryValues(record),
   };
 }
@@ -3021,12 +3071,14 @@ function upsertLegacyBookmarkTasks(records: readonly LegacyBookmarkRecord[]): ca
   return chunkDistinctKeyRecords(records, maxRows, (record) => record.id).map((chunk) => ({
     statement: `INSERT INTO bookmarks
       (id, book_id, remote_id, cfi, xpath, href, percentage, page_number, label,
-       excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
+       chapter_title, excerpt, remote_title, remote_page_number, saved_at, updated_at, sync_state,
        sync_revision, attempt_count, last_attempt_at, last_error)
       VALUES ${chunk.map(() => rowPlaceholder).join(', ')} ON CONFLICT(id) DO UPDATE SET
       cfi=excluded.cfi, href=excluded.href,
-      percentage=excluded.percentage, label=excluded.label, saved_at=excluded.saved_at,
-      updated_at=excluded.updated_at,
+      percentage=excluded.percentage, label=excluded.label,
+      chapter_title=COALESCE(excluded.chapter_title, bookmarks.chapter_title),
+      excerpt=CASE WHEN excluded.excerpt != '' THEN excluded.excerpt ELSE bookmarks.excerpt END,
+      saved_at=excluded.saved_at, updated_at=excluded.updated_at,
       sync_state=CASE WHEN bookmarks.remote_id IS NULL THEN 'pending_create' ELSE 'pending_update' END,
       sync_revision=bookmarks.sync_revision+1, attempt_count=0,
       last_attempt_at=NULL, last_error=NULL
@@ -3035,6 +3087,8 @@ function upsertLegacyBookmarkTasks(records: readonly LegacyBookmarkRecord[]): ca
          OR bookmarks.href IS NOT excluded.href
          OR bookmarks.percentage IS NOT excluded.percentage
          OR bookmarks.label IS NOT excluded.label
+         OR (excluded.chapter_title IS NOT NULL AND bookmarks.chapter_title IS NOT excluded.chapter_title)
+         OR (excluded.excerpt != '' AND bookmarks.excerpt IS NOT excluded.excerpt)
          OR bookmarks.saved_at IS NOT excluded.saved_at`,
     values: chunk.flatMap(legacyBookmarkValues),
   }));
@@ -3052,14 +3106,17 @@ function upsertLegacyHistoryTasks(records: readonly LegacyHistoryRecord[]): capT
     (record) => `${record.bookId}\0${record.entry.id}`,
   ).map((chunk) => ({
     statement: `INSERT INTO reading_history
-      (book_id, id, cfi, href, percentage, label, saved_at)
+      (book_id, id, cfi, href, percentage, label, chapter_title, excerpt, saved_at)
       VALUES ${chunk.map(() => rowPlaceholder).join(', ')} ON CONFLICT(book_id, id) DO UPDATE SET
       cfi=excluded.cfi, href=excluded.href, percentage=excluded.percentage,
-      label=excluded.label, saved_at=excluded.saved_at
+      label=excluded.label, chapter_title=excluded.chapter_title,
+      excerpt=excluded.excerpt, saved_at=excluded.saved_at
       WHERE reading_history.cfi IS NOT excluded.cfi
          OR reading_history.href IS NOT excluded.href
          OR reading_history.percentage IS NOT excluded.percentage
          OR reading_history.label IS NOT excluded.label
+         OR reading_history.chapter_title IS NOT excluded.chapter_title
+         OR reading_history.excerpt IS NOT excluded.excerpt
          OR reading_history.saved_at IS NOT excluded.saved_at`,
     values: chunk.flatMap(legacyHistoryValues),
   }));
@@ -3102,6 +3159,14 @@ function preferenceRowsToRawValue(
       String(row.updated_at).trim() !== ''
         ? String(row.updated_at)
         : undefined;
+    const chapter =
+      row.chapter_title != null && String(row.chapter_title).trim() !== ''
+        ? String(row.chapter_title).trim()
+        : undefined;
+    const excerpt =
+      row.excerpt != null && String(row.excerpt).trim() !== ''
+        ? String(row.excerpt).trim()
+        : undefined;
     return {
       id: legacyRecordId(bookId, String(row.id)),
       cfi: String(row.cfi),
@@ -3110,6 +3175,8 @@ function preferenceRowsToRawValue(
       label: String(row.label),
       savedAt,
       ...(updatedAt && updatedAt !== savedAt ? { updatedAt } : {}),
+      ...(chapter ? { chapter } : {}),
+      ...(excerpt ? { excerpt } : {}),
     };
   });
   return JSON.stringify(records);
@@ -3130,12 +3197,14 @@ async function mergeNativeStudyPreferences(
     prefixes.add(matched.prefix);
     requested.set(matched.bookId, prefixes);
   }
-  if (
-    requested.size === 0 ||
-    ((await db.getVersion()).version ?? 0) < STUDY_STORAGE_MIGRATION_VERSION
-  ) {
+  if (requested.size === 0) {
     return;
   }
+  const dbVersion = (await db.getVersion()).version ?? 0;
+  if (dbVersion < STUDY_STORAGE_MIGRATION_VERSION) {
+    return;
+  }
+  const hasV17Columns = dbVersion >= V17_MIGRATION_VERSION;
 
   const bookIds = [...requested.keys()];
   const placeholders = bookIds.map(() => '?').join(', ');
@@ -3152,13 +3221,20 @@ async function mergeNativeStudyPreferences(
     },
     {
       prefix: 'readerBookmarks:',
-      statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks
-        WHERE book_id IN (${placeholders}) AND sync_state != 'pending_delete' ORDER BY rowid`,
+      statement: hasV17Columns
+        ? `SELECT id, book_id, cfi, href, percentage, label, chapter_title, excerpt, saved_at,
+            updated_at FROM bookmarks WHERE book_id IN (${placeholders})
+            AND sync_state != 'pending_delete' ORDER BY rowid`
+        : `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM bookmarks
+            WHERE book_id IN (${placeholders}) AND sync_state != 'pending_delete' ORDER BY rowid`,
     },
     {
       prefix: 'readerHistory:',
-      statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM reading_history
-        WHERE book_id IN (${placeholders}) ORDER BY rowid`,
+      statement: hasV17Columns
+        ? `SELECT id, book_id, cfi, href, percentage, label, chapter_title, excerpt, saved_at
+            FROM reading_history WHERE book_id IN (${placeholders}) ORDER BY rowid`
+        : `SELECT id, book_id, cfi, href, percentage, label, saved_at FROM reading_history
+            WHERE book_id IN (${placeholders}) ORDER BY rowid`,
     },
   ];
   for (const { prefix, statement } of queries) {
@@ -3255,6 +3331,8 @@ function isSameLegacyBookmark(left: LegacyBookmarkRecord, right: LegacyBookmarkR
     left.href === right.href &&
     left.percentage === right.percentage &&
     left.label === right.label &&
+    left.chapterTitle === right.chapterTitle &&
+    left.excerpt === right.excerpt &&
     left.savedAt === right.savedAt &&
     left.updatedAt === right.updatedAt
   );
@@ -3266,6 +3344,8 @@ function isSameLegacyHistory(left: LegacyHistoryRecord, right: LegacyHistoryReco
     left.entry.href === right.entry.href &&
     left.entry.percentage === right.entry.percentage &&
     left.entry.label === right.entry.label &&
+    (left.entry.chapter ?? null) === (right.entry.chapter ?? null) &&
+    (left.entry.excerpt ?? null) === (right.entry.excerpt ?? null) &&
     left.entry.savedAt === right.entry.savedAt
   );
 }
@@ -3411,8 +3491,8 @@ async function buildLegacyStudyMigrationTasks(
   return {
     insertTasks: [
       ...migrated.annotations.map(insertLegacyAnnotationTask),
-      ...migrated.bookmarks.map(insertLegacyBookmarkTask),
-      ...migrated.history.map(insertLegacyHistoryTask),
+      ...migrated.bookmarks.map((record) => insertLegacyBookmarkTask(record, false)),
+      ...migrated.history.map((record) => insertLegacyHistoryTask(record, false)),
     ],
   };
 }
@@ -9232,11 +9312,14 @@ async function mergeStudyTableFallbackByPrefix(
   prefixes: readonly string[],
   query: (statement: string, values?: unknown[]) => Promise<DBSQLiteValues>,
 ): Promise<void> {
+  let dbVersion: number;
   try {
-    if (((await db.getVersion()).version ?? 0) < STUDY_STORAGE_MIGRATION_VERSION) return;
+    dbVersion = (await db.getVersion()).version ?? 0;
+    if (dbVersion < STUDY_STORAGE_MIGRATION_VERSION) return;
   } catch {
     return;
   }
+  const hasV17Columns = dbVersion >= V17_MIGRATION_VERSION;
   const queries: Array<{
     prefix: 'readerAnnotations:' | 'readerBookmarks:';
     table: 'annotations' | 'bookmarks';
@@ -9270,8 +9353,11 @@ async function mergeStudyTableFallbackByPrefix(
     queries.push({
       prefix: 'readerBookmarks:',
       table: 'bookmarks',
-      statement: `SELECT id, book_id, cfi, href, percentage, label, saved_at, updated_at FROM bookmarks
-        WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
+      statement: hasV17Columns
+        ? `SELECT id, book_id, cfi, href, percentage, label, chapter_title, excerpt, saved_at,
+            updated_at FROM bookmarks WHERE ${whereParts.join(' AND ')} ORDER BY rowid`
+        : `SELECT id, book_id, cfi, href, percentage, label, excerpt, saved_at, updated_at
+            FROM bookmarks WHERE ${whereParts.join(' AND ')} ORDER BY rowid`,
       params,
     });
   }

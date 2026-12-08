@@ -79,4 +79,52 @@ describe('sequence metadata library ordering', () => {
       sentinel.id,
     ]);
   });
+
+  it('sorts books descending by persisted byte size with deterministic series tie-breaking', () => {
+    const largest = book('server:20:1', {
+      seriesId: 20,
+      series: 'Heavy Omnibus',
+      title: 'Heavy Omnibus',
+      downloadPath: 'books/heavy.epub',
+      downloadedBytes: 24_000_000,
+      fileSize: 20_000_000,
+    });
+    const tiedSeriesVol2 = book('server:10:2', {
+      seriesId: 10,
+      series: 'Chronicles',
+      title: 'Chronicles Vol 2',
+      volumeNumber: 2,
+      fileSize: 5_000_000,
+    });
+    const tiedSeriesVol1 = book('server:10:1', {
+      seriesId: 10,
+      series: 'Chronicles',
+      title: 'Chronicles Vol 1',
+      volumeNumber: 1,
+      fileSize: 5_000_000,
+    });
+    const remoteSmall = book('server:30:1', {
+      seriesId: 30,
+      series: 'Novella',
+      title: 'Novella',
+      fileSize: null,
+      remoteFileSize: 512_000,
+    });
+    const unknownSize = book('server:40:1', {
+      seriesId: 40,
+      series: 'Unsized',
+      title: 'Unsized',
+      fileSize: null,
+      remoteFileSize: null,
+      downloadedBytes: null,
+    });
+
+    expect(
+      sortLibraryBooks(
+        [unknownSize, remoteSmall, tiedSeriesVol2, largest, tiedSeriesVol1],
+        'size',
+        'en',
+      ).map(({ id }) => id),
+    ).toEqual([largest.id, tiedSeriesVol1.id, tiedSeriesVol2.id, remoteSmall.id, unknownSize.id]);
+  });
 });
