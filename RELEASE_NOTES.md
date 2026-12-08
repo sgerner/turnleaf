@@ -4,6 +4,8 @@
 
 - perf: index catalog matching and chunk SQLite notes restore
 - feat(backup): add unified v4 backup with composite catalog matching
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
