@@ -6,6 +6,18 @@
 	<string>$(CAPACITOR_DEBUG)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>es</string>
+		<string>fr</string>
+		<string>hi</string>
+		<string>pt</string>
+		<string>de</string>
+		<string>ja</string>
+	</array>
 	<key>CFBundleDisplayName</key>
         <string>Turnleaf</string>
 	<key>CFBundleExecutable</key>
@@ -14,17 +26,6 @@
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
-	<key>CFBundleLocalizations</key>
-	<array>
-		<string>en</string>
-		<string>zh-Hans</string>
-		<string>es</string>
-		<string>fr</string>
-		<string>hi</string>
-		<string>pt</string>
-		<string>de</string>
-		<string>ja</string>
-	</array>
 	<key>CFBundleName</key>
 	<string>$(PRODUCT_NAME)</string>
 	<key>CFBundlePackageType</key>

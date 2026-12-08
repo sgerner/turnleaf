@@ -282,7 +282,7 @@ export function mapSeriesToBooks(
       const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       const hasMultipleEpubs = epubFiles.length > 1;
-      const syncProgress = !multiFileChapter;
+      const syncProgress = !hasMultipleEpubs;
       const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
       const epubRankByFileId = new Map<number, number>(
         sortedEpubIds.map((fileId, rank) => [fileId, rank]),
@@ -408,7 +408,7 @@ function mapFileToBook(
         : null;
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
   const rawPagesRead = chapter.pagesRead ?? 0;
-  const pagesRead = syncProgress ? (pages > 0 ? Math.min(pages, rawPagesRead) : rawPagesRead) : 0;
+  const pagesRead = syncProgress ? resolveMappedPagesRead(pages, chapter.pages, rawPagesRead) : 0;
   const fileName = sanitizeEpubFileName(file.fileName);
   const seriesName = series.name?.trim() ? series.name : null;
   const titleName = cleanTitleName(chapter.titleName);
@@ -484,6 +484,19 @@ function resolveFilePages(
   if (file.pages !== undefined && file.pages > 0) return file.pages;
   if (multiFileChapter) return file.pages ?? 0;
   return chapter.pages || series.pages;
+}
+
+function resolveMappedPagesRead(
+  filePages: number,
+  chapterPages: number,
+  rawPagesRead: number,
+): number {
+  if (filePages <= 0) return rawPagesRead;
+  if (chapterPages > filePages) {
+    if (rawPagesRead >= chapterPages) return filePages;
+    return Math.min(Math.max(0, filePages - 1), rawPagesRead);
+  }
+  return Math.min(filePages, rawPagesRead);
 }
 
 function fileDisplayStem(fileName: string | null | undefined): string {

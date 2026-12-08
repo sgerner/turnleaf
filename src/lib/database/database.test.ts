@@ -4367,3 +4367,84 @@ it('deletes a single series fingerprint and reconciles scoped series books witho
   expect(afterEmptySync.fingerprints.has(82)).toBe(false);
   expect(afterEmptySync.fingerprints.get(99)).toEqual(fp99);
 });
+
+it('queues progress and completion uploads for dual-format single-EPUB chapters while keeping multi-EPUB chapters local-only', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: storage,
+  });
+
+  await saveServer({ ...testServer, id: 'primary' });
+
+  const dualFormatEpub = createTestBook({
+    id: 'primary:55:5001',
+    serverId: 'primary',
+    seriesId: 55,
+    volumeId: 500,
+    chapterId: 5001,
+    fileId: 9001,
+    fileName: 'Volume-One-Text.epub',
+    title: 'Volume One',
+    pages: 12,
+    pagesRead: 0,
+    multiFileChapter: true,
+    syncProgress: true,
+  });
+  const multiEpub = createTestBook({
+    id: 'primary:55:5002:9003',
+    serverId: 'primary',
+    seriesId: 55,
+    volumeId: 500,
+    chapterId: 5002,
+    fileId: 9003,
+    fileName: 'Volume-Two-Part1.epub',
+    title: 'Volume Two (File 1)',
+    pages: 10,
+    pagesRead: 0,
+    multiFileChapter: true,
+    syncProgress: false,
+  });
+
+  await reconcileBooks('primary', [dualFormatEpub, multiEpub]);
+
+  await saveLocalProgress(
+    dualFormatEpub,
+    'epubcfi(/6/6!/4/2)',
+    '//body/DocFragment[3]/body/p[1]',
+    0.25,
+    2,
+  );
+  await saveLocalProgress(
+    multiEpub,
+    'epubcfi(/6/6!/4/2)',
+    '//body/DocFragment[3]/body/p[1]',
+    0.25,
+    2,
+  );
+
+  let pending = await getPendingSync('primary');
+  expect(pending.map((item) => item.bookId)).toEqual([dualFormatEpub.id]);
+  expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+    chapterId: 5001,
+    pageNum: 2,
+    bookScrollId: '//body/p[1]',
+  });
+
+  await markBookCompleted(dualFormatEpub);
+  await markBookCompleted(multiEpub);
+
+  pending = await getPendingSync('primary');
+  expect(pending.map((item) => item.bookId)).toEqual([dualFormatEpub.id]);
+  expect(JSON.parse(pending[0]!.payload)).toMatchObject({
+    chapterId: 5001,
+    pageNum: 12,
+    bookScrollId: null,
+  });
+
+  const multiState = await getReadingState(multiEpub.id);
+  expect(multiState).toMatchObject({
+    percentage: 1,
+    pendingSync: false,
+  });
+});

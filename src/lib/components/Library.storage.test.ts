@@ -533,6 +533,8 @@ import { App } from '@capacitor/app';
 import { FileTransfer } from '@capacitor/file-transfer';
 import { Filesystem } from '@capacitor/filesystem';
 import { AppPrivateTransfer } from '../native/private-transfer';
+import { clearCoverCache } from '../downloads/native-download';
+import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
 import {
   getBooks,
   getPendingSync,
@@ -634,7 +636,14 @@ function installCatalogHttp(catalogBooks: BookRecord[]): void {
                   pages: book.pages,
                   pagesRead: book.pagesRead,
                   format: 3,
-                  files: [{ id: 1, format: 3, extension: '.epub', bytes: 4096 }],
+                  files: [
+                    {
+                      id: 1,
+                      format: 3,
+                      extension: '.epub',
+                      bytes: book.remoteFileSize ?? book.fileSize ?? 4096,
+                    },
+                  ],
                 },
               ],
             },
@@ -676,6 +685,7 @@ async function mountLibrary(
     initialVerifyServerIdentity?: boolean;
     onServerDeleted?: () => void;
     onServerChange?: (server: ServerConfig, apiKey: string) => void;
+    registerBackHandler?: (handler: () => boolean) => () => void;
   } = {},
 ) {
   const Library = (await import('./Library.svelte')).default;
@@ -690,6 +700,7 @@ async function mountLibrary(
       server,
       apiKey: 'secret-key',
       initialVerifyServerIdentity: options.initialVerifyServerIdentity,
+      registerBackHandler: options.registerBackHandler,
       theme: 'fennec',
       mode: 'dark',
       onThemeChange: () => {},
@@ -3673,5 +3684,306 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     openSettings(target);
     const reopenedPanel = target.querySelector<HTMLElement>('#settings-notes-paste-panel')!;
     expect(reopenedPanel.hidden).toBe(true);
+  });
+
+  it('restores focus to [data-continue-reading] on reader close without scrolling .app-stage to the catalog card', async () => {
+    const books = Array.from({ length: 12 }, (_, idx) => {
+      const book = createCatalogBook(idx + 1, `Novel ${String(idx + 1).padStart(2, '0')}`);
+      if (idx === 11) {
+        return {
+          ...book,
+          pages: 100,
+          pagesRead: 35,
+          lastReadAt: '2026-09-01T00:00:00.000Z',
+        };
+      }
+      return book;
+    });
+    const continueTarget = books[11]!;
+    const path = `books/${continueTarget.id.replaceAll(':', '-')}.epub`;
+    await saveServer(server);
+    await reconcileBooks(server.id, books);
+    await markDownloaded(continueTarget.id, path, validEpubBytes.byteLength);
+    harness.files.set(path, validEpubBytes);
+    installCatalogHttp(books);
+
+    const backHandlers: Array<() => boolean> = [];
+    const { target } = await mountLibrary({
+      registerBackHandler: (handler) => {
+        backHandlers.push(handler);
+        return () => {
+          const index = backHandlers.indexOf(handler);
+          if (index >= 0) backHandlers.splice(index, 1);
+        };
+      },
+    });
+    await vi.waitFor(() => expect(target.querySelector('[data-continue-reading]')).not.toBeNull());
+    target.scrollTop = 0;
+
+    const continueButton = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+    continueButton.focus();
+    continueButton.click();
+
+    await vi.waitFor(
+      () => {
+        expect(target.querySelector('.reader-shell')).not.toBeNull();
+        expect(backHandlers.length).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 4_000 },
+    );
+    flushSync(() => {
+      backHandlers.at(-1)!();
+    });
+
+    await vi.waitFor(() => expect(target.querySelector('.reader-shell')).toBeNull());
+    await vi.waitFor(() => {
+      expect(document.activeElement).toBe(target.querySelector('[data-continue-reading]'));
+    });
+    expect(target.scrollTop).toBe(0);
+  });
+
+  it('renders download controls in a wrapping transfer bar before [data-book-actions] and preserves Shift+Tab to [data-download-cancel]', async () => {
+    const books = Array.from({ length: 30 }, (_, idx) =>
+      createCatalogBook(idx + 1, `Catalog Book ${String(idx + 1).padStart(2, '0')}`),
+    );
+    await saveServer(server);
+    await reconcileBooks(server.id, books);
+    installCatalogHttp(books);
+
+    const transferGate = deferred<void>();
+    let partialPath = '';
+    vi.mocked(AppPrivateTransfer.downloadFile).mockImplementation(async ({ path }) => {
+      const relativePath = path.replace(/^file:\/\//, '');
+      if (!relativePath.startsWith('books/')) return {};
+      partialPath = relativePath;
+      await transferGate.promise;
+      return {};
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => expect(target.querySelector('[data-book-index="1"]')).not.toBeNull());
+
+    const secondCard = target.querySelector<HTMLElement>('[data-book-index="1"]')!;
+    secondCard.querySelector<HTMLButtonElement>('[data-book-open]')!.click();
+
+    await vi.waitFor(() => {
+      expect(secondCard.querySelector('[data-download-cancel]')).not.toBeNull();
+    });
+
+    const transferBar = secondCard.querySelector<HTMLElement>('[data-card-transfer-bar]')!;
+    const cancelBtn = secondCard.querySelector<HTMLButtonElement>('[data-download-cancel]')!;
+    const actionsBtn = secondCard.querySelector<HTMLButtonElement>('[data-book-actions]')!;
+    expect(transferBar).not.toBeNull();
+    expect(transferBar.contains(cancelBtn)).toBe(true);
+    expect(transferBar.contains(actionsBtn)).toBe(false);
+    // [data-download-cancel] precedes [data-book-actions] in DOM order so Shift+Tab visits it first
+    expect(
+      Boolean(cancelBtn.compareDocumentPosition(actionsBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Shift+Tab from [data-book-actions] must NOT preventDefault (lets focus move to [data-download-cancel])
+    const actionsShiftTab = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    actionsBtn.dispatchEvent(actionsShiftTab);
+    expect(actionsShiftTab.defaultPrevented).toBe(false);
+
+    // Clean up pending download
+    cancelBtn.click();
+    transferGate.resolve();
+    await vi.waitFor(() => expect(target.querySelector('[data-download-cancel]')).toBeNull());
+    if (partialPath) {
+      await vi.waitFor(() => expect(harness.files.has(partialPath)).toBe(false));
+    }
+  });
+
+  it('keeps Kavita reachable, skips retries, records download-storage diagnostic, and shows localized disk-full message on OS-PLUG-FLTR-0012', async () => {
+    clearDiagnostics();
+    const book = {
+      ...createCatalogBook(1, 'Heavy Tome'),
+      fileSize: 8 * 1_048_576,
+      remoteFileSize: 8 * 1_048_576,
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    installCatalogHttp([book]);
+
+    vi.mocked(AppPrivateTransfer.downloadFile).mockRejectedValue({
+      code: 'OS-PLUG-FLTR-0012',
+      message: 'Insufficient storage space on device.',
+    });
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Heavy Tome');
+    });
+
+    const actionsBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Book actions for Heavy Tome"]',
+    );
+    expect(actionsBtn).toBeTruthy();
+    actionsBtn!.click();
+    flushSync();
+
+    const downloadBtn = findButton(target, 'Download for offline');
+    expect(downloadBtn).toBeTruthy();
+    downloadBtn!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain(
+        'Not enough storage space on this device to save this book. Free up space and try again.',
+      );
+    });
+
+    // Only a single transfer attempt was made (no retry loop).
+    expect(
+      vi
+        .mocked(AppPrivateTransfer.downloadFile)
+        .mock.calls.filter(([request]) => request.path.includes('books/')),
+    ).toHaveLength(1);
+    // Kavita remains reachable (no unreachable/connection failure banner).
+    expect(target.textContent).not.toContain(
+      'Turnleaf could not connect to Kavita to download this book.',
+    );
+    expect(target.textContent).not.toContain('Kavita could not be reached.');
+
+    const diagnosticsText = exportDiagnostics({
+      appVersion: '0.9.0',
+      platform: 'android',
+      kavitaVersion: null,
+    });
+    expect(diagnosticsText).toContain('download-storage');
+  });
+
+  it('displays persisted book sizes on cards, list rows, and BookActions, sorts by File size, and reports Downloaded storage, Cover cache, and Total local storage in Settings', async () => {
+    const smallRemote = {
+      ...createCatalogBook(1, 'Alpha Novella'),
+      series: null,
+      fileSize: 512 * 1024,
+      remoteFileSize: 512 * 1024,
+    };
+    const largeDownloaded = {
+      ...createCatalogBook(2, 'Beta Omnibus'),
+      series: 'Chronicles',
+      fileSize: Math.round(5.0 * 1_048_576),
+      remoteFileSize: Math.round(5.0 * 1_048_576),
+    };
+    const mediumRemote = {
+      ...createCatalogBook(3, 'Gamma Novel'),
+      series: null,
+      fileSize: Math.round(2.4 * 1_048_576),
+      remoteFileSize: Math.round(2.4 * 1_048_576),
+    };
+
+    const epubPath = `books/${largeDownloaded.id.replaceAll(':', '-')}.epub`;
+    const downloadedBytes = new Uint8Array(Math.round(5.0 * 1_048_576));
+    await clearCoverCache(server.id);
+    harness.files.set(epubPath, downloadedBytes);
+    harness.files.set(
+      `covers/${server.id}/series-1.img`,
+      new Uint8Array(Math.round(1.5 * 1_048_576)),
+    );
+    harness.files.set(
+      `covers/${server.id}/series-2.img`,
+      new Uint8Array(Math.round(0.5 * 1_048_576)),
+    );
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [smallRemote, largeDownloaded, mediumRemote]);
+    await markDownloaded(largeDownloaded.id, epubPath, downloadedBytes.byteLength);
+    installCatalogHttp([smallRemote, largeDownloaded, mediumRemote]);
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Alpha Novella');
+      expect(target.textContent).toContain('Beta Omnibus');
+      expect(target.textContent).toContain('Gamma Novel');
+    });
+
+    // Grid cards display formatted MB and KB sizes.
+    const gridSizes = [...target.querySelectorAll('[data-book-size]')].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(gridSizes).toContain('512 KB');
+    expect(gridSizes).toContain('5.0 MB');
+    expect(gridSizes).toContain('2.4 MB');
+
+    // Open More filters and select File size sort -> orders largest to smallest.
+    const filtersToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Show library filters"]',
+    );
+    expect(filtersToggle).toBeTruthy();
+    filtersToggle!.click();
+    flushSync();
+
+    const sortSelect = target.querySelector<HTMLSelectElement>('#library-sort-select')!;
+    expect(sortSelect).toBeTruthy();
+    expect([...sortSelect.options].some((option) => option.value === 'size')).toBe(true);
+    sortSelect.value = 'size';
+    sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    const orderedTitles = [...target.querySelectorAll('article[data-book-id] h2')].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(orderedTitles).toEqual(['Beta Omnibus', 'Gamma Novel', 'Alpha Novella']);
+
+    // Switch to List view and confirm list rows also display formatted sizes.
+    const listButton = findButton(target, 'List');
+    expect(listButton).toBeTruthy();
+    listButton!.click();
+    flushSync();
+    const listSizes = [...target.querySelectorAll('[data-book-size]')].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(listSizes).toEqual(['5.0 MB', '2.4 MB', '512 KB']);
+
+    // Open BookActions for Beta Omnibus and verify size is displayed.
+    const actionsBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label*="Book actions for Beta Omnibus"]',
+    );
+    expect(actionsBtn).toBeTruthy();
+    actionsBtn!.click();
+    flushSync();
+    expect(target.querySelector('[data-book-actions-size]')?.textContent?.trim()).toBe('5.0 MB');
+    target.querySelector<HTMLButtonElement>('button[aria-label="Close book actions"]')?.click();
+    flushSync();
+
+    // Open Settings and verify Downloaded storage (5.0 MB), Cover cache (2.0 MB), and Total local storage (7.0 MB).
+    openSettings(target);
+    await vi.waitFor(() => {
+      const storageSection = target.querySelector(
+        'section[aria-labelledby="library-settings-storage-title"]',
+      );
+      expect(storageSection?.textContent).toContain('Downloaded storage');
+      expect(storageSection?.textContent).toContain('Cover cache');
+      expect(storageSection?.textContent).toContain('Total local storage');
+      expect(storageSection?.textContent).toContain('5.0 MB');
+      expect(storageSection?.textContent).toContain('2.0 MB');
+      expect(storageSection?.textContent).toContain('7.0 MB');
+    });
+
+    // Clear cover cache and reopen Settings -> Cover cache updates to 0.0 MB and Total to 5.0 MB.
+    const clearCoversBtn = findButton(target, 'Clear cover cache');
+    expect(clearCoversBtn).toBeTruthy();
+    clearCoversBtn!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Cover cache cleared.');
+    });
+
+    openSettings(target);
+    await vi.waitFor(() => {
+      const dds = [
+        ...target.querySelectorAll(
+          'section[aria-labelledby="library-settings-storage-title"] dl dd',
+        ),
+      ].map((el) => el.textContent?.trim());
+      expect(dds).toEqual(['5.0 MB', '0.0 MB', '5.0 MB']);
+    });
   });
 });

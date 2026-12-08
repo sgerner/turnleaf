@@ -352,7 +352,7 @@ describe('App cold boot appearance and reconciliation', () => {
     expect(target.querySelector('[data-setup-toolbar]')).toBeNull();
   });
 
-  it('toggles Light/Dark, restores saved color theme when toggling E-ink off, disables animations, and switches across all 8 locales including zh-TW default', async () => {
+  it('toggles Light/Dark, restores saved color theme when toggling E-ink off, disables animations, and switches across all 9 locales including zh-TW default', async () => {
     const originalLanguages = navigator.languages;
     const animateCalls: KeyframeAnimationOptions[] = [];
     const originalAnimate = Element.prototype.animate;
@@ -379,11 +379,11 @@ describe('App cold boot appearance and reconciliation', () => {
         expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
       });
 
-      // Traditional Chinese defaults to zh-Hans and updates unedited displayName to '书籍'
-      expect(document.documentElement.lang).toBe('zh-Hans');
+      // Traditional Chinese defaults to zh-Hant and updates unedited displayName to '書籍'
+      expect(document.documentElement.lang).toBe('zh-Hant');
       const inputs = [...target.querySelectorAll<HTMLInputElement>('input')];
       const displayNameInput = inputs.at(-1)!;
-      expect(displayNameInput.value).toBe('书籍');
+      expect(displayNameInput.value).toBe('書籍');
 
       expect(document.documentElement.dataset.theme).toBe('catppuccin');
       expect(target.querySelector('.app-ambient')).not.toBeNull();
@@ -427,7 +427,7 @@ describe('App cold boot appearance and reconciliation', () => {
       });
       expect(target.querySelector('.app-ambient')).not.toBeNull();
 
-      // Switch across all 8 SUPPORTED_LOCALES via the inline select
+      // Switch across all 9 SUPPORTED_LOCALES via the inline select
       const languageSelect = target.querySelector<HTMLSelectElement>('#onboarding-language')!;
       for (const option of SUPPORTED_LOCALES) {
         languageSelect.value = option.code;

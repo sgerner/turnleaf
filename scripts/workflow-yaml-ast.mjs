@@ -10,6 +10,10 @@ export const BLOCK_SCALAR_NODE_TYPES = new Set(['blockLiteral', 'blockFolded']);
 
 export const MIN_JOB_TIMEOUT_MINUTES = 1;
 export const MAX_JOB_TIMEOUT_MINUTES = 360;
+export const ANDROID_RELEASE_ENVIRONMENT_NAME = 'android-release';
+
+const ANDROID_SIGNING_SECRET_PATTERN =
+  /\bsecrets\s*(?:\.\s*(ANDROID_KEY(?:STORE)?_[A-Za-z0-9_]+)|\[\s*['"](ANDROID_KEY(?:STORE)?_[A-Za-z0-9_]+)['"]\s*\])/gi;
 
 export function getNodeLine(node, fallback = 1) {
   return node?.position?.start?.line ?? fallback;
@@ -352,4 +356,100 @@ export function auditJobTimeoutMinutes(
   }
 
   return violations;
+}
+
+export function readJobEnvironmentName(envEntry, aliasCtx, fallbackLine = 1) {
+  if (!envEntry) {
+    return { present: false, name: '', line: fallbackLine };
+  }
+
+  const line = getEntryLine(envEntry, fallbackLine);
+  const rawNode = envEntry.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode) {
+    return { present: true, name: '', line };
+  }
+
+  const { node, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias || !node) {
+    return { present: true, name: '', line };
+  }
+
+  if (
+    INLINE_SCALAR_NODE_TYPES.has(node.type) &&
+    !isMultilineScalar(node) &&
+    typeof node.value === 'string'
+  ) {
+    return { present: true, name: node.value.trim(), line };
+  }
+
+  if (isMappingNode(node)) {
+    const originLine = rawNode.type === 'alias' ? line : (envEntry.originLine ?? null);
+    const entries = collectMappingEntries(node, aliasCtx, originLine);
+    const nameEntry = entries.find((candidate) => candidate.keyName === 'name');
+    const rawNameNode = nameEntry?.valueWrapper?.children?.[0] ?? null;
+    if (!rawNameNode) {
+      return { present: true, name: '', line };
+    }
+    const { node: nameNode, invalidAlias: invalidNameAlias } = unwrapNode(rawNameNode, aliasCtx);
+    if (
+      invalidNameAlias ||
+      !nameNode ||
+      !INLINE_SCALAR_NODE_TYPES.has(nameNode.type) ||
+      isMultilineScalar(nameNode) ||
+      typeof nameNode.value !== 'string'
+    ) {
+      return { present: true, name: '', line: getEntryLine(nameEntry, line) };
+    }
+    return {
+      present: true,
+      name: nameNode.value.trim(),
+      line: getEntryLine(nameEntry, line),
+    };
+  }
+
+  return { present: true, name: '', line };
+}
+
+export function findAndroidSigningSecretRefs(rootNode, aliasCtx, originLine = null) {
+  const findings = [];
+  const seen = new Set();
+
+  function walk(node, currentOriginLine, activeVisited) {
+    if (!node || typeof node !== 'object') return;
+
+    if (node.type === 'alias') {
+      const aliasLine = currentOriginLine ?? getNodeLine(node, 1);
+      const { node: resolved, invalidAlias } = unwrapNode(node, aliasCtx);
+      if (invalidAlias || !resolved || activeVisited.has(resolved)) return;
+      const nextVisited = new Set(activeVisited);
+      nextVisited.add(resolved);
+      walk(resolved, aliasLine, nextVisited);
+      return;
+    }
+
+    if (ALL_SCALAR_NODE_TYPES.has(node.type) && typeof node.value === 'string') {
+      ANDROID_SIGNING_SECRET_PATTERN.lastIndex = 0;
+      let match = ANDROID_SIGNING_SECRET_PATTERN.exec(node.value);
+      while (match !== null) {
+        const secretName = match[1] ?? match[2] ?? '';
+        const line = currentOriginLine ?? getNodeLine(node, 1);
+        const dedupeKey = `${line}:${secretName.toUpperCase()}`;
+        if (secretName && !seen.has(dedupeKey)) {
+          seen.add(dedupeKey);
+          findings.push({ secretName, line });
+        }
+        match = ANDROID_SIGNING_SECRET_PATTERN.exec(node.value);
+      }
+      return;
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) {
+        walk(child, currentOriginLine, activeVisited);
+      }
+    }
+  }
+
+  walk(rootNode, originLine, new Set());
+  return findings;
 }
