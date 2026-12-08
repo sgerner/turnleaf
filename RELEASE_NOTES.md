@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
 
 ## 0.10.0
 

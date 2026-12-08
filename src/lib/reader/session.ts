@@ -11,7 +11,12 @@ export class ReaderMessageError extends Error {
     this.descriptor = descriptor;
   }
 }
-import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
+import {
+  defaultAppearance,
+  type Appearance,
+  type ReaderColumns,
+  type ReadingMode,
+} from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
   blendRgb,
@@ -1128,10 +1133,13 @@ interface ContentLinkState {
 
 const BASE_MIN_SPREAD_WIDTH_PX = 800;
 const MIN_SPREAD_COLUMN_MEASURE_EM = 20;
+const FORCED_TWO_COLUMN_BASE_MIN_SPREAD_WIDTH_PX = 600;
+const FORCED_TWO_COLUMN_MIN_MEASURE_EM = 15;
 const MAX_COLUMN_MEASURE_EM = 30;
 
 export interface ReaderPaginationLayout {
   columns: 1 | 2;
+  spread: 'none' | 'auto';
   gap: number;
   minSpreadWidth: number;
   stageWidth: number;
@@ -1157,7 +1165,8 @@ type InternalRendition = Rendition & {
 export function resolveReaderPaginationLayout(
   viewportWidth: number,
   viewportHeight: number,
-  appearance: Pick<Appearance, 'fontSize' | 'margin'> & { flow?: Appearance['flow'] },
+  appearance: Pick<Appearance, 'fontSize' | 'margin'> &
+    Partial<Pick<Appearance, 'columns' | 'flow'>>,
   axis: ReaderAxis = 'horizontal',
 ): ReaderPaginationLayout {
   const safeFontSize =
@@ -1168,16 +1177,32 @@ export function resolveReaderPaginationLayout(
     Number.isFinite(appearance.margin) && appearance.margin >= 0
       ? Math.min(56, Math.max(8, Math.round(appearance.margin)))
       : defaultAppearance.margin;
+  const isScrolled = appearance.flow === 'scrolled';
+  const columnsPreference: ReaderColumns =
+    appearance.columns === 'single' || appearance.columns === 'two' || appearance.columns === 'auto'
+      ? appearance.columns
+      : defaultAppearance.columns;
   const gap = safeMargin * 2;
-  const minColumnWidth = Math.ceil(MIN_SPREAD_COLUMN_MEASURE_EM * safeFontSize);
+  const minColumnWidth = Math.ceil(
+    (columnsPreference === 'two'
+      ? FORCED_TWO_COLUMN_MIN_MEASURE_EM
+      : MIN_SPREAD_COLUMN_MEASURE_EM) * safeFontSize,
+  );
   const maxColumnWidth = Math.floor(MAX_COLUMN_MEASURE_EM * safeFontSize);
-  const minSpreadWidth = Math.max(BASE_MIN_SPREAD_WIDTH_PX, 2 * (minColumnWidth + gap));
+  const baseMinSpreadWidth =
+    columnsPreference === 'two'
+      ? FORCED_TWO_COLUMN_BASE_MIN_SPREAD_WIDTH_PX
+      : BASE_MIN_SPREAD_WIDTH_PX;
+  const minSpreadWidth = Math.max(baseMinSpreadWidth, 2 * (minColumnWidth + gap));
+  const spread: 'none' | 'auto' =
+    axis === 'vertical' || isScrolled || columnsPreference === 'single' ? 'none' : 'auto';
   const normalizedWidth = Math.max(0, Math.floor(viewportWidth));
   const normalizedHeight = Math.max(0, Math.floor(viewportHeight));
 
   if (normalizedWidth <= 0 || normalizedHeight <= 0) {
     return {
       columns: 1,
+      spread,
       gap,
       minSpreadWidth,
       stageWidth: 0,
@@ -1188,6 +1213,7 @@ export function resolveReaderPaginationLayout(
   if (axis === 'vertical') {
     return {
       columns: 1,
+      spread: 'none',
       gap,
       minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
       stageWidth: Math.max(1, normalizedWidth),
@@ -1196,9 +1222,10 @@ export function resolveReaderPaginationLayout(
   }
 
   const maxSingleStageWidth = maxColumnWidth + gap;
-  if (appearance.flow === 'scrolled') {
+  if (isScrolled || columnsPreference === 'single') {
     return {
       columns: 1,
+      spread: 'none',
       gap,
       minSpreadWidth: Math.max(minSpreadWidth, normalizedWidth + gap),
       stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
@@ -1211,6 +1238,7 @@ export function resolveReaderPaginationLayout(
     const maxSpreadStageWidth = 2 * (maxColumnWidth + gap);
     return {
       columns: 2,
+      spread: 'auto',
       gap,
       minSpreadWidth,
       stageWidth: Math.max(2, Math.min(evenViewportWidth, maxSpreadStageWidth)),
@@ -1220,6 +1248,7 @@ export function resolveReaderPaginationLayout(
 
   return {
     columns: 1,
+    spread: 'auto',
     gap,
     minSpreadWidth,
     stageWidth: Math.max(1, Math.min(normalizedWidth, maxSingleStageWidth)),
@@ -7377,6 +7406,7 @@ export class ReaderSession {
   private viewportSize: { width: number; height: number } | null = null;
   private appliedStageSize: { width: number; height: number } | null = null;
   private appliedStageAxis: ReaderAxis = 'horizontal';
+  private appliedStageColumns: ReaderColumns = defaultAppearance.columns;
   private pendingManagerResize: { width?: number | undefined; height?: number | undefined } | null =
     null;
   private renditionStarted = false;
@@ -10285,7 +10315,8 @@ export class ReaderSession {
 
     const layoutChanged =
       previous !== null &&
-      (previous.fontFamily !== value.fontFamily ||
+      (previous.columns !== value.columns ||
+        previous.fontFamily !== value.fontFamily ||
         previous.fontSize !== value.fontSize ||
         previous.lineHeight !== value.lineHeight ||
         previous.margin !== value.margin ||
@@ -10507,6 +10538,7 @@ export class ReaderSession {
       ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
       : null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = isScrolled ? 'single' : appearance.columns;
     type RenditionRenderOptions = NonNullable<Parameters<typeof this.book.renderTo>[1]> & {
       gap?: number;
     };
@@ -10517,7 +10549,7 @@ export class ReaderSession {
       minSpreadWidth: initialLayout.minSpreadWidth,
       manager: isScrolled ? 'continuous' : 'default',
       flow: isScrolled ? 'scrolled' : 'paginated',
-      spread: isScrolled ? 'none' : 'auto',
+      spread: isScrolled ? 'none' : initialLayout.spread,
       resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
       allowScriptedContent: false,
     };
@@ -10559,11 +10591,27 @@ export class ReaderSession {
     }
   }
 
+  private stopRenditionQueue(rendition: Rendition | null): void {
+    if (!rendition) return;
+    const internal = rendition as unknown as {
+      q?: { stop?: () => void; clear?: () => void; paused?: boolean; running?: unknown };
+      starting?: { resolve?: () => void };
+    };
+    if (typeof internal.q?.stop === 'function') {
+      internal.q.stop();
+    } else {
+      internal.q?.clear?.();
+      if (internal.q) {
+        internal.q.paused = true;
+        internal.q.running = false;
+      }
+    }
+    internal.starting?.resolve?.();
+  }
+
   private teardownRendition(): void {
     this.clearPendingScrollReport();
-    (
-      this.rendition as unknown as { starting?: { resolve?: () => void } } | null
-    )?.starting?.resolve?.();
+    this.stopRenditionQueue(this.rendition);
     this.locationGeneration += 1;
     this.activeNavigationGeneration = null;
     this.synchronousNavigationDepth = 0;
@@ -10660,6 +10708,7 @@ export class ReaderSession {
     }
     this.appliedStageSize = null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = defaultAppearance.columns;
     this.pendingManagerResize = null;
     this.lockedScrollLeft = 0;
     this.lockedScrollTop = 0;
@@ -10770,9 +10819,7 @@ export class ReaderSession {
     this.activeSearchAbort = null;
     this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
-    (
-      this.rendition as unknown as { starting?: { resolve?: () => void } } | null
-    )?.starting?.resolve?.();
+    this.stopRenditionQueue(this.rendition);
     this.locationGeneration += 1;
     this.activeNavigationGeneration = null;
     this.synchronousNavigationDepth = 0;
@@ -10878,6 +10925,7 @@ export class ReaderSession {
     this.viewportSize = null;
     this.appliedStageSize = null;
     this.appliedStageAxis = 'horizontal';
+    this.appliedStageColumns = defaultAppearance.columns;
     this.pendingManagerResize = null;
     this.viewportTarget = null;
     this.lockedScrollLeft = 0;
@@ -15187,8 +15235,11 @@ export class ReaderSession {
   }
 
   private applyPreDisplayStageSettings(appearance: Appearance, axisOverride?: ReaderAxis): void {
-    if (!this.pendingLayoutSync || !this.rendition) return;
+    if (!this.rendition) return;
     const axis = axisOverride ?? this.getAxis();
+    const nextStageColumns: ReaderColumns =
+      axis === 'vertical' || this.isScrolledFlow() ? 'single' : appearance.columns;
+    if (!this.pendingLayoutSync && this.appliedStageColumns === nextStageColumns) return;
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(
@@ -15198,7 +15249,13 @@ export class ReaderSession {
       axis,
     );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
+      this.applyRenditionGapAndSpread(
+        nextLayout.gap,
+        nextLayout.minSpreadWidth,
+        axis,
+        nextLayout.spread,
+      );
+      this.appliedStageColumns = nextStageColumns;
     }
     if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
     const rendition = this.rendition as InternalRendition;
@@ -15220,6 +15277,9 @@ export class ReaderSession {
     axisOverride?: ReaderAxis,
   ): void {
     const axis = axisOverride ?? this.getAxis();
+    const nextStageColumns: ReaderColumns =
+      axis === 'vertical' || this.isScrolledFlow() ? 'single' : appearance.columns;
+    const columnsChanged = this.appliedStageColumns !== nextStageColumns;
     const viewportWidth = this.viewportSize?.width ?? 0;
     const viewportHeight = this.viewportSize?.height ?? 0;
     const nextLayout = resolveReaderPaginationLayout(
@@ -15229,13 +15289,29 @@ export class ReaderSession {
       axis,
     );
     if (this.renditionStarted) {
-      this.applyRenditionGapAndSpread(nextLayout.gap, nextLayout.minSpreadWidth, axis);
+      this.applyRenditionGapAndSpread(
+        nextLayout.gap,
+        nextLayout.minSpreadWidth,
+        axis,
+        nextLayout.spread,
+      );
+      this.appliedStageColumns = nextStageColumns;
     }
-    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) return;
+    if (nextLayout.stageWidth <= 0 || nextLayout.stageHeight <= 0) {
+      if (!this.renditionStarted && columnsChanged) {
+        this.pendingLayoutSync = true;
+      }
+      return;
+    }
     if (
       this.appliedStageSize?.width === nextLayout.stageWidth &&
       this.appliedStageSize.height === nextLayout.stageHeight
     ) {
+      if (!this.renditionStarted && columnsChanged) {
+        this.pendingLayoutSync = true;
+        this.applyPreDisplayStageSettings(appearance, axis);
+        return;
+      }
       this.appliedStageAxis = axis;
       this.pendingLayoutSync = false;
       return;
@@ -15263,10 +15339,11 @@ export class ReaderSession {
     gap: number,
     minSpreadWidth: number,
     axis: ReaderAxis = this.getAxis(),
+    spread: 'none' | 'auto' = axis === 'vertical' ? 'none' : 'auto',
   ): void {
     const rendition = this.rendition as InternalRendition | null;
     if (!rendition) return;
-    const spreadMode = axis === 'vertical' || this.isScrolledFlow() ? 'none' : 'auto';
+    const spreadMode = axis === 'vertical' || this.isScrolledFlow() ? 'none' : spread;
     if (rendition.settings) {
       rendition.settings.gap = gap;
       rendition.settings.minSpreadWidth = minSpreadWidth;
@@ -15366,7 +15443,13 @@ export class ReaderSession {
   }
 
   private activeSpreadDivisor(location: Location): number {
-    if (this.getAxis() === 'vertical' || this.isScrolledFlow()) return 1;
+    if (
+      this.getAxis() === 'vertical' ||
+      this.isScrolledFlow() ||
+      this.appearance?.columns === 'single'
+    ) {
+      return 1;
+    }
     const layoutDivisor = (
       this.rendition as (Rendition & { _layout?: { divisor?: number } }) | null
     )?._layout?.divisor;
@@ -17474,6 +17557,7 @@ export class ReaderSession {
   private getAppearanceLayoutSignature(value: Appearance | null = this.appearance): string {
     if (!value) return '';
     return [
+      value.columns,
       value.fontFamily,
       value.fontSize,
       value.lineHeight,
