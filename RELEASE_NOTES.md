@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: pin panel focus, dialog paging, RTL treeview, and search dock
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
