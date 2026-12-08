@@ -989,4 +989,24 @@ button[aria-pressed='true']:not([data-pressed-indicator])::before {
     animation-iteration-count: 1 !important;
     transition-duration: 0s !important;
   }
+
+  .animate-spin,
+  .animate-pulse {
+    animation: none !important;
+  }
+}
+
+:root[data-theme='eink'],
+:root[data-theme='eink'] *,
+:root[data-theme='eink'] *::before,
+:root[data-theme='eink'] *::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+}
+
+:root[data-theme='eink'] .animate-spin,
+:root[data-theme='eink'] .animate-pulse {
+  animation: none !important;
 }

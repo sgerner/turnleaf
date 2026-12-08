@@ -112,6 +112,7 @@ describe('appearance serialization', () => {
           readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',
+          invertHardwareButtons: 'true',
         }),
       ),
     ).toEqual(defaultAppearance);
@@ -165,6 +166,18 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').volumeButtons).toBe(false);
     expect(parseAppearance('{"volumeButtons":true}').volumeButtons).toBe(true);
     expect(parseAppearance('{"volumeButtons":false}').volumeButtons).toBe(false);
+  });
+
+  it('defaults hardware button inversion off while preserving an explicit opt-in', () => {
+    expect(defaultAppearance.invertHardwareButtons).toBe(false);
+    expect(parseAppearance('{}').invertHardwareButtons).toBe(false);
+    expect(parseAppearance('{"invertHardwareButtons":true}').invertHardwareButtons).toBe(true);
+    expect(parseAppearance('{"invertHardwareButtons":false}').invertHardwareButtons).toBe(false);
+    expect(parseAppearance('{"invertHardwareButtons":1}').invertHardwareButtons).toBe(false);
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, invertHardwareButtons: true }))
+        .invertHardwareButtons,
+    ).toBe(true);
   });
 
   it('defaults reading flow to paginated and round trips continuous scroll mode', () => {
