@@ -25,6 +25,7 @@ import {
   excursionControlsVisible,
   followChapterLinkExcursion,
   installCspMonitor,
+  isExternalPickerFocused,
   isLaterChapterPosition,
   isSameChapterPosition,
   isOutboundWebViewRequest,
@@ -1325,5 +1326,23 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
 
     expect(fixture.seriesMetadataRequests).toBe(4);
     expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('detects when an external Android SAF picker window is focused', () => {
+    const pkg = 'app.turnleaf.reader';
+    expect(
+      isExternalPickerFocused(
+        '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+        pkg,
+      ),
+    ).toBe(true);
+    expect(
+      isExternalPickerFocused(
+        '  mCurrentFocus=Window{456 u0 app.turnleaf.reader/app.turnleaf.reader.MainActivity}',
+        pkg,
+      ),
+    ).toBe(false);
+    expect(isExternalPickerFocused('  mCurrentFocus=null', pkg)).toBe(false);
+    expect(isExternalPickerFocused('', pkg)).toBe(false);
   });
 });

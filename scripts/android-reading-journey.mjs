@@ -1435,6 +1435,22 @@ export async function readSqliteSeriesFingerprints(web) {
   return Array.isArray(response?.values) ? response.values : [];
 }
 
+export function isExternalPickerFocused(focusOutput, pkg) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
+  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
+  const currentFocus = currentFocusMatch ? currentFocusMatch[1] : focusOutput;
+  if (currentFocus.includes('null')) return false;
+  return !currentFocus.includes(pkg);
+}
+
+async function readFocusedWindow() {
+  try {
+    return await adb('shell', 'dumpsys window | grep -E "mCurrentFocus|mFocusedApp"');
+  } catch {
+    return '';
+  }
+}
+
 export async function assertLaunchMode(web) {
   const expectedLaunchMode = await web.evaluate(
     "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
@@ -1683,10 +1699,17 @@ async function run() {
         return true;
       })()`),
     );
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor('native SAF export picker visible', async () =>
+      isExternalPickerFocused(await readFocusedWindow(), packageName),
+    );
     await waitFor('return to settings after canceling SAF export without crashing', async () => {
       if (!(await readPid(adb, packageName))) return false;
+      const focus = await readFocusedWindow();
+      if (isExternalPickerFocused(focus, packageName)) {
+        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+        await delay(500);
+        return false;
+      }
       return web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
@@ -1702,10 +1725,17 @@ async function run() {
         return true;
       })()`),
     );
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+    await waitFor('native SAF import picker visible', async () =>
+      isExternalPickerFocused(await readFocusedWindow(), packageName),
+    );
     await waitFor('return to settings after canceling SAF import without crashing', async () => {
       if (!(await readPid(adb, packageName))) return false;
+      const focus = await readFocusedWindow();
+      if (isExternalPickerFocused(focus, packageName)) {
+        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+        await delay(500);
+        return false;
+      }
       return web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
@@ -1713,7 +1743,7 @@ async function run() {
       })()`);
     });
     await waitFor('close settings after backup journey', () =>
-      web.evaluate(click('button[title="Close"]')),
+      web.evaluate(click('button[aria-label="Close settings"]')),
     );
     await waitFor('settings closed after backup journey', () =>
       web.evaluate("!document.querySelector('#library-settings-title')"),
