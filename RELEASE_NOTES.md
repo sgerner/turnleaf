@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0
+
 - ci(release): gate APK signing with android-release environment
 - fix: pin panel focus, dialog paging, RTL treeview, and search dock
 - perf(a11y): coalesce and gate modal scroll observers
