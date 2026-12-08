@@ -1,18 +1,21 @@
 import { parsers } from 'prettier/plugins/yaml';
 import {
   ALL_SCALAR_NODE_TYPES,
+  ANDROID_RELEASE_ENVIRONMENT_NAME,
   BLOCK_SCALAR_NODE_TYPES,
   INLINE_SCALAR_NODE_TYPES,
   auditDuplicateMappingKeys,
   auditJobTimeoutMinutes,
   buildAliasContext,
   collectMappingEntries,
+  findAndroidSigningSecretRefs,
   getEntryLine,
   getEntryMap,
   getNodeLine,
   isMappingNode,
   isSequenceNode,
   parseBoundedTimeoutMinutes,
+  readJobEnvironmentName,
   unwrapNode,
 } from './workflow-yaml-ast.mjs';
 
@@ -357,6 +360,28 @@ function extractShellCommands(step) {
   return commands;
 }
 
+function hasDisallowedBase64IgnoreGarbageFlag(command) {
+  const segments = command.split(/(?:&&|\|\||[|;()])/);
+  for (const segment of segments) {
+    const tokens = segment.trim().split(/\s+/).filter(Boolean);
+    const base64Index = tokens.findIndex((token) => /(?:^|\/)base64$/.test(token));
+    if (base64Index === -1) continue;
+    for (let index = base64Index + 1; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token === '--') break;
+      if (/^[<>]/.test(token)) break;
+      if (
+        token === '--ignore-garbage' ||
+        token.startsWith('--ignore-garbage=') ||
+        /^-[A-Za-z]*i[A-Za-z]*$/.test(token)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isEarlyMasterRevisionCheckStep(step, jobEnv) {
   if (!step.run) return false;
   if (/\b(?:node|npm|npx|gradlew)\b/.test(step.run) || /\.\/scripts\//.test(step.run)) {
@@ -468,8 +493,22 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
   const jobsByKey = getEntryMap(jobEntries);
 
   if (!skipAliasDiagnostics) {
+    const rootEnvEntry = rootByKey.get('env');
+    if (rootEnvEntry) {
+      for (const secretRef of findAndroidSigningSecretRefs(
+        rootEnvEntry.valueWrapper?.children?.[0] ?? null,
+        aliasCtx,
+        getEntryLine(rootEnvEntry, 1),
+      )) {
+        violations.push({
+          filePath,
+          line: secretRef.line,
+          reason: `workflow-level env must not reference Android release signing secret "${secretRef.secretName}"; restrict signing secrets to build-release-apk in android-release.yml`,
+        });
+      }
+    }
+
     for (const jobEntry of jobEntries) {
-      if (jobEntry.keyName === 'attest-release-apk') continue;
       const rawJobNode = jobEntry.valueWrapper?.children?.[0] ?? null;
       const unwrappedJob = unwrapNode(rawJobNode, aliasCtx);
       if (!rawJobNode || unwrappedJob.invalidAlias || !isMappingNode(unwrappedJob.node)) continue;
@@ -478,10 +517,36 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
       const jobOriginLine =
         rawJobNode.type === 'alias' ? getNodeLine(rawJobNode) : jobEntry.originLine;
       const jobFieldEntries = collectMappingEntries(unwrappedJob.node, aliasCtx, jobOriginLine);
-      auditJobTimeoutMinutes(jobEntry, jobFieldEntries, aliasCtx, filePath, violations, {
-        jobLine,
-        invalidReason: `job "${jobEntry.keyName}" must set an explicit integer timeout-minutes between 1 and 360`,
-      });
+
+      if (jobEntry.keyName !== 'attest-release-apk') {
+        auditJobTimeoutMinutes(jobEntry, jobFieldEntries, aliasCtx, filePath, violations, {
+          jobLine,
+          invalidReason: `job "${jobEntry.keyName}" must set an explicit integer timeout-minutes between 1 and 360`,
+        });
+      }
+
+      if (jobEntry.keyName !== 'build-release-apk') {
+        const jobEnvInfo = readJobEnvironmentName(
+          jobFieldEntries.find((candidate) => candidate.keyName === 'environment'),
+          aliasCtx,
+          jobLine,
+        );
+        if (jobEnvInfo.name === ANDROID_RELEASE_ENVIRONMENT_NAME) {
+          violations.push({
+            filePath,
+            line: jobEnvInfo.line,
+            reason: `job "${jobEntry.keyName}" must not target environment "${ANDROID_RELEASE_ENVIRONMENT_NAME}"; restrict the ${ANDROID_RELEASE_ENVIRONMENT_NAME} environment to build-release-apk in android-release.yml`,
+          });
+        }
+
+        for (const secretRef of findAndroidSigningSecretRefs(rawJobNode, aliasCtx, jobOriginLine)) {
+          violations.push({
+            filePath,
+            line: secretRef.line,
+            reason: `job "${jobEntry.keyName}" must not reference Android release signing secret "${secretRef.secretName}"; restrict signing secrets to build-release-apk in android-release.yml`,
+          });
+        }
+      }
     }
   }
 
@@ -615,6 +680,19 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
     }
   }
 
+  const buildEnvironment = readJobEnvironmentName(
+    buildJobFields.get('environment'),
+    aliasCtx,
+    buildJobLine,
+  );
+  if (buildEnvironment.name !== ANDROID_RELEASE_ENVIRONMENT_NAME) {
+    violations.push({
+      filePath,
+      line: buildEnvironment.line,
+      reason: `build-release-apk must declare environment: ${ANDROID_RELEASE_ENVIRONMENT_NAME}`,
+    });
+  }
+
   const buildPerms = readPermissionsInfo(buildJobFields.get('permissions'), aliasCtx, buildJobLine);
   if (!buildPerms.present || !buildPerms.isMapping) {
     if (!skipAliasDiagnostics) {
@@ -710,6 +788,16 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
         reason:
           'build-release-apk must upload turnleaf-release-staged rather than turnleaf-release directly',
       });
+    }
+    for (const { line, command } of extractShellCommands(step)) {
+      if (hasDisallowedBase64IgnoreGarbageFlag(command)) {
+        violations.push({
+          filePath,
+          line,
+          reason:
+            'build-release-apk must decode signing inputs strictly with base64 --decode without --ignore-garbage or -i',
+        });
+      }
     }
   }
 
