@@ -7148,6 +7148,10 @@ export interface MarkDownloadedBaseline {
   downloadedBytes?: number | null | undefined;
   downloadedPages?: number | null | undefined;
   preserveCatalogBaseline?: boolean | undefined;
+  fileSize?: number | null | undefined;
+  remoteFileSize?: number | null | undefined;
+  pages?: number | null | undefined;
+  downloadStatus?: string | undefined;
 }
 
 export async function markDownloaded(
@@ -7156,11 +7160,20 @@ export async function markDownloaded(
   size: number,
   baseline?: MarkDownloadedBaseline,
 ): Promise<void> {
-  const baselineBytes = baseline?.downloadedBytes ?? size;
+  const effectiveFileSize = baseline?.fileSize !== undefined ? baseline.fileSize : size;
+  const effectiveStatus = baseline?.downloadStatus ?? 'available';
+  const baselineBytes =
+    baseline?.downloadedBytes !== undefined ? baseline.downloadedBytes : effectiveFileSize;
   const validBaselinePages =
     baseline?.downloadedPages != null && baseline.downloadedPages > 0
       ? baseline.downloadedPages
       : null;
+  const hasExplicitRestore =
+    baseline?.preserveCatalogBaseline === true &&
+    (baseline.fileSize !== undefined ||
+      baseline.remoteFileSize !== undefined ||
+      baseline.pages !== undefined ||
+      baseline.downloadStatus !== undefined);
   if (!Capacitor.isNativePlatform()) {
     updateBrowserState((state) => {
       const targetId = state.books.some((item) => item.id === bookId)
@@ -7171,28 +7184,38 @@ export async function markDownloaded(
       state.books = state.books.map((book) => {
         if (book.id !== targetId) return book;
         const previouslyUndownloaded = !book.downloadPath && book.downloadStatus === 'none';
-        const downloadedPages = validBaselinePages ?? (book.pages > 0 ? book.pages : null);
         const nextPages =
-          syncCatalogBaseline && validBaselinePages !== null ? validBaselinePages : book.pages;
-        const remoteFileSize = syncCatalogBaseline
-          ? baselineBytes
-          : book.remoteFileSize !== undefined
-            ? book.remoteFileSize
-            : previouslyUndownloaded
-              ? (book.fileSize ?? null)
-              : null;
+          hasExplicitRestore && baseline?.pages != null
+            ? baseline.pages
+            : syncCatalogBaseline && validBaselinePages !== null
+              ? validBaselinePages
+              : book.pages;
+        const downloadedPages =
+          hasExplicitRestore && baseline?.downloadedPages !== undefined
+            ? validBaselinePages
+            : (validBaselinePages ?? (nextPages > 0 ? nextPages : null));
+        const remoteFileSize =
+          hasExplicitRestore && baseline?.remoteFileSize !== undefined
+            ? baseline.remoteFileSize
+            : syncCatalogBaseline
+              ? baselineBytes
+              : book.remoteFileSize !== undefined
+                ? book.remoteFileSize
+                : previouslyUndownloaded
+                  ? (book.fileSize ?? null)
+                  : null;
         return {
           ...book,
           downloadPath: path,
-          downloadStatus: 'available',
-          fileSize: size,
+          downloadStatus: effectiveStatus,
+          fileSize: effectiveFileSize,
           pages: nextPages,
           remoteFileSize,
           downloadedBytes: baselineBytes,
           downloadedPages,
           downloadOutdated: isBookDownloadOutdated({
             downloadPath: path,
-            downloadStatus: 'available',
+            downloadStatus: effectiveStatus,
             pages: nextPages,
             remoteFileSize,
             downloadedBytes: baselineBytes,
@@ -7205,6 +7228,30 @@ export async function markDownloaded(
   }
   await withNativeWrite(undefined, async (db) => {
     const effectiveId = await resolveNativeRemappedBookId(db, bookId);
+    if (hasExplicitRestore) {
+      await db.run(
+        `UPDATE books SET
+          download_path=?,
+          download_status=?,
+          file_size=?,
+          remote_file_size=?,
+          pages=COALESCE(?, pages),
+          downloaded_bytes=?,
+          downloaded_pages=?
+        WHERE id=?`,
+        [
+          path,
+          effectiveStatus,
+          effectiveFileSize,
+          baseline?.remoteFileSize !== undefined ? baseline.remoteFileSize : baselineBytes,
+          baseline?.pages ?? null,
+          baselineBytes,
+          validBaselinePages,
+          effectiveId,
+        ],
+      );
+      return;
+    }
     const syncCatalogBaseline =
       baseline !== undefined && !baseline.preserveCatalogBaseline && effectiveId === bookId;
     if (syncCatalogBaseline) {

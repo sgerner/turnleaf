@@ -5,6 +5,7 @@
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
 - fix: spool Android exports in native cache with SAF JSON import
+- feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
 
 ## 0.10.0
 
