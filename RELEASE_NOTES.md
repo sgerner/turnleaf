@@ -2,8 +2,24 @@
 
 ## Unreleased
 
-- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 - fix(reader): add Turnleaf continuous scroll view manager and separate scroll axis
+
+## 0.10.0
+
+- ci(release): gate APK signing with android-release environment
+- fix: pin panel focus, dialog paging, RTL treeview, and search dock
+- perf(a11y): coalesce and gate modal scroll observers
+- feat(backup): add unified v4 backup with composite catalog matching
+- feat(reader): enrich bookmark metadata and add Marks sheet filters
+- fix: pin alert dialog headers and modalize backup confirmations
+- fix: sync dual-format EPUBs and resolve conflict chapter titles
+- feat: classify storage-full errors and surface persisted book sizes
+- feat(i18n): add zh-Hant locale, iOS locale parity, and typed reader errors
+- fix(reader): implement in-session continuous scroll engine and single-column layout
+- fix(a11y): bound inline filter popups, continue banner, and card transfer overlays
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 

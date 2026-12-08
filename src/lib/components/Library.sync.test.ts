@@ -7495,10 +7495,8 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
 
       // Confirm Continue Reading hero card currently offers Vol 5 (primary:82:1407)
       const getContinueCard = () =>
-        Array.from(target.querySelectorAll<HTMLButtonElement>('button.card')).find((btn) =>
-          btn.querySelector('h2'),
-        ) ?? null;
-      expect(getContinueCard()?.querySelector('h2')?.textContent?.trim()).toBe(
+        target.querySelector<HTMLButtonElement>('[data-continue-reading]');
+      expect(getContinueCard()?.querySelector('[data-continue-title]')?.textContent?.trim()).toBe(
         'The Seven Great Monarchies Of The Ancient Eastern World, Vol 5',
       );
 
@@ -7530,7 +7528,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       await waitForCondition(
         () =>
           target.querySelector('[data-book-id="primary:82:1407"]') === null &&
-          getContinueCard()?.querySelector('h2')?.textContent?.trim() ===
+          getContinueCard()?.querySelector('[data-continue-title]')?.textContent?.trim() ===
             'The Seven Great Monarchies Of The Ancient Eastern World, Vol 6 (Revised Edition)',
       );
       const alertBanner = target.querySelector('[data-banner="download-failure"]');

@@ -441,6 +441,11 @@ describe('offline shelf and co-author persistence', () => {
       [2, 1],
     ]);
     expect(catalog.distinctBookLibraryIds).toEqual([1, 2]);
+    expect(catalog.wantToReadBookCount).toBe(0);
+    expect(
+      deriveShelfCatalog({ ...snapshot, wantToReadSeriesIds: [10, 10, 999] }, books)
+        .wantToReadBookCount,
+    ).toBe(2);
     expect([...(catalog.readingListMemberships.get(5)?.entries() ?? [])]).toEqual([['b1', 0]]);
     expect(catalog.readingListMemberships.get(6)?.size).toBe(0);
     expect([...catalog.collectionBookCounts.entries()]).toEqual([

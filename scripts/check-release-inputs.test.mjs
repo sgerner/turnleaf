@@ -113,6 +113,29 @@ function writeRepoFile(cwd, relativePath, content) {
   writeFileSync(fullPath, content, 'utf8');
 }
 
+function makeCompleteReleaseAssets() {
+  return [
+    {
+      name: 'app-release.apk',
+      size: 12_345_678,
+      state: 'uploaded',
+      digest: `sha256:${'a'.repeat(64)}`,
+    },
+    {
+      name: 'app-release.apk.sha256',
+      size: 82,
+      state: 'uploaded',
+      digest: `sha256:${'b'.repeat(64)}`,
+    },
+    {
+      name: 'app-release.apk.intoto.jsonl',
+      size: 4_096,
+      state: 'uploaded',
+      digest: `sha256:${'c'.repeat(64)}`,
+    },
+  ];
+}
+
 describe('check-release-inputs', () => {
   const tempDirs = [];
 
@@ -159,12 +182,17 @@ describe('check-release-inputs', () => {
         'tsconfig.app.json',
         'capacitor.config.ts',
         'scripts/android-build.mjs',
+        'scripts/android-smoke.mjs',
         'scripts/capacitor-plugins.mjs',
         'scripts/check-android-sdk.mjs',
         'scripts/check-capacitor-manifests.mjs',
         'scripts/dev-proxy.ts',
         'scripts/epubjs-bundle-stubs.ts',
+        'scripts/finalize-release-notes.mjs',
+        'scripts/github-release.mjs',
+        'scripts/release-notes.mjs',
         'scripts/run-command.mjs',
+        'scripts/verify-release-apk.mjs',
         'src/App.svelte',
         'src/main.ts',
         'src/app.css',
@@ -195,7 +223,6 @@ describe('check-release-inputs', () => {
         'scripts/check-capacitor-manifests.test.mjs',
         'scripts/dev-proxy.test.ts',
         'scripts/epubjs-bundle-stubs.test.ts',
-        'scripts/github-release.mjs',
         'scripts/check-release-inputs.mjs',
         'scripts/check-release-inputs.test.mjs',
         'src/App.test.ts',
@@ -332,6 +359,12 @@ describe('check-release-inputs', () => {
       expect(isBuildDevDependency('@sveltejs/vite-plugin-svelte')).toBe(true);
       expect(isBuildDevDependency('@tailwindcss/vite')).toBe(true);
       expect(isBuildDevDependency('@skeletonlabs/skeleton')).toBe(true);
+      expect(isBuildDevDependency('@vitejs/plugin-legacy')).toBe(true);
+      expect(isBuildDevDependency('rolldown')).toBe(true);
+      expect(isBuildDevDependency('lightningcss')).toBe(true);
+      expect(isBuildDevDependency('postcss')).toBe(true);
+      expect(isBuildDevDependency('esbuild')).toBe(true);
+      expect(isBuildDevDependency('terser')).toBe(true);
 
       expect(isBuildDevDependency('@capacitor/ios')).toBe(false);
       expect(isBuildDevDependency('eslint')).toBe(false);
@@ -429,6 +462,22 @@ describe('check-release-inputs', () => {
       expect(
         diffShippingPackages({ basePackageJson: basePkg, headPackageJson: bumpedBuildDev }).changed,
       ).toBe(true);
+
+      const addedVitePlugin = structuredClone(basePkg);
+      addedVitePlugin.devDependencies['@vitejs/plugin-legacy'] = '^6.0.0';
+      expect(
+        diffShippingPackages({ basePackageJson: basePkg, headPackageJson: addedVitePlugin })
+          .changed,
+      ).toBe(true);
+
+      for (const bundlerDep of ['rolldown', 'lightningcss', 'postcss', 'esbuild', 'terser']) {
+        const addedBundler = structuredClone(basePkg);
+        addedBundler.devDependencies[bundlerDep] = '^1.0.0';
+        expect(
+          diffShippingPackages({ basePackageJson: basePkg, headPackageJson: addedBundler }).changed,
+          `expected ${bundlerDep} devDependency to be shipping`,
+        ).toBe(true);
+      }
     });
 
     it('flags resolved runtime, transitive svelte/bundler/@ionic, optional, required peer, linked, and nested node_modules package changes', () => {
@@ -682,6 +731,7 @@ describe('check-release-inputs', () => {
               draft: false,
               prerelease: false,
               body: `- Initial release\n\nTested revision: \`${firstSha}\`\n`,
+              assets: makeCompleteReleaseAssets(),
             }),
           };
         }
@@ -705,6 +755,7 @@ describe('check-release-inputs', () => {
               draft: false,
               prerelease: false,
               body: 'Manual release notes without marker',
+              assets: makeCompleteReleaseAssets(),
             }),
           };
         }
@@ -919,6 +970,7 @@ describe('check-release-inputs', () => {
                 draft: false,
                 prerelease: false,
                 body: `## 0.5.0\n\nTested revision: \`${v050Sha}\`\n`,
+                assets: makeCompleteReleaseAssets(),
               },
             ];
             return {
@@ -1074,6 +1126,199 @@ describe('check-release-inputs', () => {
       expect(onlySnapshotDecision.baseRevision).toBe('');
       expect(onlySnapshotDecision.reason).toContain('No previous release baseline');
     });
+
+    it('skips incomplete published releases and excludes GITHUB_REF_NAME during tag repair runs', async () => {
+      const repoDir = createTempRepo();
+
+      // Baseline v0.6.0
+      writeRepoFile(repoDir, 'src/App.svelte', '<main>v0.6.0</main>\n');
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.6.0', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', '.']);
+      gitInDir(repoDir, ['commit', '-m', 'chore(release): v0.6.0']);
+      const v060Sha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', '-a', 'v0.6.0', '-m', 'Release v0.6.0']);
+
+      // Shipping fix + v0.6.1 tag
+      writeRepoFile(repoDir, 'src/App.svelte', '<main>v0.6.1 repair</main>\n');
+      writeRepoFile(
+        repoDir,
+        'package.json',
+        JSON.stringify({ name: 'turnleaf', version: '0.6.1', dependencies: {} }, null, 2),
+      );
+      gitInDir(repoDir, ['add', '.']);
+      gitInDir(repoDir, ['commit', '-m', 'fix: repair broken release']);
+      const v061Sha = gitInDir(repoDir, ['rev-parse', 'HEAD']);
+      gitInDir(repoDir, ['tag', '-a', 'v0.6.1', '-m', 'Release v0.6.1']);
+
+      // 1. releases/latest is incomplete v0.6.1 (missing .intoto.jsonl) -> falls back to paginated complete v0.6.0
+      const incompleteLatestSpawn = createFakeSpawn((command, args) => {
+        if (command === 'gh') {
+          if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+            return {
+              stdout: JSON.stringify({
+                tag_name: 'v0.6.1',
+                draft: false,
+                prerelease: false,
+                body: `## 0.6.1\n\nTested revision: \`${v061Sha}\`\n`,
+                assets: makeCompleteReleaseAssets().slice(0, 2),
+              }),
+            };
+          }
+          if (
+            args[1] === '--paginate' &&
+            args[2] === 'repos/sgerner/turnleaf/releases?per_page=100'
+          ) {
+            return {
+              stdout: JSON.stringify([
+                {
+                  tag_name: 'v0.6.1',
+                  draft: false,
+                  prerelease: false,
+                  body: `## 0.6.1\n\nTested revision: \`${v061Sha}\`\n`,
+                  assets: makeCompleteReleaseAssets().slice(0, 2),
+                },
+                {
+                  tag_name: 'v0.6.0',
+                  draft: false,
+                  prerelease: false,
+                  body: `## 0.6.0\n\nTested revision: \`${v060Sha}\`\n`,
+                  assets: makeCompleteReleaseAssets(),
+                },
+              ]),
+            };
+          }
+        }
+        return { delegateToGit: true };
+      });
+
+      const repairDecision = await evaluateReleaseInputs({
+        cwd: repoDir,
+        env: {
+          GITHUB_REPOSITORY: 'sgerner/turnleaf',
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v0.6.1',
+          TESTED_REVISION: v061Sha,
+        },
+        spawnImpl: incompleteLatestSpawn.spawnImpl,
+      });
+      expect(repairDecision.shouldRelease).toBe(true);
+      expect(repairDecision.baseRevision).toBe(v060Sha);
+      expect(repairDecision.reason).toContain('src/App.svelte');
+
+      // 2. Even if releases/latest has complete assets for GITHUB_REF_NAME=v0.6.1, tag runs exclude v0.6.1 and use prior complete v0.6.0
+      const completeTargetTagSpawn = createFakeSpawn((command, args) => {
+        if (command === 'gh') {
+          if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+            return {
+              stdout: JSON.stringify({
+                tag_name: 'v0.6.1',
+                draft: false,
+                prerelease: false,
+                body: `## 0.6.1\n\nTested revision: \`${v061Sha}\`\n`,
+                assets: makeCompleteReleaseAssets(),
+              }),
+            };
+          }
+          if (
+            args[1] === '--paginate' &&
+            args[2] === 'repos/sgerner/turnleaf/releases?per_page=100'
+          ) {
+            return {
+              stdout: JSON.stringify([
+                {
+                  tag_name: 'v0.6.1',
+                  draft: false,
+                  prerelease: false,
+                  body: `## 0.6.1\n\nTested revision: \`${v061Sha}\`\n`,
+                  assets: makeCompleteReleaseAssets(),
+                },
+                {
+                  tag_name: 'v0.6.0',
+                  draft: false,
+                  prerelease: false,
+                  body: `## 0.6.0\n\nTested revision: \`${v060Sha}\`\n`,
+                  assets: makeCompleteReleaseAssets(),
+                },
+              ]),
+            };
+          }
+        }
+        return { delegateToGit: true };
+      });
+
+      const excludedTargetBaseline = await resolveBaselineRevision({
+        headRevision: v061Sha,
+        explicitRepo: 'sgerner/turnleaf',
+        cwd: repoDir,
+        env: {
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v0.6.1',
+        },
+        spawnImpl: completeTargetTagSpawn.spawnImpl,
+      });
+      expect(excludedTargetBaseline).toEqual({
+        baseRevision: v060Sha,
+        source: 'latest release v0.6.0 Tested revision',
+      });
+
+      // 3. All published GitHub releases are incomplete -> falls back to nearest clean ancestor tag v0.6.0 (skipping v0.6.1)
+      const allIncompleteSpawn = createFakeSpawn((command, args) => {
+        if (command === 'gh') {
+          if (args[1] === 'repos/sgerner/turnleaf/releases/latest') {
+            return {
+              stdout: JSON.stringify({
+                tag_name: 'v0.6.1',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${v061Sha}\`\n`,
+                assets: [],
+              }),
+            };
+          }
+          return {
+            stdout: JSON.stringify([
+              {
+                tag_name: 'v0.6.1',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${v061Sha}\`\n`,
+                assets: [],
+              },
+              {
+                tag_name: 'v0.6.0',
+                draft: false,
+                prerelease: false,
+                body: `Tested revision: \`${v060Sha}\`\n`,
+                assets: makeCompleteReleaseAssets().map((asset, index) =>
+                  index === 0 ? { ...asset, size: 0 } : asset,
+                ),
+              },
+            ]),
+          };
+        }
+        return { delegateToGit: true };
+      });
+
+      const fallbackToAncestor = await resolveBaselineRevision({
+        headRevision: v061Sha,
+        explicitRepo: 'sgerner/turnleaf',
+        cwd: repoDir,
+        env: {
+          GITHUB_REF_TYPE: 'tag',
+          GITHUB_REF_NAME: 'v0.6.1',
+        },
+        spawnImpl: allIncompleteSpawn.spawnImpl,
+      });
+      expect(fallbackToAncestor).toEqual({
+        baseRevision: v060Sha,
+        source: 'nearest ancestor tag v0.6.0',
+      });
+    });
   });
 
   describe('workflow guardrails in .github/workflows/android-release.yml', () => {
@@ -1102,6 +1347,8 @@ describe('check-release-inputs', () => {
       expect(releaseCheckBlock).toContain('GH_TOKEN: ${{ github.token }}');
       expect(releaseCheckBlock).toContain('GITHUB_REPOSITORY: ${{ github.repository }}');
       expect(releaseCheckBlock).toContain('GITHUB_EVENT_NAME: ${{ github.event_name }}');
+      expect(releaseCheckBlock).toContain('GITHUB_REF_TYPE: ${{ github.ref_type }}');
+      expect(releaseCheckBlock).toContain('GITHUB_REF_NAME: ${{ github.ref_name }}');
       expect(releaseCheckBlock).toContain('TESTED_REVISION: ${{ env.TESTED_REVISION }}');
       expect(releaseCheckBlock).toContain('run: npm run release:check');
 
@@ -1223,10 +1470,10 @@ describe('check-release-inputs', () => {
           }
         }
 
-        expect(legacyNonShippingCount).toBe(40);
-        expect(legacyShippingCount).toBe(136);
-        expect(totalNonShippingCount).toBe(40);
-        expect(totalShippingCount).toBe(144);
+        expect(legacyNonShippingCount).toBe(37);
+        expect(legacyShippingCount).toBe(139);
+        expect(totalNonShippingCount).toBe(37);
+        expect(totalShippingCount).toBe(147);
       },
       30_000,
     );

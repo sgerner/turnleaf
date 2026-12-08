@@ -1838,6 +1838,189 @@ public class AppPrivateTransferPluginTest {
         }
     }
 
+    @Test
+    public void rejectsEnospcAndEdquotWriteFailuresWithStorageFullCodeAndDeletesPartial()
+        throws Exception {
+        byte[] payload = new byte[48 * 1024];
+        for (int index = 0; index < payload.length; index += 1) {
+            payload[index] = (byte) ((index * 19 + 7) & 0xff);
+        }
+        primaryServer = new LocalHttpServer();
+        primaryServer.on(
+            "/api/Download/chapter",
+            (target, headers) -> new HttpReply(
+                200,
+                Collections.singletonMap("Content-Type", "application/epub+zip"),
+                payload,
+                true
+            )
+        );
+        String origin = primaryServer.origin();
+
+        final class StorageFailPosixOps implements AppPrivateTransferPlugin.PosixFileOps {
+            final Map<FileDescriptor, RandomAccessFile> openFiles = new ConcurrentHashMap<>();
+            final AtomicInteger openCount = new AtomicInteger(0);
+            final AtomicInteger closeCount = new AtomicInteger(0);
+            final AtomicInteger writeCalls = new AtomicInteger(0);
+            final IOException writeFailure;
+            final IOException closeFailure;
+
+            StorageFailPosixOps(IOException writeFailure, IOException closeFailure) {
+                this.writeFailure = writeFailure;
+                this.closeFailure = closeFailure;
+            }
+
+            @Override
+            public boolean isSymbolicLink(String path) {
+                return isSymlink(new File(path));
+            }
+
+            @Override
+            public FileDescriptor openWriteNoFollow(String path, int mode)
+                throws AppPrivateTransferPlugin.TransferException {
+                File target = new File(path);
+                try {
+                    deleteNoFollowIfExists(target);
+                    RandomAccessFile raf = new RandomAccessFile(target, "rw");
+                    FileDescriptor fd = new FileDescriptor();
+                    openFiles.put(fd, raf);
+                    openCount.incrementAndGet();
+                    return fd;
+                } catch (IOException error) {
+                    throw new AppPrivateTransferPlugin.TransferException(
+                        AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                    );
+                }
+            }
+
+            @Override
+            public boolean isRegularFile(FileDescriptor fd) {
+                return openFiles.containsKey(fd);
+            }
+
+            @Override
+            public int write(FileDescriptor fd, byte[] buffer, int offset, int byteCount)
+                throws IOException {
+                RandomAccessFile raf = openFiles.get(fd);
+                assertNotNull(raf);
+                int callNumber = writeCalls.incrementAndGet();
+                if (writeFailure != null && callNumber > 1) {
+                    throw writeFailure;
+                }
+                int chunk = Math.min(byteCount, 4096);
+                raf.write(buffer, offset, chunk);
+                return chunk;
+            }
+
+            @Override
+            public void close(FileDescriptor fd) throws IOException {
+                RandomAccessFile raf = openFiles.remove(fd);
+                assertNotNull(raf);
+                closeCount.incrementAndGet();
+                raf.close();
+                if (closeFailure != null) {
+                    throw closeFailure;
+                }
+            }
+        }
+
+        // 1. Simulated ENOSPC mid-stream write failure.
+        StorageFailPosixOps enospcOps = new StorageFailPosixOps(
+            new AppPrivateTransferPlugin.StorageFullIOException(
+                "POSIX write failed: ENOSPC (No space left on device)"
+            ),
+            null
+        );
+        File enospcPartial = new File(filesDir, "books/enospc.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=1",
+                enospcPartial.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                enospcOps,
+                null
+            );
+            fail("Expected ENOSPC write failure");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_STORAGE_FULL, error.code);
+            assertEquals("OS-PLUG-FLTR-0012", error.code);
+            assertEquals(AppPrivateTransferPlugin.TransferFailure.STORAGE_FULL, error.failure);
+            assertEquals(1, enospcOps.openCount.get());
+            assertEquals(1, enospcOps.closeCount.get());
+            assertTrue(enospcOps.openFiles.isEmpty());
+            assertFalse(enospcPartial.exists());
+        }
+
+        // 2. Simulated EDQUOT mid-stream write failure.
+        StorageFailPosixOps edquotOps = new StorageFailPosixOps(
+            new IOException("write failed: EDQUOT (Disk quota exceeded)"),
+            null
+        );
+        File edquotPartial = new File(filesDir, "books/edquot.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=2",
+                edquotPartial.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                edquotOps,
+                null
+            );
+            fail("Expected EDQUOT write failure");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_STORAGE_FULL, error.code);
+            assertEquals("OS-PLUG-FLTR-0012", error.code);
+            assertEquals(AppPrivateTransferPlugin.TransferFailure.STORAGE_FULL, error.failure);
+            assertEquals(1, edquotOps.openCount.get());
+            assertEquals(1, edquotOps.closeCount.get());
+            assertTrue(edquotOps.openFiles.isEmpty());
+            assertFalse(edquotPartial.exists());
+        }
+
+        // 3. Simulated ENOSPC flush-on-close failure.
+        StorageFailPosixOps closeEnospcOps = new StorageFailPosixOps(
+            null,
+            new AppPrivateTransferPlugin.StorageFullIOException(
+                "POSIX close failed: ENOSPC (No space left on device)"
+            )
+        );
+        File closePartial = new File(filesDir, "books/close-enospc.epub.partial");
+        try {
+            AppPrivateTransferPlugin.downloadToPrivateFile(
+                filesDir,
+                origin + "/api/Download/chapter?chapterId=3",
+                closePartial.toURI().toString(),
+                origin,
+                Collections.singletonMap("x-api-key", "secret"),
+                5_000,
+                5_000,
+                true,
+                AppPrivateTransferPlugin.MAX_DOWNLOAD_BYTES,
+                closeEnospcOps,
+                null
+            );
+            fail("Expected ENOSPC close failure");
+        } catch (AppPrivateTransferPlugin.TransferException error) {
+            assertEquals(AppPrivateTransferPlugin.CODE_STORAGE_FULL, error.code);
+            assertEquals(AppPrivateTransferPlugin.TransferFailure.STORAGE_FULL, error.failure);
+            assertEquals(1, closeEnospcOps.openCount.get());
+            assertEquals(1, closeEnospcOps.closeCount.get());
+            assertTrue(closeEnospcOps.openFiles.isEmpty());
+            assertFalse(closePartial.exists());
+        }
+    }
+
     private static File locateAndroidManifest() {
         File[] candidates = new File[] {
             new File("src/main/AndroidManifest.xml"),

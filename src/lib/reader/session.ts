@@ -1,6 +1,16 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
-import { t } from '../i18n/index.svelte';
+import { t, translate, type MessageDescriptor } from '../i18n/index.svelte';
+
+export class ReaderMessageError extends Error {
+  readonly descriptor: MessageDescriptor;
+
+  constructor(descriptor: MessageDescriptor, message?: string) {
+    super(message ?? translate('en', descriptor.key, descriptor.params));
+    this.name = 'ReaderMessageError';
+    this.descriptor = descriptor;
+  }
+}
 import { defaultAppearance, type Appearance, type ReadingMode } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -5839,7 +5849,10 @@ function assertSafeHtmlReparse(document: Document): void {
   const serialized = new XMLSerializer().serializeToString(document);
   const reparsed = new DOMParser().parseFromString(serialized, 'text/html');
   if (hasDocumentParserError(reparsed)) {
-    throw new Error('EPUB XHTML failed HTML reparse safety verification.');
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubSecurityVerificationFailed' },
+      'EPUB XHTML failed HTML reparse safety verification.',
+    );
   }
   const firstHeadChild = reparsed.head?.firstElementChild;
   if (
@@ -5849,7 +5862,10 @@ function assertSafeHtmlReparse(document: Document): void {
       'content-security-policy' ||
     getAttributeCaseInsensitive(firstHeadChild, 'content') !== EPUB_CONTENT_SECURITY_POLICY
   ) {
-    throw new Error('EPUB Content-Security-Policy meta lost during HTML reparse.');
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubSecurityVerificationFailed' },
+      'EPUB Content-Security-Policy meta lost during HTML reparse.',
+    );
   }
 
   let baseCount = 0;
@@ -5857,13 +5873,19 @@ function assertSafeHtmlReparse(document: Document): void {
   for (const element of reparsed.querySelectorAll('*')) {
     const tag = element.localName.toLowerCase();
     if (FORBIDDEN_EPUB_ELEMENTS.has(tag) || tag === 'link') {
-      throw new Error(`Unsafe element <${tag}> survived XHTML-to-HTML reparse.`);
+      throw new ReaderMessageError(
+        { key: 'reader.error.epubSecurityVerificationFailed' },
+        `Unsafe element <${tag}> survived XHTML-to-HTML reparse.`,
+      );
     }
     if (tag === 'base') {
       baseCount += 1;
       const href = getAttributeCaseInsensitive(element, 'href') ?? '';
       if (baseCount > 1 || !isSafeBaseReference(href, document)) {
-        throw new Error('Unsafe <base> element survived XHTML-to-HTML reparse.');
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
+          'Unsafe <base> element survived XHTML-to-HTML reparse.',
+        );
       }
     }
     if (tag === 'meta') {
@@ -5876,16 +5898,25 @@ function assertSafeHtmlReparse(document: Document): void {
         ) {
           policyCount += 1;
         } else {
-          throw new Error('Unsafe <meta http-equiv> survived XHTML-to-HTML reparse.');
+          throw new ReaderMessageError(
+            { key: 'reader.error.epubSecurityVerificationFailed' },
+            'Unsafe <meta http-equiv> survived XHTML-to-HTML reparse.',
+          );
         }
       }
       if (getAttributeCaseInsensitive(element, 'name')?.toLowerCase() === 'referrer') {
-        throw new Error('Unsafe <meta name="referrer"> survived XHTML-to-HTML reparse.');
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
+          'Unsafe <meta name="referrer"> survived XHTML-to-HTML reparse.',
+        );
       }
     }
     if (tag === 'style') {
       if (getAttributeCaseInsensitive(element, FONT_STYLE_ATTR) !== null) {
-        throw new Error('Untrusted font style survived XHTML-to-HTML reparse.');
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
+          'Untrusted font style survived XHTML-to-HTML reparse.',
+        );
       }
       const styleId = getAttributeCaseInsensitive(element, 'id') ?? '';
       const isThemeStyle = styleId.startsWith(EPUBJS_THEME_STYLE_PREFIX);
@@ -5897,7 +5928,10 @@ function assertSafeHtmlReparse(document: Document): void {
         !isThemeStyle,
       );
       if (!isThemeStyle && /@import/i.test(checked) && cssText !== checked) {
-        throw new Error('Unsanitized CSS @import survived XHTML-to-HTML reparse.');
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
+          'Unsanitized CSS @import survived XHTML-to-HTML reparse.',
+        );
       }
     }
     for (const attribute of element.attributes) {
@@ -5914,7 +5948,10 @@ function assertSafeHtmlReparse(document: Document): void {
         localName === 'srcdoc' ||
         name === 'xml:base'
       ) {
-        throw new Error(`Unsafe attribute "${attribute.name}" survived XHTML-to-HTML reparse.`);
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
+          `Unsafe attribute "${attribute.name}" survived XHTML-to-HTML reparse.`,
+        );
       }
       if (
         name === 'srcset' ||
@@ -5923,7 +5960,10 @@ function assertSafeHtmlReparse(document: Document): void {
         localName === 'imagesrcset'
       ) {
         if (sanitizeSrcset(attribute.value, document.baseURI) !== attribute.value) {
-          throw new Error('Unsafe srcset survived XHTML-to-HTML reparse.');
+          throw new ReaderMessageError(
+            { key: 'reader.error.epubSecurityVerificationFailed' },
+            'Unsafe srcset survived XHTML-to-HTML reparse.',
+          );
         }
         continue;
       }
@@ -5934,7 +5974,10 @@ function assertSafeHtmlReparse(document: Document): void {
           (reference) => defaultCssResourceResolver(reference, document.baseURI),
         );
         if (!checkedStyle) {
-          throw new Error('Unsafe inline style survived XHTML-to-HTML reparse.');
+          throw new ReaderMessageError(
+            { key: 'reader.error.epubSecurityVerificationFailed' },
+            'Unsafe inline style survived XHTML-to-HTML reparse.',
+          );
         }
         continue;
       }
@@ -5951,14 +5994,18 @@ function assertSafeHtmlReparse(document: Document): void {
       const kind: EpubReferenceKind =
         isHref && (tag === 'a' || tag === 'area') ? 'link' : isMediaSource ? 'media' : 'resource';
       if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
-        throw new Error(
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubSecurityVerificationFailed' },
           `Unsafe resource reference "${attribute.name}" survived XHTML-to-HTML reparse.`,
         );
       }
     }
   }
   if (policyCount !== 1) {
-    throw new Error('Duplicate or missing EPUB Content-Security-Policy meta after HTML reparse.');
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubSecurityVerificationFailed' },
+      'Duplicate or missing EPUB Content-Security-Policy meta after HTML reparse.',
+    );
   }
 }
 
@@ -5976,12 +6023,18 @@ export async function sanitizeEpubDocument(
 ): Promise<void> {
   if (hasDocumentParserError(document)) {
     resetDocumentToEmptyShell(document);
-    throw new Error('EPUB document contains XML parser error.');
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubXmlParseFailed' },
+      'EPUB document contains XML parser error.',
+    );
   }
   sanitizeXmlToHtmlHazards(document);
   if (!document.documentElement) {
     resetDocumentToEmptyShell(document);
-    throw new Error('EPUB document root element is missing.');
+    throw new ReaderMessageError(
+      { key: 'reader.error.epubXmlParseFailed' },
+      'EPUB document root element is missing.',
+    );
   }
   const rewriteAssetReference = (rawValue: string, kind: 'resource' | 'media'): string => {
     if (!options?.resolveAssetUrl) return rawValue;
@@ -8441,7 +8494,16 @@ export class ReaderSession {
         this.spineSanitizerFailedPromise,
         this.destroyedPromise.then(() => false),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Opening this EPUB timed out.')), 15000);
+          timer = setTimeout(
+            () =>
+              reject(
+                new ReaderMessageError(
+                  { key: 'reader.error.epubOpenTimedOut' },
+                  'Opening this EPUB timed out.',
+                ),
+              ),
+            15000,
+          );
         }),
       ]);
     } catch (error) {
@@ -8509,7 +8571,10 @@ export class ReaderSession {
     }
     if (this.destroyed || !this.isCurrentLocationOperation(restoreGeneration)) return false;
     if (!outcome.displayed) {
-      throw new Error('EPUB startup display did not complete.');
+      throw new ReaderMessageError(
+        { key: 'reader.error.epubStartupDisplayFailed' },
+        'EPUB startup display did not complete.',
+      );
     }
     await this.finishInitialOpen(restoreGeneration);
     return !this.destroyed && this.isCurrentLocationOperation(restoreGeneration)
@@ -14987,7 +15052,10 @@ export class ReaderSession {
       const recovered = rendition ? await this.displayAtGeneration(target, generation) : false;
       if (this.destroyed || !this.isCurrentLocationOperation(generation)) return;
       if (!recovered || !this.rendition || !this.hasDisplayedManagerView(this.rendition)) {
-        throw new Error('EPUB startup display did not surface a visible page.');
+        throw new ReaderMessageError(
+          { key: 'reader.error.epubStartupDisplayFailed' },
+          'EPUB startup display did not surface a visible page.',
+        );
       }
     }
     this.syncImmediateRestoreLocation(generation);

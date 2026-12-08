@@ -8,6 +8,7 @@ import {
   parseReadingNotesBackup,
   serializeReadingNotesBackup,
 } from '../reader/notes-backup';
+import type { BookRecord } from './database';
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
@@ -608,4 +609,180 @@ it('restores only catalog-matched books and skips unmatched primary/rotated entr
     remoteAvailable: false,
     hasLocalData: true,
   });
+});
+
+it('upserts newer v4 reading_state locators without overwriting newer local rows or queueing syncProgress:false books, and reconciles staged unsynced books', async () => {
+  const database = await import('./database');
+  await database.saveServer({
+    id: 'primary',
+    baseUrl: 'https://kavita.example',
+    displayName: 'Primary Kavita',
+    credentialRef: 'server:primary',
+    kavitaVersion: '0.8.2',
+    lastConnectedAt: '2026-10-01T00:00:00.000Z',
+  });
+
+  const multiFileBook: BookRecord = {
+    id: 'primary:50:500:101',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 50,
+    volumeId: 1,
+    chapterId: 500,
+    fileId: 101,
+    fileName: 'Omnibus - Part 1.epub',
+    title: 'Omnibus - Part 1.epub',
+    author: 'Author One',
+    series: 'Omnibus Collection',
+    descriptionHtml: null,
+    coverKey: 'chapter-500',
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 1024,
+    multiFileChapter: true,
+    syncProgress: false,
+  };
+  const newerLocalBook: BookRecord = {
+    ...multiFileBook,
+    id: 'primary:60:600',
+    seriesId: 60,
+    chapterId: 600,
+    fileId: 102,
+    fileName: 'Already Ahead.epub',
+    title: 'Already Ahead',
+    series: null,
+    multiFileChapter: false,
+    syncProgress: true,
+  };
+  await database.reconcileBooks('primary', [multiFileBook, newerLocalBook]);
+  await database.saveLocalProgress(
+    newerLocalBook,
+    'epubcfi(/6/20!/4/2)',
+    '/body/p[20]',
+    0.85,
+    10,
+    'Chapter 10',
+  );
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: 'primary:50:500:101',
+          title: 'Omnibus - Part 1.epub',
+          author: 'Author One',
+          series: 'Omnibus Collection',
+          fileName: 'Omnibus - Part 1.epub',
+          readingState: {
+            cfi: 'epubcfi(/6/14!/4/2/1:0)',
+            xpath: '/body/p[7]',
+            percentage: 0.68,
+            chapterLabel: 'Chapter 7',
+            localUpdatedAt: '2026-11-10T12:00:00.000Z',
+          },
+          bookmarks: [],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:60:600',
+          title: 'Already Ahead',
+          author: 'Author One',
+          series: null,
+          readingState: {
+            cfi: 'epubcfi(/6/4!/4/2)',
+            xpath: '/body/p[2]',
+            percentage: 0.15,
+            chapterLabel: 'Chapter 2',
+            localUpdatedAt: '2020-01-01T00:00:00.000Z',
+          },
+          bookmarks: [],
+          annotations: [],
+        },
+        {
+          bookId: 'primary:70:700:201',
+          title: 'Staged Multi-File Part 2',
+          author: 'Author Two',
+          series: 'Staged Omnibus',
+          fileName: 'Staged - Part 2.epub',
+          bookmarks: [
+            {
+              id: 'bm-staged-mf',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              href: 'part2.xhtml',
+              percentage: 0.3,
+              label: 'Part 2 bookmark',
+              savedAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  const outcome = await database.restoreReadingNotesBackupForCatalog(
+    backup,
+    'primary',
+    () => true,
+    {
+      includeSummary: true,
+    },
+  );
+  expect(outcome.matchedBookCount).toBe(2);
+  expect(outcome.stagedBookCount).toBe(1);
+  expect(outcome.restoredPositionCount).toBe(1);
+  expect(outcome.restoredBooks?.find((item) => item.bookId === 'primary:50:500:101')).toMatchObject(
+    {
+      restoredPosition: true,
+      readingPercentage: 0.68,
+      chapterLabel: 'Chapter 7',
+    },
+  );
+
+  const states = await database.getReadingStatesForServer('primary');
+  expect(states.get('primary:50:500:101')).toMatchObject({
+    cfi: 'epubcfi(/6/14!/4/2/1:0)',
+    xpath: '/body/p[7]',
+    percentage: 0.68,
+    chapterLabel: 'Chapter 7',
+    localUpdatedAt: '2026-11-10T12:00:00.000Z',
+    pendingSync: false,
+  });
+  // Newer local reading state must NOT be overwritten
+  expect(states.get('primary:60:600')?.percentage).toBe(0.85);
+  // Multi-file syncProgress: false book must NOT enqueue a Kavita sync_queue entry
+  const pendingQueue = await database.getPendingSync('primary');
+  expect(pendingQueue.some((item) => item.bookId === 'primary:50:500:101')).toBe(false);
+
+  // Now reconcile a syncProgress: false multi-file book with new coordinates matching the staged note
+  const incomingStagedMultiFile: BookRecord = {
+    ...multiFileBook,
+    id: 'primary:700:7000:9201',
+    seriesId: 700,
+    chapterId: 7000,
+    fileId: 9201,
+    fileName: 'Staged - Part 2.epub',
+    title: 'Staged Multi-File Part 2',
+    author: 'Author Two',
+    series: 'Staged Omnibus',
+    multiFileChapter: true,
+    syncProgress: false,
+  };
+  await database.reconcileBooks('primary', [
+    multiFileBook,
+    newerLocalBook,
+    incomingStagedMultiFile,
+  ]);
+  const promotedPrefs = await database.getPreferences([
+    bookmarksPreferenceKey('primary:700:7000:9201'),
+  ]);
+  expect(
+    JSON.parse(promotedPrefs.get(bookmarksPreferenceKey('primary:700:7000:9201')) ?? '[]'),
+  ).toHaveLength(1);
 });
