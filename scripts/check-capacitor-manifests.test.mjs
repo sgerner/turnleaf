@@ -19,6 +19,7 @@ import {
   extractPackageSwiftNodeModuleKeys,
   normalizeRepoPath,
   parseCapacitorConfig,
+  parseSupportedLocalesFromSource,
   parseXmlDocument,
   parseXmlPlist,
   projectRoot,
@@ -30,13 +31,13 @@ import {
 } from './capacitor-plugins.mjs';
 import {
   parseAndroidLintInfo,
-  parseSupportedLocalesFromSource,
   readAndroidManifestState,
   runCli,
   validateAndroidManifests,
   validateCapacitorManifests,
   verifyGitCleanAndroid,
 } from './check-capacitor-manifests.mjs';
+import { readIosManifestState } from './ios-sync.mjs';
 
 const cliScriptPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -1034,6 +1035,177 @@ describe('Android Capacitor Gradle manifest validation', () => {
             "checkTestSources = true\n        disable 'NewApi'",
           ),
           'must not disable Android Lint checks',
+        ],
+      ];
+
+      for (const [key, mutatedContent, expectedMessage] of mutations) {
+        writeFileSync(files[key].path, mutatedContent);
+        const result = runTempCli();
+        expect(result.status).toBe(1);
+        expect(result.errorOutput).toContain(expectedMessage);
+        restoreClean();
+      }
+
+      expect(runTempCli().status).toBe(0);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('exits 1 from cap:check CLI for all 12 static iOS privacy, debug, storage, transport, and locale mutations, and 0 when clean', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-cli-ios-mutations-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'android'), join(tempRoot, 'android'), 'dir');
+      symlinkSync(join(projectRoot, 'src'), join(tempRoot, 'src'), 'dir');
+
+      const iosState = readIosManifestState(projectRoot);
+      const iosSpmDir = join(tempRoot, 'ios', 'App', 'CapApp-SPM');
+      const iosAppDir = join(tempRoot, 'ios', 'App', 'App');
+      const iosProjDir = join(tempRoot, 'ios', 'App', 'App.xcodeproj');
+      const iosSwiftPmDir = join(iosProjDir, 'project.xcworkspace', 'xcshareddata', 'swiftpm');
+      mkdirSync(iosSpmDir, { recursive: true });
+      mkdirSync(iosAppDir, { recursive: true });
+      mkdirSync(iosSwiftPmDir, { recursive: true });
+
+      writeFileSync(join(iosSpmDir, 'Package.swift'), iosState.packageSwiftContent);
+      writeFileSync(join(iosSwiftPmDir, 'Package.resolved'), iosState.packageResolvedContent);
+
+      const files = {
+        privacyManifest: {
+          path: join(iosAppDir, 'PrivacyInfo.xcprivacy'),
+          clean: iosState.privacyManifestContent,
+        },
+        infoPlist: {
+          path: join(iosAppDir, 'Info.plist'),
+          clean: iosState.infoPlistContent,
+        },
+        debugXcconfig: {
+          path: join(tempRoot, 'ios', 'debug.xcconfig'),
+          clean: iosState.debugXcconfigContent,
+        },
+        pbxproj: {
+          path: join(iosProjDir, 'project.pbxproj'),
+          clean: iosState.pbxprojContent,
+        },
+      };
+
+      const restoreClean = () => {
+        for (const entry of Object.values(files)) {
+          writeFileSync(entry.path, entry.clean);
+        }
+      };
+      restoreClean();
+
+      const runTempCli = () => {
+        const errors = [];
+        const status = runCli(['--root', tempRoot], {
+          log: () => {},
+          errorLog: (msg) => errors.push(msg),
+        });
+        return { status, errorOutput: errors.join('\n') };
+      };
+
+      expect(runTempCli().status).toBe(0);
+
+      const mutations = [
+        [
+          'privacyManifest',
+          iosState.privacyManifestContent.replace('<false/>', '<true/>'),
+          'NSPrivacyTracking to false',
+        ],
+        [
+          'privacyManifest',
+          iosState.privacyManifestContent.replace(
+            '<key>NSPrivacyCollectedDataTypes</key>\n    <array/>',
+            '<key>NSPrivacyCollectedDataTypes</key>\n    <array><dict><key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeEmailAddress</string></dict></array>',
+          ),
+          'empty NSPrivacyCollectedDataTypes array',
+        ],
+        [
+          'privacyManifest',
+          iosState.privacyManifestContent.replace(
+            '<string>C617.1</string>',
+            '<string>DDA9.1</string>',
+          ),
+          'NSPrivacyAccessedAPICategoryFileTimestamp with reason C617.1',
+        ],
+        [
+          'infoPlist',
+          iosState.infoPlistContent.replace(
+            '<string>$(CAPACITOR_DEBUG)</string>',
+            '<string>true</string>',
+          ),
+          'CAPACITOR_DEBUG to $(CAPACITOR_DEBUG)',
+        ],
+        [
+          'infoPlist',
+          iosState.infoPlistContent.replace(
+            '<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>',
+            '<key>NSAllowsArbitraryLoads</key>\n\t\t<false/>',
+          ),
+          'NSAppTransportSecurity.NSAllowsArbitraryLoads to true',
+        ],
+        [
+          'infoPlist',
+          iosState.infoPlistContent.replace(
+            '</dict>\n</plist>',
+            '\t<key>UIFileSharingEnabled</key>\n\t<true/>\n</dict>\n</plist>',
+          ),
+          'UIFileSharingEnabled to true',
+        ],
+        [
+          'infoPlist',
+          iosState.infoPlistContent.replace(
+            '</dict>\n</plist>',
+            '\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<true/>\n</dict>\n</plist>',
+          ),
+          'LSSupportsOpeningDocumentsInPlace to true',
+        ],
+        [
+          'infoPlist',
+          iosState.infoPlistContent.replace('\t\t<string>ja</string>\n', ''),
+          'CFBundleLocalizations',
+        ],
+        [
+          'debugXcconfig',
+          'CAPACITOR_DEBUG = false\n',
+          'ios/debug.xcconfig must set CAPACITOR_DEBUG = true',
+        ],
+        [
+          'pbxproj',
+          iosState.pbxprojContent.replace(
+            '\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+            '',
+          ),
+          'Debug XCBuildConfiguration blocks must attach ios/debug.xcconfig',
+        ],
+        [
+          'pbxproj',
+          iosState.pbxprojContent.replace(
+            '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n',
+            '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+          ),
+          'Release XCBuildConfiguration blocks must not attach debug.xcconfig',
+        ],
+        [
+          'pbxproj',
+          iosState.pbxprojContent.replace(
+            '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+            '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tCAPACITOR_DEBUG = true;\n',
+          ),
+          'Release XCBuildConfiguration blocks must not set CAPACITOR_DEBUG = true',
+        ],
+        [
+          'pbxproj',
+          iosState.pbxprojContent.replace(
+            '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+            '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tENABLE_TESTABILITY = YES;\n',
+          ),
+          'Release XCBuildConfiguration blocks must not set ENABLE_TESTABILITY = YES',
         ],
       ];
 

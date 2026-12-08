@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: spool Android exports in native cache with SAF JSON import
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 

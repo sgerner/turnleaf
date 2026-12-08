@@ -202,6 +202,10 @@ describe('iOS sync and manifest validation', () => {
       'infoPlistContent',
       'privacyManifestExists',
       'privacyManifestContent',
+      'debugXcconfigPath',
+      'debugXcconfigExists',
+      'debugXcconfigContent',
+      'expectedLocales',
       'packageResolvedPath',
       'packageResolvedExists',
       'packageResolvedContent',
@@ -643,6 +647,197 @@ describe('iOS sync and manifest validation', () => {
     expect(missingBundleIdKey.ok).toBe(false);
     expect(missingBundleIdKey.errors).toContain(
       'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+    );
+  });
+
+  it('rejects all 12 static iOS privacy, debug, storage, transport, and locale mutations', () => {
+    const state = readIosManifestState();
+    expect(state.debugXcconfigExists).toBe(true);
+    expect(state.expectedLocales).toEqual(['en', 'zh-Hans', 'es', 'fr', 'hi', 'pt', 'de', 'ja']);
+
+    // 1-3: PrivacyInfo.xcprivacy value rules
+    const trackingEnabled = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<key>NSPrivacyTracking</key>\n    <false/>',
+        '<key>NSPrivacyTracking</key>\n    <true/>',
+      ),
+    });
+    expect(trackingEnabled.ok).toBe(false);
+    expect(trackingEnabled.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy must set NSPrivacyTracking to false.',
+    );
+
+    const collectedDataNonEmpty = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<key>NSPrivacyCollectedDataTypes</key>\n    <array/>',
+        '<key>NSPrivacyCollectedDataTypes</key>\n    <array><dict><key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeName</string></dict></array>',
+      ),
+    });
+    expect(collectedDataNonEmpty.ok).toBe(false);
+    expect(collectedDataNonEmpty.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy must declare an empty NSPrivacyCollectedDataTypes array.',
+    );
+
+    const missingFileTimestampReason = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<string>C617.1</string>',
+        '<string>DDA9.1</string>',
+      ),
+    });
+    expect(missingFileTimestampReason.ok).toBe(false);
+    expect(missingFileTimestampReason.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy NSPrivacyAccessedAPITypes must declare NSPrivacyAccessedAPICategoryFileTimestamp with reason C617.1.',
+    );
+
+    // 4-8: Info.plist debug, transport, storage, and locale rules
+    const hardcodedCapDebug = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<string>$(CAPACITOR_DEBUG)</string>',
+        '<string>true</string>',
+      ),
+    });
+    expect(hardcodedCapDebug.ok).toBe(false);
+    expect(hardcodedCapDebug.errors).toContain(
+      'ios/App/App/Info.plist must set CAPACITOR_DEBUG to $(CAPACITOR_DEBUG).',
+    );
+
+    const atsDisabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>',
+        '<key>NSAllowsArbitraryLoads</key>\n\t\t<false/>',
+      ),
+    });
+    expect(atsDisabled.ok).toBe(false);
+    expect(atsDisabled.errors).toContain(
+      'ios/App/App/Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads to true.',
+    );
+
+    const fileSharingEnabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>UIFileSharingEnabled</key>\n\t<true/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(fileSharingEnabled.ok).toBe(false);
+    expect(fileSharingEnabled.errors).toContain(
+      'ios/App/App/Info.plist must not set UIFileSharingEnabled to true.',
+    );
+
+    const openInPlaceEnabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<true/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(openInPlaceEnabled.ok).toBe(false);
+    expect(openInPlaceEnabled.errors).toContain(
+      'ios/App/App/Info.plist must not set LSSupportsOpeningDocumentsInPlace to true.',
+    );
+
+    // Explicit false for file-sharing keys remains allowed
+    const fileSharingFalse = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>UIFileSharingEnabled</key>\n\t<false/>\n\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<false/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(fileSharingFalse).toEqual({ ok: true, errors: [] });
+
+    const missingLocale = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace('\t\t<string>ja</string>\n', ''),
+    });
+    expect(missingLocale.ok).toBe(false);
+    expect(missingLocale.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist CFBundleLocalizations',
+    );
+
+    const reorderedLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '\t\t<string>de</string>\n\t\t<string>ja</string>',
+        '\t\t<string>ja</string>\n\t\t<string>de</string>',
+      ),
+    });
+    expect(reorderedLocales.ok).toBe(false);
+    expect(reorderedLocales.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist CFBundleLocalizations',
+    );
+
+    // 9-12: debug.xcconfig and project.pbxproj Debug/Release XCBuildConfiguration rules
+    const missingDebugXcconfig = validateIosManifests({
+      ...state,
+      debugXcconfigExists: false,
+      debugXcconfigContent: '',
+    });
+    expect(missingDebugXcconfig.ok).toBe(false);
+    expect(missingDebugXcconfig.errors).toContain(
+      'Missing iOS debug xcconfig at ios/debug.xcconfig.',
+    );
+
+    const disabledDebugXcconfig = validateIosManifests({
+      ...state,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = false\n',
+    });
+    expect(disabledDebugXcconfig.ok).toBe(false);
+    expect(disabledDebugXcconfig.errors).toContain(
+      'ios/debug.xcconfig must set CAPACITOR_DEBUG = true.',
+    );
+
+    const detachedDebugXcconfig = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+        '',
+      ),
+    });
+    expect(detachedDebugXcconfig.ok).toBe(false);
+    expect(detachedDebugXcconfig.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Debug XCBuildConfiguration blocks must attach ios/debug.xcconfig via baseConfigurationReference (Debug [504EC3141FED79650016851F]=missing).',
+    );
+
+    const releaseWithDebugXcconfig = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n',
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+      ),
+    });
+    expect(releaseWithDebugXcconfig.ok).toBe(false);
+    expect(releaseWithDebugXcconfig.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not attach debug.xcconfig (Release [504EC3151FED79650016851F]=958DCC722DB07C7200EA8C5F).',
+    );
+
+    const releaseWithCapDebug = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+        '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tCAPACITOR_DEBUG = true;\n',
+      ),
+    });
+    expect(releaseWithCapDebug.ok).toBe(false);
+    expect(releaseWithCapDebug.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set CAPACITOR_DEBUG = true (Release [504EC3181FED79650016851F]=true).',
+    );
+
+    const releaseWithTestability = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tENABLE_TESTABILITY = YES;\n',
+      ),
+    });
+    expect(releaseWithTestability.ok).toBe(false);
+    expect(releaseWithTestability.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set ENABLE_TESTABILITY = YES (Release [504EC3151FED79650016851F]=YES).',
     );
   });
 
