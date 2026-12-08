@@ -331,6 +331,23 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       );
     }
 
+    const verifyStepIndex = buildJob.steps.findIndex(
+      (step) => step.name === 'Run release quality gates',
+    );
+    const androidTestStepIndex = buildJob.steps.findIndex(
+      (step) => step.name === 'Run Android unit tests',
+    );
+    expect(verifyStepIndex).toBeGreaterThan(-1);
+    expect(androidTestStepIndex).toBe(verifyStepIndex + 1);
+    expect(androidTestStepIndex).toBeLessThan(preSignIndex);
+    expect(stepByName.get('Run Android unit tests')).toMatchObject({
+      if: `${PRE_SIGNING_GUARD} && steps.release_check.outputs.should_release == 'true'`,
+      env: {
+        TURNLEAF_REUSE_WEB_BUILD: 'true',
+      },
+      run: 'npm run android:test',
+    });
+
     for (const manualStep of [
       'Build debug APK for manual release journey',
       'Run Android lint for manual release',

@@ -190,6 +190,12 @@ jobs:
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
         run: npm run verify
 
+      - name: Run Android unit tests
+        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true'
+        env:
+          TURNLEAF_REUSE_WEB_BUILD: 'true'
+        run: npm run android:test
+
       - name: Build debug APK for manual release journey
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         env:

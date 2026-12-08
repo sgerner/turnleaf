@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci(android): wire JUnit unit tests into scripts, workflows, and docs
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
