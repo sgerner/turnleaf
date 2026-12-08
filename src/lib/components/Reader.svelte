@@ -804,6 +804,7 @@
     }
     pendingReturn = null;
     staySupersededReturn = false;
+    const preservedExcursionOrigin = activeExcursion?.origin ?? null;
     activeExcursion = null;
     recordSyncedLocationOnRestore = false;
     let initialRestoreSettled = false;
@@ -910,11 +911,18 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = {
-                origin: 'link',
-                spineIndex: resolvedNext.spineIndex,
-                pageTurns: 0,
-              };
+              const restoredOrigin =
+                preservedExcursionOrigin ??
+                excursionEntryOrigins.get(returnLocationKey(returnStack[0]!)) ??
+                'link';
+              activeExcursion =
+                restoredOrigin === 'jump'
+                  ? { origin: 'jump' }
+                  : {
+                      origin: 'link',
+                      spineIndex: resolvedNext.spineIndex,
+                      pageTurns: 0,
+                    };
             }
           }
           return;
@@ -1149,11 +1157,18 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = {
-              origin: 'link',
-              spineIndex: currentLocation.spineIndex,
-              pageTurns: 0,
-            };
+            const restoredOrigin =
+              preservedExcursionOrigin ??
+              excursionEntryOrigins.get(returnLocationKey(returnStack[0]!)) ??
+              'link';
+            activeExcursion =
+              restoredOrigin === 'jump'
+                ? { origin: 'jump' }
+                : {
+                    origin: 'link',
+                    spineIndex: currentLocation.spineIndex,
+                    pageTurns: 0,
+                  };
           }
         }
       } else {
@@ -1473,6 +1488,7 @@
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
     commitPendingSearchLocation();
+    commitPendingJumpExcursion();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -4350,13 +4366,16 @@
 
   function updateAppearance(patch: Partial<Appearance>, deferSessionUpdate = false): void {
     const previousFlow = appearance.flow;
+    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
+    if (flowChanged) {
+      flushPendingReaderState();
+    }
     if (patch.fontSize !== undefined) hasCustomFontSize = true;
     appearance = {
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
     };
-    const flowChanged = patch.flow !== undefined && patch.flow !== previousFlow;
     if (flowChanged) {
       if (appearanceFrame !== null) {
         window.cancelAnimationFrame(appearanceFrame);

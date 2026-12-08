@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): add scrolled-flow guards and synchronous state flushes
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

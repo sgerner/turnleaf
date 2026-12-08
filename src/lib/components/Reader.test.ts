@@ -7049,7 +7049,15 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/4)' })]);
 
+    // 8. Unmounting during an active jump excursion commits the jump landing location
+    relocatedCalls.length = 0;
+    sessionHooks.onLocation?.(ch1Loc, 'jump');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(relocatedCalls).toEqual([]);
+
     await unmount(reader);
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
     target.remove();
   });
 
