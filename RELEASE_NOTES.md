@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(backup): add unified v4 backup with composite catalog matching
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
