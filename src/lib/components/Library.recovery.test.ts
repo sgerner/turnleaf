@@ -54,6 +54,7 @@ vi.mock('../downloads/native-download', () => ({
   cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
   deleteDownloadedEpub: (...args: unknown[]) => deleteDownloadedEpubMock(...args),
   downloadEpub: (...args: unknown[]) => downloadEpubMock(...args),
+  getCoverCacheStorageBytes: vi.fn(async () => 0),
   listDownloadedEpubs: vi.fn(async () => null),
   verifyDownloadedEpub: (...args: unknown[]) => verifyDownloadedEpubMock(...args),
 }));

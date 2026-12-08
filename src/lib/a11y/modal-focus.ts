@@ -19,6 +19,7 @@ export interface ScrollableRegionOptions {
   labelledBy?: string | undefined;
   ariaLabel?: string | undefined;
   role?: string | undefined;
+  preserveRegion?: boolean | undefined;
 }
 
 export interface ScrollableRegionHandle {
@@ -29,7 +30,7 @@ export interface ScrollableRegionHandle {
 
 const SCROLL_OVERFLOW_TOLERANCE_PX = 1;
 const SCROLL_FADE_TOLERANCE_PX = 1;
-const SCROLLABLE_MUTATION_ATTRIBUTES = ['hidden', 'style', 'class', 'open'];
+const SCROLLABLE_MUTATION_ATTRIBUTES = ['hidden', 'open'];
 
 const scrollableRegionSyncRegistry = new WeakMap<HTMLElement, () => boolean>();
 
@@ -64,19 +65,39 @@ export function observeScrollableRegion(
 ): ScrollableRegionHandle {
   let options: ScrollableRegionOptions = initialOptions;
   let disposed = false;
-  let observedChildren: Element[] = [];
+  let observersAttached = false;
+  let pendingFrameId: number | null = null;
+  let pendingMicrotaskScheduled = false;
+  let pendingMicrotaskEpoch = 0;
+  let resizeObserver: ResizeObserver | null = null;
+  let mutationObserver: MutationObserver | null = null;
+  const observedChildren = new Set<Element>();
+
+  const cancelScheduledSync = (): void => {
+    if (pendingFrameId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingFrameId);
+    }
+    pendingFrameId = null;
+    if (pendingMicrotaskScheduled) {
+      pendingMicrotaskScheduled = false;
+      pendingMicrotaskEpoch += 1;
+    }
+  };
 
   const clearManagedRegionState = (): void => {
     removeAttributeIfPresent(node, 'tabindex');
-    removeAttributeIfPresent(node, 'role');
-    removeAttributeIfPresent(node, 'aria-labelledby');
-    removeAttributeIfPresent(node, 'aria-label');
+    if (!options.preserveRegion) {
+      removeAttributeIfPresent(node, 'role');
+      removeAttributeIfPresent(node, 'aria-labelledby');
+      removeAttributeIfPresent(node, 'aria-label');
+    }
     removeAttributeIfPresent(node, 'data-scroll-fade-top');
     removeAttributeIfPresent(node, 'data-scroll-fade-bottom');
   };
 
   const sync = (): boolean => {
     if (disposed) return false;
+    cancelScheduledSync();
     const enabled = options.enabled !== false;
     if (enabled) {
       setAttributeIfChanged(node, 'data-scrollable-region', '');
@@ -130,90 +151,130 @@ export function observeScrollableRegion(
     return true;
   };
 
+  const scheduleSync = (): void => {
+    if (disposed || options.enabled === false) return;
+    if (typeof requestAnimationFrame === 'function') {
+      if (pendingFrameId !== null) return;
+      pendingFrameId = requestAnimationFrame(() => {
+        pendingFrameId = null;
+        if (!disposed && options.enabled !== false) {
+          sync();
+        }
+      });
+      return;
+    }
+    if (pendingMicrotaskScheduled) return;
+    pendingMicrotaskScheduled = true;
+    const epoch = pendingMicrotaskEpoch;
+    queueMicrotask(() => {
+      if (epoch !== pendingMicrotaskEpoch) return;
+      pendingMicrotaskScheduled = false;
+      if (!disposed && options.enabled !== false) {
+        sync();
+      }
+    });
+  };
+
   scrollableRegionSyncRegistry.set(node, sync);
 
-  const resizeObserver =
-    typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver(() => {
-          sync();
-        })
-      : null;
-
   const syncObservedChildren = (): void => {
-    if (!resizeObserver) return;
-    const nextChildren = Array.from(node.children);
+    if (!resizeObserver || !observersAttached) return;
+    const nextChildren = new Set<Element>(Array.from(node.children));
     for (const prevChild of observedChildren) {
-      if (!nextChildren.includes(prevChild)) {
+      if (!nextChildren.has(prevChild)) {
         resizeObserver.unobserve(prevChild);
+        observedChildren.delete(prevChild);
       }
     }
     for (const nextChild of nextChildren) {
-      if (!observedChildren.includes(nextChild)) {
+      if (!observedChildren.has(nextChild)) {
         resizeObserver.observe(nextChild);
+        observedChildren.add(nextChild);
       }
     }
-    observedChildren = nextChildren;
   };
-
-  if (resizeObserver) {
-    resizeObserver.observe(node);
-    syncObservedChildren();
-  }
-
-  const mutationObserver =
-    typeof MutationObserver !== 'undefined'
-      ? new MutationObserver((records) => {
-          if (records.some((record) => record.type === 'childList')) {
-            syncObservedChildren();
-          }
-          sync();
-        })
-      : null;
-
-  mutationObserver?.observe(node, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-    attributes: true,
-    attributeFilter: SCROLLABLE_MUTATION_ATTRIBUTES,
-  });
 
   const handleWindowResize = (): void => {
-    sync();
+    scheduleSync();
   };
   const handleScroll = (): void => {
-    sync();
+    scheduleSync();
   };
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('resize', handleWindowResize);
-  }
-  node.addEventListener('scroll', handleScroll, { passive: true });
+  const attachObservers = (): void => {
+    if (disposed || observersAttached) return;
+    observersAttached = true;
 
-  sync();
-  queueMicrotask(() => {
-    if (!disposed) {
-      sync();
+    if (!resizeObserver && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleSync();
+      });
     }
-  });
+    if (resizeObserver) {
+      resizeObserver.observe(node);
+      syncObservedChildren();
+    }
+
+    if (!mutationObserver && typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver((records) => {
+        if (records.some((record) => record.type === 'childList' && record.target === node)) {
+          syncObservedChildren();
+        }
+        scheduleSync();
+      });
+    }
+    mutationObserver?.observe(node, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: SCROLLABLE_MUTATION_ATTRIBUTES,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', handleWindowResize);
+    }
+    node.addEventListener('scroll', handleScroll, { passive: true });
+  };
+
+  const detachObservers = (): void => {
+    if (!observersAttached) return;
+    observersAttached = false;
+    resizeObserver?.disconnect();
+    observedChildren.clear();
+    mutationObserver?.disconnect();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', handleWindowResize);
+    }
+    node.removeEventListener('scroll', handleScroll);
+  };
+
+  if (options.enabled !== false) {
+    attachObservers();
+    sync();
+    scheduleSync();
+  } else {
+    sync();
+  }
 
   return {
     update(nextOptions: ScrollableRegionOptions = {}): void {
+      if (disposed) return;
+      cancelScheduledSync();
       options = nextOptions;
+      if (options.enabled !== false) {
+        attachObservers();
+      } else {
+        detachObservers();
+      }
       sync();
     },
     sync,
     destroy(): void {
       if (disposed) return;
       disposed = true;
+      cancelScheduledSync();
       scrollableRegionSyncRegistry.delete(node);
-      resizeObserver?.disconnect();
-      observedChildren = [];
-      mutationObserver?.disconnect();
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('resize', handleWindowResize);
-      }
-      node.removeEventListener('scroll', handleScroll);
+      detachObservers();
       removeAttributeIfPresent(node, 'data-scrollable-region');
       clearManagedRegionState();
     },
@@ -325,11 +386,11 @@ export function focusViewEntry(node: HTMLElement): void {
   });
 }
 
-export function focusFirstElement(container: HTMLElement | null): void {
+export function focusFirstElement(container: HTMLElement | null, options?: FocusOptions): void {
   if (!container) return;
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const first = findFirstFocusableElement(candidates)?.element;
-  (first ?? container).focus();
+  (first ?? container).focus(options);
 }
 
 function canFocusModalTarget(
@@ -343,16 +404,17 @@ function canFocusModalTarget(
 export function focusModal(
   getContainer: () => HTMLElement | null,
   resolveTarget?: (container: HTMLElement) => HTMLElement | null | undefined,
+  options?: FocusOptions,
 ): void {
   void tick().then(() => {
     const container = getContainer();
     if (!container || isHiddenOrInert(container)) return;
     const target = resolveTarget?.(container);
     if (canFocusModalTarget(container, target)) {
-      target.focus();
+      target.focus(options);
       return;
     }
-    focusFirstElement(container);
+    focusFirstElement(container, options);
   });
 }
 

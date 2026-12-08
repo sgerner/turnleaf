@@ -735,10 +735,15 @@ describe('Android reading journey fixture', () => {
 
     const dom = new JSDOM(
       `<main>
-        <button type="button">
-          <p>Continue reading · Next volume</p>
-          <h2>${volumeTwoTitle}</h2>
-        </button>
+        <div data-continue-reading-banner>
+          <button type="button" data-continue-reading>
+            <span>
+              <span><span>Continue reading · Next volume</span></span>
+              <span data-continue-title>${volumeTwoTitle}</span>
+            </span>
+          </button>
+          <button type="button" data-continue-book-actions></button>
+        </div>
         <article>
           <button data-book-open aria-label="Open ${volumeTwoTitle}, 0% complete"></button>
         </article>
@@ -769,7 +774,7 @@ describe('Android reading journey fixture', () => {
       pagesRead: 1,
     };
     expect(openBookLabel(downloadedMidVolumeOne)).toBe(
-      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete, 21 KB`,
     );
 
     const startPage = {
@@ -873,7 +878,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,
@@ -980,7 +985,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,

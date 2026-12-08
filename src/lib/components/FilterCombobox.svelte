@@ -38,7 +38,8 @@
   let draftQuery = $state('');
   let activeIndex = $state(-1);
   let announcement = $state('');
-  let suppressNextFocusOpen = false;
+  let popupPlacement = $state<'bottom' | 'top'>('bottom');
+  let popupMaxHeight = $state<number | null>(null);
 
   const isOpen = $derived(open ?? uncontrolledOpen);
   const listboxId = $derived(`${id}-listbox`);
@@ -145,6 +146,80 @@
     };
   });
 
+  $effect(() => {
+    if (!isOpen || typeof window === 'undefined') {
+      popupPlacement = 'bottom';
+      popupMaxHeight = null;
+      return;
+    }
+    updatePopupLayout();
+    void tick().then(() => {
+      if (isOpen) updatePopupLayout();
+    });
+    const stage = wrapperElement?.closest<HTMLElement>('.app-stage') ?? null;
+    const visualViewport = window.visualViewport ?? null;
+    const handleViewportChange = (): void => {
+      updatePopupLayout();
+    };
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+    visualViewport?.addEventListener('resize', handleViewportChange, { passive: true });
+    visualViewport?.addEventListener('scroll', handleViewportChange, { passive: true });
+    stage?.addEventListener('scroll', handleViewportChange, { passive: true });
+    return () => {
+      window.removeEventListener('resize', handleViewportChange);
+      visualViewport?.removeEventListener('resize', handleViewportChange);
+      visualViewport?.removeEventListener('scroll', handleViewportChange);
+      stage?.removeEventListener('scroll', handleViewportChange);
+    };
+  });
+
+  function readRootFontPx(): number {
+    if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return 16;
+    const parsed = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
+  }
+
+  function updatePopupLayout(): void {
+    if (!inputElement || typeof window === 'undefined') {
+      popupPlacement = 'bottom';
+      popupMaxHeight = null;
+      return;
+    }
+    const inputRect = inputElement.getBoundingClientRect();
+    const vv = window.visualViewport ?? null;
+    const viewportTop = vv ? vv.offsetTop : 0;
+    const viewportBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const stage = wrapperElement?.closest<HTMLElement>('.app-stage') ?? null;
+    const stageRect = stage?.getBoundingClientRect();
+    const hasStageBounds = Boolean(stageRect && stageRect.height > 0);
+    const boundTop = hasStageBounds ? Math.max(viewportTop, stageRect!.top) : viewportTop;
+    const boundBottom = hasStageBounds
+      ? Math.min(viewportBottom, stageRect!.bottom)
+      : viewportBottom;
+
+    if (
+      boundBottom <= boundTop ||
+      (inputRect.height === 0 && inputRect.top === 0 && inputRect.bottom === 0)
+    ) {
+      popupPlacement = 'bottom';
+      popupMaxHeight = null;
+      return;
+    }
+
+    const gapPx = 8;
+    const spaceBelow = Math.max(0, boundBottom - inputRect.bottom - gapPx);
+    const spaceAbove = Math.max(0, inputRect.top - boundTop - gapPx);
+    const preferredMaxPx = Math.round(readRootFontPx() * 13);
+
+    if (spaceBelow < preferredMaxPx && spaceAbove > spaceBelow) {
+      popupPlacement = 'top';
+      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceAbove));
+    } else {
+      popupPlacement = 'bottom';
+      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceBelow));
+    }
+  }
+
   function setOpenState(nextOpen: boolean): void {
     uncontrolledOpen = nextOpen;
     onOpenChange?.(nextOpen);
@@ -157,8 +232,30 @@
 
   function scrollActiveOptionIntoView(index: number): void {
     void tick().then(() => {
-      const optionEl = listboxElement?.querySelector<HTMLElement>(`#${listboxId}-option-${index}`);
-      optionEl?.scrollIntoView?.({ block: 'nearest' });
+      const list = listboxElement;
+      if (!list) return;
+      const optionEl = list.querySelector<HTMLElement>(`#${listboxId}-option-${index}`);
+      if (!optionEl) return;
+      let optionTop: number;
+      let optionBottom: number;
+      let viewHeight = list.clientHeight;
+      if (optionEl.offsetHeight > 0 || optionEl.offsetTop > 0) {
+        optionTop = optionEl.offsetTop;
+        optionBottom = optionTop + optionEl.offsetHeight;
+      } else {
+        const listRect = list.getBoundingClientRect();
+        const optionRect = optionEl.getBoundingClientRect();
+        if (optionRect.height <= 0 || listRect.height <= 0) return;
+        optionTop = optionRect.top - listRect.top + list.scrollTop;
+        optionBottom = optionTop + optionRect.height;
+        if (viewHeight <= 0) viewHeight = listRect.height;
+      }
+      if (viewHeight <= 0) return;
+      if (optionTop < list.scrollTop) {
+        list.scrollTop = optionTop;
+      } else if (optionBottom > list.scrollTop + viewHeight) {
+        list.scrollTop = optionBottom - viewHeight;
+      }
     });
   }
 
@@ -202,9 +299,7 @@
     if (nextValue !== value) {
       onChange(nextValue);
     }
-    suppressNextFocusOpen = true;
     inputElement?.focus({ preventScroll: true });
-    suppressNextFocusOpen = false;
   }
 
   function clearSelection(): void {
@@ -217,14 +312,7 @@
     if (hadValue) {
       onChange('');
     }
-    suppressNextFocusOpen = true;
     inputElement?.focus({ preventScroll: true });
-    suppressNextFocusOpen = false;
-  }
-
-  function handleFocus(): void {
-    if (suppressNextFocusOpen) return;
-    openListbox();
   }
 
   function handleClick(): void {
@@ -300,19 +388,34 @@
     }
   }
 
+  function handleWrapperKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape' && isOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeListbox();
+      inputElement?.focus({ preventScroll: true });
+    }
+  }
+
   function handleFocusOut(event: FocusEvent): void {
     const nextTarget = event.relatedTarget;
-    if (nextTarget === null) return;
-    if (nextTarget instanceof Node && wrapperElement?.contains(nextTarget)) return;
+    if (
+      nextTarget instanceof Node &&
+      (nextTarget === inputElement || listboxElement?.contains(nextTarget))
+    ) {
+      return;
+    }
     closeListbox();
   }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={wrapperElement}
   class="label relative {isOpen ? 'z-40' : 'z-0'}"
   data-total-options={options.length}
   onfocusout={handleFocusOut}
+  onkeydown={handleWrapperKeydown}
 >
   <label class="label-text" for={id}>{label}</label>
   <div class="relative mt-1">
@@ -330,7 +433,6 @@
       aria-expanded={listboxExpanded}
       aria-controls={listboxExpanded ? listboxId : undefined}
       aria-activedescendant={activeOptionId}
-      onfocus={handleFocus}
       onclick={handleClick}
       oninput={handleInput}
       onkeydown={handleKeydown}
@@ -363,9 +465,7 @@
             closeListbox();
           } else {
             openListbox();
-            suppressNextFocusOpen = true;
             inputElement?.focus({ preventScroll: true });
-            suppressNextFocusOpen = false;
           }
         }}
       >
@@ -374,71 +474,84 @@
         </svg>
       </button>
     {/if}
-  </div>
 
-  <div
-    hidden={!listboxExpanded}
-    class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-surface-300-700 shadow-xl"
-  >
     <div
-      bind:this={listboxElement}
-      id={listboxId}
-      role="listbox"
-      aria-label={label}
       hidden={!listboxExpanded}
-      class="max-h-52 overflow-y-auto p-1"
+      data-combobox-popup
+      data-placement={popupPlacement}
+      style:max-height={popupMaxHeight !== null ? `${popupMaxHeight}px` : undefined}
+      class="preset-filled-surface-50-950 absolute inset-x-0 z-30 flex flex-col overflow-hidden rounded-xl border border-surface-300-700 shadow-xl {popupPlacement ===
+      'top'
+        ? 'bottom-full mb-1'
+        : 'top-full mt-1'}"
     >
-      {#if listboxExpanded}
-        {#each visibleOptions as option, optionIndex (option.value || '__all__')}
-          {@const isSelected = option.value === value}
-          {@const isActive = optionIndex === activeIndex}
-          <div
-            id="{listboxId}-option-{optionIndex}"
-            role="option"
-            tabindex="-1"
-            aria-selected={isSelected}
-            class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
-              ? 'preset-filled-primary-700-300'
-              : isSelected
-                ? 'preset-tonal-primary font-medium'
-                : 'hover:preset-tonal-surface'}"
-            onpointerdown={(event) => event.preventDefault()}
-            onmouseenter={() => (activeIndex = optionIndex)}
-            onclick={() => selectOption(option)}
-            onkeydown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                selectOption(option);
-              }
-            }}
-          >
-            <span class="min-w-0 flex-1 break-words">{option.label}</span>
-            {#if isSelected}
-              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-              </svg>
-            {/if}
-          </div>
-        {/each}
+      <div
+        bind:this={listboxElement}
+        id={listboxId}
+        role="listbox"
+        aria-label={label}
+        hidden={!listboxExpanded}
+        class="relative min-h-0 flex-1 overflow-y-auto p-1 {popupMaxHeight === null
+          ? 'max-h-52'
+          : ''}"
+      >
+        {#if listboxExpanded}
+          {#each visibleOptions as option, optionIndex (option.value || '__all__')}
+            {@const isSelected = option.value === value}
+            {@const isActive = optionIndex === activeIndex}
+            <div
+              id="{listboxId}-option-{optionIndex}"
+              role="option"
+              tabindex="-1"
+              aria-selected={isSelected}
+              class="flex min-h-11 cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm {isActive
+                ? 'preset-filled-primary-700-300'
+                : isSelected
+                  ? 'preset-tonal-primary font-medium'
+                  : 'hover:preset-tonal-surface'}"
+              onpointerdown={(event) => event.preventDefault()}
+              onmouseenter={() => (activeIndex = optionIndex)}
+              onclick={() => selectOption(option)}
+              onkeydown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  selectOption(option);
+                }
+              }}
+            >
+              <span class="min-w-0 flex-1 break-words">{option.label}</span>
+              {#if isSelected}
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                  <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                </svg>
+              {/if}
+            </div>
+          {/each}
+        {/if}
+      </div>
+      {#if listboxExpanded && isTruncated}
+        <div
+          data-combobox-footer
+          class="shrink-0 border-t border-surface-300-700 bg-surface-100-900 px-3 py-2 text-xs text-surface-700-300"
+        >
+          {truncationMessage}
+        </div>
       {/if}
     </div>
-    {#if listboxExpanded && isTruncated}
-      <div
-        data-combobox-footer
-        class="border-t border-surface-300-700 bg-surface-100-900 px-3 py-2 text-xs text-surface-700-300"
+
+    {#if isOpen && visibleOptions.length === 0}
+      <p
+        data-combobox-empty
+        data-placement={popupPlacement}
+        class="preset-filled-surface-50-950 absolute inset-x-0 z-30 rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl {popupPlacement ===
+        'top'
+          ? 'bottom-full mb-1'
+          : 'top-full mt-1'}"
       >
-        {truncationMessage}
-      </div>
+        {t('library.filterNoMatches')}
+      </p>
     {/if}
   </div>
-
-  {#if isOpen && visibleOptions.length === 0}
-    <p
-      class="preset-filled-surface-50-950 absolute inset-x-0 top-full z-30 mt-1 rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl"
-    >
-      {t('library.filterNoMatches')}
-    </p>
-  {/if}
 
   <span class="sr-only" role="status" aria-live="polite">{liveStatusText}</span>
 </div>

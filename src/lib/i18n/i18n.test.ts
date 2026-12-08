@@ -11,6 +11,7 @@ import { hi } from './hi';
 import { ja } from './ja';
 import { pt } from './pt';
 import { zhHans } from './zh-Hans';
+import { zhHant } from './zh-Hant';
 import {
   BOOT_LOCALE_STORAGE_KEY,
   bootstrapBootLocale,
@@ -63,10 +64,11 @@ describe('i18n locale resolution and fallback', () => {
     expect(resolveSystemLocale(['ja-JP'])).toBe('ja');
     expect(resolveSystemLocale(['en-US', 'zh-CN'])).toBe('en');
     expect(resolveSystemLocale(['ko-KR', 'zh-CN'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-TW'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-HK'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-Hant'])).toBe('zh-Hans');
-    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('zh-Hans');
+    expect(resolveSystemLocale(['zh-TW'])).toBe('zh-Hant');
+    expect(resolveSystemLocale(['zh-HK'])).toBe('zh-Hant');
+    expect(resolveSystemLocale(['zh-MO'])).toBe('zh-Hant');
+    expect(resolveSystemLocale(['zh-Hant'])).toBe('zh-Hant');
+    expect(resolveSystemLocale(['zh-Hant-HK'])).toBe('zh-Hant');
     expect(resolveSystemLocale(['ko-KR'])).toBe('en');
     expect(resolveSystemLocale([])).toBe('en');
   });
@@ -78,6 +80,7 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('system')).toBe('system');
     expect(normalizeLocalePreference('en')).toBe('en');
     expect(normalizeLocalePreference('zh-Hans')).toBe('zh-Hans');
+    expect(normalizeLocalePreference('zh-Hant')).toBe('zh-Hant');
     expect(normalizeLocalePreference('es')).toBe('es');
     expect(normalizeLocalePreference('fr')).toBe('fr');
     expect(normalizeLocalePreference('hi')).toBe('hi');
@@ -87,6 +90,7 @@ describe('i18n locale resolution and fallback', () => {
     expect(normalizeLocalePreference('ko')).toBe('system');
     expect(normalizeLocalePreference('toString')).toBe('system');
     expect(isLocaleCode('de')).toBe(true);
+    expect(isLocaleCode('zh-Hant')).toBe(true);
     expect(isLocaleCode('toString')).toBe(false);
   });
 
@@ -145,6 +149,13 @@ describe('i18n locale resolution and fallback', () => {
     expect(document.documentElement.lang).toBe('zh-Hans');
     expect(t('settings.title')).toBe('设置');
 
+    await expect(initLocale('zh-Hant')).resolves.toBe('zh-Hant');
+    expect(getLocalePreference()).toBe('zh-Hant');
+    expect(getResolvedLocale()).toBe('zh-Hant');
+    expect(readBootLocaleCache()).toBe('zh-Hant');
+    expect(document.documentElement.lang).toBe('zh-Hant');
+    expect(t('settings.title')).toBe('設定');
+
     await expect(setLocalePreference('en')).resolves.toBe(true);
     expect(getLocalePreference()).toBe('en');
     expect(getResolvedLocale()).toBe('en');
@@ -153,10 +164,10 @@ describe('i18n locale resolution and fallback', () => {
     expect(t('settings.title')).toBe('Settings');
   });
 
-  it('keeps only en statically imported and maps all 7 non-English locales in LOCALE_LOADERS', async () => {
+  it('keeps only en statically imported and maps all 8 non-English locales in LOCALE_LOADERS', async () => {
     const source = readFileSync(join(process.cwd(), 'src/lib/i18n/index.svelte.ts'), 'utf8');
     expect(source).toMatch(/import\s+\{[^}]*\ben\b[^}]*\}\s+from\s+'\.\/en'/);
-    for (const code of ['zh-Hans', 'es', 'fr', 'hi', 'pt', 'de', 'ja']) {
+    for (const code of ['zh-Hans', 'zh-Hant', 'es', 'fr', 'hi', 'pt', 'de', 'ja']) {
       expect(source).not.toMatch(new RegExp(`^import\\s+.*from\\s+'\\./${code}';`, 'm'));
     }
 
@@ -191,6 +202,47 @@ describe('i18n locale resolution and fallback', () => {
 
     const xmlLocales = children.map((child) => child.getAttribute('android:name'));
     expect(xmlLocales).toEqual(SUPPORTED_LOCALES.map((entry) => entry.code));
+  });
+
+  it('keeps ios/App/App/Info.plist CFBundleLocalizations in exact parity with SUPPORTED_LOCALES', () => {
+    const plistSource = readFileSync(join(process.cwd(), 'ios/App/App/Info.plist'), 'utf8');
+    const parsed = new DOMParser().parseFromString(plistSource, 'application/xml');
+    expect(parsed.getElementsByTagName('parsererror').length).toBe(0);
+
+    const root = parsed.documentElement;
+    expect(root.tagName).toBe('plist');
+    expect(root.children.length).toBe(1);
+
+    const dict = root.children[0];
+    expect(dict?.tagName).toBe('dict');
+
+    const entries = new Map<string, Element>();
+    const dictChildren = Array.from(dict?.children ?? []);
+    expect(dictChildren.length % 2).toBe(0);
+    for (let index = 0; index < dictChildren.length; index += 2) {
+      const keyNode = dictChildren[index];
+      const valueNode = dictChildren[index + 1];
+      expect(keyNode?.tagName).toBe('key');
+      if (keyNode && valueNode) {
+        entries.set((keyNode.textContent ?? '').trim(), valueNode);
+      }
+    }
+
+    const devRegion = entries.get('CFBundleDevelopmentRegion');
+    expect(devRegion?.tagName).toBe('string');
+    expect(devRegion?.textContent?.trim()).toBe('en');
+
+    const localizations = entries.get('CFBundleLocalizations');
+    expect(localizations?.tagName).toBe('array');
+
+    const stringChildren = Array.from(localizations?.children ?? []);
+    for (const child of stringChildren) {
+      expect(child.tagName).toBe('string');
+      expect(child.children.length).toBe(0);
+    }
+
+    const plistLocales = stringChildren.map((child) => (child.textContent ?? '').trim());
+    expect(plistLocales).toEqual(SUPPORTED_LOCALES.map((entry) => entry.code));
   });
 
   it('deduplicates concurrent in-flight loadLocale requests and retries cleanly after failure', async () => {
@@ -338,6 +390,7 @@ describe('i18n locale resolution and fallback', () => {
     const englishKeys = Object.keys(en) as MessageKey[];
     const bundles: Array<[string, PartialMessages]> = [
       ['zh-Hans', zhHans],
+      ['zh-Hant', zhHant],
       ['es', es],
       ['fr', fr],
       ['hi', hi],
@@ -415,6 +468,7 @@ describe('i18n locale resolution and fallback', () => {
       'library.msg.downloadInvalidUrl',
       'library.msg.downloadInvalidResponse',
       'library.msg.downloadValidationFailed',
+      'library.msg.downloadStorageFull',
       'settings.error.credentialSaveFailed',
       'settings.error.deleteServerCredentialFailed',
       'settings.updatesErrorRateLimited',
@@ -422,9 +476,14 @@ describe('i18n locale resolution and fallback', () => {
       'settings.updatesErrorHttpStatus',
       'settings.updatesErrorHttp',
       'settings.updatesErrorNetwork',
+      'reader.error.epubOpenTimedOut',
+      'reader.error.epubStartupDisplayFailed',
+      'reader.error.epubXmlParseFailed',
+      'reader.error.epubSecurityVerificationFailed',
     ];
     const bundles: Array<[string, PartialMessages]> = [
       ['zh-Hans', zhHans],
+      ['zh-Hant', zhHant],
       ['es', es],
       ['fr', fr],
       ['hi', hi],
@@ -455,6 +514,7 @@ describe('i18n locale resolution and fallback', () => {
 
     const bundles: Array<[string, PartialMessages]> = [
       ['zh-Hans', zhHans],
+      ['zh-Hant', zhHant],
       ['es', es],
       ['fr', fr],
       ['hi', hi],

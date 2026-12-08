@@ -217,7 +217,6 @@ const ATKINSON_LATIN_EXT_FONT_ASSETS = {
       import('@fontsource/atkinson-hyperlegible/files/atkinson-hyperlegible-latin-ext-700-italic.woff2'),
   },
 } as const satisfies Record<string, FontFaceAsset>;
-
 const defaultFontAssets: Readonly<Record<BundledReaderFont, readonly FontFaceAsset[]>> = {
   book: [
     {
@@ -404,7 +403,9 @@ export function getReaderFontStack(
   language?: string | null,
 ): string | null {
   if (preset === 'publisher') return null;
-  return buildBundledFontStack(preset, resolveFontLanguagePriority(language));
+  const effectiveLanguage =
+    language ?? (typeof document !== 'undefined' ? document.documentElement.lang : undefined);
+  return buildBundledFontStack(preset, resolveFontLanguagePriority(effectiveLanguage));
 }
 
 export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): ReaderFontLoader {

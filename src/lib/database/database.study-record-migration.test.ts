@@ -7,7 +7,12 @@ import {
   createSqliteTestAdapter,
   type SqliteTestConnectionState,
 } from './fixtures/sqlite-test-adapter';
-import { migrations, V10_MIGRATION_VERSION, V16_MIGRATION_VERSION } from './schema';
+import {
+  migrations,
+  V10_MIGRATION_VERSION,
+  V16_MIGRATION_VERSION,
+  V17_MIGRATION_VERSION,
+} from './schema';
 
 const activeServerId = 'srv_active';
 const activeBookId = `${activeServerId}:82:1406`;
@@ -95,7 +100,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V16_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
     expect(
       db
         .prepare('SELECT id, book_id, href, percentage, chapter_title, sync_state FROM annotations')
@@ -131,7 +136,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     await migrateDatabase(adapter);
-    expect(currentVersion(db)).toBe(V16_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM bookmarks').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM reading_history').get()).toEqual({ count: 1 });
@@ -156,7 +161,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V16_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM bookmarks').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT COUNT(*) AS count FROM reading_history').get()).toEqual({ count: 0 });
@@ -183,7 +188,7 @@ describe('SQLite v10 to v11 study-record migration', () => {
 
     await migrateDatabase(adapter);
 
-    expect(currentVersion(db)).toBe(V16_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 0 });
     expect(db.prepare('SELECT key FROM preferences ORDER BY key').all()).toEqual([
       { key: `readerAnnotations:${activeBookId}` },
@@ -358,10 +363,106 @@ describe('SQLite v10 to v11 study-record migration', () => {
     ]);
 
     await migrateDatabase(adapter);
-    expect(currentVersion(db)).toBe(V16_MIGRATION_VERSION);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
     expect(db.prepare('SELECT COUNT(*) AS count FROM annotations').get()).toEqual({ count: 1 });
     expect(db.prepare('SELECT key FROM preferences').all()).toEqual([
       { key: `readerAnnotations:${activeBookId}` },
     ]);
+  });
+});
+
+describe('SQLite v16 to v17 bookmark metadata migration', () => {
+  it('adds chapter_title and excerpt columns while preserving existing bookmarks and custom names', async () => {
+    const db = new DatabaseSync(':memory:');
+    activeDb = db;
+    db.exec('PRAGMA foreign_keys = ON;');
+    for (const migration of migrations) {
+      if (migration.version > V16_MIGRATION_VERSION) break;
+      db.exec(migration.statements);
+      db.exec(`PRAGMA user_version = ${migration.version};`);
+    }
+    db.prepare(
+      `INSERT INTO server_config
+      (id, display_name, base_url, credential_ref, last_connected_at)
+      VALUES (?, ?, ?, ?, ?)`,
+    ).run(activeServerId, 'Active', 'https://active.example', 'credential', timestamp);
+    db.prepare(
+      `INSERT INTO books
+      (id, server_id, library_id, series_id, volume_id, chapter_id, title, format,
+       metadata_refreshed_at)
+      VALUES (?, ?, 1, 82, 188, 1406, 'Vol 3', 'epub', ?)`,
+    ).run(activeBookId, activeServerId, timestamp);
+    db.prepare(
+      `INSERT INTO bookmarks
+      (id, book_id, cfi, href, percentage, label, excerpt, saved_at, updated_at, sync_state, sync_revision, attempt_count)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_create', 1, 0)`,
+    ).run(
+      `${activeBookId}:bm-custom`,
+      activeBookId,
+      'epubcfi(/6/4!/4/2)',
+      'Text/ch02.xhtml',
+      0.34,
+      'Key quote about the storm',
+      '',
+      timestamp,
+      timestamp,
+    );
+    db.prepare(
+      `INSERT INTO reading_history
+      (book_id, id, cfi, href, percentage, label, saved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      activeBookId,
+      'hist-1',
+      'epubcfi(/6/6!/4/2)',
+      'Text/ch03.xhtml',
+      0.52,
+      '52% · Text/ch03.xhtml',
+      timestamp,
+    );
+
+    const adapter = createSqliteTestAdapter(db);
+    await migrateDatabase(adapter);
+
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
+    const bookmarkCols = (
+      db.prepare("PRAGMA table_info('bookmarks')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
+    const historyCols = (
+      db.prepare("PRAGMA table_info('reading_history')").all() as Array<{ name: string }>
+    ).map((col) => col.name);
+    expect(bookmarkCols).toContain('chapter_title');
+    expect(historyCols).toContain('chapter_title');
+    expect(historyCols).toContain('excerpt');
+
+    expect(
+      db
+        .prepare('SELECT id, label, chapter_title, excerpt FROM bookmarks WHERE book_id=?')
+        .all(activeBookId),
+    ).toEqual([
+      {
+        id: `${activeBookId}:bm-custom`,
+        label: 'Key quote about the storm',
+        chapter_title: null,
+        excerpt: '',
+      },
+    ]);
+    expect(
+      db
+        .prepare('SELECT id, label, chapter_title, excerpt FROM reading_history WHERE book_id=?')
+        .all(activeBookId),
+    ).toEqual([
+      {
+        id: 'hist-1',
+        label: '52% · Text/ch03.xhtml',
+        chapter_title: null,
+        excerpt: null,
+      },
+    ]);
+
+    // Idempotent re-run
+    await migrateDatabase(adapter);
+    expect(currentVersion(db)).toBe(V17_MIGRATION_VERSION);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });

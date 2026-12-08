@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const zhHans: PartialMessages = {
-  'settings.notesBackupTitle': '阅读笔记备份',
+  'settings.notesBackupTitle': '阅读笔记与进度备份',
   'settings.notesBackupDescription':
-    '将书签、高亮和笔记保存为 JSON 备份或 Markdown 文件，或复制 JSON 到剪贴板。恢复时会合并较新的修改并保留已保存的条目。',
+    '将书签、高亮、笔记和本地阅读位置保存为 JSON 备份，或将笔记导出为 Markdown。',
   'notesBackup.exportJsonBackup': '导出 JSON 备份',
   'notesBackup.exportMarkdown': '导出 Markdown',
   'notesBackup.exportBackupFirst': '先导出备份',
@@ -34,6 +34,21 @@ export const zhHans: PartialMessages = {
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
   'notesBackup.restoredWithSkippedOther':
     '已恢复 {count} 本书的书签和笔记（已跳过 {skipped} 本未同步书籍）。',
+  'notesBackup.summaryHeadingBooksOnlyOne': '已恢复 {count} 本书',
+  'notesBackup.summaryHeadingBooksOnlyOther': '已恢复 {count} 本书',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '已恢复 {books} 本书和 {positions} 个阅读位置',
+  'notesBackup.summarySkippedOne': '已跳过 {count} 条记录',
+  'notesBackup.summarySkippedOther': '已跳过 {count} 条记录',
+  'notesBackup.summaryNoteCountOne': '{count} 条笔记',
+  'notesBackup.summaryNoteCountOther': '{count} 条笔记',
+  'notesBackup.summaryMoreBooks': '另有 {count} 本',
   'notesBackup.confirmMismatchTitle': '要恢复来自其他服务器或账户的备份吗？',
   'notesBackup.confirmMismatchBody':
     '此备份导出自其他 Kavita 账户或服务器地址。当前书库中匹配的书籍仍可恢复。',
@@ -233,6 +248,7 @@ export const zhHans: PartialMessages = {
   'library.sortAuthor': '作者',
   'library.sortRecent': '最近阅读',
   'library.sortAdded': '最近添加',
+  'library.sortSize': '文件大小',
   'library.sortSequence': '阅读列表顺序',
   'library.shelvesAriaLabel': '书库书架',
   'library.shelfAll': '全部书籍',
@@ -334,6 +350,7 @@ export const zhHans: PartialMessages = {
   'library.msg.downloadValidationFailed': '下载的文件不是有效的 EPUB 归档文件。',
   'library.msg.downloadTransferFailed': '文件传输失败。',
   'library.msg.downloadSaveFailed': 'Turnleaf 无法将此书保存到本设备。',
+  'library.msg.downloadStorageFull': '本设备存储空间不足，无法保存此书。请清理空间后重试。',
   'library.msg.downloadCleanupFailed': 'Turnleaf 无法保存此书，也未能删除其本地文件。请重试清理。',
   'library.msg.downloadStatusUnconfirmed': '下载已完成，但无法确认保存状态。请先刷新再重试。',
   'library.msg.openSettingsForDiagnostics': '请打开设置复制诊断信息。',
@@ -386,7 +403,7 @@ export const zhHans: PartialMessages = {
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
   'bookActions.downloadForOffline': '下载以离线阅读',
-  'bookActions.savedOnThisDevice': '保存在本设备',
+  'bookActions.savedOnThisDevice': '包含多个 EPUB 的章节进度仅保存在本设备。',
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.filterBySeries': '按系列筛选：{series}',
   'bookActions.filterByAuthor': '按作者筛选：{author}',
@@ -405,6 +422,14 @@ export const zhHans: PartialMessages = {
     '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneOverwriteProgressHideOff':
     '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
   'library.confirm.removePermanentTitle': '永久移除《{title}》？',
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
@@ -496,7 +521,10 @@ export const zhHans: PartialMessages = {
   'settings.clearCoverCache': '清除封面缓存',
   'settings.removeAllDownloads': '移除全部已下载书籍',
   'settings.downloadedStorage': '已下载占用空间',
+  'settings.coverCacheStorage': '封面缓存',
+  'settings.totalStorage': '本地总占用空间',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': '应用更新',
   'settings.updatesDescription':
     '当前版本：{version}。检查 GitHub Releases 是否有更新的已签名 Android APK。',
@@ -570,6 +598,7 @@ export const zhHans: PartialMessages = {
   'reader.toolbar.searchTitle': '搜索本书',
   'reader.toolbar.search': '搜索',
   'reader.toolbar.syncTitle': '同步最新阅读位置',
+  'reader.toolbar.syncLocalOnlyTitle': '包含多个 EPUB 的章节进度仅保存在本设备',
   'reader.toolbar.sync': '同步',
   'reader.showReadingDetails': '显示阅读详情',
   'reader.hideReadingDetails': '隐藏阅读详情',
@@ -685,6 +714,9 @@ export const zhHans: PartialMessages = {
   'reader.bookmarks.recentEmpty': '最近的翻页位置会显示在这里。',
   'reader.bookmarks.currentPage': '当前页',
   'reader.bookmarks.markdownHeading': '《{title}》的书签',
+  'reader.bookmarks.searchLabel': '搜索书签',
+  'reader.bookmarks.searchPlaceholder': '搜索书签、摘录或章节',
+  'reader.bookmarks.noMatches': '没有符合筛选条件的书签。',
 
   // Reader highlights & notes panel
   'reader.annotations.title': '高亮与笔记',
@@ -757,6 +789,10 @@ export const zhHans: PartialMessages = {
   'reader.error.unableToOpen': '无法打开书籍',
   'reader.error.readerProblem': '阅读器出错',
   'reader.error.epubOpenFailed': '无法打开此 EPUB。下载可能不完整或文件已损坏。',
+  'reader.error.epubOpenTimedOut': '打开此 EPUB 超时。',
+  'reader.error.epubStartupDisplayFailed': '此 EPUB 无法完成初始页面显示。',
+  'reader.error.epubXmlParseFailed': '无法显示此章节，因为其 XHTML 标记无效。',
+  'reader.error.epubSecurityVerificationFailed': '无法显示此章节，因为它未通过安全验证。',
   'reader.error.epubRetryFailed': '重新下载后仍无法打开此 EPUB。',
   'reader.error.retryingDownload': '正在重试下载…',
   'reader.error.retryDownload': '重试下载',

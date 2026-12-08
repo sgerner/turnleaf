@@ -38,6 +38,7 @@ import {
   parseGitLsRemoteTags,
   readIosManifestState,
   resolvePackageResolvedPins,
+  resolveSimulatorArchs as resolveIosSyncSimulatorArchs,
   syncIosProject,
   syncMarketingVersion,
   validateIosManifests,
@@ -78,7 +79,10 @@ let package = Package(
 )
 `;
 
-const samplePbxproj = `// !$*UTF8*$!
+const samplePbxproj = `
+/* Begin PBXProject section */
+  knownRegions = (en, "zh-Hans", "zh-Hant", es, fr, hi, pt, de, ja, Base,);
+/* End PBXProject section */// !$*UTF8*$!
 {
 /* Begin PBXBuildFile section */
 \t\t9D8A0D4C2CEB8C6A00A1B001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 9D8A0D4B2CEB8C6A00A1B001 /* PrivacyInfo.xcprivacy */; };
@@ -202,6 +206,10 @@ describe('iOS sync and manifest validation', () => {
       'infoPlistContent',
       'privacyManifestExists',
       'privacyManifestContent',
+      'debugXcconfigPath',
+      'debugXcconfigExists',
+      'debugXcconfigContent',
+      'expectedLocales',
       'packageResolvedPath',
       'packageResolvedExists',
       'packageResolvedContent',
@@ -643,6 +651,207 @@ describe('iOS sync and manifest validation', () => {
     expect(missingBundleIdKey.ok).toBe(false);
     expect(missingBundleIdKey.errors).toContain(
       'ios/App/App/Info.plist must set CFBundleIdentifier to $(PRODUCT_BUNDLE_IDENTIFIER).',
+    );
+  });
+
+  it('rejects all 12 static iOS privacy, debug, storage, transport, and locale mutations', () => {
+    const state = readIosManifestState();
+    expect(state.debugXcconfigExists).toBe(true);
+    expect(state.expectedLocales).toEqual([
+      'en',
+      'zh-Hans',
+      'zh-Hant',
+      'es',
+      'fr',
+      'hi',
+      'pt',
+      'de',
+      'ja',
+    ]);
+
+    // 1-3: PrivacyInfo.xcprivacy value rules
+    const trackingEnabled = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<key>NSPrivacyTracking</key>\n    <false/>',
+        '<key>NSPrivacyTracking</key>\n    <true/>',
+      ),
+    });
+    expect(trackingEnabled.ok).toBe(false);
+    expect(trackingEnabled.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy must set NSPrivacyTracking to false.',
+    );
+
+    const collectedDataNonEmpty = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<key>NSPrivacyCollectedDataTypes</key>\n    <array/>',
+        '<key>NSPrivacyCollectedDataTypes</key>\n    <array><dict><key>NSPrivacyCollectedDataType</key><string>NSPrivacyCollectedDataTypeName</string></dict></array>',
+      ),
+    });
+    expect(collectedDataNonEmpty.ok).toBe(false);
+    expect(collectedDataNonEmpty.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy must declare an empty NSPrivacyCollectedDataTypes array.',
+    );
+
+    const missingFileTimestampReason = validateIosManifests({
+      ...state,
+      privacyManifestContent: state.privacyManifestContent.replace(
+        '<string>C617.1</string>',
+        '<string>DDA9.1</string>',
+      ),
+    });
+    expect(missingFileTimestampReason.ok).toBe(false);
+    expect(missingFileTimestampReason.errors).toContain(
+      'ios/App/App/PrivacyInfo.xcprivacy NSPrivacyAccessedAPITypes must declare NSPrivacyAccessedAPICategoryFileTimestamp with reason C617.1.',
+    );
+
+    // 4-8: Info.plist debug, transport, storage, and locale rules
+    const hardcodedCapDebug = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<string>$(CAPACITOR_DEBUG)</string>',
+        '<string>true</string>',
+      ),
+    });
+    expect(hardcodedCapDebug.ok).toBe(false);
+    expect(hardcodedCapDebug.errors).toContain(
+      'ios/App/App/Info.plist must set CAPACITOR_DEBUG to $(CAPACITOR_DEBUG).',
+    );
+
+    const atsDisabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>',
+        '<key>NSAllowsArbitraryLoads</key>\n\t\t<false/>',
+      ),
+    });
+    expect(atsDisabled.ok).toBe(false);
+    expect(atsDisabled.errors).toContain(
+      'ios/App/App/Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads to true.',
+    );
+
+    const fileSharingEnabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>UIFileSharingEnabled</key>\n\t<true/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(fileSharingEnabled.ok).toBe(false);
+    expect(fileSharingEnabled.errors).toContain(
+      'ios/App/App/Info.plist must not set UIFileSharingEnabled to true.',
+    );
+
+    const openInPlaceEnabled = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<true/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(openInPlaceEnabled.ok).toBe(false);
+    expect(openInPlaceEnabled.errors).toContain(
+      'ios/App/App/Info.plist must not set LSSupportsOpeningDocumentsInPlace to true.',
+    );
+
+    // Explicit false for file-sharing keys remains allowed
+    const fileSharingFalse = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '</dict>\n</plist>',
+        '\t<key>UIFileSharingEnabled</key>\n\t<false/>\n\t<key>LSSupportsOpeningDocumentsInPlace</key>\n\t<false/>\n</dict>\n</plist>',
+      ),
+    });
+    expect(fileSharingFalse).toEqual({ ok: true, errors: [] });
+
+    const missingLocale = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace('\t\t<string>ja</string>\n', ''),
+    });
+    expect(missingLocale.ok).toBe(false);
+    expect(missingLocale.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist CFBundleLocalizations',
+    );
+
+    const reorderedLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '\t\t<string>de</string>\n\t\t<string>ja</string>',
+        '\t\t<string>ja</string>\n\t\t<string>de</string>',
+      ),
+    });
+    expect(reorderedLocales.ok).toBe(false);
+    expect(reorderedLocales.errors.join('\n')).toContain(
+      'ios/App/App/Info.plist CFBundleLocalizations',
+    );
+
+    // 9-12: debug.xcconfig and project.pbxproj Debug/Release XCBuildConfiguration rules
+    const missingDebugXcconfig = validateIosManifests({
+      ...state,
+      debugXcconfigExists: false,
+      debugXcconfigContent: '',
+    });
+    expect(missingDebugXcconfig.ok).toBe(false);
+    expect(missingDebugXcconfig.errors).toContain(
+      'Missing iOS debug xcconfig at ios/debug.xcconfig.',
+    );
+
+    const disabledDebugXcconfig = validateIosManifests({
+      ...state,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = false\n',
+    });
+    expect(disabledDebugXcconfig.ok).toBe(false);
+    expect(disabledDebugXcconfig.errors).toContain(
+      'ios/debug.xcconfig must set CAPACITOR_DEBUG = true.',
+    );
+
+    const detachedDebugXcconfig = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+        '',
+      ),
+    });
+    expect(detachedDebugXcconfig.ok).toBe(false);
+    expect(detachedDebugXcconfig.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Debug XCBuildConfiguration blocks must attach ios/debug.xcconfig via baseConfigurationReference (Debug [504EC3141FED79650016851F]=missing).',
+    );
+
+    const releaseWithDebugXcconfig = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n',
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbaseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;\n',
+      ),
+    });
+    expect(releaseWithDebugXcconfig.ok).toBe(false);
+    expect(releaseWithDebugXcconfig.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not attach debug.xcconfig (Release [504EC3151FED79650016851F]=958DCC722DB07C7200EA8C5F).',
+    );
+
+    const releaseWithCapDebug = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+        '\t\t504EC3181FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tCAPACITOR_DEBUG = true;\n',
+      ),
+    });
+    expect(releaseWithCapDebug.ok).toBe(false);
+    expect(releaseWithCapDebug.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set CAPACITOR_DEBUG = true (Release [504EC3181FED79650016851F]=true).',
+    );
+
+    const releaseWithTestability = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace(
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n',
+        '\t\t504EC3151FED79650016851F /* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbuildSettings = {\n\t\t\t\tENABLE_TESTABILITY = YES;\n',
+      ),
+    });
+    expect(releaseWithTestability.ok).toBe(false);
+    expect(releaseWithTestability.errors).toContain(
+      'ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set ENABLE_TESTABILITY = YES (Release [504EC3151FED79650016851F]=YES).',
     );
   });
 
@@ -1202,24 +1411,28 @@ let package = Package(
       }),
     ).not.toBe(baseSpmKey);
 
-    const baseSwiftFiles = [
-      { path: 'AppDelegate.swift', content: 'import UIKit\n' },
-      { path: 'TurnleafBridgeViewController.swift', content: 'import Capacitor\n' },
+    const baseInputFiles = [
+      { path: 'ios/App/App/AppDelegate.swift', content: 'import UIKit\n' },
+      { path: 'ios/App/App/TurnleafBridgeViewController.swift', content: 'import Capacitor\n' },
     ];
     const baseIntermediates = computeIosIntermediatesCacheKeys({
       spmKey: baseSpmKey,
       xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
       pbxprojContent: samplePbxproj,
       debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
-      swiftFiles: baseSwiftFiles,
+      appVersion: '0.9.0',
+      inputFiles: baseInputFiles,
     });
 
     const xcodeUpdated = computeIosIntermediatesCacheKeys({
       spmKey: baseSpmKey,
       xcodeVersion: 'Xcode 16.3\nBuild version 16E140',
+      simulatorArchs: 'arm64',
       pbxprojContent: samplePbxproj,
       debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
-      swiftFiles: baseSwiftFiles,
+      appVersion: '0.9.0',
+      inputFiles: baseInputFiles,
     });
     expect(xcodeUpdated.xcodeKey).not.toBe(baseIntermediates.xcodeKey);
     expect(xcodeUpdated.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
@@ -1227,41 +1440,80 @@ let package = Package(
     const swiftEdited = computeIosIntermediatesCacheKeys({
       spmKey: baseSpmKey,
       xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
       pbxprojContent: samplePbxproj,
       debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
-      swiftFiles: [
-        baseSwiftFiles[0],
-        { path: 'TurnleafBridgeViewController.swift', content: 'import Capacitor\n// updated\n' },
+      appVersion: '0.9.0',
+      inputFiles: [
+        baseInputFiles[0],
+        {
+          path: 'ios/App/App/TurnleafBridgeViewController.swift',
+          content: 'import Capacitor\n// updated\n',
+        },
       ],
     });
     expect(swiftEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
     expect(swiftEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
 
+    const crlfTextNormalized = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      appVersion: '0.9.0',
+      inputFiles: [
+        { path: 'ios/App/App/AppDelegate.swift', content: 'import UIKit\r\n' },
+        {
+          path: 'ios/App/App/TurnleafBridgeViewController.swift',
+          content: 'import Capacitor\r\n',
+        },
+      ],
+    });
+    expect(crlfTextNormalized.intermediatesKey).toBe(baseIntermediates.intermediatesKey);
+
     const xcconfigEdited = computeIosIntermediatesCacheKeys({
       spmKey: baseSpmKey,
       xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
       pbxprojContent: samplePbxproj,
       debugXcconfigContent: 'CAPACITOR_DEBUG = false\n',
-      swiftFiles: baseSwiftFiles,
+      appVersion: '0.9.0',
+      inputFiles: baseInputFiles,
     });
     expect(xcconfigEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
 
     const pbxprojEdited = computeIosIntermediatesCacheKeys({
       spmKey: baseSpmKey,
       xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
       pbxprojContent: samplePbxproj.replace(
         'SWIFT_TREAT_WARNINGS_AS_ERRORS = YES;',
         'SWIFT_TREAT_WARNINGS_AS_ERRORS = NO;',
       ),
       debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
-      swiftFiles: baseSwiftFiles,
+      appVersion: '0.9.0',
+      inputFiles: baseInputFiles,
     });
     expect(pbxprojEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
     expect(pbxprojEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
 
+    const appVersionEdited = computeIosIntermediatesCacheKeys({
+      spmKey: baseSpmKey,
+      xcodeVersion: 'Xcode 16.2\nBuild version 16C5032a',
+      simulatorArchs: 'arm64',
+      pbxprojContent: samplePbxproj,
+      debugXcconfigContent: 'CAPACITOR_DEBUG = true\n',
+      appVersion: '0.9.1',
+      inputFiles: baseInputFiles,
+    });
+    expect(appVersionEdited.xcodeKey).toBe(baseIntermediates.xcodeKey);
+    expect(appVersionEdited.intermediatesKey).not.toBe(baseIntermediates.intermediatesKey);
+
     const xcodeVersionSpy = vi.fn(() => 'Xcode 16.2\nBuild version 16C5032a\n');
     const probedKeys = computeIosCacheKeys({
       env: {},
+      arch: 'arm64',
       execFileSyncImpl: xcodeVersionSpy,
     });
     expect(probedKeys.xcodeKey).toMatch(/^[0-9a-f]{64}$/);
@@ -1269,6 +1521,224 @@ let package = Package(
       encoding: 'utf8',
       timeout: IOS_XCODE_VERSION_TIMEOUT_MS,
     });
+  });
+
+  it('hashes tracked Xcode resources, CapApp-SPM sources, config, version, and resolved simulator archs while skipping gitignored generated files', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-ios-inputs-'));
+    const xcodeVersion = 'Xcode 16.2\nBuild version 16C5032a';
+    try {
+      mkdirSync(join(tempRoot, 'ios', 'App', 'CapApp-SPM', 'Sources', 'CapApp-SPM'), {
+        recursive: true,
+      });
+      mkdirSync(
+        join(
+          tempRoot,
+          'ios',
+          'App',
+          'App.xcodeproj',
+          'project.xcworkspace',
+          'xcshareddata',
+          'swiftpm',
+        ),
+        { recursive: true },
+      );
+      mkdirSync(join(tempRoot, 'ios', 'App', 'App', 'Base.lproj'), { recursive: true });
+      mkdirSync(join(tempRoot, 'ios', 'App', 'App', 'Assets.xcassets', 'AppIcon.appiconset'), {
+        recursive: true,
+      });
+
+      const copiedPaths = [
+        'ios/App/CapApp-SPM/Package.swift',
+        'ios/App/CapApp-SPM/Sources/CapApp-SPM/CapApp-SPM.swift',
+        'ios/App/App.xcodeproj/project.pbxproj',
+        'ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved',
+        'ios/debug.xcconfig',
+        'ios/App/App/AppDelegate.swift',
+        'ios/App/App/TurnleafBridgeViewController.swift',
+        'ios/App/App/Info.plist',
+        'ios/App/App/PrivacyInfo.xcprivacy',
+        'ios/App/App/Base.lproj/Main.storyboard',
+        'ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png',
+        'capacitor.config.ts',
+        'package.json',
+        'package-lock.json',
+      ];
+      for (const relPath of copiedPaths) {
+        copyFileSync(join(projectRoot, relPath), join(tempRoot, relPath));
+      }
+
+      const baseline = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: {},
+        arch: 'arm64',
+        xcodeVersion,
+      });
+
+      // Default host arch resolves identically to explicit TURNLEAF_IOS_SIMULATOR_ARCHS.
+      const explicitArm64 = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: { TURNLEAF_IOS_SIMULATOR_ARCHS: 'arm64' },
+        arch: 'arm64',
+        xcodeVersion,
+      });
+      expect(explicitArm64).toEqual(baseline);
+
+      const defaultX64 = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: {},
+        arch: 'x64',
+        xcodeVersion,
+      });
+      const explicitX8664 = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: { TURNLEAF_IOS_SIMULATOR_ARCHS: 'x86_64' },
+        arch: 'x64',
+        xcodeVersion,
+      });
+      expect(defaultX64).toEqual(explicitX8664);
+      expect(defaultX64.xcodeKey).not.toBe(baseline.xcodeKey);
+      expect(defaultX64.intermediatesKey).not.toBe(baseline.intermediatesKey);
+
+      const multiArch = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: { TURNLEAF_IOS_SIMULATOR_ARCHS: 'arm64 x86_64' },
+        arch: 'arm64',
+        xcodeVersion,
+      });
+      expect(multiArch.xcodeKey).not.toBe(baseline.xcodeKey);
+      expect(multiArch.intermediatesKey).not.toBe(baseline.intermediatesKey);
+
+      expect(() =>
+        computeIosCacheKeys({
+          rootDir: tempRoot,
+          env: {},
+          arch: 'ia32',
+          xcodeVersion,
+        }),
+      ).toThrow('TURNLEAF_IOS_SIMULATOR_ARCHS');
+
+      // Gitignored generated files in ios/App/App must not alter cache keys.
+      mkdirSync(join(tempRoot, 'ios', 'App', 'App', 'public'), { recursive: true });
+      writeFileSync(
+        join(tempRoot, 'ios', 'App', 'App', 'public', 'index.html'),
+        '<!doctype html><title>synced</title>\n',
+      );
+      writeFileSync(
+        join(tempRoot, 'ios', 'App', 'App', 'capacitor.config.json'),
+        '{"appId":"app.turnleaf.reader"}\n',
+      );
+      writeFileSync(join(tempRoot, 'ios', 'App', 'App', 'config.xml'), '<widget/>\n');
+      expect(
+        computeIosCacheKeys({
+          rootDir: tempRoot,
+          env: {},
+          arch: 'arm64',
+          xcodeVersion,
+        }),
+      ).toEqual(baseline);
+
+      // Mutating Info.plist invalidates intermediatesKey.
+      const infoPlistPath = join(tempRoot, 'ios', 'App', 'App', 'Info.plist');
+      const originalInfoPlist = readFileSync(infoPlistPath, 'utf8');
+      writeFileSync(infoPlistPath, `${originalInfoPlist}<!-- plist change -->\n`);
+      const afterPlist = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: {},
+        arch: 'arm64',
+        xcodeVersion,
+      });
+      expect(afterPlist.spmKey).toBe(baseline.spmKey);
+      expect(afterPlist.xcodeKey).toBe(baseline.xcodeKey);
+      expect(afterPlist.intermediatesKey).not.toBe(baseline.intermediatesKey);
+      writeFileSync(infoPlistPath, originalInfoPlist);
+
+      // Mutating Main.storyboard invalidates intermediatesKey.
+      const storyboardPath = join(tempRoot, 'ios', 'App', 'App', 'Base.lproj', 'Main.storyboard');
+      const originalStoryboard = readFileSync(storyboardPath, 'utf8');
+      writeFileSync(storyboardPath, `${originalStoryboard}<!-- storyboard change -->\n`);
+      expect(
+        computeIosCacheKeys({ rootDir: tempRoot, env: {}, arch: 'arm64', xcodeVersion })
+          .intermediatesKey,
+      ).not.toBe(baseline.intermediatesKey);
+      writeFileSync(storyboardPath, originalStoryboard);
+
+      // Mutating a binary PNG asset hashes raw bytes (including CRLF vs LF bytes).
+      const iconPath = join(
+        tempRoot,
+        'ios',
+        'App',
+        'App',
+        'Assets.xcassets',
+        'AppIcon.appiconset',
+        'AppIcon-512@2x.png',
+      );
+      const originalIcon = readFileSync(iconPath);
+      writeFileSync(iconPath, Buffer.concat([originalIcon, Buffer.from([0x0d, 0x0a])]));
+      const iconWithCrlf = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: {},
+        arch: 'arm64',
+        xcodeVersion,
+      });
+      writeFileSync(iconPath, Buffer.concat([originalIcon, Buffer.from([0x0a])]));
+      const iconWithLf = computeIosCacheKeys({
+        rootDir: tempRoot,
+        env: {},
+        arch: 'arm64',
+        xcodeVersion,
+      });
+      expect(iconWithCrlf.intermediatesKey).not.toBe(baseline.intermediatesKey);
+      expect(iconWithCrlf.intermediatesKey).not.toBe(iconWithLf.intermediatesKey);
+      writeFileSync(iconPath, originalIcon);
+
+      // Mutating CapApp-SPM.swift invalidates intermediatesKey.
+      const capAppSwiftPath = join(
+        tempRoot,
+        'ios',
+        'App',
+        'CapApp-SPM',
+        'Sources',
+        'CapApp-SPM',
+        'CapApp-SPM.swift',
+      );
+      const originalCapAppSwift = readFileSync(capAppSwiftPath, 'utf8');
+      writeFileSync(capAppSwiftPath, `${originalCapAppSwift}\n// updated\n`);
+      expect(
+        computeIosCacheKeys({ rootDir: tempRoot, env: {}, arch: 'arm64', xcodeVersion })
+          .intermediatesKey,
+      ).not.toBe(baseline.intermediatesKey);
+      writeFileSync(capAppSwiftPath, originalCapAppSwift);
+
+      // Mutating root capacitor.config.ts invalidates intermediatesKey.
+      const capConfigPath = join(tempRoot, 'capacitor.config.ts');
+      const originalCapConfig = readFileSync(capConfigPath, 'utf8');
+      writeFileSync(capConfigPath, `${originalCapConfig}\n// updated\n`);
+      expect(
+        computeIosCacheKeys({ rootDir: tempRoot, env: {}, arch: 'arm64', xcodeVersion })
+          .intermediatesKey,
+      ).not.toBe(baseline.intermediatesKey);
+      writeFileSync(capConfigPath, originalCapConfig);
+
+      // Mutating package.json version invalidates intermediatesKey, and absent package.json falls back to package-lock.json version.
+      const packageJsonPath = join(tempRoot, 'package.json');
+      const originalPackageJson = readFileSync(packageJsonPath, 'utf8');
+      const parsedPackageJson = JSON.parse(originalPackageJson);
+      writeFileSync(
+        packageJsonPath,
+        `${JSON.stringify({ ...parsedPackageJson, version: '9.9.9' }, null, 2)}\n`,
+      );
+      expect(
+        computeIosCacheKeys({ rootDir: tempRoot, env: {}, arch: 'arm64', xcodeVersion })
+          .intermediatesKey,
+      ).not.toBe(baseline.intermediatesKey);
+      rmSync(packageJsonPath);
+      expect(
+        computeIosCacheKeys({ rootDir: tempRoot, env: {}, arch: 'arm64', xcodeVersion })
+          .intermediatesKey,
+      ).toBe(baseline.intermediatesKey);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 
   it('computes --cache-keys from CLI before npm ci when node_modules is absent', () => {
@@ -1361,6 +1831,7 @@ describe('iOS simulator build helpers', () => {
     expect(shouldSkipIosSync({ TURNLEAF_SKIP_IOS_SYNC: 'true' })).toBe(true);
     expect(shouldSkipIosSync({})).toBe(false);
 
+    expect(resolveSimulatorArchs).toBe(resolveIosSyncSimulatorArchs);
     expect(resolveSimulatorArchs({ env: {}, arch: 'arm64' })).toBe('arm64');
     expect(resolveSimulatorArchs({ env: {}, arch: 'x64' })).toBe('x86_64');
     expect(
@@ -1712,5 +2183,61 @@ describe('iOS simulator build helpers', () => {
     expect(silentAnnotations).toEqual([
       '::error title=xcodebuild simulator build failed::xcodebuild timed out after 20ms',
     ]);
+  });
+
+  it('enforces exact CFBundleLocalizations and knownRegions parity with SUPPORTED_LOCALES', () => {
+    const state = readIosManifestState();
+    expect(state.expectedLocales).toEqual([
+      'en',
+      'zh-Hans',
+      'zh-Hant',
+      'es',
+      'fr',
+      'hi',
+      'pt',
+      'de',
+      'ja',
+    ]);
+    expect(validateIosManifests(state).ok).toBe(true);
+
+    const missingPlistLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        /\s*<key>CFBundleLocalizations<\/key>\s*<array>[\s\S]*?<\/array>/,
+        '',
+      ),
+    });
+    expect(missingPlistLocales.ok).toBe(false);
+    expect(missingPlistLocales.errors).toContainEqual(
+      expect.stringContaining('CFBundleLocalizations'),
+    );
+
+    const reorderedPlistLocales = validateIosManifests({
+      ...state,
+      infoPlistContent: state.infoPlistContent.replace(
+        '<string>zh-Hans</string>\n\t\t<string>zh-Hant</string>',
+        '<string>zh-Hant</string>\n\t\t<string>zh-Hans</string>',
+      ),
+    });
+    expect(reorderedPlistLocales.ok).toBe(false);
+    expect(reorderedPlistLocales.errors).toContainEqual(
+      expect.stringContaining('CFBundleLocalizations'),
+    );
+
+    const missingKnownRegion = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace('\t\t\t\t"zh-Hant",\n', ''),
+    });
+    expect(missingKnownRegion.ok).toBe(false);
+    expect(missingKnownRegion.errors).toContainEqual(expect.stringContaining('knownRegions'));
+
+    const missingBaseRegion = validateIosManifests({
+      ...state,
+      pbxprojContent: state.pbxprojContent.replace('\t\t\t\tBase,\n', ''),
+    });
+    expect(missingBaseRegion.ok).toBe(false);
+    expect(missingBaseRegion.errors).toContainEqual(
+      expect.stringContaining('knownRegions must include Base'),
+    );
   });
 });

@@ -90,11 +90,24 @@ describe('reader bundled fonts', () => {
     expect(getReaderFontStack('dyslexic')).toContain("'OpenDyslexic', 'Atkinson Hyperlegible'");
     expect(getReaderFontStack('publisher')).toBeNull();
     expect(getReaderFontStack('publisher', 'zh-Hans')).toBeNull();
+    expect(getReaderFontStack('publisher', 'zh-Hant')).toBeNull();
     expect(getReaderFontStack('publisher', 'ja')).toBeNull();
     expect(getReaderFontStack('publisher', 'hi')).toBeNull();
   });
 
   it('orders Simplified Chinese, Traditional Chinese, Japanese, and Devanagari fallbacks by language tag', () => {
+    const tcBook = getReaderFontStack('book', 'zh-Hant');
+    expect(tcBook).toContain("'Songti TC'");
+    expect(tcBook).toContain("'Noto Serif CJK TC'");
+    expect(tcBook!.indexOf("'Songti TC'")).toBeLessThan(tcBook!.indexOf("'Songti SC'"));
+
+    for (const preset of ['sans', 'accessible', 'dyslexic'] as const) {
+      const stack = getReaderFontStack(preset, 'zh-Hant');
+      expect(stack).toContain("'PingFang TC'");
+      expect(stack).toContain("'Noto Sans CJK TC'");
+      expect(stack!.indexOf("'PingFang TC'")).toBeLessThan(stack!.indexOf("'PingFang SC'"));
+    }
+
     for (const preset of ['book', 'sans', 'accessible', 'dyslexic'] as const) {
       const scToken = preset === 'book' ? "'Noto Serif CJK SC'" : "'Noto Sans CJK SC'";
       const tcToken = preset === 'book' ? "'Noto Serif CJK TC'" : "'Noto Sans CJK TC'";
