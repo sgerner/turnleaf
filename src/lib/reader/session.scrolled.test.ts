@@ -776,4 +776,136 @@ describe('Continuous scroll layout, navigation, and in-session rendition swap', 
       host.remove();
     }
   });
+
+  it('passes zero offset during mid-book paginated-to-scrolled swap display and restores 500px lookahead offset afterward', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    document.body.appendChild(host);
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        host,
+        'epubcfi(/6/4!/4/6/1:10)',
+        null,
+        null,
+        { ...defaultAppearance, fontSize: 18, margin: 24, flow: 'paginated' },
+        vi.fn(),
+        vi.fn(),
+      );
+
+      let settingsOffsetDuringDisplay: unknown;
+      let managerOffsetDuringDisplay: unknown;
+      let settingsOffsetDuringReport: unknown;
+      let managerOffsetDuringReport: unknown;
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 18,
+        margin: 24,
+        flow: 'scrolled',
+      });
+
+      const scrolledRendition = harness.renditions[1]!;
+      const originalDisplay = scrolledRendition.display.getMockImplementation() as (
+        targetArg?: string,
+      ) => Promise<Location>;
+      scrolledRendition.display.mockImplementation(async (targetArg?: string) => {
+        settingsOffsetDuringDisplay = scrolledRendition.settings.offset;
+        managerOffsetDuringDisplay = scrolledRendition.manager.settings.offset;
+        return originalDisplay(targetArg);
+      });
+      const reportLocationSpy = vi
+        .spyOn(scrolledRendition, 'reportLocation')
+        .mockImplementation(async () => {
+          settingsOffsetDuringReport = scrolledRendition.settings.offset;
+          managerOffsetDuringReport = scrolledRendition.manager.settings.offset;
+          return scrolledRendition.location;
+        });
+
+      await vi.waitFor(() => expect(reportLocationSpy).toHaveBeenCalledTimes(1));
+
+      expect(harness.renderToCalls[1]?.options.offset).toBe(0);
+      expect(settingsOffsetDuringDisplay).toBe(0);
+      expect(managerOffsetDuringDisplay).toBe(0);
+      expect(settingsOffsetDuringReport).toBe(500);
+      expect(managerOffsetDuringReport).toBe(500);
+      expect(scrolledRendition.settings.offset).toBe(500);
+      expect(scrolledRendition.manager.settings.offset).toBe(500);
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
+
+  it('leaves the newer paginated rendition untouched when toggling back before a scrolled swap finishes displaying', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    document.body.appendChild(host);
+
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        host,
+        'epubcfi(/6/4!/4/6/1:10)',
+        null,
+        null,
+        { ...defaultAppearance, fontSize: 18, margin: 24, flow: 'paginated' },
+        vi.fn(),
+        vi.fn(),
+      );
+
+      let resolveScrolledDisplay!: () => void;
+      const scrolledDisplayDeferred = new Promise<void>((resolve) => {
+        resolveScrolledDisplay = resolve;
+      });
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 18,
+        margin: 24,
+        flow: 'scrolled',
+      });
+
+      const scrolledRendition = harness.renditions[1]!;
+      const scrolledReportSpy = vi.spyOn(scrolledRendition, 'reportLocation');
+      const originalScrolledDisplay = scrolledRendition.display.getMockImplementation() as (
+        targetArg?: string,
+      ) => Promise<Location>;
+      scrolledRendition.display.mockImplementation(async (targetArg?: string) => {
+        await scrolledDisplayDeferred;
+        return originalScrolledDisplay(targetArg);
+      });
+
+      await vi.waitFor(() => expect(scrolledRendition.display).toHaveBeenCalledTimes(1));
+      expect(scrolledRendition.settings.offset).toBe(0);
+      expect(scrolledRendition.manager.settings.offset).toBe(0);
+
+      // Rapidly toggle back to paginated while scrolled display is still pending
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 18,
+        margin: 24,
+        flow: 'paginated',
+      });
+
+      const paginatedRendition = harness.renditions[2]!;
+      const paginatedReportSpy = vi.spyOn(paginatedRendition, 'reportLocation');
+      await vi.waitFor(() => expect(paginatedReportSpy).toHaveBeenCalledTimes(1));
+
+      // Now let the stale scrolled display resolve
+      resolveScrolledDisplay();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(scrolledRendition.settings.offset).toBe(0);
+      expect(scrolledRendition.manager.settings.offset).toBe(0);
+      expect(scrolledReportSpy).not.toHaveBeenCalled();
+      expect(paginatedRendition.settings.offset).toBeUndefined();
+      expect(paginatedRendition.manager.settings.offset).toBeUndefined();
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
 });
