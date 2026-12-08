@@ -15,6 +15,7 @@
 - feat(reader): add paginated column preference to reading appearance
 - fix(reader): patch scroll state, seams, and vertical link bucketing
 - Persist sync conflict holds in SQLite sync_queue and surface review flow
+- refactor(reader): extract shared section match scanner helper
 
 ## 0.10.0
 
