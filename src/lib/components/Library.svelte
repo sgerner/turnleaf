@@ -325,6 +325,7 @@
   } from '../themes/themes';
   import {
     bookActionsLabel,
+    continueReadingLabel,
     distinctBookSeries,
     downloadProgressLabel,
     downloadProgressValueText,
@@ -884,8 +885,14 @@
   const shelfOptions = $derived.by(() => {
     const options: Array<{ key: string; label: string; count?: number }> = [
       { key: 'all', label: t('library.shelfAll') },
-      { key: 'want-to-read', label: t('library.shelfWantToRead') },
     ];
+    if (shelfCatalog.wantToReadBookCount > 0) {
+      options.push({
+        key: 'want-to-read',
+        label: t('library.shelfWantToRead'),
+        count: shelfCatalog.wantToReadBookCount,
+      });
+    }
     const knownLibraryIds = new Set(effectiveShelves.libraries.map((library) => library.id));
     for (const library of effectiveShelves.libraries) {
       const count = shelfCatalog.bookCountByLibraryId.get(library.id) ?? 0;
@@ -1036,17 +1043,17 @@
   );
   const activeChips = $derived.by(() => {
     const chips: Array<{
-      id: string;
+      id: 'shelf' | 'sort' | 'author' | 'series';
       label: string;
       removeLabel: string;
-      onRemove: () => void;
+      onRemove: (chipIndex: number) => void;
     }> = [];
     if (!filtersVisible && activeShelf !== 'all') {
       chips.push({
         id: 'shelf',
         label: t('library.chipShelf', { shelf: activeShelfLabel }),
         removeLabel: t('library.removeShelfFilter', { shelf: activeShelfLabel }),
-        onRemove: () => selectShelf('all'),
+        onRemove: (chipIndex) => dismissFilterChip('shelf', chipIndex),
       });
     }
     if (!filtersVisible && sortOrder !== defaultSort) {
@@ -1055,7 +1062,7 @@
         id: 'sort',
         label: t('library.chipSort', { sort: label }),
         removeLabel: t('library.removeSortFilter', { sort: label }),
-        onRemove: () => setSortOrder(defaultSort),
+        onRemove: (chipIndex) => dismissFilterChip('sort', chipIndex),
       });
     }
     if (authorFilter) {
@@ -1063,7 +1070,7 @@
         id: 'author',
         label: t('library.chipAuthor', { author: authorFilter }),
         removeLabel: t('library.clearAuthorChipAriaLabel', { author: authorFilter }),
-        onRemove: () => dismissFilterChip('author'),
+        onRemove: (chipIndex) => dismissFilterChip('author', chipIndex),
       });
     }
     if (seriesFilter) {
@@ -1071,7 +1078,7 @@
         id: 'series',
         label: t('library.chipSeries', { series: seriesFilter }),
         removeLabel: t('library.clearSeriesChipAriaLabel', { series: seriesFilter }),
-        onRemove: () => dismissFilterChip('series'),
+        onRemove: (chipIndex) => dismissFilterChip('series', chipIndex),
       });
     }
     return chips;
@@ -1120,12 +1127,14 @@
     percentage: number | null;
     remoteAdoption?: InitialRemoteAdoption | null;
     suppressCloseSync?: boolean;
+    launchSource?: 'continue-banner' | 'catalog' | undefined;
   } | null>(null);
   let conflict = $state<{
     book: BookRecord;
     url: string;
     local: StoredReadingState;
     remote: KavitaProgress;
+    launchSource?: 'continue-banner' | 'catalog' | undefined;
   } | null>(null);
   let conflictRemoteUpdatedAt = $derived(
     conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
@@ -1447,7 +1456,7 @@
   });
   let conflictDialog = $state<HTMLElement | null>(null);
   let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
-  let pendingChipDismissFocus = false;
+  let pendingChipDismissFocusIndex: number | null = null;
   let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
   let actionMenuOpener: HTMLElement | null = null;
@@ -1676,7 +1685,6 @@
       shelvesLoaded &&
       !localAccessBlocked &&
       activeShelf !== 'all' &&
-      activeShelf !== 'want-to-read' &&
       !shelfOptions.some((option) => option.key === activeShelf)
     ) {
       activeShelf = 'all';
@@ -1691,13 +1699,28 @@
     }
   }
 
-  function dismissFilterChip(kind: 'series' | 'author'): void {
-    pendingChipDismissFocus = true;
-    if (kind === 'series') {
+  function dismissFilterChip(kind: 'shelf' | 'sort' | 'author' | 'series', chipIndex = 0): void {
+    pendingChipDismissFocusIndex = chipIndex;
+    if (kind === 'shelf') {
+      selectShelf('all');
+    } else if (kind === 'sort') {
+      setSortOrder(defaultSort);
+    } else if (kind === 'series') {
       selectSeriesFilter('');
     } else {
       selectAuthorFilter('');
     }
+  }
+
+  function handleFilterPanelKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openCombobox = null;
+    filtersVisible = false;
+    libraryMain
+      ?.querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')
+      ?.focus({ preventScroll: true });
   }
 
   function pivotFromMenuBySeries(series: string): void {
@@ -2276,7 +2299,7 @@
   async function continueTabbing(
     event: KeyboardEvent,
     index: number,
-    control: 'open' | 'actions',
+    control: 'open' | 'transfer' | 'actions',
   ): Promise<void> {
     if (event.key !== 'Tab' || event.defaultPrevented || !virtualGrid) return;
     const backwards = event.shiftKey;
@@ -2290,7 +2313,24 @@
           offline ||
           serverTransferBlocked ||
           currentBook?.remoteAvailable === false));
-    const crossesCard = backwards ? control === 'open' || openDisabled : control === 'actions';
+    const hasTransferControl = Boolean(
+      currentBook &&
+      ((currentBook.id === downloadingBookId && !downloadCommitting && downloadCardCancellable) ||
+        (downloadFailureBook?.id === currentBook.id &&
+          !failedDownloadCleanupPath &&
+          !downloadNeedsRefresh &&
+          !(
+            Boolean(downloadingBookId) ||
+            offline ||
+            serverTransferBlocked ||
+            currentBook.remoteAvailable === false
+          ))),
+    );
+    const crossesCard = backwards
+      ? control === 'open' ||
+        (control === 'transfer' && openDisabled) ||
+        (control === 'actions' && openDisabled && !hasTransferControl)
+      : control === 'actions';
     if (!crossesCard) return;
     const nextIsVisible =
       nextIndex >= virtualWindow.startIndex && nextIndex < virtualWindow.endIndex;
@@ -2301,13 +2341,15 @@
     const target = backwards
       ? nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]')
       : nextBook?.querySelector<HTMLButtonElement>(
-          '[data-book-open]:not(:disabled), [data-book-actions]',
+          '[data-book-open]:not(:disabled), [data-download-cancel]:not(:disabled), [data-download-retry]:not(:disabled), [data-book-actions]',
         );
     target?.focus();
   }
 
   $effect.pre(() => {
     void visibleBooks;
+    void activeShelf;
+    void sortOrder;
     void authorFilter;
     void seriesFilter;
     untrack(() => {
@@ -2320,11 +2362,13 @@
 
   $effect(() => {
     const currentBooks = visibleBooks;
+    void activeShelf;
+    void sortOrder;
     void authorFilter;
     void seriesFilter;
     untrack(() => {
-      const shouldRestoreChipDismiss = pendingChipDismissFocus;
-      pendingChipDismissFocus = false;
+      const restoreChipIndex = pendingChipDismissFocusIndex;
+      pendingChipDismissFocusIndex = null;
       const hadCardFocus = cardFocusedBeforeResultsUpdate;
       cardFocusedBeforeResultsUpdate = false;
 
@@ -2342,8 +2386,8 @@
           !currentActive ||
           !libraryMain?.contains(currentActive) ||
           currentActive.matches('[data-view-focus]');
-        if (shouldRestoreChipDismiss || (hadCardFocus && focusLostOutsideLibrary)) {
-          focusRemainingChipOrResults();
+        if (restoreChipIndex !== null || (hadCardFocus && focusLostOutsideLibrary)) {
+          focusRemainingChipOrResults(restoreChipIndex ?? 0);
         }
       }
     });
@@ -7838,7 +7882,11 @@
 
   async function open(
     book: BookRecord,
-    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
+    options: {
+      preferFurthest?: boolean;
+      handoff?: FocusHandoff;
+      launchSource?: 'continue-banner' | 'catalog';
+    } = {},
   ): Promise<void> {
     const previousWork = openWork;
     const currentWork = openBookCore(book, options);
@@ -7857,13 +7905,22 @@
 
   async function openBookCore(
     book: BookRecord,
-    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
+    options: {
+      preferFurthest?: boolean;
+      handoff?: FocusHandoff;
+      launchSource?: 'continue-banner' | 'catalog';
+    } = {},
   ): Promise<void> {
     const hasDialogHandoff = Boolean(options.handoff);
     const initialActive = activeElement();
     const handoff =
       options.handoff ??
       beginFocusHandoff(initialActive && initialActive !== document.body ? initialActive : null);
+    const launchSource: 'continue-banner' | 'catalog' =
+      options.launchSource === 'continue-banner' ||
+      Boolean((options.handoff?.opener ?? initialActive)?.closest?.('[data-continue-reading]'))
+        ? 'continue-banner'
+        : 'catalog';
     let handedOffToConflict = false;
     let delegatedHandoff = false;
     let openController: AbortController | null = null;
@@ -8166,6 +8223,7 @@
         reading = {
           ...buildRemoteReading(resolvedBook, file.webViewUrl, remote),
           remoteAdoption,
+          launchSource,
         };
         return;
       }
@@ -8181,7 +8239,10 @@
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
         }
         readingSessionSeq += 1;
-        reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
+        reading = {
+          ...buildLocalReading(resolvedBook, file.webViewUrl, local),
+          launchSource,
+        };
         if (activeOpenController === controller) {
           activeOpenController = null;
           openingBookId = null;
@@ -8204,7 +8265,10 @@
       if (openProgress === 'conflict' && local && remote) {
         const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
         handedOffToConflict = true;
-        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
+        openConflict(
+          { book: resolvedBook, url: file.webViewUrl, local, remote, launchSource },
+          nextOpener,
+        );
         return;
       }
       readingSessionSeq += 1;
@@ -8222,6 +8286,7 @@
             : !local
               ? pageRatio(resolvedBook, resolvedBook.pagesRead)
               : null,
+        launchSource,
       };
     } catch {
       if (
@@ -9155,6 +9220,7 @@
     const closingServerId = activeServer.id;
     const closingCredentialRef = activeServer.credentialRef;
     const closingBook = reading.book;
+    const closingFromContinueBanner = reading.launchSource === 'continue-banner';
     const skipCloseSync =
       !readerModuleReady || Boolean(reading.remoteAdoption || reading.suppressCloseSync);
     const previousClose = pendingReaderClose;
@@ -9229,6 +9295,16 @@
     }
     if (!bookId || reading || resolvingOpenProgress || !libraryMain) return;
 
+    if (closingFromContinueBanner) {
+      const continueControl =
+        libraryMain.querySelector<HTMLElement>('[data-continue-reading]:not(:disabled)') ??
+        libraryMain.querySelector<HTMLElement>('[data-continue-book-actions]');
+      if (continueControl) {
+        continueControl.focus({ preventScroll: true });
+        return;
+      }
+    }
+
     const index = visibleBooks.findIndex((book) => book.id === bookId);
     if (index >= 0 && virtualGrid) {
       const card = await scrollToBook(index);
@@ -9297,7 +9373,10 @@
     };
   }
 
-  function restoreOverlayFocusAfterTick(handoff: FocusHandoff): void {
+  function restoreOverlayFocusAfterTick(
+    handoff: FocusHandoff,
+    fallbackBookId: string | null = null,
+  ): void {
     void tick().then(() => {
       try {
         if (!canRestoreLibraryOverlayFocus() || !handoff.ownsFocus()) return;
@@ -9307,7 +9386,16 @@
           (!libraryMain.contains(document.activeElement) ||
             document.activeElement?.matches('[data-view-focus]'))
         ) {
-          libraryResultsFallback()?.focus();
+          const fallbackCardActions = fallbackBookId
+            ? libraryMain.querySelector<HTMLButtonElement>(
+                `article[data-book-id="${CSS.escape(fallbackBookId)}"] [data-book-actions]`,
+              )
+            : null;
+          if (fallbackCardActions) {
+            fallbackCardActions.focus({ preventScroll: true });
+          } else {
+            libraryResultsFallback()?.focus();
+          }
         }
       } finally {
         handoff.dispose();
@@ -9453,6 +9541,7 @@
   function closeMenu(force = false): void {
     if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
     if (!actionMenuBook && !actionMenuOpener) return;
+    const closedBookId = actionMenuBook?.id ?? null;
     const handoff = dismissMenuForHandoff();
     if (pendingMenuCloseFilterFocus) {
       void tick().then(() => {
@@ -9464,16 +9553,17 @@
         }
       });
     } else {
-      restoreOverlayFocusAfterTick(handoff);
+      restoreOverlayFocusAfterTick(handoff, closedBookId);
     }
   }
 
-  function focusRemainingChipOrResults(): void {
+  function focusRemainingChipOrResults(preferredIndex = 0): void {
     if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
       return;
-    const remainingChip = libraryMain.querySelector<HTMLElement>('[data-filter-chip]');
-    if (remainingChip) {
-      remainingChip.focus({ preventScroll: true });
+    const remainingChips = [...libraryMain.querySelectorAll<HTMLElement>('[data-filter-chip]')];
+    if (remainingChips.length > 0) {
+      const targetIndex = Math.min(Math.max(0, preferredIndex), remainingChips.length - 1);
+      remainingChips[targetIndex]?.focus({ preventScroll: true });
       return;
     }
     libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
@@ -9569,7 +9659,10 @@
       return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
     }).catch(() => false);
     readingSessionSeq += 1;
-    reading = buildLocalReading(current.book, current.url, current.local);
+    reading = {
+      ...buildLocalReading(current.book, current.url, current.local),
+      launchSource: current.launchSource,
+    };
     dismissConflict({ restoreFocus: false });
     void baselineUpdate.then(() => {
       if (
@@ -9716,6 +9809,7 @@
         ...buildRemoteReading(current.book, current.url, current.remote),
         remoteAdoption,
         suppressCloseSync: true,
+        launchSource: current.launchSource,
       };
       dismissConflict({ restoreFocus: false });
     } catch {
@@ -12124,7 +12218,7 @@
       {/if}
     {/snippet}
 
-    {#snippet cardButtons(book: BookRecord, bookIndex: number, includeProgressInLabel: boolean)}
+    {#snippet cardOpenButton(book: BookRecord, bookIndex: number, includeProgressInLabel: boolean)}
       {@const openLabel = openBookLabel(book, {
         includeProgress: includeProgressInLabel,
         downloadingBookId,
@@ -12146,11 +12240,20 @@
       >
         <span class="sr-only">{openLabel}</span>
       </button>
-      <div class="absolute right-3 top-3 z-10 flex items-center gap-2">
-        {#if downloadingBookId === book.id}
-          {#if !downloadCommitting}
+    {/snippet}
+
+    {#snippet cardTransferControls(book: BookRecord, bookIndex: number, barClass: string)}
+      {@const showDownloadControls = downloadingBookId === book.id && !downloadCommitting}
+      {@const showRetryControl =
+        downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
+      {#if showDownloadControls || showRetryControl}
+        <div
+          class="pointer-events-none flex flex-wrap items-center gap-2 {barClass}"
+          data-card-transfer-bar
+        >
+          {#if showDownloadControls}
             <span
-              class="badge preset-tonal-surface h-11 min-w-11 px-2 text-xs tabular-nums"
+              class="badge preset-tonal-surface pointer-events-auto h-11 min-w-11 px-2 text-xs tabular-nums shadow-md"
               data-download-progress-text
               aria-hidden="true"
             >
@@ -12158,10 +12261,11 @@
             </span>
             {#if downloadCardCancellable}
               <button
-                class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
+                class="btn btn-sm preset-tonal-surface pointer-events-auto h-11 w-11 !p-0 shadow-md"
                 type="button"
                 data-download-cancel
                 onclick={() => cancelActiveDownload(book.title)}
+                onkeydown={(event) => void continueTabbing(event, bookIndex, 'transfer')}
                 aria-label={t('bookLabels.cancelDownloadFor', { title: book.title })}
                 title={t('common.cancel')}
               >
@@ -12174,28 +12278,34 @@
               </button>
             {/if}
           {/if}
-        {/if}
-        {#if downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
-          <button
-            class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
-            type="button"
-            data-download-retry
-            onclick={() => void download(book)}
-            disabled={Boolean(downloadingBookId) ||
-              offline ||
-              serverTransferBlocked ||
-              book.remoteAvailable === false}
-            aria-label={t('library.retryDownload')}
-            title={t('library.retryDownload')}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-              <path
-                fill="currentColor"
-                d="M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 4H4.26A8 8 0 1 0 12 4Z"
-              />
-            </svg>
-          </button>
-        {/if}
+          {#if showRetryControl}
+            <button
+              class="btn btn-sm preset-tonal-surface pointer-events-auto h-11 w-11 !p-0 shadow-md"
+              type="button"
+              data-download-retry
+              onclick={() => void download(book)}
+              onkeydown={(event) => void continueTabbing(event, bookIndex, 'transfer')}
+              disabled={Boolean(downloadingBookId) ||
+                offline ||
+                serverTransferBlocked ||
+                book.remoteAvailable === false}
+              aria-label={t('library.retryDownload')}
+              title={t('library.retryDownload')}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+                <path
+                  fill="currentColor"
+                  d="M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 4H4.26A8 8 0 1 0 12 4Z"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+
+    {#snippet cardActionsButton(book: BookRecord, bookIndex: number)}
+      <div class="absolute right-3 top-3 z-20 flex items-center">
         <button
           class="btn btn-sm preset-tonal-tertiary h-11 w-11 !p-0 shadow-md"
           type="button"
@@ -12515,77 +12625,108 @@
               : continueSelection.source === 'next-volume' && continueUnread
                 ? 'library.continueReadingNextVolume'
                 : 'library.continueReading'}
-        <button
-          class="card preset-tonal-surface mt-4 flex min-h-11 w-full flex-wrap items-center gap-4 p-3 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:mt-6 sm:gap-5 sm:p-4"
-          type="button"
-          data-continue-reading
-          disabled={continueOpenDisabled}
-          onclick={() => {
-            if (!continueOpenDisabled) void open(continueBook);
-          }}
+        {@const continueAriaLabel = continueReadingLabel(continueBook, {
+          eyebrow: t(continueEyebrowKey),
+          unavailableOffline: continueUnavailableOffline,
+          downloadToResume: !continueUnavailableOffline && !continueBook.downloadPath,
+          downloadingBookId,
+          downloadPercent,
+        })}
+        <div
+          class="card preset-tonal-surface mt-4 flex items-start gap-2 p-2 sm:mt-6 sm:gap-3 sm:p-3"
+          data-continue-reading-banner
           transition:fade
         >
-          {#if continueCover}
-            <img
-              class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-              src={continueCover}
-              loading="lazy"
-              decoding="async"
-              alt=""
-            />
-          {:else}
-            <div
-              class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
-              aria-hidden="true"
-            ></div>
-          {/if}
-          <div class="min-w-[min(100%,10rem)] flex-1">
-            <p
-              class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
-            >
-              <span>{t(continueEyebrowKey)}</span>
-              {#if continueUnavailableOffline}
-                <span
-                  class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
-                >
-                  {t('library.unavailableOfflineSuffix')}
-                </span>
-              {:else if !continueBook.downloadPath}
-                <span>{t('library.downloadToResumeSuffix')}</span>
-              {/if}
-            </p>
-            <h2
-              class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
-            >
-              {continueBook.title}
-            </h2>
-            <p class="mt-0.5 truncate text-sm text-surface-700-300">
-              {continueBook.author ?? t('library.unknownAuthor')}
-            </p>
-            {#if continueSeries}
-              <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
-            {/if}
-            <div class="mt-2 flex items-center gap-2">
-              <div
-                class="progress-track h-2 flex-1 overflow-hidden rounded-full"
+          <button
+            class="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-4 rounded-lg p-1 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5"
+            type="button"
+            data-continue-reading
+            aria-label={continueAriaLabel}
+            disabled={continueOpenDisabled}
+            onclick={() => {
+              if (!continueOpenDisabled) {
+                void open(continueBook, { launchSource: 'continue-banner' });
+              }
+            }}
+          >
+            {#if continueCover}
+              <img
+                class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
+                src={continueCover}
+                loading="lazy"
+                decoding="async"
+                alt=""
+              />
+            {:else}
+              <span
+                class="block h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
                 aria-hidden="true"
+              ></span>
+            {/if}
+            <span class="block min-w-[min(100%,10rem)] flex-1">
+              <span
+                class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
               >
-                <div
-                  class="progress-fill h-full"
-                  style:width={`${progressOf(continueBook)}%`}
-                ></div>
-              </div>
-              <span class="text-xs tabular-nums text-surface-700-300">
-                {Math.round(progressOf(continueBook))}%
-                <span class="sr-only">
-                  {continueBook.remoteAvailable === false
-                    ? t('library.completeRemovedFromServer')
-                    : t('library.complete')}
+                <span>{t(continueEyebrowKey)}</span>
+                {#if continueUnavailableOffline}
+                  <span
+                    class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
+                  >
+                    {t('library.unavailableOfflineSuffix')}
+                  </span>
+                {:else if !continueBook.downloadPath}
+                  <span>{t('library.downloadToResumeSuffix')}</span>
+                {/if}
+              </span>
+              <span
+                data-continue-title
+                class="mt-0.5 block line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
+              >
+                {continueBook.title}
+              </span>
+              <span data-continue-author class="mt-0.5 block truncate text-sm text-surface-700-300">
+                {continueBook.author ?? t('library.unknownAuthor')}
+              </span>
+              {#if continueSeries}
+                <span
+                  data-continue-series
+                  class="mt-0.5 block truncate text-xs text-surface-700-300"
+                >
+                  {continueSeries}
+                </span>
+              {/if}
+              <span class="mt-2 flex items-center gap-2">
+                <span
+                  class="progress-track block h-2 flex-1 overflow-hidden rounded-full"
+                  aria-hidden="true"
+                >
+                  <span
+                    class="progress-fill block h-full"
+                    style:width={`${progressOf(continueBook)}%`}
+                  ></span>
+                </span>
+                <span class="text-xs tabular-nums text-surface-700-300">
+                  {Math.round(progressOf(continueBook))}%
                 </span>
               </span>
-            </div>
-          </div>
-        </button>
+            </span>
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-tertiary h-11 w-11 shrink-0 !p-0 shadow-md"
+            type="button"
+            data-continue-book-actions
+            onclick={() => openMenu(continueBook)}
+            aria-label={bookActionsLabel(continueBook, { downloadingBookId, downloadPercent })}
+            title={t('library.moreActions')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+              <path
+                fill="currentColor"
+                d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+              />
+            </svg>
+          </button>
+        </div>
       {/if}
 
       {#if activeChips.length > 0}
@@ -12595,18 +12736,14 @@
           data-active-filter-chips
           aria-label={t('library.activeFiltersAriaLabel')}
         >
-          {#each activeChips as chip (chip.id)}
+          {#each activeChips as chip, chipIndex (chip.id)}
             <button
               class="btn btn-sm preset-tonal-primary min-h-11 h-auto max-w-full gap-1.5 !whitespace-normal break-words px-3 py-2 text-left text-xs sm:text-sm"
               type="button"
-              data-filter-chip={chip.id === 'author' || chip.id === 'series' ? chip.id : undefined}
+              data-filter-chip={chip.id}
               aria-label={chip.removeLabel}
               title={chip.removeLabel}
-              onclick={(event) => {
-                const hadFocus = document.activeElement === event.currentTarget;
-                chip.onRemove();
-                if (chip.id !== 'author' && chip.id !== 'series') focusResultsAfterClear(hadFocus);
-              }}
+              onclick={() => chip.onRemove(chipIndex)}
             >
               <span class="min-w-0 flex-1 break-words">{chip.label}</span>
               <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
@@ -12620,11 +12757,13 @@
         </div>
       {/if}
       {#if filtersVisible}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
           id="library-filter-panel"
           class="preset-tonal-surface mt-3 rounded-xl p-4"
           role="region"
           aria-labelledby="library-filter-panel-title"
+          onkeydown={handleFilterPanelKeydown}
           transition:fly={{ y: -8, duration: 160 }}
         >
           <div class="flex items-center justify-between gap-3">
@@ -13095,8 +13234,9 @@
               >
                 {#if viewMode === 'list'}
                   <div class="library-list-card group relative">
+                    {@render cardOpenButton(book, bookIndex, false)}
                     <div
-                      class="library-list-card-inner preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="library-list-card-inner preset-tonal-surface pointer-events-none relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
                         {#if bookCover}
@@ -13143,14 +13283,16 @@
                           book,
                           'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
                         )}
+                        {@render cardTransferControls(book, bookIndex, 'relative z-20 mt-2')}
                       </div>
                     </div>
-                    {@render cardButtons(book, bookIndex, false)}
+                    {@render cardActionsButton(book, bookIndex)}
                   </div>
                 {:else}
                   <div class="group relative">
+                    {@render cardOpenButton(book, bookIndex, true)}
                     <div
-                      class="preset-tonal-surface relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="preset-tonal-surface pointer-events-none relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       {#if bookCover}
                         <img
@@ -13180,13 +13322,18 @@
                           </svg>
                         </span>
                       {/if}
+                      {@render cardTransferControls(
+                        book,
+                        bookIndex,
+                        'absolute inset-x-2 bottom-3 z-20 justify-end',
+                      )}
                       {@render readingProgressBar(
                         book,
                         'pointer-events-none absolute inset-x-0 bottom-0 z-10 h-2',
                       )}
                     </div>
-                    {@render cardButtons(book, bookIndex, true)}
-                    <div class="mt-3">
+                    {@render cardActionsButton(book, bookIndex)}
+                    <div class="pointer-events-none mt-3">
                       <h2
                         class="line-clamp-2 font-serif text-base leading-snug text-surface-950-50"
                       >

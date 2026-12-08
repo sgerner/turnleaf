@@ -801,6 +801,12 @@ export const hi: PartialMessages = {
   'reader.error.unableToOpen': 'पुस्तक नहीं खोली जा सकी',
   'reader.error.readerProblem': 'रीडर समस्या',
   'reader.error.epubOpenFailed': 'यह EPUB नहीं खोला जा सका। डाउनलोड अधूरा या क्षतिग्रस्त हो सकता है।',
+  'reader.error.epubOpenTimedOut': 'इस EPUB को खोलने का समय समाप्त हो गया।',
+  'reader.error.epubStartupDisplayFailed': 'यह EPUB अपना प्रारंभिक पृष्ठ प्रदर्शित नहीं कर सका।',
+  'reader.error.epubXmlParseFailed':
+    'यह अध्याय प्रदर्शित नहीं किया जा सका क्योंकि इसका XHTML मार्कअप अमान्य है।',
+  'reader.error.epubSecurityVerificationFailed':
+    'यह अध्याय प्रदर्शित नहीं किया जा सका क्योंकि यह सुरक्षा सत्यापन में विफल रहा।',
   'reader.error.epubRetryFailed': 'डाउनलोड पुनः प्रयास के बाद भी EPUB नहीं खोला जा सका।',
   'reader.error.retryingDownload': 'डाउनलोड पुनः प्रयास हो रहा है…',
   'reader.error.retryDownload': 'डाउनलोड पुनः प्रयास करें',

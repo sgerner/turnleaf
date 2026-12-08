@@ -47,6 +47,31 @@ const READER_FONT_STACKS: Readonly<Record<ReaderFontFamily, string | null>> = {
   publisher: null,
 };
 
+const ZH_HANT_READER_FONT_STACKS: Readonly<Record<ReaderFontFamily, string | null>> = {
+  book: "'Literata Variable', 'Iowan Old Style', Georgia, 'Songti TC', 'Noto Serif CJK TC', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif CJK JP', 'Songti SC', 'Noto Serif CJK SC', 'Noto Naskh Arabic', 'Geeza Pro', serif",
+  sans: "'Inter Variable', 'Avenir Next', 'Segoe UI', 'PingFang TC', 'Noto Sans CJK TC', 'Hiragino Kaku Gothic ProN', 'Yu Gothic', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  accessible:
+    "'Atkinson Hyperlegible', Verdana, 'PingFang TC', 'Noto Sans CJK TC', 'BIZ UDPGothic', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  dyslexic:
+    "'OpenDyslexic', Verdana, 'PingFang TC', 'Noto Sans CJK TC', 'BIZ UDPGothic', 'Hiragino Kaku Gothic ProN', 'Noto Sans CJK JP', 'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans Arabic', Tahoma, sans-serif",
+  publisher: null,
+};
+
+function isTraditionalChineseLocale(locale: string | null | undefined): boolean {
+  if (!locale) return false;
+  const tag = locale.trim().toLowerCase().replaceAll('_', '-');
+  return (
+    tag === 'zh-hant' ||
+    tag.startsWith('zh-hant-') ||
+    tag === 'zh-tw' ||
+    tag.startsWith('zh-tw-') ||
+    tag === 'zh-hk' ||
+    tag.startsWith('zh-hk-') ||
+    tag === 'zh-mo' ||
+    tag.startsWith('zh-mo-')
+  );
+}
+
 const defaultFontAssets: Readonly<Record<BundledReaderFont, readonly FontFaceAsset[]>> = {
   book: [
     {
@@ -252,8 +277,15 @@ export function getReaderFontFamilyName(preset: ReaderFontFamily): string | null
   return READER_FONT_FAMILIES[preset];
 }
 
-export function getReaderFontStack(preset: ReaderFontFamily): string | null {
-  return READER_FONT_STACKS[preset];
+export function getReaderFontStack(
+  preset: ReaderFontFamily,
+  locale?: string | null,
+): string | null {
+  const effectiveLocale =
+    locale ?? (typeof document !== 'undefined' ? document.documentElement.lang : undefined);
+  return isTraditionalChineseLocale(effectiveLocale)
+    ? ZH_HANT_READER_FONT_STACKS[preset]
+    : READER_FONT_STACKS[preset];
 }
 
 export function createReaderFontLoader(options: ReaderFontLoaderOptions = {}): ReaderFontLoader {

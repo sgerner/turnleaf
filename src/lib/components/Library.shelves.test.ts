@@ -389,7 +389,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     networkConnected = false;
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
 
-    clickShelf('Want to Read');
+    clickShelf('Want to Read (1)');
     expect(renderedTitles()).toEqual(['Neuromancer']);
 
     clickShelf('Space Opera (1)');
@@ -864,15 +864,13 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     flushSync();
     expect(renderedTitles()).toEqual(['Parable of the Sower']);
 
-    // Switching to an empty shelf with blank search shows No books in <shelf> + Show all books
-    clickShelf('Want to Read');
-    expect(target.querySelector('#library-results')?.textContent).toContain(
-      'No books in Want to Read.',
-    );
-    [...target.querySelectorAll<HTMLButtonElement>('#library-results button')]
-      .find((b) => b.textContent?.includes('Show all books'))!
-      .click();
-    flushSync();
+    // Empty Want to Read shelf is hidden when zero EPUBs match; Show all books / Clear filters still distinguish empty states
+    expect(
+      [...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button')].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).not.toContain('Want to Read');
+    clickShelf('All books');
     expect(renderedTitles()).toEqual(['Parable of the Sower', 'Foundation']);
 
     // Non-empty search miss still shows "No books match your search."
@@ -986,7 +984,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       { id: 2, name: 'Fantasy', type: 2 },
       { id: 3, name: 'Zero EPUB Library', type: 2 },
     ]);
-    await saveWantToReadShelf(server.id, [999]); // zero matching EPUB books; Want to Read stays count-free
+    await saveWantToReadShelf(server.id, [999]); // zero matching EPUB books; Want to Read is hidden
     await saveReadingListShelves(server.id, [
       {
         id: 1,
@@ -1037,26 +1035,26 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       Boolean(searchInput.compareDocumentPosition(shelfGroup) & Node.DOCUMENT_POSITION_FOLLOWING),
     ).toBe(true);
 
-    // All books and Want to Read stay count-free; populated custom shelves show counts; zero-EPUB custom shelves are hidden
+    // All books stays count-free; populated shelves show counts; zero-EPUB Want to Read and custom shelves are hidden
     const inlineButtons = [...shelfGroup.querySelectorAll('button')];
     expect(inlineButtons).toHaveLength(5);
     expect(inlineButtons.map((b) => b.textContent?.trim())).toEqual([
       'All books',
-      'Want to Read',
       'Sci-Fi (1)',
       'Fantasy (1)',
       'List: EPUB List A (1)',
+      'List: EPUB List B (1)',
     ]);
 
     const shelfPicker = shelfGroup.querySelector<HTMLSelectElement>('select[data-shelf-picker]')!;
     expect(shelfPicker).not.toBeNull();
     const pickerLabels = [...shelfPicker.options].map((opt) => opt.textContent?.trim());
     expect(pickerLabels).toEqual([
-      'More shelves (3)',
-      'List: EPUB List B (1)',
+      'More shelves (2)',
       'List: EPUB List C (1)',
       'Collection: EPUB Collection D (1)',
     ]);
+    expect(shelfGroup.textContent).not.toContain('Want to Read');
     expect(shelfGroup.textContent).not.toContain('Zero EPUB Library');
     expect(shelfGroup.textContent).not.toContain('Manga Only List');
     expect(shelfGroup.textContent).not.toContain('Comics Only Collection');
@@ -1082,17 +1080,25 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       'No active filters.',
     );
 
-    // Saved Want to Read preference stays selectable and shows empty shelf state when it has zero EPUB books
+    // Stale Want to Read preference resets to All books when zero EPUBs match
     await setPreference('libraryShelf', 'want-to-read');
     await mountLibrary();
-    expect(target.querySelector('#library-results')?.textContent).toContain(
-      'No books in Want to Read.',
-    );
+    expect(renderedTitles()).toEqual(['Book One', 'Book Two']);
     expect(
       [...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button')].map((b) =>
         b.textContent?.trim(),
       ),
-    ).toContain('Want to Read');
+    ).not.toContain('Want to Read');
+    expect((await getPreferences(['libraryShelf'])).get('libraryShelf')).toBe('all');
+
+    // When Want to Read has matching EPUBs, it appears with its EPUB count
+    await saveWantToReadShelf(server.id, [1]);
+    await mountLibrary();
+    expect(
+      [...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button')].map((b) =>
+        b.textContent?.trim(),
+      ),
+    ).toContain('Want to Read (1)');
   });
 
   it('hides zero-EPUB custom shelves, shows compact EPUB counts, ignores non-EPUB/deleted chapters, and skips unchanged or zero-item detail fetches', async () => {
@@ -1247,7 +1253,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     const shelfLabels = shelfButtons.map((btn) => btn.textContent?.trim());
     expect(shelfLabels).toEqual([
       'All books',
-      'Want to Read',
+      'Want to Read (1)',
       'Novels (2)',
       'Light Novels (1)',
       'List: Mixed Crossover (1)',
@@ -1455,11 +1461,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     const shelfButtons = [
       ...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button'),
     ];
-    expect(shelfButtons.map((b) => b.textContent?.trim())).toEqual([
-      'All books',
-      'Want to Read',
-      'Novels (2)',
-    ]);
+    expect(shelfButtons.map((b) => b.textContent?.trim())).toEqual(['All books', 'Novels (2)']);
     expect(shelfButtons[0]?.getAttribute('aria-pressed')).toBe('true');
     expect(shelfButtons.some((b) => b.textContent?.includes('#'))).toBe(false);
     expect(renderedTitles()).toEqual(['Alpha Second', 'Zeta First']);
@@ -1477,7 +1479,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     const offlineShelfLabels = [
       ...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button'),
     ].map((b) => b.textContent?.trim());
-    expect(offlineShelfLabels).toEqual(['All books', 'Want to Read', 'Novels (2)']);
+    expect(offlineShelfLabels).toEqual(['All books', 'Novels (2)']);
   });
 
   it('surfaces Continue reading · Next in list across series boundaries in active Reading List order online and offline', async () => {

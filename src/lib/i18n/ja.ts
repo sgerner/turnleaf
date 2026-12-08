@@ -834,6 +834,12 @@ export const ja: PartialMessages = {
   'reader.error.readerProblem': 'リーダーのエラー',
   'reader.error.epubOpenFailed':
     'この EPUB を開けませんでした。ダウンロードが不完全か、ファイルが破損している可能性があります。',
+  'reader.error.epubOpenTimedOut': 'この EPUB を開く処理がタイムアウトしました。',
+  'reader.error.epubStartupDisplayFailed': 'この EPUB の最初のページの表示を完了できませんでした。',
+  'reader.error.epubXmlParseFailed':
+    'XHTML マークアップが無効なため、この章を表示できませんでした。',
+  'reader.error.epubSecurityVerificationFailed':
+    '安全性検証に失敗したため、この章を表示できませんでした。',
   'reader.error.epubRetryFailed': '再ダウンロード後も EPUB を開けませんでした。',
   'reader.error.retryingDownload': 'ダウンロード再試行中…',
   'reader.error.retryDownload': 'ダウンロードを再試行',

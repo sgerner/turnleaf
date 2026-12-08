@@ -7723,7 +7723,36 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('.reader-progress-reveal')).not.toBeNull();
   });
 
-  it('switches between Pages and Continuous scroll mode in Appearance while preserving reading position', async () => {
+  it('switches between Pages and Continuous scroll mode in-session while preserving search match bar, return state, and routing scrolled outer-margin clicks to chrome toggle', async () => {
+    stepSearchMock.mockResolvedValueOnce({
+      match: {
+        cfi: 'epubcfi(/6/4!/4/6/1:10)',
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        excerpt: 'Continuous scroll match excerpt',
+        segments: [{ text: 'Continuous scroll match excerpt', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 2,
+      scannedChapters: 2,
+      totalChapters: 2,
+    });
+    displayCfiMock.mockImplementationOnce(async (cfi: string) => {
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi,
+          xpath: '//body/DocFragment[2]/body/p[3]',
+          percentage: 0.42,
+          href: 'ch2.xhtml',
+          spineIndex: 1,
+        }),
+        'jump',
+        { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'ch1.xhtml' },
+      );
+      return true;
+    });
+
     mounted = mount(Reader, {
       target,
       props: {
@@ -7738,23 +7767,47 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     await settle();
 
     const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    const viewport = target.querySelector<HTMLElement>('.reader-viewport')!;
     expect(shell.dataset.flow).toBe('paginated');
 
     sessionHooks.onLocation?.(
       makeLocation({
-        cfi: 'epubcfi(/6/4!/4/6/1:10)',
-        xpath: '//body/DocFragment[2]/body/p[3]',
-        percentage: 0.42,
-        href: 'ch2.xhtml',
-        spineIndex: 1,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        percentage: 0.1,
+        href: 'ch1.xhtml',
+        spineIndex: 0,
       }),
-      'page',
+      'restore',
     );
     await settle();
 
+    // Open search and jump to a match so #reader-search-match-bar, search highlight, and excursion return are active
     target
       .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
       .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const searchInput = target.querySelector<HTMLInputElement>(
+      '#reader-search input[type="search"]',
+    )!;
+    searchInput.value = 'Continuous';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    target
+      .querySelector<HTMLFormElement>('#reader-search form')!
+      .dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+    await settle();
+    await settle();
+
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+    expect(setSearchHighlightMock).toHaveBeenCalledWith('epubcfi(/6/4!/4/6/1:10)');
+
+    // Open Appearance and toggle Reading mode without destroying ReaderSession
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+      ?.click();
     await settle();
     target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
     await settle();
@@ -7766,26 +7819,71 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(modeSelect).not.toBeNull();
     expect(modeSelect?.value).toBe('paginated');
 
+    applyAppearanceMock.mockClear();
+    destroySessionMock.mockClear();
+
     modeSelect!.value = 'scrolled';
     modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(2));
     await settle();
 
     expect(shell.dataset.flow).toBe('scrolled');
-    const reopenArgs = openSessionMock.mock.calls[1]!;
-    expect(reopenArgs[1]).toBe('epubcfi(/6/4!/4/6/1:10)');
-    expect(reopenArgs[2]).toBe('//body/DocFragment[2]/body/p[3]');
-    expect(reopenArgs[3]).toBe(0.42);
-    expect(reopenArgs[4]).toEqual(expect.objectContaining({ flow: 'scrolled' }));
+    expect(openSessionMock).toHaveBeenCalledTimes(1);
+    expect(destroySessionMock).not.toHaveBeenCalled();
+    expect(applyAppearanceMock).toHaveBeenCalledWith(expect.objectContaining({ flow: 'scrolled' }));
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
 
-    modeSelect!.value = 'paginated';
-    modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
-    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(3));
+    // Close Appearance panel and verify outer side-margin clicks toggle chrome instead of turning pages
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    if (!target.querySelector('.reader-top-reveal')) {
+      const onTap = openSessionMock.mock.calls[0]?.[6] as
+        ((zone: 'previous' | 'center' | 'next') => void) | undefined;
+      onTap?.('center');
+      await settle();
+    }
+    expect(target.querySelector('.reader-top-reveal')).not.toBeNull();
+
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(346, 0, 588, 900));
+    previousSessionMock.mockClear();
+    nextSessionMock.mockClear();
+
+    // Click left outer margin: should show controls, NOT call previous()
+    shell.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 80, clientY: 300 }));
+    await settle();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('.reader-top-reveal')).toBeNull();
+
+    // Click right outer margin: should hide controls, NOT call next()
+    shell.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 1200, clientY: 300 }));
+    await settle();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('.reader-top-reveal')).not.toBeNull();
+
+    // Toggle back to paginated and verify return state is still preserved
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    const modeSelectAgain = [
+      ...target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+    ]
+      .find((label) => label.textContent?.includes('Reading mode'))
+      ?.querySelector<HTMLSelectElement>('select');
+    modeSelectAgain!.value = 'paginated';
+    modeSelectAgain!.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
 
     expect(shell.dataset.flow).toBe('paginated');
-    expect(openSessionMock.mock.calls[2]![4]).toEqual(
+    expect(openSessionMock).toHaveBeenCalledTimes(1);
+    expect(destroySessionMock).not.toHaveBeenCalled();
+    expect(applyAppearanceMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ flow: 'paginated' }),
     );
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
   });
 });

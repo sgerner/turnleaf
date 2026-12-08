@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat(i18n): add zh-Hant locale, iOS locale parity, and typed reader errors
+- fix(reader): implement in-session continuous scroll engine and single-column layout
+- fix(a11y): bound inline filter popups, continue banner, and card transfer overlays
 - ci(ios): hash Xcode inputs and cache CodeQL intermediates
 - chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
