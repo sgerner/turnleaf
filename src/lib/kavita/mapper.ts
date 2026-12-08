@@ -282,7 +282,6 @@ export function mapSeriesToBooks(
       const coverVolume = volumeById.get(chapter.volumeId) ?? parentVolume;
       const multiChapterVolume = volume ? (epubChaptersPerVolume.get(volume.id) ?? 0) > 1 : false;
       const hasMultipleEpubs = epubFiles.length > 1;
-      const syncProgress = !hasMultipleEpubs;
       const sortedEpubIds = epubFiles.map((file) => file.id).sort((left, right) => left - right);
       const epubRankByFileId = new Map<number, number>(
         sortedEpubIds.map((fileId, rank) => [fileId, rank]),
@@ -298,7 +297,6 @@ export function mapSeriesToBooks(
             epubIndex,
             multiFileChapter,
             hasMultipleEpubs,
-            syncProgress,
             volume,
             multiChapterVolume,
             coverVolume,
@@ -384,7 +382,6 @@ function mapFileToBook(
   epubIndex: number,
   multiFileChapter: boolean,
   hasMultipleEpubs: boolean,
-  syncProgress: boolean,
   volume?: KavitaVolume,
   multiChapterVolume = false,
   coverVolume: KavitaVolume | undefined = volume,
@@ -407,6 +404,7 @@ function mapFileToBook(
         ? metadata.summary
         : null;
   const pages = resolveFilePages(series, chapter, file, multiFileChapter);
+  const syncProgress = !hasMultipleEpubs && !(multiFileChapter && chapter.pages > pages);
   const rawPagesRead = chapter.pagesRead ?? 0;
   const pagesRead = syncProgress ? resolveMappedPagesRead(pages, chapter.pages, rawPagesRead) : 0;
   const fileName = sanitizeEpubFileName(file.fileName);

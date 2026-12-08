@@ -10,6 +10,7 @@ import type { KavitaClient } from '../kavita/client';
 import { mapSeriesToBooks, partitionSeriesDelta, toSeriesFingerprint } from '../kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../kavita/normalization';
 import type { KavitaSeries } from '../kavita/types';
+import { resolveContinueReading } from '../library/continue-reading';
 import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
 
@@ -6637,5 +6638,152 @@ describe('native progress transactions against SQLite', () => {
     expect((await reopened.getSyncStatus(server.id)).conflictCount).toBe(0);
     expect(await reopened.getPendingSync(server.id)).toEqual([]);
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('preserves local completion and clears stale sync_queue entries for mixed-format EPUB-plus-PDF chapters on native SQLite', async () => {
+    const database = await importDatabase();
+    await database.saveServer(server);
+
+    const series = normalizeSeriesPage([
+      {
+        id: 55,
+        libraryId: 1,
+        format: 3,
+        pages: 330,
+        pagesRead: 0,
+        name: 'Collected Editions',
+        created: '2026-09-05T00:00:00Z',
+        latestReadDate: '0001-01-01T00:00:00',
+      },
+    ])[0]!;
+    const detail = normalizeSeriesDetail({
+      volumes: [
+        {
+          id: 500,
+          number: 1,
+          minNumber: 1,
+          chapters: [
+            {
+              id: 5001,
+              volumeId: 500,
+              minNumber: 1,
+              sortOrder: 1,
+              title: 'Volume One',
+              titleName: 'Volume One',
+              pages: 320,
+              pagesRead: 12,
+              summary: '',
+              format: 3,
+              lastReadingProgressUtc: '2026-09-06T10:00:00Z',
+              files: [
+                {
+                  id: 9001,
+                  format: 3,
+                  bytes: 512000,
+                  pages: 12,
+                  extension: '.epub',
+                  filePath: '/books/Collected/Volume-One-Text.epub',
+                },
+                {
+                  id: 9002,
+                  format: 4,
+                  bytes: 8400000,
+                  pages: 308,
+                  extension: '.pdf',
+                  filePath: '/books/Collected/Volume-One-Scan.pdf',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: 501,
+          number: 2,
+          minNumber: 2,
+          chapters: [
+            {
+              id: 5002,
+              volumeId: 501,
+              minNumber: 2,
+              sortOrder: 2,
+              title: 'Volume Two',
+              titleName: 'Volume Two',
+              pages: 10,
+              pagesRead: 0,
+              summary: '',
+              format: 3,
+              files: [
+                {
+                  id: 9003,
+                  format: 3,
+                  bytes: 300000,
+                  pages: 10,
+                  extension: '.epub',
+                  filePath: '/books/Collected/Volume-Two.epub',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const mappedBooks = mapSeriesToBooks(server.id, series, detail);
+    const mixedFormatEpub = mappedBooks[0]!;
+    const nextVolume = mappedBooks[1]!;
+    expect(mixedFormatEpub).toMatchObject({
+      pages: 12,
+      pagesRead: 0,
+      multiFileChapter: true,
+      syncProgress: false,
+    });
+
+    // Seed legacy previously-synced mixed-format state with a stale sync_queue entry
+    const legacyMixedFormat = {
+      ...mixedFormatEpub,
+      syncProgress: true,
+      remoteProgressKnown: true,
+      remoteReadDateKnown: true,
+    };
+    await database.reconcileBooks(server.id, [legacyMixedFormat, nextVolume]);
+    await database.saveLocalProgress(
+      legacyMixedFormat,
+      'epubcfi(/6/6!/4/2)',
+      '//body/DocFragment[3]/body/p[1]',
+      0.25,
+      3,
+    );
+    expect((await database.getPendingSync(server.id)).map((item) => item.bookId)).toEqual([
+      mixedFormatEpub.id,
+    ]);
+
+    // Catalog refresh clears stale sync_queue and keeps local progress
+    await database.reconcileBooks(server.id, [mixedFormatEpub, nextVolume]);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    expect(await database.getBookById(mixedFormatEpub.id)).toMatchObject({
+      pages: 12,
+      pagesRead: 3,
+      syncProgress: false,
+    });
+    expect(await database.getReadingState(mixedFormatEpub.id)).toMatchObject({
+      pendingSync: false,
+    });
+
+    // Completing locally does not enqueue a sync item and survives another catalog refresh
+    await database.markBookCompleted(mixedFormatEpub);
+    expect(await database.getPendingSync(server.id)).toEqual([]);
+    await database.reconcileBooks(server.id, mapSeriesToBooks(server.id, series, detail));
+
+    const refreshedBooks = await database.getBooks(server.id);
+    expect(refreshedBooks.find((item) => item.id === mixedFormatEpub.id)).toMatchObject({
+      pages: 12,
+      pagesRead: 12,
+      syncProgress: false,
+    });
+    expect(resolveContinueReading(refreshedBooks, false)).toMatchObject({
+      source: 'next-volume',
+      available: true,
+      book: expect.objectContaining({ id: nextVolume.id }),
+    });
   });
 });
