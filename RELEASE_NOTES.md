@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(reader): add paginated column preference to reading appearance
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
