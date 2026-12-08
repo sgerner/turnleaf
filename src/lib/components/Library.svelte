@@ -14171,7 +14171,7 @@
           class="alert preset-tonal-error mt-4 flex flex-wrap items-center justify-between gap-3"
           data-banner="restored-export-error"
           role="alert"
-          transition:fade
+          transition:motionFade
         >
           <p class="min-w-0 flex-1 break-words">{restoredExportError}</p>
           <button
