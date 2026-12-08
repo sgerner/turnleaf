@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: sync dual-format EPUBs and resolve conflict chapter titles
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
