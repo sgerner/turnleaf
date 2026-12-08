@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(bundle): allow 520 kB cold-boot closure for persisted sync conflict holds
 - fix(ci): reuse shared workflow YAML parsers for nvmrc validators
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
