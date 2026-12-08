@@ -98,6 +98,7 @@ describe('appearance serialization', () => {
         JSON.stringify({
           mode: 'sepia',
           flow: 'infinite',
+          columns: 'three',
           fontFamily: 'cursive',
           fontSize: null,
           lineHeight: 'invalid',
@@ -175,6 +176,19 @@ describe('appearance serialization', () => {
     expect(
       parseAppearance(serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })).flow,
     ).toBe('scrolled');
+  });
+
+  it('defaults paginated columns to auto, round trips single and two, and falls back on unknown values', () => {
+    expect(defaultAppearance.columns).toBe('auto');
+    expect(parseAppearance('{}').columns).toBe('auto');
+    for (const columns of ['auto', 'single', 'two'] as const) {
+      const next = { ...defaultAppearance, columns };
+      expect(parseAppearance(serializeAppearance(next)).columns).toBe(columns);
+    }
+    expect(parseAppearance('{"columns":"three"}').columns).toBe('auto');
+    expect(parseAppearance('{"columns":""}').columns).toBe('auto');
+    expect(parseAppearance('{"columns":null}').columns).toBe('auto');
+    expect(parseAppearance('{"columns":2}').columns).toBe('auto');
   });
 });
 

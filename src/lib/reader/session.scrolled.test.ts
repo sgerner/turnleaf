@@ -255,6 +255,10 @@ const harness = vi.hoisted(() => {
       register: vi.fn((task: unknown) => {
         spineContentHookTasks.push(task);
       }),
+      deregister: vi.fn((task: unknown) => {
+        const idx = spineContentHookTasks.indexOf(task);
+        if (idx >= 0) spineContentHookTasks.splice(idx, 1);
+      }),
       list: () => spineContentHookTasks,
       trigger: vi.fn(),
     },
@@ -350,6 +354,7 @@ describe('Continuous scroll layout, navigation, and in-session rendition swap', 
     const tablet = resolveReaderPaginationLayout(1024, 768, scrolledAppearance, 'horizontal');
     expect(tablet).toMatchObject({
       columns: 1,
+      spread: 'none',
       gap: 48,
       stageWidth: 588,
       stageHeight: 768,
@@ -359,6 +364,7 @@ describe('Continuous scroll layout, navigation, and in-session rendition swap', 
     const desktop = resolveReaderPaginationLayout(1280, 900, scrolledAppearance, 'horizontal');
     expect(desktop).toMatchObject({
       columns: 1,
+      spread: 'none',
       gap: 48,
       stageWidth: 588,
       stageHeight: 900,
