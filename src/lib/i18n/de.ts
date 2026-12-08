@@ -352,6 +352,16 @@ export const de: PartialMessages = {
     'Prüfe deine Kavita-Verbindung oder öffne die Einstellungen, um die Diagnose zu kopieren.',
   'library.retrying': 'Wird wiederholt…',
   'library.retrySync': 'Synchronisierung wiederholen',
+  'library.conflictPausedOne': 'Lesekonflikt hat die Synchronisierung für {title} pausiert.',
+  'library.conflictPausedOther':
+    '{count} Bücher haben Lesekonflikte, die die Synchronisierung pausieren.',
+  'library.conflictPositions':
+    'Dieses Gerät ist bei {localPercent} % und Kavita bei {remotePercent} %. Wähle aus, wo du weiterlesen möchtest.',
+  'library.conflictChooseWhere': 'Wähle aus, wo du weiterlesen möchtest.',
+  'library.reviewConflict': 'Konflikt prüfen',
+  'library.conflictBadge': 'Konflikt',
+  'library.msg.syncConflictPaused':
+    'Lesekonflikt hat die Synchronisierung pausiert. Prüfe den Konflikt, um auszuwählen, wo du weiterlesen möchtest.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':

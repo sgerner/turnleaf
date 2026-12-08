@@ -24,7 +24,11 @@ import {
   getEntryMap,
   MAX_JOB_TIMEOUT_MINUTES,
   MIN_JOB_TIMEOUT_MINUTES,
+  normalizeGitHubExpression,
   parseBoundedTimeoutMinutes,
+  readScalarValue,
+  splitTopLevelLogicalClauses,
+  unwrapOuterExpressionParens,
 } from './workflow-yaml-ast.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -32,11 +36,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 54 pinned uses steps', async () => {
+  it('passes on all repository workflows with 58 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(5);
-    expect(result.checkedCount).toBe(54);
+    expect(result.checkedCount).toBe(58);
     expect(result.violations).toEqual([]);
   });
 
@@ -194,7 +198,10 @@ describe('workflow SHA pin verification', () => {
       const stepsSeq = gateJob.children.find(
         (item) => item.children[0].children[0].value === 'steps',
       ).children[1].children[0];
-      return stepsSeq.children[0].children[0].children.find(
+      const runStep = stepsSeq.children.find((stepItem) =>
+        stepItem.children[0].children.some((item) => item.children[0].children[0].value === 'run'),
+      );
+      return runStep.children[0].children.find(
         (item) => item.children[0].children[0].value === 'run',
       ).children[1].children[0].value;
     };
@@ -1252,8 +1259,16 @@ describe('workflow SHA pin verification', () => {
                 (stepField) => stepField.children[0].children[0].value === 'uses',
               ),
             )
-            .filter(Boolean);
-          expect(stepUses, `${fileName} gate "${jobId}" must remain checkout-free`).toEqual([]);
+            .filter(Boolean)
+            .map((usesItem) => usesItem.children[1].children[0].value);
+          expect(
+            stepUses.filter((uses) => /^actions\/checkout(?:@|\/|$)/i.test(uses)),
+            `${fileName} gate "${jobId}" must remain checkout-free`,
+          ).toEqual([]);
+          expect(
+            stepUses,
+            `${fileName} gate "${jobId}" must only use pinned actions/setup-node`,
+          ).toEqual([expect.stringMatching(/^actions\/setup-node@[0-9a-f]{40}$/)]);
         }
         if (fileName === 'dependency-review.yml' && jobId === 'scan-dependencies') {
           expect(jobPermEntries).toEqual([['contents', 'read']]);
@@ -2015,5 +2030,323 @@ describe('workflow SHA pin verification', () => {
         reason: 'job "duplicate" timeout-minutes must be an integer between 1 and 360',
       },
     ]);
+  });
+
+  it('enforces .nvmrc Node.js runtime alignment, setup-node ordering, and gate node-version parity', async () => {
+    // 1. Checked-out job running node before actions/setup-node fails with file and line diagnostics
+    const unpinnedBeforeSetup = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with: { persist-credentials: false }',
+      '      - run: node scripts/detect-ios-changes.mjs',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      '          node-version-file: .nvmrc',
+    ].join('\n');
+    const beforeSetupResult = auditWorkflowContent(
+      unpinnedBeforeSetup,
+      '.github/workflows/ci.yml',
+      {
+        nvmrcVersion: '22',
+      },
+    );
+    expect(beforeSetupResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'step in job "build" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+    ]);
+
+    // 2. Checked-out job hardcoding node-version instead of node-version-file: .nvmrc fails
+    const hardcodedNode = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
+      '        with: { persist-credentials: false }',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      '          node-version: 22',
+      '      - run: npm ci',
+    ].join('\n');
+    const hardcodedResult = auditWorkflowContent(hardcodedNode, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    expect(hardcodedResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 12,
+        reason:
+          'actions/setup-node in checked-out job "build" must use with.node-version-file: .nvmrc instead of hardcoded with.node-version',
+      },
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'actions/setup-node in checked-out job "build" must set with.node-version-file: .nvmrc',
+      },
+    ]);
+
+    // 3. Checkout-free gate job drifting from .nvmrc fails with exact line number
+    const driftedGate = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  ci-gate:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { actions: read }',
+      '    steps:',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with:',
+      "          node-version: '20'",
+      '      - run: node -e "console.log(process.version)"',
+    ].join('\n');
+    const driftedGateResult = auditWorkflowContent(driftedGate, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    expect(driftedGateResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 10,
+        reason:
+          'actions/setup-node in checkout-free job "ci-gate" must pin with.node-version to "22" from .nvmrc (got "20")',
+      },
+    ]);
+
+    // 4. Temp repo with .nvmrc catches gate drift via checkWorkflowPins()
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-nvmrc-pins-'));
+    try {
+      const tempWorkflowsDir = join(tempRepo, '.github', 'workflows');
+      await mkdir(tempWorkflowsDir, { recursive: true });
+      await writeFile(join(tempRepo, '.nvmrc'), '24\n');
+      await writeFile(
+        join(tempWorkflowsDir, 'gate.yml'),
+        [
+          'concurrency: { group: gate, cancel-in-progress: false }',
+          'jobs:',
+          '  gate:',
+          '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
+          '    permissions: { actions: read }',
+          '    steps:',
+          '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+          '        with:',
+          "          node-version: '22'",
+          '      - run: node -v',
+        ].join('\n'),
+      );
+      const repoResult = await checkWorkflowPins({ workflowsDir: tempWorkflowsDir, cwd: tempRepo });
+      expect(repoResult.ok).toBe(false);
+      expect(repoResult.violations).toEqual([
+        {
+          filePath: '.github/workflows/gate.yml',
+          line: 10,
+          reason:
+            'actions/setup-node in checkout-free job "gate" must pin with.node-version to "24" from .nvmrc (got "22")',
+        },
+      ]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
+  });
+
+  it('scans env-prefixed and quoted shell commands in linear time without regex backtracking', () => {
+    const redosWitness = `A=${'"" A='.repeat(500)}echo ok`;
+    const safeWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  safe:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - run: |',
+      `          ${redosWitness}`,
+      '          echo "$(echo ok)" # node should be ignored in comments',
+      "          echo '$(node -v)'",
+      '          echo node',
+    ].join('\n');
+
+    const start = performance.now();
+    const safeResult = auditWorkflowContent(safeWorkflow, '.github/workflows/ci.yml', {
+      nvmrcVersion: '22',
+    });
+    const elapsedMs = performance.now() - start;
+    expect(safeResult.violations).toEqual([]);
+    expect(elapsedMs).toBeLessThan(1000);
+
+    const envAndSubshellWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  env-node:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      '      - run: FOO="a b" BAR=\'\' node scripts/test.mjs',
+      '      - run: echo "$(npm --version)"',
+    ].join('\n');
+
+    const detectedResult = auditWorkflowContent(
+      envAndSubshellWorkflow,
+      '.github/workflows/ci.yml',
+      {
+        nvmrcVersion: '22',
+      },
+    );
+    expect(detectedResult.violations).toEqual([
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 8,
+        reason:
+          'step in job "env-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+      {
+        filePath: '.github/workflows/ci.yml',
+        line: 9,
+        reason:
+          'step in job "env-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime',
+      },
+    ]);
+  });
+
+  it('catches quoted sh -c and bash -c Node invocations before actions/setup-node without false positives', () => {
+    const safeShellCWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  safe-shell-c:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      "      - run: sh -c 'echo ok'",
+      '      - run: bash -euo pipefail -c "echo node"',
+      '      - run: echo "bash -c \'node -v\'"',
+      "      - run: /usr/bin/env bash -lc 'true && echo npm'",
+    ].join('\n');
+
+    expect(
+      auditWorkflowContent(safeShellCWorkflow, '.github/workflows/ci.yml', {
+        nvmrcVersion: '22',
+      }).violations,
+    ).toEqual([]);
+
+    const shellCNodeWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  shell-c-node:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      "      - run: sh -c 'node scripts/test.mjs'",
+      '      - run: bash -c "npm ci"',
+      '      - run: /bin/sh -ec \'FOO="a b" npx vitest\'',
+      '      - run: bash -euo pipefail -c "echo ok && node -v"',
+      '      - run: /usr/bin/env bash -lc "sh -c \'node -v\'"',
+      "      - run: bash -c $'echo ok\\nnode -v'",
+      "      - run: if sh -c 'node -v'; then echo ok; fi",
+    ].join('\n');
+
+    const expectedReason =
+      'step in job "shell-c-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime';
+    expect(
+      auditWorkflowContent(shellCNodeWorkflow, '.github/workflows/ci.yml', {
+        nvmrcVersion: '22',
+      }).violations,
+    ).toEqual([
+      { filePath: '.github/workflows/ci.yml', line: 8, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 9, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 10, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 11, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 12, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 13, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 14, reason: expectedReason },
+    ]);
+  });
+
+  it('exposes shared scalar and expression parsing helpers in workflow-yaml-ast.mjs', () => {
+    const ast = parsers.yaml.parse(
+      [
+        'x-guard: &shared_guard "${{ github.event.action != \'closed\' }}"',
+        'plain: hello-world',
+        "single: 'a || b'",
+        'double: "x && y"',
+        'block: |-',
+        '  line-one',
+        '  line-two',
+        'aliased: *shared_guard',
+        'missing_alias: *unresolved_guard',
+        'nested_map:',
+        '  child: value',
+        'nested_seq:',
+        '  - item',
+      ].join('\n'),
+    );
+    const documentNode = ast.children[0];
+    const aliasCtx = buildAliasContext(documentNode, 'scalar-helpers.yml', [], false);
+    const bodyNode = documentNode.children.find((node) => node.type === 'documentBody');
+    const rootEntries = getEntryMap(collectMappingEntries(bodyNode.children[0], aliasCtx));
+
+    const plainScalar = readScalarValue(rootEntries.get('plain'), aliasCtx);
+    expect(plainScalar?.value).toBe('hello-world');
+    expect(plainScalar?.line).toBe(2);
+    expect(plainScalar?.node.type).toBe('plain');
+    expect(plainScalar?.rawValueNode).toBe(plainScalar?.node);
+
+    expect(readScalarValue(rootEntries.get('single'), aliasCtx)?.value).toBe('a || b');
+    expect(readScalarValue(rootEntries.get('double'), aliasCtx)?.value).toBe('x && y');
+    expect(readScalarValue(rootEntries.get('block'), aliasCtx)?.value).toBe('line-one\nline-two');
+
+    const aliasedScalar = readScalarValue(rootEntries.get('aliased'), aliasCtx);
+    expect(aliasedScalar?.value).toBe("${{ github.event.action != 'closed' }}");
+    expect(aliasedScalar?.line).toBe(8);
+    expect(aliasedScalar?.rawValueNode.type).toBe('alias');
+    expect(aliasedScalar?.node.type).toBe('quoteDouble');
+
+    expect(readScalarValue(rootEntries.get('missing_alias'), aliasCtx)).toBeNull();
+    expect(readScalarValue(rootEntries.get('nested_map'), aliasCtx)).toBeNull();
+    expect(readScalarValue(rootEntries.get('nested_seq'), aliasCtx)).toBeNull();
+    expect(readScalarValue(undefined, aliasCtx)).toBeNull();
+
+    expect(
+      normalizeGitHubExpression("${{   github.event.action   !=   'closed' \n && true  }}"),
+    ).toBe("github.event.action != 'closed' && true");
+    expect(normalizeGitHubExpression('  a   ||   b  ')).toBe('a || b');
+
+    expect(
+      splitTopLevelLogicalClauses(
+        '(a || b) || \'c || d\' || "e \\"||\\" f" || (g && (h || i))',
+        '||',
+      ),
+    ).toEqual(['(a || b)', "'c || d'", '"e \\"||\\" f"', '(g && (h || i))']);
+    expect(
+      splitTopLevelLogicalClauses("github.event_name == 'pull_request' && (a && b)", '&&'),
+    ).toEqual(["github.event_name == 'pull_request'", '(a && b)']);
+    expect(splitTopLevelLogicalClauses('(a || b', '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses('a) || (b', '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses("a || 'unterminated", '||')).toBeNull();
+    expect(splitTopLevelLogicalClauses('a || "unterminated \\"', '||')).toBeNull();
+
+    expect(unwrapOuterExpressionParens("((github.event.action != 'closed'))")).toBe(
+      "github.event.action != 'closed'",
+    );
+    expect(unwrapOuterExpressionParens('(a) || (b)')).toBe('(a) || (b)');
+    expect(unwrapOuterExpressionParens('("(a)" || \'(b)\')')).toBe('"(a)" || \'(b)\'');
+    expect(unwrapOuterExpressionParens('("escaped \\")\\" quote")')).toBe(
+      '"escaped \\")\\" quote"',
+    );
   });
 });

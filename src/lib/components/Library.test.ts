@@ -361,6 +361,8 @@ describe('Library card snippets', () => {
     syncStatus: {
       pendingCount: 0,
       failedCount: 0,
+      conflictCount: 0,
+      conflicts: [],
       lastError: null,
       lastUpdatedAt: null,
     } satisfies SyncStatus,

@@ -213,7 +213,7 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
       workflowSource,
       '.github/workflows/android-release.yml',
     );
-    expect(singleAudit.checkedCount).toBe(15);
+    expect(singleAudit.checkedCount).toBe(16);
     expect(singleAudit.violations).toEqual([]);
 
     const repoPinCheck = await checkWorkflowPins();
@@ -311,16 +311,21 @@ describe('android-release.yml concurrency scoping and superseded revision skips'
     const confirmMasterIndex = buildJob.steps.findIndex(
       (step) => step.id === 'confirm_current_master',
     );
+    const setupNodeIndex = buildJob.steps.findIndex((step) => step.name === 'Set up Node.js');
     const preflightIndex = buildJob.steps.findIndex((step) => step.id === 'release_preflight');
     const preSignIndex = buildJob.steps.findIndex(
       (step) => step.id === 'confirm_current_before_signing',
     );
 
     expect(confirmMasterIndex).toBe(1);
-    expect(preflightIndex).toBe(2);
+    expect(setupNodeIndex).toBe(2);
+    expect(preflightIndex).toBe(3);
     expect(preSignIndex).toBeGreaterThan(preflightIndex);
 
     expect(stepByName.get('Confirm release revision is current master')?.if).toBeUndefined();
+    expect(stepByName.get('Set up Node.js')?.if).toBe(
+      "steps.confirm_current_master.outputs.is_current == 'true'",
+    );
     expect(stepByName.get('Check for existing release')?.if).toBe(
       "steps.confirm_current_master.outputs.is_current == 'true'",
     );
