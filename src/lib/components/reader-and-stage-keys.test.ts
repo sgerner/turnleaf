@@ -1037,6 +1037,82 @@ describe('Reader and .app-stage keyboard and hardware button behavior', () => {
       Object.assign(volUp, { direction: 'previous' });
       window.dispatchEvent(volUp);
       expect(mocks.previousSpy).toHaveBeenCalledOnce();
+
+      // Enable "Invert hardware page buttons" and verify volume & page buttons swap directions
+      host.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      await flushAll();
+
+      const updatedDialog = host.querySelector('#reader-appearance')!;
+      expect(updatedDialog.textContent).toContain('Invert hardware page buttons');
+      const invertLabel = [...updatedDialog.querySelectorAll('label')].find((label) =>
+        label.textContent?.includes('Invert hardware page buttons'),
+      )!;
+      const invertCheckbox = invertLabel.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(invertCheckbox.checked).toBe(false);
+
+      invertCheckbox.checked = true;
+      invertCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAll();
+
+      // While appearance dialog is open, hardware PageDown/PageUp scroll stays uninverted
+      Object.defineProperty(updatedDialog, 'clientHeight', { value: 300, configurable: true });
+      Object.defineProperty(updatedDialog, 'scrollHeight', { value: 1200, configurable: true });
+      (updatedDialog as HTMLElement).scrollTop = 0;
+      (updatedDialog as HTMLElement).focus();
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+      const modalPageDown = new Event('turnleafPageButton');
+      Object.assign(modalPageDown, { direction: 'next' });
+      window.dispatchEvent(modalPageDown);
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+      expect(mocks.previousSpy).not.toHaveBeenCalled();
+      expect((updatedDialog as HTMLElement).scrollTop).toBe(263);
+
+      const modalPageUp = new Event('turnleafPageButton');
+      Object.assign(modalPageUp, { direction: 'previous' });
+      window.dispatchEvent(modalPageUp);
+      expect((updatedDialog as HTMLElement).scrollTop).toBe(0);
+
+      // Close appearance dialog and verify inverted page turns for both volume and page buttons
+      host.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
+      await flushAll();
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+      const invertedVolUp = new Event('turnleafVolumeButton');
+      Object.assign(invertedVolUp, { direction: 'previous' });
+      window.dispatchEvent(invertedVolUp);
+      await flushAll();
+      expect(mocks.nextSpy).toHaveBeenCalledOnce();
+      expect(mocks.previousSpy).not.toHaveBeenCalled();
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+      const invertedVolDown = new Event('turnleafVolumeButton');
+      Object.assign(invertedVolDown, { direction: 'next' });
+      window.dispatchEvent(invertedVolDown);
+      await flushAll();
+      expect(mocks.previousSpy).toHaveBeenCalledOnce();
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+      const invertedPageUp = new Event('turnleafPageButton');
+      Object.assign(invertedPageUp, { direction: 'previous' });
+      window.dispatchEvent(invertedPageUp);
+      await flushAll();
+      expect(mocks.nextSpy).toHaveBeenCalledOnce();
+      expect(mocks.previousSpy).not.toHaveBeenCalled();
+
+      mocks.nextSpy.mockClear();
+      mocks.previousSpy.mockClear();
+      const invertedPageDown = new Event('turnleafPageButton');
+      Object.assign(invertedPageDown, { direction: 'next' });
+      window.dispatchEvent(invertedPageDown);
+      await flushAll();
+      expect(mocks.previousSpy).toHaveBeenCalledOnce();
+      expect(mocks.nextSpy).not.toHaveBeenCalled();
     },
   );
 

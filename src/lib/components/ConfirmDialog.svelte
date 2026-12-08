@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack, type Snippet } from 'svelte';
-  import { fade, fly } from 'svelte/transition';
   import {
     activeElement,
     focusFirstElement,
@@ -9,6 +8,7 @@
     restoreModalFocus,
     trapModalKeydown,
   } from '../a11y/modal-focus';
+  import { motionFade, motionFly } from '../a11y/motion';
   import { forwardDialogScrollKey } from '../a11y/stage-scroll';
   import { t } from '../i18n/index.svelte';
 
@@ -191,7 +191,7 @@
   class="confirm-dialog-backdrop pointer-events-auto fixed inset-0 {zIndexClass} grid place-items-center bg-black/55"
   role="presentation"
   {inert}
-  in:fade={{ duration: 120 }}
+  in:motionFade={{ duration: 120 }}
   onclick={(event) => {
     if (event.target === event.currentTarget) handleCancel();
   }}
@@ -210,7 +210,7 @@
         forwardDialogScrollKey(event, bodyElement);
       }
     }}
-    in:fly={{ y: 12, duration: 150 }}
+    in:motionFly={{ y: 12, duration: 150 }}
   >
     <div class="confirm-dialog-header shrink-0">
       <h2
