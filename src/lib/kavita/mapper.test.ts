@@ -1172,7 +1172,7 @@ it('propagates known hasCoverImage flags from SeriesDto, honors sub-covers, and 
   expect(unknownBooks.every((book) => !('hasCoverImage' in book))).toBe(true);
 });
 
-it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPUB progress local', () => {
+it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps chapter.pages > file.pages and sibling EPUB progress local', () => {
   const series = normalizeSeriesPage([
     {
       id: 55,
@@ -1249,30 +1249,52 @@ it('maps mixed EPUB-plus-PDF chapters using per-file pages and keeps sibling EPU
     fileName: 'Volume-One-Text.epub',
     title: 'Volume One',
     pages: 12,
-    pagesRead: 11,
-    lastReadAt: '2026-09-06T10:00:00.000Z',
+    pagesRead: 0,
+    lastReadAt: null,
     fileSize: 512000,
     multiFileChapter: true,
-    syncProgress: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
   });
 
-  // In-progress EPUB page count is preserved verbatim while chapter.pages > file.pages
+  // Mixed-format chapters with chapter.pages > file.pages stay local-only regardless of remote pagesRead
   const epubInProgressDetail = structuredClone(detail);
   epubInProgressDetail.volumes![0]!.chapters[0]!.pagesRead = 5;
   const epubInProgressBooks = mapSeriesToBooks('primary', series, epubInProgressDetail);
   expect(epubInProgressBooks[0]).toMatchObject({
     pages: 12,
-    pagesRead: 5,
-    syncProgress: true,
+    pagesRead: 0,
+    lastReadAt: null,
+    multiFileChapter: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
   });
 
-  // Reaching chapter.pages (320) marks the companion EPUB completed (pagesRead === pages)
   const completedDetail = structuredClone(detail);
   completedDetail.volumes![0]!.chapters[0]!.pagesRead = 320;
   const completedBooks = mapSeriesToBooks('primary', series, completedDetail);
   expect(completedBooks[0]).toMatchObject({
     pages: 12,
-    pagesRead: 12,
+    pagesRead: 0,
+    lastReadAt: null,
+    multiFileChapter: true,
+    syncProgress: false,
+    remoteProgressKnown: false,
+    remoteReadDateKnown: false,
+  });
+
+  // Multi-file chapters where chapter.pages <= file.pages keep syncProgress enabled
+  const equalPagesDetail = structuredClone(detail);
+  equalPagesDetail.volumes![0]!.chapters[0]!.pages = 12;
+  equalPagesDetail.volumes![0]!.chapters[0]!.pagesRead = 5;
+  const equalPagesBooks = mapSeriesToBooks('primary', series, equalPagesDetail);
+  expect(equalPagesBooks[0]).toMatchObject({
+    pages: 12,
+    pagesRead: 5,
+    lastReadAt: '2026-09-06T10:00:00.000Z',
+    multiFileChapter: true,
     syncProgress: true,
   });
   expect(books[1]).toMatchObject({

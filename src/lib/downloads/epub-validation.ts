@@ -70,6 +70,7 @@ export interface ArchiveTargetBookLike {
   remoteFileSize?: number | null | undefined;
   chapterEpubIndex?: number | undefined;
   syncProgress?: boolean | undefined;
+  remoteAvailable?: boolean | undefined;
 }
 
 export interface EpubRangeReader {
@@ -1660,7 +1661,10 @@ export function buildBookArchiveTarget(
 ): EpubArchiveTarget {
   const chapterSiblings = catalogBooks.filter(
     (item) =>
-      item.serverId === book.serverId && item.chapterId === book.chapterId && item.id !== book.id,
+      item.remoteAvailable !== false &&
+      item.serverId === book.serverId &&
+      item.chapterId === book.chapterId &&
+      item.id !== book.id,
   );
   const singleChapterBookId = `${book.serverId}:${book.seriesId}:${book.chapterId}`;
   const multiEpub =

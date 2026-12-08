@@ -29,6 +29,7 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
+  import { startRestoredTransferListener } from './lib/native/restored-transfer';
   import { motionFade } from './lib/a11y/motion';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
@@ -657,10 +658,12 @@
   }
 
   let backListenerHandle: { remove: () => Promise<void> } | null = null;
+  let stopRestoredTransfer: (() => void) | null = null;
 
   onMount(() => {
     destroyed = false;
     mounted = true;
+    stopRestoredTransfer = startRestoredTransferListener();
     void App.addListener('backButton', () => {
       if (destroyed || booting || repairing) return;
       backStack.dispatch();
@@ -690,6 +693,8 @@
       destroyed = true;
       releaseCheckRevision += 1;
       disposeActiveNetworkHandoff();
+      stopRestoredTransfer?.();
+      stopRestoredTransfer = null;
     };
   });
 
@@ -697,6 +702,8 @@
     destroyed = true;
     closeResetConfirmDialog();
     disposeActiveNetworkHandoff();
+    stopRestoredTransfer?.();
+    stopRestoredTransfer = null;
     void backListenerHandle?.remove();
     backListenerHandle = null;
   });

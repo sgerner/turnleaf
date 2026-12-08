@@ -7,11 +7,13 @@ import type * as ThemesModule from './lib/themes/themes';
 
 const mocks = vi.hoisted(() => {
   const backListeners = new Set<() => void>();
+  const restoredListeners = new Set<(event: Record<string, unknown>) => void>();
   const networkListeners = new Set<
     (status: { connected: boolean; connectionType?: string }) => void
   >();
   return {
     backListeners,
+    restoredListeners,
     networkListeners,
     exitApp: vi.fn(async () => {}),
     getServer: vi.fn(),
@@ -54,12 +56,22 @@ const syncMocks = vi.hoisted(() => ({ flushProgress: vi.fn(async () => {}) }));
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async (event: string, listener: () => void) => {
+    addListener: vi.fn(async (event: string, listener: (payload?: unknown) => void) => {
       if (event === 'backButton') {
-        mocks.backListeners.add(listener);
+        const backListener = listener as () => void;
+        mocks.backListeners.add(backListener);
         return {
           remove: async () => {
-            mocks.backListeners.delete(listener);
+            mocks.backListeners.delete(backListener);
+          },
+        };
+      }
+      if (event === 'appRestoredResult') {
+        const restoredListener = listener as (payload: Record<string, unknown>) => void;
+        mocks.restoredListeners.add(restoredListener);
+        return {
+          remove: async () => {
+            mocks.restoredListeners.delete(restoredListener);
           },
         };
       }
@@ -2965,5 +2977,35 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
       `${rotatedServerId}:1:10:102`,
     ]);
     expect(new Set(reconciledCatalog.map((book) => book.id)).size).toBe(2);
+  });
+
+  it('registers appRestoredResult on App mount and discards buffered events on unmount', async () => {
+    const { subscribeRestoredTransfer } = await import('./lib/native/restored-transfer');
+    mocks.getServer.mockResolvedValueOnce(null);
+    mocks.getPreferences.mockResolvedValue(new Map());
+
+    const instance = mount(App, { target });
+    await settle();
+
+    expect(mocks.restoredListeners.size).toBe(1);
+    for (const listener of mocks.restoredListeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'importJsonDocument',
+        success: true,
+        data: { imported: true, content: '{"books":[]}', fileName: 'early.json' },
+      });
+    }
+
+    unmount(instance);
+    await settle();
+
+    expect(mocks.restoredListeners.size).toBe(0);
+    const received: unknown[] = [];
+    const unsubscribe = subscribeRestoredTransfer((event) => {
+      received.push(event);
+    });
+    expect(received).toHaveLength(0);
+    unsubscribe();
   });
 });

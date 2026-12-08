@@ -59,6 +59,7 @@ export const fr: PartialMessages = {
   'notesBackup.readFailed': 'Turnleaf n’a pas pu lire les signets et notes enregistrés.',
   'notesBackup.restoreFailed': 'Turnleaf n’a pas pu restaurer la sauvegarde des notes de lecture.',
   'notesBackup.fileReadFailed': 'Impossible de lire le fichier de sauvegarde sélectionné.',
+  'notesBackup.exportFailed': "Impossible d'enregistrer le fichier exporté. Réessayez d'exporter.",
   'notesBackup.error.tooLarge':
     'Le fichier de sauvegarde est trop volumineux pour être importé en toute sécurité.',
   'notesBackup.error.invalidJson': 'Le fichier de sauvegarde ne contient pas de JSON valide.',
@@ -235,6 +236,8 @@ export const fr: PartialMessages = {
     'Vérifiez le journal avant de le partager. Si le fichier ne s’est pas téléchargé, sélectionnez-le et copiez-le ci-dessous.',
   'diagnostics.downloadUnavailable':
     'Le téléchargement n’est pas disponible ici. Sélectionnez tout le texte ci-dessous pour copier le journal manuellement.',
+  'diagnostics.exportFailed':
+    "Impossible d'enregistrer le journal de diagnostic. Réessayez de le télécharger.",
   'diagnostics.cleared': 'Diagnostics effacés.',
 
   // Library header, search, filters & views

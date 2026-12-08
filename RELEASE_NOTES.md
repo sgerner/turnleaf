@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix(android): correct reading journey backup restore and revised-chapter steps
+- fix: ignore offline rows when building book archive targets
+- fix(kavita): keep mixed-format chapter progress local only
+- fix: clear sync queue on backup restore and guard sync invariants
+- feat(database): store staged reading notes in dedicated table
+- fix: unify notes backup busy guard, focus retention, and live regions
+- fix(android): coordinate Capacitor appRestoredResult SAF transfers
 - fix(reader): restore scrolled lookahead offset after flow swap
 - feat: add shared motion helpers and suppress animations for e-ink and reduced motion
 - refactor(downloads): consolidate raw DEFLATE fallback into inflateRawStreamBounded

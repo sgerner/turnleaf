@@ -57,6 +57,8 @@ export const ja: PartialMessages = {
   'notesBackup.readFailed': '保存済みのブックマークとメモを読み込めませんでした。',
   'notesBackup.restoreFailed': '読書メモのバックアップを復元できませんでした。',
   'notesBackup.fileReadFailed': '選択したバックアップファイルを読み込めませんでした。',
+  'notesBackup.exportFailed':
+    'エクスポートしたファイルを保存できませんでした。もう一度エクスポートしてください。',
   'notesBackup.error.tooLarge':
     'バックアップファイルが大きすぎるため、安全にインポートできません。',
   'notesBackup.error.invalidJson': 'バックアップファイルは有効な JSON ではありません。',
@@ -228,6 +230,7 @@ export const ja: PartialMessages = {
     '共有前にログを確認してください。ダウンロードされない場合は下で選択してコピーしてください。',
   'diagnostics.downloadUnavailable':
     'ここではダウンロードできません。下のテキストを全選択して手動でコピーしてください。',
+  'diagnostics.exportFailed': '診断ログを保存できませんでした。もう一度ダウンロードしてください。',
   'diagnostics.cleared': '診断情報を消去しました。',
 
   // Library header, search, filters & views

@@ -22,6 +22,9 @@ export const title = 'Turnleaf CI EPUB';
 export const volumeTwoTitle = `${title} Volume 2`;
 export const seriesTitle = `${title} Series`;
 export const secondaryTitle = 'Zz Pending EPUB';
+export const mixedFormatSeriesTitle = 'Mixed Format Collected Editions';
+export const mixedFormatVolumeOneTitle = 'Mixed Format Volume 1';
+export const mixedFormatVolumeTwoTitle = 'Mixed Format Volume 2';
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -406,6 +409,7 @@ export async function startFixture({
   crossOriginRedirects = false,
   sameOriginRedirects = true,
   gateDownloads = false,
+  mixedFormatSeries = false,
 } = {}) {
   const uploads = [];
   let downloads = 0;
@@ -427,6 +431,7 @@ export async function startFixture({
   let redirectSameOrigin = sameOriginRedirects;
   let holdDownloads = gateDownloads;
   let secondaryBook = false;
+  let includeMixedFormatSeries = Boolean(mixedFormatSeries);
   let chapterTitle = title;
   let includeExtraChapter = false;
   let seriesMetadata = { summary: '', writers: [] };
@@ -543,6 +548,21 @@ export async function startFixture({
                       },
                     ]
                   : []),
+                ...(includeMixedFormatSeries
+                  ? [
+                      {
+                        id: 3,
+                        libraryId: 1,
+                        name: mixedFormatSeriesTitle,
+                        format: 3,
+                        pages: 322,
+                        pagesRead: 0,
+                        created: seriesCreatedUtc,
+                        latestReadDate: '0001-01-01T00:00:00',
+                        lastChapterAddedUtc: seriesCreatedUtc,
+                      },
+                    ]
+                  : []),
               ];
         break;
       }
@@ -550,6 +570,7 @@ export async function startFixture({
         seriesDetailRequests += 1;
         const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
         const isSecondary = secondaryBook && seriesId === 2;
+        const isMixedFormat = includeMixedFormatSeries && seriesId === 3;
         body = isSecondary
           ? {
               volumes: [
@@ -574,70 +595,140 @@ export async function startFixture({
                 },
               ],
             }
-          : (() => {
-              const volumes = [
-                {
-                  id: 1,
-                  number: 1,
-                  minNumber: 1,
-                  chapters: [
-                    {
-                      id: 1,
-                      volumeId: 1,
-                      minNumber: 1,
-                      sortOrder: 1,
-                      title: chapterTitle,
-                      titleName: chapterTitle,
-                      pages: 2,
-                      pagesRead: volumeOnePagesRead,
-                      format: 3,
-                      files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
-                    },
-                  ],
-                },
-                {
-                  id: 2,
-                  number: 2,
-                  minNumber: 2,
-                  chapters: [
-                    {
-                      id: 2,
-                      volumeId: 2,
-                      minNumber: 2,
-                      sortOrder: 2,
-                      title: volumeTwoTitle,
-                      titleName: volumeTwoTitle,
-                      pages: 2,
-                      pagesRead: volumeTwoPagesRead,
-                      format: 3,
-                      files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
-                    },
-                  ],
-                },
-              ];
-              if (includeExtraChapter) {
-                volumes.push({
-                  id: 3,
-                  number: 3,
-                  minNumber: 3,
-                  chapters: [
-                    {
-                      id: 3,
-                      volumeId: 3,
-                      minNumber: 3,
-                      sortOrder: 3,
-                      title: extraChapterTitle,
-                      titleName: extraChapterTitle,
-                      pages: 2,
-                      pagesRead: 0,
-                      format: 3,
-                      files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
-                    },
-                  ],
-                });
+          : isMixedFormat
+            ? {
+                volumes: [
+                  {
+                    id: 4,
+                    number: 1,
+                    minNumber: 1,
+                    chapters: [
+                      {
+                        id: 4,
+                        volumeId: 4,
+                        minNumber: 1,
+                        sortOrder: 1,
+                        title: mixedFormatVolumeOneTitle,
+                        titleName: mixedFormatVolumeOneTitle,
+                        pages: 320,
+                        pagesRead: 12,
+                        format: 3,
+                        lastReadingProgressUtc: '2026-09-06T10:00:00Z',
+                        files: [
+                          {
+                            id: 4,
+                            format: 3,
+                            extension: '.epub',
+                            pages: 12,
+                            bytes: epub.length,
+                            filePath: '/books/Mixed/Volume-1.epub',
+                          },
+                          {
+                            id: 5,
+                            format: 4,
+                            extension: '.pdf',
+                            pages: 308,
+                            bytes: 8400000,
+                            filePath: '/books/Mixed/Volume-1-Scan.pdf',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    id: 5,
+                    number: 2,
+                    minNumber: 2,
+                    chapters: [
+                      {
+                        id: 5,
+                        volumeId: 5,
+                        minNumber: 2,
+                        sortOrder: 2,
+                        title: mixedFormatVolumeTwoTitle,
+                        titleName: mixedFormatVolumeTwoTitle,
+                        pages: 2,
+                        pagesRead: 0,
+                        format: 3,
+                        files: [
+                          {
+                            id: 6,
+                            format: 3,
+                            extension: '.epub',
+                            pages: 2,
+                            bytes: epub.length,
+                            filePath: '/books/Mixed/Volume-2.epub',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
               }
-              return { volumes };
-            })();
+            : (() => {
+                const volumes = [
+                  {
+                    id: 1,
+                    number: 1,
+                    minNumber: 1,
+                    chapters: [
+                      {
+                        id: 1,
+                        volumeId: 1,
+                        minNumber: 1,
+                        sortOrder: 1,
+                        title: chapterTitle,
+                        titleName: chapterTitle,
+                        pages: 2,
+                        pagesRead: volumeOnePagesRead,
+                        format: 3,
+                        files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                      },
+                    ],
+                  },
+                  {
+                    id: 2,
+                    number: 2,
+                    minNumber: 2,
+                    chapters: [
+                      {
+                        id: 2,
+                        volumeId: 2,
+                        minNumber: 2,
+                        sortOrder: 2,
+                        title: volumeTwoTitle,
+                        titleName: volumeTwoTitle,
+                        pages: 2,
+                        pagesRead: volumeTwoPagesRead,
+                        format: 3,
+                        files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
+                      },
+                    ],
+                  },
+                ];
+                if (includeExtraChapter) {
+                  volumes.push({
+                    id: 3,
+                    number: 3,
+                    minNumber: 3,
+                    chapters: [
+                      {
+                        id: 3,
+                        volumeId: 3,
+                        minNumber: 3,
+                        sortOrder: 3,
+                        title: extraChapterTitle,
+                        titleName: extraChapterTitle,
+                        pages: 2,
+                        pagesRead: 0,
+                        format: 3,
+                        files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
+                      },
+                    ],
+                  });
+                }
+                return { volumes };
+              })();
         break;
       }
       case '/api/Series/metadata': {
@@ -647,7 +738,11 @@ export async function startFixture({
           response.writeHead(400).end();
           return;
         }
-        if (seriesId !== 1 && !(secondaryBook && seriesId === 2)) {
+        if (
+          seriesId !== 1 &&
+          !(secondaryBook && seriesId === 2) &&
+          !(includeMixedFormatSeries && seriesId === 3)
+        ) {
           response.writeHead(404).end();
           return;
         }
@@ -802,6 +897,17 @@ export async function startFixture({
         );
         if (requestedChapterId === 3) {
           body = { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 3, pageNum: 0 };
+        } else if (
+          includeMixedFormatSeries &&
+          (requestedChapterId === 4 || requestedChapterId === 5)
+        ) {
+          body = {
+            libraryId: 1,
+            seriesId: 3,
+            volumeId: requestedChapterId,
+            chapterId: requestedChapterId,
+            pageNum: 0,
+          };
         } else if (Number.isFinite(requestedChapterId) && requestedChapterId > 0) {
           body = latestChapterUpload(requestedChapterId) ?? {
             ...emptyProgress,
@@ -900,6 +1006,9 @@ export async function startFixture({
     },
     setSecondaryBook(value) {
       secondaryBook = value;
+    },
+    setMixedFormatSeries(enabled) {
+      includeMixedFormatSeries = Boolean(enabled);
     },
     releaseDownloads() {
       for (const gate of [...pendingDownloadGates]) gate.release();
@@ -1479,6 +1588,7 @@ async function run() {
   let web;
   let disabledNetwork = false;
   let previousCaptivePortalSettings;
+  let previousAlwaysFinishActivities;
   let journeyError;
   let cleanupError;
   let journeyPassed = false;
@@ -1716,6 +1826,11 @@ async function run() {
         return Boolean(btn && !btn.disabled);
       })()`);
     });
+    // Force MainActivity destruction while the SAF import picker is open to verify appRestoredResult recovery.
+    previousAlwaysFinishActivities = (
+      await adb('shell', 'settings', 'get', 'global', 'always_finish_activities')
+    ).trim();
+    await adb('shell', 'settings', 'put', 'global', 'always_finish_activities', '1');
     await waitFor('launch native SAF import document picker', () =>
       web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
@@ -1728,7 +1843,11 @@ async function run() {
     await waitFor('native SAF import picker visible', async () =>
       isExternalPickerFocused(await readFocusedWindow(), packageName),
     );
-    await waitFor('return to settings after canceling SAF import without crashing', async () => {
+    // Allow Android to destroy MainActivity under always_finish_activities=1 before returning from SAF.
+    await delay(500);
+    await web.close();
+    web = null;
+    await waitFor('return to recreated MainActivity after canceling SAF import', async () => {
       if (!(await readPid(adb, packageName))) return false;
       const focus = await readFocusedWindow();
       if (isExternalPickerFocused(focus, packageName)) {
@@ -1736,11 +1855,221 @@ async function run() {
         await delay(500);
         return false;
       }
-      return web.evaluate(`(() => {
+      return focus.includes(packageName);
+    });
+    if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
+      await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
+    } else {
+      await adb(
+        'shell',
+        'settings',
+        'put',
+        'global',
+        'always_finish_activities',
+        previousAlwaysFinishActivities,
+      );
+    }
+    previousAlwaysFinishActivities = undefined;
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
+    await waitFor('recreated library ready after SAF import cancel', () =>
+      web.evaluate(
+        'Boolean(document.querySelector(\'[aria-label="Open settings"]\') && !document.querySelector(\'[data-banner="restored-export-error"]\'))',
+      ),
+    );
+    await waitFor('reopen settings after SAF recreation to verify backup controls unlocked', () =>
+      web.evaluate(`(() => {
+        if (document.querySelector('#library-settings-notes-backup-title')) return true;
+        const openBtn = document.querySelector('[aria-label="Open settings"]');
+        if (!openBtn) return false;
+        openBtn.click();
+        return false;
+      })()`),
+    );
+    await waitFor('backup controls unlocked with no spurious error after SAF recreation', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const restoreBtn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+        const alert = section?.querySelector('p[role="alert"]')?.textContent?.trim();
+        return Boolean(restoreBtn && !restoreBtn.disabled && !alert);
+      })()`),
+    );
+    await web.evaluate(`(() => {
+      window.__turnleafCapturedBackupJson = null;
+      window.__turnleafOrigClipboardWriteText = navigator.clipboard?.writeText?.bind(navigator.clipboard) ?? null;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText = async (text) => {
+          window.__turnleafCapturedBackupJson = String(text ?? '');
+        };
+      }
+      return true;
+    })()`);
+    await waitFor('copy real v4 JSON backup before offline restore check', () =>
+      web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
-        return Boolean(btn && !btn.disabled);
-      })()`);
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const capturedBackupJson = await waitFor(
+      'captured v4 backup JSON from Copy JSON backup',
+      async () => {
+        const value = await web.evaluate('window.__turnleafCapturedBackupJson');
+        return typeof value === 'string' && value.length > 0 ? value : false;
+      },
+    );
+    await web.evaluate(`(() => {
+      if (navigator.clipboard && window.__turnleafOrigClipboardWriteText) {
+        navigator.clipboard.writeText = window.__turnleafOrigClipboardWriteText;
+      }
+      delete window.__turnleafOrigClipboardWriteText;
+      delete window.__turnleafCapturedBackupJson;
+      return true;
+    })()`);
+    const capturedBackup = JSON.parse(capturedBackupJson);
+    const primaryBackupBook = Array.isArray(capturedBackup?.books)
+      ? capturedBackup.books.find((entry) => entry?.title === title)
+      : null;
+    // No page has been turned yet, so the backup holds the bookmark but no readingState; one is
+    // added below from the Chapter 1 bookmark.
+    if (capturedBackup?.version !== 4 || !primaryBackupBook?.bookId) {
+      throw new Error(
+        `Expected v4 backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
+      );
+    }
+    await waitFor('close settings before offline backup restore check', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('settings closed before offline backup restore check', () =>
+      web.evaluate("!document.querySelector('#library-settings-title')"),
+    );
+
+    // Go offline, queue a real offline page turn in sync_queue, restore a newer v4 backup over it,
+    // and verify reconnect sync sends zero stale uploads and preserves the restored position.
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let prevBackupOfflineReqCount = -1;
+    await waitFor('disconnected state before offline backup restore check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        prevBackupOfflineReqCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const settled = currentReqCount === prevBackupOfflineReqCount;
+      prevBackupOfflineReqCount = currentReqCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    const uploadsBeforeBackupRestore = fixture.uploads.length;
+
+    await waitFor('open downloaded book offline for backup restore check', () =>
+      web.evaluate(
+        click(`[aria-label^="Open ${title}, ${seriesTitle}, downloaded for offline reading"]`),
+      ),
+    );
+    await waitFor('settled Chapter 1 before offline turn for backup restore check', () =>
+      web.evaluate(settledChapter(1)),
+    );
+    await turnUntilChapter(web, 2);
+    await waitFor('settled Chapter 2 offline turn before backup restore check', () =>
+      web.evaluate(settledChapter(2)),
+    );
+    const queuedOfflineRow = await waitFor(
+      'queued offline progress row in SQLite before backup restore',
+      async () => {
+        const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT sq.book_id, sq.updated_at, sq.revision, rs.local_updated_at FROM sync_queue sq INNER JOIN reading_state rs ON rs.book_id = sq.book_id WHERE sq.book_id = ? AND rs.pending_sync = 1',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(result?.values) ? result.values[0] : null;
+        return row?.local_updated_at ? row : false;
+      },
+    );
+    await waitFor('return to library for offline backup restore', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('open settings for offline backup restore', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('settings dialog visible for offline backup restore', () =>
+      web.evaluate("Boolean(document.querySelector('#library-settings-notes-backup-title'))"),
+    );
+    await waitFor('expand Paste JSON backup panel', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Paste JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const newerBackupTimestamp = new Date(
+      Date.parse(String(queuedOfflineRow.local_updated_at)) + 1_000,
+    ).toISOString();
+    // Restore the Chapter 1 bookmark location as the newer reading position.
+    const chapterOneBookmark = primaryBackupBook.bookmarks?.[0];
+    if (!chapterOneBookmark?.cfi) {
+      throw new Error(`Expected a Chapter 1 bookmark in the backup for "${title}".`);
+    }
+    primaryBackupBook.readingState = {
+      cfi: chapterOneBookmark.cfi,
+      xpath: null,
+      percentage: Number(chapterOneBookmark.percentage) || 0,
+      ...(chapterOneBookmark.chapter ? { chapterLabel: chapterOneBookmark.chapter } : {}),
+      localUpdatedAt: newerBackupTimestamp,
+    };
+    const newerBackupJson = JSON.stringify(capturedBackup);
+    await waitFor('populate paste backup textarea and submit restore', () =>
+      web.evaluate(`(() => {
+        const textarea = document.querySelector('#settings-notes-paste-input');
+        if (!textarea) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(textarea, ${JSON.stringify(newerBackupJson)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore pasted JSON');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('backup restore summary card visible and SQLite sync_queue cleared', async () => {
+      const hasSummary = await web.evaluate(
+        'Boolean(document.querySelector(\'[data-purpose="restore-summary-card"]\'))',
+      );
+      if (!hasSummary) return false;
+      const [queueRes, stateRes] = await Promise.all([
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT book_id FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+      ]);
+      const queueRows = Array.isArray(queueRes?.values) ? queueRes.values : [];
+      const stateRow = Array.isArray(stateRes?.values) ? stateRes.values[0] : null;
+      return (
+        queueRows.length === 0 &&
+        Number(stateRow?.pending_sync) === 0 &&
+        stateRow?.local_updated_at === newerBackupTimestamp &&
+        stateRow?.cfi === primaryBackupBook.readingState.cfi
+      );
     });
     await waitFor('close settings after backup journey', () =>
       web.evaluate(click('button[aria-label="Close settings"]')),
@@ -1748,6 +2077,48 @@ async function run() {
     await waitFor('settings closed after backup journey', () =>
       web.evaluate("!document.querySelector('#library-settings-title')"),
     );
+
+    // Reconnect and verify sync flushes zero stale uploads and preserves the restored local position.
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+    await waitFor('reconnected state after backup restore', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connected === true && fixture.inFlightRequests === 0;
+    });
+    await waitFor('trigger library refresh after backup restore reconnect', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor('library refresh settled after backup restore reconnect', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
+    if (fixture.uploads.length !== uploadsBeforeBackupRestore) {
+      throw new Error(
+        `Expected zero stale progress uploads after restoring a newer v4 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
+      );
+    }
+    const postReconnectStateRes = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+      database: 'turnleaf',
+      statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+      values: [${JSON.stringify(primaryBackupBook.bookId)}],
+    })`);
+    const postReconnectState = Array.isArray(postReconnectStateRes?.values)
+      ? postReconnectStateRes.values[0]
+      : null;
+    if (
+      Number(postReconnectState?.pending_sync) !== 0 ||
+      postReconnectState?.local_updated_at !== newerBackupTimestamp ||
+      postReconnectState?.cfi !== primaryBackupBook.readingState.cfi
+    ) {
+      throw new Error(
+        `Expected restored reading_state to stay intact after reconnect, received ${JSON.stringify(postReconnectState)}.`,
+      );
+    }
     fixture.setSecondaryBook(true);
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
@@ -2149,6 +2520,25 @@ async function run() {
     }
   } finally {
     const cleanup = [];
+    if (previousAlwaysFinishActivities !== undefined) {
+      cleanup.push([
+        'restore always_finish_activities setting',
+        async () => {
+          if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
+            await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
+          } else {
+            await adb(
+              'shell',
+              'settings',
+              'put',
+              'global',
+              'always_finish_activities',
+              previousAlwaysFinishActivities,
+            );
+          }
+        },
+      ]);
+    }
     if (previousCaptivePortalSettings) {
       cleanup.push([
         'restore captive portal settings',

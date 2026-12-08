@@ -54,6 +54,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -1162,64 +1163,121 @@ public class AppPrivateTransferPlugin extends Plugin {
         handleDocumentExportResult(call, result, format);
     }
 
+    interface DisplayNameSupplier {
+        String get();
+    }
+
+    interface CallSettlementSink {
+        void resolve(Map<String, Object> payload);
+        void reject(String message, String code);
+    }
+
+    private static CallSettlementSink sinkFor(PluginCall call) {
+        if (call == null) {
+            return null;
+        }
+        return new CallSettlementSink() {
+            @Override
+            public void resolve(Map<String, Object> payload) {
+                JSObject resolved = new JSObject();
+                for (Map.Entry<String, Object> entry : payload.entrySet()) {
+                    resolved.put(entry.getKey(), entry.getValue());
+                }
+                call.resolve(resolved);
+            }
+
+            @Override
+            public void reject(String message, String code) {
+                call.reject(message, code);
+            }
+        };
+    }
+
     private void handleDocumentExportResult(
         PluginCall call,
         ActivityResult result,
         ExportDocumentFormat format
+    ) {
+        Context context = getContext();
+        File cacheDir = context != null ? context.getCacheDir() : null;
+        int resultCode = result != null ? result.getResultCode() : Activity.RESULT_CANCELED;
+        Intent data = result != null ? result.getData() : null;
+        Uri uri = data != null ? data.getData() : null;
+        String scheme = uri != null ? uri.getScheme() : null;
+        ContentResolver resolver = context != null ? context.getContentResolver() : null;
+        String callFileName = call != null ? call.getString("fileName") : null;
+
+        StreamSupplier opener = () -> {
+            if (uri == null || resolver == null) {
+                return null;
+            }
+            try {
+                return resolver.openOutputStream(uri, "wt");
+            } catch (IllegalArgumentException | UnsupportedOperationException fallback) {
+                return resolver.openOutputStream(uri);
+            }
+        };
+        DisplayNameSupplier displayNameSupplier = () ->
+            uri != null && resolver != null ? queryDisplayName(resolver, uri) : null;
+
+        settleDocumentExportResult(
+            sinkFor(call),
+            callFileName,
+            resultCode,
+            scheme,
+            cacheDir,
+            format,
+            ANDROID_POSIX_OPS,
+            opener,
+            displayNameSupplier,
+            ioExecutor
+        );
+    }
+
+    void settleDocumentExportResult(
+        CallSettlementSink sink,
+        String callFileName,
+        int resultCode,
+        String scheme,
+        File cacheDir,
+        ExportDocumentFormat format,
+        PosixFileOps posixOps,
+        StreamSupplier opener,
+        DisplayNameSupplier displayNameSupplier,
+        Executor executor
     ) {
         String spoolToken = pendingExportSpoolToken;
         String pendingFileName = pendingExportFileName;
         ExportDocumentFormat pendingFormat = getPendingExportFormat();
         clearPendingExportState();
 
-        Context context = getContext();
-        File cacheDir = context != null ? context.getCacheDir() : null;
-
-        if (call == null) {
+        if (sink == null) {
             deleteExportSpoolQuietly(cacheDir, spoolToken);
             return;
         }
-        if (result == null || result.getResultCode() == Activity.RESULT_CANCELED) {
+        if (resultCode == Activity.RESULT_CANCELED) {
             deleteExportSpoolQuietly(cacheDir, spoolToken);
-            JSObject canceled = new JSObject();
-            canceled.put("exported", false);
-            call.resolve(canceled);
+            Map<String, Object> canceled = new LinkedHashMap<>();
+            canceled.put("exported", Boolean.FALSE);
+            sink.resolve(canceled);
             return;
         }
 
-        int resultCode = result.getResultCode();
-        Intent data = result.getData();
-        Uri uri = data != null ? data.getData() : null;
-        String scheme = uri != null ? uri.getScheme() : null;
-        String requestedName =
-            pendingFileName != null ? pendingFileName : call.getString("fileName");
+        String requestedName = pendingFileName != null ? pendingFileName : callFileName;
         ExportDocumentFormat targetFormat =
             pendingFormat != null
                 ? pendingFormat
                 : (format != null ? format : ExportDocumentFormat.MARKDOWN);
 
-        if (context == null || cacheDir == null) {
-            deleteExportSpoolQuietly(cacheDir, spoolToken);
-            call.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
+        if (cacheDir == null) {
+            deleteExportSpoolQuietly(null, spoolToken);
+            sink.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
             return;
         }
 
-        ContentResolver resolver = context.getContentResolver();
         try {
-            ioExecutor.execute(() -> {
+            executor.execute(() -> {
                 try {
-                    StreamSupplier opener = () -> {
-                        if (uri == null) {
-                            return null;
-                        }
-                        try {
-                            return resolver.openOutputStream(uri, "wt");
-                        } catch (
-                            IllegalArgumentException | UnsupportedOperationException fallback
-                        ) {
-                            return resolver.openOutputStream(uri);
-                        }
-                    };
                     ExportOutcome outcome = completeSpoolDocumentExport(
                         resultCode,
                         scheme,
@@ -1227,13 +1285,14 @@ public class AppPrivateTransferPlugin extends Plugin {
                         spoolToken,
                         requestedName,
                         targetFormat,
-                        ANDROID_POSIX_OPS,
+                        posixOps,
                         opener
                     );
-                    JSObject resolved = new JSObject();
-                    resolved.put("exported", outcome.exported);
+                    Map<String, Object> resolved = new LinkedHashMap<>();
+                    resolved.put("exported", Boolean.valueOf(outcome.exported));
                     if (outcome.exported) {
-                        String displayName = uri != null ? queryDisplayName(resolver, uri) : null;
+                        String displayName =
+                            displayNameSupplier != null ? displayNameSupplier.get() : null;
                         resolved.put(
                             "fileName",
                             displayName != null && !displayName.trim().isEmpty()
@@ -1241,9 +1300,9 @@ public class AppPrivateTransferPlugin extends Plugin {
                                 : outcome.fileName
                         );
                     }
-                    call.resolve(resolved);
+                    sink.resolve(resolved);
                 } catch (TransferException error) {
-                    call.reject(error.userMessage(), error.code);
+                    sink.reject(error.userMessage(), error.code);
                 } catch (RuntimeException error) {
                     String fallbackMessage = "Could not export document.";
                     if (targetFormat == ExportDocumentFormat.MARKDOWN) {
@@ -1251,69 +1310,93 @@ public class AppPrivateTransferPlugin extends Plugin {
                     } else if (targetFormat == ExportDocumentFormat.TEXT) {
                         fallbackMessage = "Could not export text file.";
                     }
-                    call.reject(fallbackMessage, CODE_GENERIC_ERROR);
+                    sink.reject(fallbackMessage, CODE_GENERIC_ERROR);
                 }
             });
         } catch (RejectedExecutionException error) {
             deleteExportSpoolQuietly(cacheDir, spoolToken);
-            call.reject("Could not export document.", CODE_GENERIC_ERROR);
+            sink.reject("Could not export document.", CODE_GENERIC_ERROR);
         }
     }
 
     @ActivityCallback
     private void handleImportJsonDocumentResult(PluginCall call, ActivityResult result) {
-        setPendingJsonImport(false);
-        if (call == null) {
-            return;
-        }
-        if (result == null || result.getResultCode() == Activity.RESULT_CANCELED) {
-            JSObject canceled = new JSObject();
-            canceled.put("imported", false);
-            call.resolve(canceled);
-            return;
-        }
-
-        int resultCode = result.getResultCode();
-        Intent data = result.getData();
+        int resultCode = result != null ? result.getResultCode() : Activity.RESULT_CANCELED;
+        Intent data = result != null ? result.getData() : null;
         Uri uri = data != null ? data.getData() : null;
         String scheme = uri != null ? uri.getScheme() : null;
         Context context = getContext();
+        ContentResolver resolver = context != null ? context.getContentResolver() : null;
 
-        if (context == null) {
-            call.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
+        InputStreamSupplier opener = () ->
+            uri != null && resolver != null ? resolver.openInputStream(uri) : null;
+        DisplayNameSupplier displayNameSupplier = () ->
+            uri != null && resolver != null ? queryDisplayName(resolver, uri) : null;
+
+        settleImportJsonDocumentResult(
+            sinkFor(call),
+            resultCode,
+            scheme,
+            context != null,
+            opener,
+            displayNameSupplier,
+            ioExecutor
+        );
+    }
+
+    void settleImportJsonDocumentResult(
+        CallSettlementSink sink,
+        int resultCode,
+        String scheme,
+        boolean hasContext,
+        InputStreamSupplier opener,
+        DisplayNameSupplier displayNameSupplier,
+        Executor executor
+    ) {
+        setPendingJsonImport(false);
+        if (sink == null) {
+            return;
+        }
+        if (resultCode == Activity.RESULT_CANCELED) {
+            Map<String, Object> canceled = new LinkedHashMap<>();
+            canceled.put("imported", Boolean.FALSE);
+            sink.resolve(canceled);
             return;
         }
 
-        ContentResolver resolver = context.getContentResolver();
+        if (!hasContext) {
+            sink.reject("Application context is unavailable.", CODE_GENERIC_ERROR);
+            return;
+        }
+
         try {
-            ioExecutor.execute(() -> {
+            executor.execute(() -> {
                 try {
-                    InputStreamSupplier opener = () ->
-                        uri != null ? resolver.openInputStream(uri) : null;
                     ImportOutcome outcome = completeJsonDocumentImport(
                         resultCode,
                         scheme,
                         opener,
                         MAX_IMPORT_JSON_BYTES
                     );
-                    JSObject resolved = new JSObject();
-                    resolved.put("imported", outcome.imported);
+                    Map<String, Object> resolved = new LinkedHashMap<>();
+                    resolved.put("imported", Boolean.valueOf(outcome.imported));
                     if (outcome.imported) {
                         resolved.put("content", outcome.content);
-                        String displayName = uri != null ? queryDisplayName(resolver, uri) : null;
+                        String displayName =
+                            displayNameSupplier != null ? displayNameSupplier.get() : null;
                         if (displayName != null && !displayName.trim().isEmpty()) {
                             resolved.put("fileName", displayName.trim());
                         }
                     }
-                    call.resolve(resolved);
+                    sink.resolve(resolved);
                 } catch (TransferException error) {
-                    call.reject(error.userMessage(), error.code);
+                    sink.reject(error.userMessage(), error.code);
                 } catch (RuntimeException error) {
-                    call.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
+                    sink.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
                 }
             });
         } catch (RejectedExecutionException error) {
-            call.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
+            sink.reject("Could not read selected JSON document.", CODE_GENERIC_ERROR);
         }
     }
 

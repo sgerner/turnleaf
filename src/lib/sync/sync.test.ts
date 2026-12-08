@@ -200,11 +200,13 @@ it('runs independent server queues without sharing an in-flight flush promise', 
   type QueueFixture = ReturnType<typeof pendingState>;
   const state = pendingState('2026-09-07T00:00:00.000Z', '{"pageNum":1}') as Omit<
     QueueFixture,
-    'syncQueue'
+    'readingState' | 'syncQueue'
   > & {
+    readingState: Record<string, QueueFixture['readingState']['book-1']>;
     syncQueue: Record<string, QueueFixture['syncQueue']['book-1']>;
   };
   state.books.push({ ...book, id: 'book-2', serverId: 'other' });
+  state.readingState['book-2'] = { ...state.readingState['book-1']! };
   state.syncQueue['book-2'] = {
     ...state.syncQueue['book-1']!,
     bookId: 'book-2',

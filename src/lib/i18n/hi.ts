@@ -56,6 +56,7 @@ export const hi: PartialMessages = {
   'notesBackup.readFailed': 'Turnleaf सहेजे गए बुकमार्क और नोट्स पढ़ नहीं सका।',
   'notesBackup.restoreFailed': 'Turnleaf पठन नोट्स बैकअप पुनर्स्थापित नहीं कर सका।',
   'notesBackup.fileReadFailed': 'चुनी गई बैकअप फ़ाइल पढ़ी नहीं जा सकी।',
+  'notesBackup.exportFailed': 'निर्यात की गई फ़ाइल सहेजी नहीं जा सकी। कृपया फिर से निर्यात करें।',
   'notesBackup.error.tooLarge': 'बैकअप फ़ाइल सुरक्षित रूप से आयात करने के लिए बहुत बड़ी है।',
   'notesBackup.error.invalidJson': 'बैकअप फ़ाइल मान्य JSON नहीं है।',
   'notesBackup.error.notObject': 'फ़ाइल में Turnleaf पठन नोट्स बैकअप ऑब्जेक्ट नहीं है।',
@@ -218,6 +219,7 @@ export const hi: PartialMessages = {
     'साझा करने से पहले लॉग जांचें। यदि फ़ाइल डाउनलोड नहीं हुई, तो नीचे चुनें और कॉपी करें।',
   'diagnostics.downloadUnavailable':
     'यहां डाउनलोड उपलब्ध नहीं है। लॉग मैन्युअल कॉपी करने के लिए नीचे सभी टेक्स्ट चुनें।',
+  'diagnostics.exportFailed': 'निदान लॉग सहेजा नहीं जा सका। कृपया फिर से डाउनलोड करें।',
   'diagnostics.cleared': 'निदान साफ किया गया।',
 
   // Library header, search, filters & views
