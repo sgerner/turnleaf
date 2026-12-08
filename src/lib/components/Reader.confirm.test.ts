@@ -678,14 +678,6 @@ describe('Reader destructive action confirmations', () => {
     expect(host.textContent).toContain(`You can save up to ${MAX_BOOKMARKS} bookmarks per book.`);
 
     // Cancelling bookmark deletion keeps the cap alert; confirming clears it
-    const closeBookmarksBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Close bookmarks and history"]',
-    )!;
-    closeBookmarksBtn.focus();
-    closeBookmarksBtn.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
-    );
-    await flushUi();
     const deleteCustomBookmark = host.querySelector<HTMLButtonElement>(
       '[aria-label="Delete Saved chapter marker"]',
     )!;

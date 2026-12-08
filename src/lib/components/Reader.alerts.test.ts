@@ -785,8 +785,13 @@ describe('Reader alert modals and focus containment', () => {
     );
     expect(errorDialog).not.toBeNull();
     expect(errorDialog!.closest('.z-40')).not.toBeNull();
-    expect(errorDialog!.className).toContain('max-h-[calc(100dvh-2rem)]');
-    expect(errorDialog!.className).toContain('overflow-auto');
+    expect(errorDialog!.classList.contains('reader-alert-card')).toBe(true);
+    expect(errorDialog!.classList.contains('overflow-hidden')).toBe(true);
+    expect(errorDialog!.querySelector(':scope > .reader-alert-header')).not.toBeNull();
+    const errorBody = errorDialog!.querySelector<HTMLElement>(':scope > .reader-alert-body');
+    expect(errorBody).not.toBeNull();
+    expect(errorBody!.classList.contains('overflow-y-auto')).toBe(true);
+    expect(errorBody!.hasAttribute('data-scrollable-region')).toBe(true);
     expect(errorDialog!.textContent).toContain(
       'This saved location is no longer available in the current EPUB.',
     );

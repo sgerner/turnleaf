@@ -5,11 +5,13 @@ import {
   addAnnotation,
   annotationChapters,
   annotationsMarkdown,
+  bookmarkChapters,
   bookmarksMarkdown,
   clipAnnotationExcerpt,
   countUnicodeCodePoints,
   exceedsAnnotationExcerptLimit,
   filterAnnotations,
+  filterBookmarks,
   formatAnnotationDate,
   formatAnnotationPercentage,
   markdownExportFileStem,
@@ -644,5 +646,71 @@ describe('reader annotations', () => {
     expect(standaloneBookmarksMd).toContain('# गोदान के बुकमार्क');
     expect(standaloneBookmarksMd).toContain('लेखक: प्रेमचंद');
     expect(standaloneBookmarksMd).toContain('## बुकमार्क');
+  });
+
+  it('filters bookmarks by query, chapter, and sort order and exports chapter headings + blockquoted snippets', () => {
+    const items: StoredReaderLocation[] = [
+      {
+        id: 'bm-ch3',
+        cfi: 'epubcfi(/6/6!/4/4/1:0)',
+        href: 'OEBPS/Text/sec03.xhtml',
+        percentage: 0.72,
+        label: '72% · sec03.xhtml',
+        chapter: 'Chapter 3: The Lighthouse',
+        excerpt: 'Waves hammered the basalt pier.',
+        savedAt: '2026-05-01T10:00:00.000Z',
+      },
+      {
+        id: 'bm-ch1-custom',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'OEBPS/Text/sec01.xhtml',
+        percentage: 0.14,
+        label: 'Storm warning',
+        chapter: 'Chapter 1: Harbor Fog',
+        excerpt: 'Barometers dropped before dusk.',
+        savedAt: '2026-05-05T10:00:00.000Z',
+      },
+      {
+        id: 'bm-ch2',
+        cfi: 'epubcfi(/6/4!/4/8/1:0)',
+        href: 'OEBPS/Text/sec02.xhtml',
+        percentage: 0.45,
+        label: '45% · Chapter 2: Crossing',
+        chapter: 'Chapter 2: Crossing',
+        excerpt: 'Lantern light shimmered on the water.',
+        savedAt: '2026-05-03T10:00:00.000Z',
+      },
+    ];
+
+    expect(bookmarkChapters(items)).toEqual([
+      'Chapter 1: Harbor Fog',
+      'Chapter 2: Crossing',
+      'Chapter 3: The Lighthouse',
+    ]);
+
+    expect(filterBookmarks(items, { sortOrder: 'reading' }).map((b) => b.id)).toEqual([
+      'bm-ch1-custom',
+      'bm-ch2',
+      'bm-ch3',
+    ]);
+    expect(filterBookmarks(items, { sortOrder: 'newest' }).map((b) => b.id)).toEqual([
+      'bm-ch1-custom',
+      'bm-ch2',
+      'bm-ch3',
+    ]);
+    expect(filterBookmarks(items, { query: 'basalt' }).map((b) => b.id)).toEqual(['bm-ch3']);
+    expect(filterBookmarks(items, { query: 'storm warning' }).map((b) => b.id)).toEqual([
+      'bm-ch1-custom',
+    ]);
+    expect(filterBookmarks(items, { chapter: 'Chapter 2: Crossing' }).map((b) => b.id)).toEqual([
+      'bm-ch2',
+    ]);
+
+    const md = bookmarksMarkdown('The Sea Wall', items, { locale: 'en-US' });
+    expect(md).not.toContain('sec03.xhtml');
+    expect(md).toContain('- 72% · Chapter 3: The Lighthouse (*');
+    expect(md).toContain('  > Waves hammered the basalt pier.');
+    expect(md).toContain('- Storm warning (*Chapter 1: Harbor Fog · 14% · ');
+    expect(md).toContain('  > Barometers dropped before dusk.');
   });
 });

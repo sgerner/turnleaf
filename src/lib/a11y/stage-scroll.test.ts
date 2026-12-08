@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { forwardDialogScrollKey, forwardStageScrollKey } from './stage-scroll';
+import {
+  forwardDialogScrollKey,
+  forwardStageScrollKey,
+  isProgrammaticScrollSettling,
+  scrollElementByPage,
+} from './stage-scroll';
 
 describe('forwardStageScrollKey', () => {
   let stage: HTMLDivElement;
@@ -167,6 +172,7 @@ describe('forwardDialogScrollKey', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    delete document.documentElement.dataset.theme;
     document.body.innerHTML = '';
   });
 
@@ -206,21 +212,51 @@ describe('forwardDialogScrollKey', () => {
     expect(body.scrollTop).toBe(0);
   });
 
-  it('ignores non-overflowing bodies, inert subtrees, Space, and native interactive controls', () => {
+  it('ignores non-overflowing bodies, inert subtrees, Space, and conflicting interactive controls while allowing checkboxes and single-line input PageUp/PageDown', () => {
     expect(sendDialogKey(' ').defaultPrevented).toBe(false);
 
     const input = document.createElement('input');
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const textarea = document.createElement('textarea');
+    const range = document.createElement('input');
+    range.type = 'range';
     const combobox = document.createElement('input');
     combobox.setAttribute('role', 'combobox');
     const treeitem = document.createElement('button');
     treeitem.setAttribute('role', 'treeitem');
-    body.append(input, combobox, treeitem);
+    body.append(input, searchInput, checkbox, textarea, range, combobox, treeitem);
 
-    for (const el of [input, combobox, treeitem]) {
+    for (const el of [textarea, range, combobox, treeitem]) {
       expect(sendDialogKey('ArrowDown', el).defaultPrevented).toBe(false);
       expect(sendDialogKey('PageDown', el).defaultPrevented).toBe(false);
       expect(body.scrollTop).toBe(0);
     }
+
+    // Single-line inputs keep Arrow/Home/End/Space for text editing but allow PageDown/PageUp
+    for (const el of [input, searchInput]) {
+      expect(sendDialogKey('ArrowDown', el).defaultPrevented).toBe(false);
+      expect(sendDialogKey('Home', el).defaultPrevented).toBe(false);
+      expect(sendDialogKey('End', el).defaultPrevented).toBe(false);
+      expect(sendDialogKey(' ', el).defaultPrevented).toBe(false);
+      expect(body.scrollTop).toBe(0);
+
+      expect(sendDialogKey('PageDown', el).defaultPrevented).toBe(true);
+      expect(body.scrollTop).toBe(210);
+      expect(sendDialogKey('PageUp', el).defaultPrevented).toBe(true);
+      expect(body.scrollTop).toBe(0);
+    }
+
+    // Checkboxes allow scroll keys while leaving Space for native toggle
+    expect(sendDialogKey(' ', checkbox).defaultPrevented).toBe(false);
+    expect(sendDialogKey('ArrowDown', checkbox).defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(40);
+    expect(sendDialogKey('PageDown', checkbox).defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(250);
+    expect(sendDialogKey('Home', checkbox).defaultPrevented).toBe(true);
+    expect(body.scrollTop).toBe(0);
 
     body.inert = true;
     expect(sendDialogKey('ArrowDown').defaultPrevented).toBe(false);
@@ -228,5 +264,34 @@ describe('forwardDialogScrollKey', () => {
 
     Object.defineProperty(body, 'scrollHeight', { value: 240, configurable: true });
     expect(sendDialogKey('ArrowDown').defaultPrevented).toBe(false);
+  });
+
+  it('uses behavior: auto under data-theme="eink" and tracks programmatic scroll settling', () => {
+    const scrollBy = vi.fn();
+    const scrollTo = vi.fn();
+    Object.assign(body, { scrollBy, scrollTo });
+
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: false,
+        media: query,
+      })),
+    );
+
+    document.documentElement.dataset.theme = 'eink';
+    expect(sendDialogKey('End').defaultPrevented).toBe(true);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 800, behavior: 'auto' });
+    expect(isProgrammaticScrollSettling(body)).toBe(true);
+
+    body.dispatchEvent(new Event('scrollend'));
+    expect(isProgrammaticScrollSettling(body)).toBe(false);
+
+    expect(scrollElementByPage(body, 'next')).toBe(true);
+    expect(scrollBy).toHaveBeenLastCalledWith({ top: 210, behavior: 'auto' });
+    expect(isProgrammaticScrollSettling(body)).toBe(true);
+
+    body.dispatchEvent(new Event('scrollend'));
+    expect(isProgrammaticScrollSettling(body)).toBe(false);
   });
 });

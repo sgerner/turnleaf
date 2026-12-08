@@ -1,5 +1,9 @@
 import type { StoredAnnotation } from '../reader/annotations';
-import type { StoredReaderLocation } from '../reader/bookmarks';
+import {
+  normalizeBookmarkChapter,
+  normalizeBookmarkExcerpt,
+  type StoredReaderLocation,
+} from '../reader/bookmarks';
 
 export interface LegacyAnnotationRecord {
   id: string;
@@ -32,6 +36,7 @@ export interface LegacyBookmarkRecord extends StoredReaderLocation {
   remoteId: number | null;
   xpath: string;
   pageNumber: number;
+  chapterTitle: string | null;
   excerpt: string;
   remoteTitle: string | null;
   remotePageNumber: number | null;
@@ -89,7 +94,9 @@ function isLegacyLocation(value: unknown): value is StoredReaderLocation {
     Number.isFinite(candidate.percentage) &&
     typeof candidate.label === 'string' &&
     typeof candidate.savedAt === 'string' &&
-    (candidate.updatedAt === undefined || typeof candidate.updatedAt === 'string')
+    (candidate.updatedAt === undefined || typeof candidate.updatedAt === 'string') &&
+    (candidate.chapter === undefined || typeof candidate.chapter === 'string') &&
+    (candidate.excerpt === undefined || typeof candidate.excerpt === 'string')
   );
 }
 
@@ -154,6 +161,8 @@ function toLegacyAnnotationRecord(bookId: string, item: StoredAnnotation): Legac
 function toLegacyBookmarkRecord(bookId: string, item: StoredReaderLocation): LegacyBookmarkRecord {
   const id = `${bookId}:${item.id}`;
   const fallback = cfiFallbackLocator(item.cfi);
+  const chapter = normalizeBookmarkChapter(item.chapter);
+  const excerpt = normalizeBookmarkExcerpt(item.excerpt) ?? '';
   return {
     id,
     bookId,
@@ -164,7 +173,9 @@ function toLegacyBookmarkRecord(bookId: string, item: StoredReaderLocation): Leg
     percentage: Math.max(0, Math.min(1, item.percentage)),
     pageNumber: fallback.pageNumber,
     label: item.label,
-    excerpt: '',
+    chapterTitle: chapter ?? null,
+    ...(chapter ? { chapter } : {}),
+    excerpt,
     remoteTitle: null,
     remotePageNumber: null,
     savedAt: item.savedAt,

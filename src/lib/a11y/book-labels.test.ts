@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bookActionsLabel,
+  continueReadingLabel,
   downloadProgressLabel,
   downloadProgressValueText,
   openBookLabel,
@@ -192,6 +193,83 @@ describe('book accessibility labels', () => {
     expect(openBookLabel(chapterOneBook)).toBe('Open Ten Chapter Novel, 8% complete');
     expect(openBookLabel(chapterTwoJourneyBook)).toBe(
       'Open Turnleaf CI EPUB, downloaded for offline reading, 50% complete',
+    );
+  });
+
+  it('formats comma-separated continue-reading labels for online, offline, and download-to-resume states', () => {
+    const inProgress = makeBook({
+      title: 'Foundation',
+      author: 'Isaac Asimov',
+      series: 'Foundation',
+      downloadPath: 'books/foundation.epub',
+      pages: 100,
+      pagesRead: 40,
+    });
+    const offlineNextVolume = makeBook({
+      title: 'Second Foundation',
+      author: 'Isaac Asimov',
+      series: 'Foundation',
+      downloadPath: null,
+      pages: 100,
+      pagesRead: 0,
+    });
+
+    expect(
+      continueReadingLabel(inProgress, {
+        eyebrow: 'Continue reading',
+      }),
+    ).toBe(
+      'Continue reading, Foundation, by Isaac Asimov, downloaded for offline reading, 40% complete',
+    );
+
+    expect(
+      continueReadingLabel(offlineNextVolume, {
+        eyebrow: 'Continue reading · Next volume',
+        unavailableOffline: true,
+      }),
+    ).toBe(
+      'Continue reading, Next volume, Second Foundation, by Isaac Asimov, Foundation, Unavailable offline',
+    );
+
+    expect(
+      continueReadingLabel(offlineNextVolume, {
+        eyebrow: 'Continue reading · Next in list',
+        downloadToResume: true,
+      }),
+    ).toBe(
+      'Continue reading, Next in list, Second Foundation, by Isaac Asimov, Foundation, Download to resume',
+    );
+  });
+
+  it('includes formatted megabyte and kilobyte file sizes in openBookLabel and bookActionsLabel', () => {
+    const remoteBook = makeBook({
+      title: 'Remote Novella',
+      author: 'Becky Chambers',
+      series: null,
+      fileSize: null,
+      remoteFileSize: 512 * 1024,
+      downloadPath: null,
+    });
+    const downloadedBook = makeBook({
+      title: 'Downloaded Tome',
+      author: 'N. K. Jemisin',
+      series: 'Broken Earth',
+      downloadPath: 'books/tome.epub',
+      downloadedBytes: Math.round(4.2 * 1_048_576),
+      fileSize: Math.round(3.8 * 1_048_576),
+      pages: 100,
+      pagesRead: 25,
+    });
+
+    expect(openBookLabel(remoteBook)).toBe('Open Remote Novella, by Becky Chambers, 512 KB');
+    expect(bookActionsLabel(remoteBook)).toBe(
+      'Book actions for Remote Novella, by Becky Chambers, 512 KB',
+    );
+    expect(openBookLabel(downloadedBook)).toBe(
+      'Open Downloaded Tome, by N. K. Jemisin, Broken Earth, downloaded for offline reading, 25% complete, 4.2 MB',
+    );
+    expect(bookActionsLabel(downloadedBook)).toBe(
+      'Book actions for Downloaded Tome, by N. K. Jemisin, Broken Earth, 4.2 MB',
     );
   });
 });

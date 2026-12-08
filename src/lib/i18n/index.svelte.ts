@@ -3,7 +3,7 @@ import { en, type MessageKey, type PartialMessages } from './en';
 export const LOCALE_PREFERENCE_KEY = 'uiLocale';
 export const BOOT_LOCALE_STORAGE_KEY = 'turnleaf_boot_locale_v1';
 
-export type LocaleCode = 'en' | 'zh-Hans' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | 'ja';
+export type LocaleCode = 'en' | 'zh-Hans' | 'zh-Hant' | 'es' | 'fr' | 'hi' | 'pt' | 'de' | 'ja';
 export type NonEnglishLocaleCode = Exclude<LocaleCode, 'en'>;
 export type LocalePreference = 'system' | LocaleCode;
 export type MessageParams = Record<string, string | number>;
@@ -22,6 +22,7 @@ export interface LocaleOption {
 export const SUPPORTED_LOCALES: readonly LocaleOption[] = [
   { code: 'en', nativeName: 'English' },
   { code: 'zh-Hans', nativeName: '简体中文' },
+  { code: 'zh-Hant', nativeName: '繁體中文' },
   { code: 'es', nativeName: 'Español' },
   { code: 'fr', nativeName: 'Français' },
   { code: 'hi', nativeName: 'हिन्दी' },
@@ -32,6 +33,7 @@ export const SUPPORTED_LOCALES: readonly LocaleOption[] = [
 
 export const LOCALE_LOADERS: Readonly<Record<NonEnglishLocaleCode, LocaleLoader>> = {
   'zh-Hans': () => import('./zh-Hans').then((module) => module.zhHans),
+  'zh-Hant': () => import('./zh-Hant').then((module) => module.zhHant),
   es: () => import('./es').then((module) => module.es),
   fr: () => import('./fr').then((module) => module.fr),
   hi: () => import('./hi').then((module) => module.hi),
@@ -86,21 +88,25 @@ export function resolveSystemLocale(languages?: readonly string[] | null): Local
     const tag = raw.trim().toLowerCase().replaceAll('_', '-');
     if (!tag) continue;
     if (
-      tag === 'zh' ||
-      tag === 'zh-hans' ||
-      tag.startsWith('zh-hans-') ||
       tag === 'zh-hant' ||
       tag.startsWith('zh-hant-') ||
-      tag === 'zh-cn' ||
-      tag.startsWith('zh-cn-') ||
-      tag === 'zh-sg' ||
-      tag.startsWith('zh-sg-') ||
       tag === 'zh-tw' ||
       tag.startsWith('zh-tw-') ||
       tag === 'zh-hk' ||
       tag.startsWith('zh-hk-') ||
       tag === 'zh-mo' ||
       tag.startsWith('zh-mo-')
+    ) {
+      return 'zh-Hant';
+    }
+    if (
+      tag === 'zh' ||
+      tag === 'zh-hans' ||
+      tag.startsWith('zh-hans-') ||
+      tag === 'zh-cn' ||
+      tag.startsWith('zh-cn-') ||
+      tag === 'zh-sg' ||
+      tag.startsWith('zh-sg-')
     ) {
       return 'zh-Hans';
     }

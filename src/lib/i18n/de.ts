@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const de: PartialMessages = {
-  'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
+  'settings.notesBackupTitle': 'Sicherung für Lesenotizen & Fortschritt',
   'settings.notesBackupDescription':
-    'Speichere Lesezeichen, Markierungen und Notizen als JSON-Sicherung oder Markdown-Datei oder kopiere JSON in die Zwischenablage. Beim Wiederherstellen werden neuere Bearbeitungen übernommen und gespeicherte Einträge beibehalten.',
+    'Speichere Lesezeichen, Markierungen, Notizen und lokale Lesepositionen als JSON-Sicherung oder exportiere Notizen als Markdown.',
   'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
   'notesBackup.exportMarkdown': 'Markdown exportieren',
   'notesBackup.exportBackupFirst': 'Zuerst Sicherung exportieren',
@@ -36,6 +36,21 @@ export const de: PartialMessages = {
     'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
   'notesBackup.restoredWithSkippedOther':
     'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.summaryHeadingBooksOnlyOne': '{count} Buch wiederhergestellt',
+  'notesBackup.summaryHeadingBooksOnlyOther': '{count} Bücher wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '{books} Buch und {positions} Leseposition wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '{books} Buch und {positions} Lesepositionen wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '{books} Bücher und {positions} Leseposition wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '{books} Bücher und {positions} Lesepositionen wiederhergestellt',
+  'notesBackup.summarySkippedOne': '{count} Eintrag übersprungen',
+  'notesBackup.summarySkippedOther': '{count} Einträge übersprungen',
+  'notesBackup.summaryNoteCountOne': '{count} Notiz',
+  'notesBackup.summaryNoteCountOther': '{count} Notizen',
+  'notesBackup.summaryMoreBooks': '+{count} weitere',
   'notesBackup.confirmMismatchTitle':
     'Sicherung von einem anderen Server oder Konto wiederherstellen?',
   'notesBackup.confirmMismatchBody':
@@ -264,6 +279,7 @@ export const de: PartialMessages = {
   'library.sortAuthor': 'Autor',
   'library.sortRecent': 'Zuletzt gelesen',
   'library.sortAdded': 'Zuletzt hinzugefügt',
+  'library.sortSize': 'Dateigröße',
   'library.sortSequence': 'Leselisten-Reihenfolge',
   'library.shelvesAriaLabel': 'Bibliotheksregale',
   'library.shelfAll': 'Alle Bücher',
@@ -387,6 +403,8 @@ export const de: PartialMessages = {
     'Die heruntergeladene Datei ist kein gültiges EPUB-Archiv.',
   'library.msg.downloadTransferFailed': 'Die Dateiübertragung ist fehlgeschlagen.',
   'library.msg.downloadSaveFailed': 'Turnleaf konnte das Buch nicht auf diesem Gerät speichern.',
+  'library.msg.downloadStorageFull':
+    'Auf diesem Gerät ist nicht genügend Speicherplatz vorhanden, um dieses Buch zu speichern. Gib Speicherplatz frei und versuche es erneut.',
   'library.msg.downloadCleanupFailed':
     'Turnleaf konnte das Buch weder speichern noch die lokale Datei entfernen. Bereinigung wiederholen.',
   'library.msg.downloadStatusUnconfirmed':
@@ -459,7 +477,8 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
-  'bookActions.savedOnThisDevice': 'Auf diesem Gerät gespeichert',
+  'bookActions.savedOnThisDevice':
+    'Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird auf diesem Gerät gespeichert.',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
   'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
@@ -478,6 +497,14 @@ export const de: PartialMessages = {
     'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
   'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
   'library.confirm.removePermanentBody':
     'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',
@@ -579,7 +606,10 @@ export const de: PartialMessages = {
   'settings.clearCoverCache': 'Cover-Cache leeren',
   'settings.removeAllDownloads': 'Alle heruntergeladenen Bücher entfernen',
   'settings.downloadedStorage': 'Download-Speicher',
+  'settings.coverCacheStorage': 'Cover-Cache',
+  'settings.totalStorage': 'Lokaler Gesamtspeicher',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'App-Updates',
   'settings.updatesDescription':
     'Installierte Version: {version}. Auf GitHub Releases nach einer neueren signierten Android-APK suchen.',
@@ -655,6 +685,8 @@ export const de: PartialMessages = {
   'reader.toolbar.searchTitle': 'In diesem Buch suchen',
   'reader.toolbar.search': 'Suche',
   'reader.toolbar.syncTitle': 'Neueste Leseposition synchronisieren',
+  'reader.toolbar.syncLocalOnlyTitle':
+    'Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird auf diesem Gerät gespeichert',
   'reader.toolbar.sync': 'Sync',
   'reader.showReadingDetails': 'Lesedetails anzeigen',
   'reader.hideReadingDetails': 'Lesedetails ausblenden',
@@ -780,6 +812,9 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
   'reader.bookmarks.markdownHeading': 'Lesezeichen zu {title}',
+  'reader.bookmarks.searchLabel': 'Lesezeichen durchsuchen',
+  'reader.bookmarks.searchPlaceholder': 'Lesezeichen, Auszüge oder Kapitel durchsuchen',
+  'reader.bookmarks.noMatches': 'Keine Lesezeichen entsprechen deinen Filtern.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
@@ -858,6 +893,13 @@ export const de: PartialMessages = {
   'reader.error.readerProblem': 'Reader-Problem',
   'reader.error.epubOpenFailed':
     'Dieses EPUB konnte nicht geöffnet werden. Der Download ist möglicherweise unvollständig oder beschädigt.',
+  'reader.error.epubOpenTimedOut': 'Zeitüberschreitung beim Öffnen dieses EPUBs.',
+  'reader.error.epubStartupDisplayFailed':
+    'Dieses EPUB konnte die Anzeige der Startseite nicht abschließen.',
+  'reader.error.epubXmlParseFailed':
+    'Dieses Kapitel konnte nicht angezeigt werden, da sein XHTML-Markup ungültig ist.',
+  'reader.error.epubSecurityVerificationFailed':
+    'Dieses Kapitel konnte nicht angezeigt werden, da die Sicherheitsprüfung fehlgeschlagen ist.',
   'reader.error.epubRetryFailed':
     'Das EPUB konnte auch nach erneutem Herunterladen nicht geöffnet werden.',
   'reader.error.retryingDownload': 'Download wird wiederholt…',

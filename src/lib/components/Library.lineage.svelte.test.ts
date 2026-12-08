@@ -152,6 +152,7 @@ vi.mock('../downloads/native-download', () => ({
   cleanupInterruptedEpubDownloads: vi.fn(async () => undefined),
   deleteDownloadedEpub: (...args: unknown[]) => mocks.deleteDownloadedEpub(...(args as [])),
   downloadEpub: (...args: unknown[]) => mocks.downloadEpub(...(args as [])),
+  getCoverCacheStorageBytes: vi.fn(async () => 0),
   listDownloadedEpubs: (...args: unknown[]) => mocks.listDownloadedEpubs(...(args as [])),
   verifyDownloadedEpub: (...args: unknown[]) => mocks.verifyDownloadedEpub(...(args as [string])),
 }));
@@ -503,7 +504,7 @@ describe('Library and Reader lineage UX', () => {
     expect(target.textContent).toContain('Update available');
 
     const actionsBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Book actions for Outdated Downloaded Book, by Ursula K. Le Guin, Hainish Cycle, update available"]',
+      '[aria-label="Book actions for Outdated Downloaded Book, by Ursula K. Le Guin, Hainish Cycle, update available, 150 KB"]',
     );
     expect(actionsBtn).not.toBeNull();
     actionsBtn!.click();
@@ -690,7 +691,7 @@ describe('Library and Reader lineage UX', () => {
     expect(target.textContent).toContain('Unavailable on Kavita · Saved offline');
 
     const actionsBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Book actions for Vanished Download Only Book, by Ursula K. Le Guin, Hainish Cycle, removed from server"]',
+      '[aria-label="Book actions for Vanished Download Only Book, by Ursula K. Le Guin, Hainish Cycle, removed from server, 117 KB"]',
     );
     expect(actionsBtn).not.toBeNull();
     actionsBtn!.click();

@@ -802,4 +802,322 @@ describe('reading notes backup', () => {
     expect(result.restoredBookCount).toBe(2);
     expect([...result.updates]).toEqual([]);
   });
+
+  it('uses NOTES_BACKUP_VERSION = 4 while parsing v2, v3, and v4 backups including readingState-only entries', () => {
+    expect(NOTES_BACKUP_VERSION).toBe(4);
+
+    const v3Json = JSON.stringify({
+      format: 'turnleaf-reading-notes',
+      version: 3,
+      serverFingerprint: 'a'.repeat(64),
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      books: [
+        {
+          bookId: 'primary:1:2',
+          title: 'Legacy v3 Book',
+          author: 'Author A',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ],
+    });
+    expect(parseReadingNotesBackup(v3Json).version).toBe(3);
+
+    const collected = collectLibraryReadingNotes(
+      {},
+      [
+        {
+          id: 'primary:7:70:701',
+          title: 'Omnibus Box - Part 1.epub',
+          author: null,
+          series: 'Omnibus Collection',
+          fileName: 'Omnibus Box - Part 1.epub',
+          chapterKey: 'number:7',
+          libraryId: 1,
+          seriesId: 7,
+          chapterId: 70,
+          fileId: 701,
+        },
+      ],
+      'primary',
+      new Map([
+        [
+          'primary:7:70:701',
+          {
+            cfi: 'epubcfi(/6/14!/4/2/1:0)',
+            xpath: '/body/p[7]',
+            percentage: 0.68,
+            chapterLabel: 'Chapter 7',
+            localUpdatedAt: '2026-11-10T12:00:00.000Z',
+          },
+        ],
+      ]),
+    );
+    expect(collected).toHaveLength(1);
+    expect(collected[0]).toMatchObject({
+      bookId: 'primary:7:70:701',
+      fileName: 'Omnibus Box - Part 1.epub',
+      readingState: {
+        cfi: 'epubcfi(/6/14!/4/2/1:0)',
+        xpath: '/body/p[7]',
+        percentage: 0.68,
+        chapterLabel: 'Chapter 7',
+        localUpdatedAt: '2026-11-10T12:00:00.000Z',
+      },
+      bookmarks: [],
+      annotations: [],
+    });
+
+    const serialized = serializeReadingNotesBackup(collected, 'a'.repeat(64));
+    const parsed = parseReadingNotesBackup(serialized);
+    expect(parsed.version).toBe(4);
+    expect(parsed.books).toHaveLength(1);
+    expect(parsed.books[0]?.readingState?.percentage).toBe(0.68);
+    expect(parsed.books[0]?.fileName).toBe('Omnibus Box - Part 1.epub');
+  });
+
+  it('matches Volume 1 across distinct series, same-titled standalone books by different authors, and multi-file entries by fileName', () => {
+    const crossServerBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: 'old:10:101',
+            title: 'Volume 1',
+            author: 'Isuna Hasekura',
+            series: 'Spice and Wolf',
+            chapterKey: 'number:1',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:20:201',
+            title: 'Volume 1',
+            author: 'Miya Kazuki',
+            series: 'Ascendance of a Bookworm',
+            chapterKey: 'number:1',
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:30:301',
+            title: 'The Shadow',
+            author: 'Author Alpha',
+            series: null,
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:40:401',
+            title: 'The Shadow',
+            author: 'Author Beta',
+            series: null,
+            bookmarks: [bookmark],
+            annotations: [],
+          },
+          {
+            bookId: 'old:50:501:1',
+            title: 'Omnibus',
+            author: 'Omnibus Author',
+            series: 'Omnibus Collection',
+            chapterKey: 'number:1',
+            fileName: 'Omnibus - Part 1.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/14!/4/2/1:0)',
+              xpath: null,
+              percentage: 0.68,
+              chapterLabel: 'Chapter 7',
+              localUpdatedAt: '2026-11-10T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: 'old:50:501:2',
+            title: 'Omnibus',
+            author: 'Omnibus Author',
+            series: 'Omnibus Collection',
+            chapterKey: 'number:1',
+            fileName: 'Omnibus - Part 2.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/4!/4/2/1:0)',
+              xpath: null,
+              percentage: 0.25,
+              chapterLabel: 'Chapter 2',
+              localUpdatedAt: '2026-11-11T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'b'.repeat(64),
+      ),
+    );
+
+    const targetCatalog = [
+      {
+        id: 'primary:910:9101',
+        libraryId: 1,
+        seriesId: 910,
+        chapterId: 9101,
+        title: 'Volume 1',
+        author: 'Isuna Hasekura',
+        series: 'Spice and Wolf',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:920:9201',
+        libraryId: 1,
+        seriesId: 920,
+        chapterId: 9201,
+        title: 'Volume 1',
+        author: 'Miya Kazuki',
+        series: 'Ascendance of a Bookworm',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:930:9301',
+        libraryId: 1,
+        seriesId: 930,
+        chapterId: 9301,
+        title: 'The Shadow',
+        author: 'Author Alpha',
+        series: null,
+        chapterKey: null,
+      },
+      {
+        id: 'primary:940:9401',
+        libraryId: 1,
+        seriesId: 940,
+        chapterId: 9401,
+        title: 'The Shadow',
+        author: 'Author Beta',
+        series: null,
+        chapterKey: null,
+      },
+      {
+        id: 'primary:950:9501:91',
+        libraryId: 1,
+        seriesId: 950,
+        chapterId: 9501,
+        fileId: 91,
+        fileName: 'Omnibus - Part 1.epub',
+        title: 'Omnibus',
+        author: 'Omnibus Author',
+        series: 'Omnibus Collection',
+        chapterKey: 'number:1',
+      },
+      {
+        id: 'primary:950:9501:92',
+        libraryId: 1,
+        seriesId: 950,
+        chapterId: 9501,
+        fileId: 92,
+        fileName: 'Omnibus - Part 2.epub',
+        title: 'Omnibus',
+        author: 'Omnibus Author',
+        series: 'Omnibus Collection',
+        chapterKey: 'number:1',
+      },
+    ];
+
+    const remapped = remapReadingNotesBackupForCatalog(
+      crossServerBackup,
+      'primary',
+      targetCatalog,
+      {
+        stageUnmatchedBooks: false,
+      },
+    );
+    expect(remapped.matchedBookCount).toBe(6);
+    expect(remapped.stagedBookCount).toBe(0);
+    expect(remapped.skippedBookCount).toBe(0);
+    expect(remapped.backup.books.map((book) => book.bookId).sort()).toEqual([
+      'primary:910:9101',
+      'primary:920:9201',
+      'primary:930:9301',
+      'primary:940:9401',
+      'primary:950:9501:91',
+      'primary:950:9501:92',
+    ]);
+    expect(
+      remapped.backup.books.find((book) => book.bookId === 'primary:950:9501:91')?.readingState
+        ?.percentage,
+    ).toBe(0.68);
+    expect(
+      remapped.backup.books.find((book) => book.bookId === 'primary:950:9501:92')?.readingState
+        ?.percentage,
+    ).toBe(0.25);
+  });
+
+  it('preserves bookmark chapter and excerpt across JSON backup restore and renders chapter + snippet in Markdown without raw filenames', () => {
+    const legacyBookmark = {
+      id: 'epubcfi(/6/4!/4/2)|OEBPS/Text/ch02.xhtml',
+      cfi: 'epubcfi(/6/4!/4/2)',
+      href: 'OEBPS/Text/ch02.xhtml',
+      percentage: 0.36,
+      label: '36% · ch02.xhtml',
+      savedAt: '2026-09-01T10:00:00.000Z',
+    };
+    const enrichedBookmark = {
+      ...legacyBookmark,
+      chapter: 'Chapter 2: The Archive',
+      excerpt: 'Dust motes hung above the ledger table.',
+      label: 'Favorite ledger scene',
+      savedAt: '2026-09-02T10:00:00.000Z',
+    };
+    const nonCustomEnriched = {
+      id: 'epubcfi(/6/6!/4/2)|OEBPS/Text/ch03.xhtml',
+      cfi: 'epubcfi(/6/6!/4/2)',
+      href: 'OEBPS/Text/ch03.xhtml',
+      percentage: 0.64,
+      label: '64% · ch03.xhtml',
+      chapter: 'Chapter 3: Lantern Watch',
+      excerpt: 'The bell tolled across the canal.',
+      savedAt: '2026-09-03T10:00:00.000Z',
+    };
+
+    const parsed = parseReadingNotesBackup(
+      backup([
+        {
+          bookId: 'server:1:2',
+          title: 'The Archive',
+          author: 'A. Writer',
+          series: null,
+          bookmarks: [enrichedBookmark, nonCustomEnriched],
+          annotations: [],
+        },
+      ]),
+    );
+    expect(parsed.books[0]?.bookmarks).toEqual([enrichedBookmark, nonCustomEnriched]);
+
+    const restore = buildRestorePreferencesUpdate(parsed, {
+      [bookmarksPreferenceKey('server:1:2')]: JSON.stringify([legacyBookmark]),
+    });
+    const restoredBookmarks = JSON.parse(
+      restore.updates.get(bookmarksPreferenceKey('server:1:2')) ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(restoredBookmarks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: legacyBookmark.id,
+          label: 'Favorite ledger scene',
+          chapter: 'Chapter 2: The Archive',
+          excerpt: 'Dust motes hung above the ledger table.',
+        }),
+        expect.objectContaining({
+          id: nonCustomEnriched.id,
+          chapter: 'Chapter 3: Lantern Watch',
+          excerpt: 'The bell tolled across the canal.',
+        }),
+      ]),
+    );
+
+    const markdown = libraryReadingNotesMarkdown(parsed.books);
+    expect(markdown).not.toContain('ch03.xhtml');
+    expect(markdown).toContain('- **Favorite ledger scene** *(Chapter 2: The Archive · 36% ·');
+    expect(markdown).toContain('  > Dust motes hung above the ledger table.');
+    expect(markdown).toContain('- **64% · Chapter 3: Lantern Watch** *(');
+    expect(markdown).toContain('  > The bell tolled across the canal.');
+  });
 });

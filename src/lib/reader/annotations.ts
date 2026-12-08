@@ -8,7 +8,13 @@ import {
   type AnnotationLocationMetadata,
   type StoredAnnotation,
 } from './annotation-records';
-import type { StoredReaderLocation } from './bookmarks';
+import {
+  hasCustomBookmarkLabel,
+  locationLabel,
+  normalizeBookmarkChapter,
+  normalizeBookmarkExcerpt,
+  type StoredReaderLocation,
+} from './bookmarks';
 
 export { formatAnnotationDate, formatAnnotationPercentage, MAX_ANNOTATIONS };
 export type { AnnotationLocationMetadata, StoredAnnotation } from './annotation-records';
@@ -24,6 +30,12 @@ export interface AnnotationFilterOptions {
   query?: string | undefined;
   chapter?: string | undefined;
   noteFilter?: AnnotationNoteFilter | undefined;
+  sortOrder?: AnnotationSortOrder | undefined;
+}
+
+export interface BookmarkFilterOptions {
+  query?: string | undefined;
+  chapter?: string | undefined;
   sortOrder?: AnnotationSortOrder | undefined;
 }
 
@@ -582,19 +594,66 @@ export function sortBookmarksForExport(
     .map((entry) => entry.item);
 }
 
+export function bookmarkChapters(bookmarks: readonly StoredReaderLocation[]): string[] {
+  const ordered = sortBookmarksForExport(bookmarks, 'reading');
+  const seen = new Set<string>();
+  const chapters: string[] = [];
+  for (const bookmark of ordered) {
+    const chapter = normalizeBookmarkChapter(bookmark.chapter);
+    if (chapter && !seen.has(chapter)) {
+      seen.add(chapter);
+      chapters.push(chapter);
+    }
+  }
+  return chapters;
+}
+
+export function filterBookmarks(
+  bookmarks: readonly StoredReaderLocation[],
+  options: BookmarkFilterOptions = {},
+): StoredReaderLocation[] {
+  const sorted = sortBookmarksForExport(bookmarks, options.sortOrder ?? 'reading');
+  const normalizedQuery = options.query?.replace(/\s+/g, ' ').trim().toLowerCase() ?? '';
+  const chapterFilter = options.chapter?.trim() ?? '';
+
+  if (!normalizedQuery && !chapterFilter) {
+    return sorted;
+  }
+
+  return sorted.filter((bookmark) => {
+    const chapter = normalizeBookmarkChapter(bookmark.chapter) ?? '';
+    if (chapterFilter && chapter !== chapterFilter) {
+      return false;
+    }
+    if (normalizedQuery) {
+      const labelMatch = bookmark.label.toLowerCase().includes(normalizedQuery);
+      const chapterMatch = chapter.toLowerCase().includes(normalizedQuery);
+      const excerptMatch = (bookmark.excerpt ?? '').toLowerCase().includes(normalizedQuery);
+      if (!labelMatch && !chapterMatch && !excerptMatch) return false;
+    }
+    return true;
+  });
+}
+
 function formatBookmarkMarkdownItem(
   bookmark: StoredReaderLocation,
   locale?: string,
   resolveBookmarkChapter?: (bookmark: StoredReaderLocation) => string | undefined,
 ): string {
-  const cleanLabel =
-    sanitizeWellFormedUnicode(bookmark.label).replace(/\s+/g, ' ').trim() || 'Bookmark';
-  const metaParts: string[] = [];
-  const chapter = sanitizeWellFormedUnicode(resolveBookmarkChapter?.(bookmark) ?? '')
+  const resolvedChapter = sanitizeWellFormedUnicode(
+    normalizeBookmarkChapter(bookmark.chapter) ?? resolveBookmarkChapter?.(bookmark) ?? '',
+  )
     .replace(/\s+/g, ' ')
     .trim();
-  if (chapter && !cleanLabel.toLowerCase().includes(chapter.toLowerCase())) {
-    metaParts.push(chapter);
+  const isCustomLabel = hasCustomBookmarkLabel(bookmark);
+  const rawLabel =
+    !isCustomLabel && resolvedChapter
+      ? locationLabel(bookmark.percentage, bookmark.href, 'current page', resolvedChapter)
+      : bookmark.label;
+  const cleanLabel = sanitizeWellFormedUnicode(rawLabel).replace(/\s+/g, ' ').trim() || 'Bookmark';
+  const metaParts: string[] = [];
+  if (resolvedChapter && !cleanLabel.toLowerCase().includes(resolvedChapter.toLowerCase())) {
+    metaParts.push(resolvedChapter);
   }
   const progress = formatAnnotationPercentage(bookmark.percentage);
   if (progress && !cleanLabel.includes(progress)) {
@@ -604,7 +663,12 @@ function formatBookmarkMarkdownItem(
   if (localDate) {
     metaParts.push(localDate);
   }
-  return metaParts.length > 0 ? `- ${cleanLabel} (*${metaParts.join(' · ')}*)` : `- ${cleanLabel}`;
+  const line =
+    metaParts.length > 0 ? `- ${cleanLabel} (*${metaParts.join(' · ')}*)` : `- ${cleanLabel}`;
+  const cleanExcerpt = sanitizeWellFormedUnicode(normalizeBookmarkExcerpt(bookmark.excerpt) ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleanExcerpt ? `${line}\n  > ${cleanExcerpt}` : line;
 }
 
 function appendBookmarksMarkdownSection(
