@@ -69,6 +69,7 @@ import {
   ReaderSession,
   parseCfiSpineIndex,
   registerEpubSpineSanitizer,
+  resolveReaderHardwareAction,
   resolveReaderKeyboardAction,
   resolveReaderSwipeAction,
   resolveReaderTapZone,
@@ -5006,6 +5007,7 @@ describe('ReaderSession', () => {
       { progressBar: false },
       { keepAwake: true },
       { volumeButtons: true },
+      { invertHardwareButtons: true },
     ] satisfies Array<Partial<Appearance>>) {
       current = { ...current, ...patch };
       session.applyAppearance(current);
@@ -5016,6 +5018,15 @@ describe('ReaderSession', () => {
     expect(mockRendition.getContents).not.toHaveBeenCalled();
     expect(mockRendition.display).not.toHaveBeenCalled();
     session.destroy();
+  });
+
+  it('inverts hardware page-turn directions only when invert is enabled', () => {
+    expect(resolveReaderHardwareAction('previous')).toBe('previous');
+    expect(resolveReaderHardwareAction('next')).toBe('next');
+    expect(resolveReaderHardwareAction('previous', false)).toBe('previous');
+    expect(resolveReaderHardwareAction('next', false)).toBe('next');
+    expect(resolveReaderHardwareAction('previous', true)).toBe('next');
+    expect(resolveReaderHardwareAction('next', true)).toBe('previous');
   });
 
   it('defers CFI preservation until pending user navigation settles', async () => {

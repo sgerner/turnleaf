@@ -1529,7 +1529,7 @@ describe('ReaderSession XPath restoration', () => {
     }
   });
 
-  it('opens continuous vertical scroll mode, unlocks vertical scrolling, reports user scroll relocations as page origin, and scrolls on next/previous', async () => {
+  it('opens continuous vertical scroll mode, unlocks vertical scrolling, reports real epubjs scrolled location ranges without premature completion, flushes dirty scroll synchronously, and scrolls on next/previous', async () => {
     const host = document.createElement('div');
     const container = document.createElement('div');
     container.className = 'epub-container';
@@ -1546,7 +1546,13 @@ describe('ReaderSession XPath restoration', () => {
     host.appendChild(container);
     document.body.appendChild(host);
 
-    const reported: Array<{ cfi: string; origin: string }> = [];
+    const reported: Array<{
+      cfi: string;
+      origin: string;
+      pageCount: number;
+      percentage: number;
+      atLinearEnd: boolean | undefined;
+    }> = [];
     const session = new ReaderSession('book.epub');
     try {
       await session.open(
@@ -1556,7 +1562,13 @@ describe('ReaderSession XPath restoration', () => {
         null,
         { ...defaultAppearance, flow: 'scrolled' },
         (loc, origin) => {
-          reported.push({ cfi: loc.cfi, origin });
+          reported.push({
+            cfi: loc.cfi,
+            origin,
+            pageCount: loc.pageCount,
+            percentage: loc.percentage,
+            atLinearEnd: loc.atLinearEnd,
+          });
         },
         vi.fn(),
       );
@@ -1575,7 +1587,7 @@ describe('ReaderSession XPath restoration', () => {
       container.dispatchEvent(new Event('scroll'));
       expect(container.scrollTop).toBe(420);
 
-      // Relocation triggered by user scrolling reports origin 'page' so progress & Kavita sync update
+      // Real epubjs@0.3.93 scrolledLocation emits multi-page ranges (e.g. pages: [2, 3])
       const relocatedHandler = mockRendition.on.mock.calls.find(
         (call) => call[0] === 'relocated',
       )?.[1] as ((location: Location) => void) | undefined;
@@ -1592,14 +1604,99 @@ describe('ReaderSession XPath restoration', () => {
         end: {
           href: 'chapter-one.xhtml',
           index: 0,
-          cfi: nextCfi,
-          displayed: { page: 2, total: 5 },
+          cfi: 'epubcfi(/6/2!/4/6/1:0)',
+          displayed: { page: 3, total: 5 },
         },
       } as unknown as Location);
 
-      expect(reported.at(-1)).toEqual({ cfi: nextCfi, origin: 'page' });
+      // Mid-book scrolled chapter keeps divisor === 1 (pageCount === 5, not 3) and origin 'page'
+      expect(reported.at(-1)).toMatchObject({
+        cfi: nextCfi,
+        origin: 'page',
+        pageCount: 5,
+        atLinearEnd: false,
+      });
+
+      // 2-screen final chapter at scrollTop = 0px emits pages: [1, 2] -> must NOT report atLinearEnd
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1200 });
+      container.scrollTop = 0;
+      const finalStartCfi = 'epubcfi(/6/8!/4/2/1:0)';
+      relocatedHandler?.({
+        start: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: finalStartCfi,
+          displayed: { page: 1, total: 2 },
+        },
+        end: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: 'epubcfi(/6/8!/4/4/1:0)',
+          displayed: { page: 2, total: 2 },
+        },
+      } as unknown as Location);
+      expect(reported.at(-1)).toMatchObject({
+        cfi: finalStartCfi,
+        pageCount: 2,
+        atLinearEnd: false,
+      });
+      expect(reported.at(-1)!.percentage).toBeLessThan(1);
+
+      // 3-screen final chapter at scrollTop = 1px emits pages: [2, 3] -> must NOT report atLinearEnd
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 1800 });
+      container.scrollTop = 1;
+      const finalPx1Cfi = 'epubcfi(/6/8!/4/4/1:0)';
+      relocatedHandler?.({
+        start: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: finalPx1Cfi,
+          displayed: { page: 2, total: 3 },
+        },
+        end: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: 'epubcfi(/6/8!/4/6/1:0)',
+          displayed: { page: 3, total: 3 },
+        },
+      } as unknown as Location);
+      expect(reported.at(-1)).toMatchObject({
+        cfi: finalPx1Cfi,
+        pageCount: 3,
+        atLinearEnd: false,
+      });
+      expect(reported.at(-1)!.percentage).toBeLessThan(1);
+
+      // Scrolling to bottom and calling flushPendingNavigation() before epub.js debounce fires
+      // resolves live location synchronously and reports origin 'page' with atLinearEnd: true
+      container.scrollTop = 1200;
+      container.dispatchEvent(new Event('scroll'));
+      const flushedBottomCfi = 'epubcfi(/6/8!/4/8/1:0)';
+      mockRendition.currentLocation.mockReturnValueOnce({
+        start: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: flushedBottomCfi,
+          displayed: { page: 3, total: 3 },
+        },
+        end: {
+          href: 'chapter-four.xhtml',
+          index: 3,
+          cfi: flushedBottomCfi,
+          displayed: { page: 3, total: 3 },
+        },
+      } as unknown as Location);
+      session.flushPendingNavigation();
+      expect(reported.at(-1)).toMatchObject({
+        cfi: flushedBottomCfi,
+        origin: 'page',
+        atLinearEnd: true,
+        percentage: 1,
+      });
 
       // next() and previous() scroll vertically instead of calling rendition.next()/prev()
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 3000 });
+      container.scrollTop = 420;
       mockRendition.next.mockClear();
       mockRendition.prev.mockClear();
       await session.next();
