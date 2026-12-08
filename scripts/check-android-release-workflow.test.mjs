@@ -31,7 +31,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
   it('rejects regressions in master/tag/workflow_run guards, bundle staging, or OIDC pins', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 15,
+      checkedCount: 16,
       violations: [],
     });
 
@@ -109,7 +109,10 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '      - name: Confirm release revision is current master\n',
     );
     const preflightStart = validRelease.indexOf('      - name: Check for existing release\n');
-    const nextStepStart = validRelease.indexOf('      - name: Set up Node.js\n', preflightStart);
+    const nextStepStart = validRelease.indexOf(
+      '      - name: Check shipping release inputs\n',
+      preflightStart,
+    );
     const preflightBeforeMasterCheck = [
       validRelease.slice(0, earlyMasterStart).trimEnd(),
       validRelease.slice(preflightStart, nextStepStart).trimEnd(),
@@ -119,13 +122,20 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     expect(
       auditWorkflowContent(preflightBeforeMasterCheck, '.github/workflows/android-release.yml')
         .violations,
-    ).toEqual([
-      expect.objectContaining({
-        reason: expect.stringContaining(
-          'confirm TESTED_REVISION matches refs/heads/master before running repository tooling',
-        ),
-      }),
-    ]);
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          reason: expect.stringContaining(
+            'confirm TESTED_REVISION matches refs/heads/master before running repository tooling',
+          ),
+        }),
+        expect.objectContaining({
+          reason: expect.stringContaining(
+            'build-release-apk must run actions/setup-node after confirm_current_master and before github-release.mjs preflight',
+          ),
+        }),
+      ]),
+    );
 
     // Omitted bundle-path staging to release-payload/app-release.apk.intoto.jsonl
     const missingBundleStage = validRelease.replace(
@@ -406,7 +416,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
     expect(validRelease).toContain('until gh attestation verify "release-payload/app-release.apk"');
     expect(validRelease).toContain('--bundle "release-payload/app-release.apk.intoto.jsonl"');
     expect(auditWorkflowContent(validRelease, '.github/workflows/android-release.yml')).toEqual({
-      checkedCount: 15,
+      checkedCount: 16,
       violations: [],
     });
   });
@@ -629,6 +639,8 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
       '        with: { ref: "${{ needs.build-release-apk.outputs.tested_revision }}", persist-credentials: false }',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with: { node-version-file: .nvmrc }',
       '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
       '        with: { name: turnleaf-release, path: release-payload }',
       '      - name: Verify release provenance',
@@ -820,6 +832,8 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       '    steps:',
       '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
       '        with: { ref: "${{ needs.build-release-apk.outputs.tested_revision }}", persist-credentials: false }',
+      '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0',
+      '        with: { node-version-file: .nvmrc }',
       '      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2',
       '        with: { name: turnleaf-release, path: release-payload }',
       '      - name: Verify release provenance',
