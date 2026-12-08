@@ -1484,7 +1484,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
       const withLine = getEntryLine(withEntry);
       const withOriginLine = rawWithNode.type === 'alias' ? withLine : withEntry.originLine;
       for (const field of collectMappingEntries(unwrappedWith.node, aliasCtx, withOriginLine)) {
-        const scalar = readAnyScalarString(field, aliasCtx);
+        const scalar = readScalarValue(field, aliasCtx);
         withMap.set(field.keyName, {
           value: scalar?.value ?? null,
           line: scalar?.line ?? getEntryLine(field, withLine),
@@ -2095,7 +2095,7 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
       if (isWorkflowJob && !hasContainer && expectedNodeVersion !== null && !hasSetupNode) {
         const runEntry = stepEntries.find((candidate) => candidate.keyName === 'run');
-        const runScalar = readAnyScalarString(runEntry, aliasCtx);
+        const runScalar = readScalarValue(runEntry, aliasCtx);
         if (runScalar && stepInvokesNodeRuntime(runScalar.value)) {
           violations.push({
             filePath,

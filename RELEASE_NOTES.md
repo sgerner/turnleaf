@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(ci): reuse shared workflow YAML parsers for nvmrc validators
+- chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
 - fix: spool Android exports in native cache with SAF JSON import

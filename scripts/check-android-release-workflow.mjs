@@ -732,7 +732,7 @@ export function auditAndroidReleaseWorkflow(content, filePath = '<workflow>', op
         /\bis_current=false\b/.test(buildSteps[earlyMasterIndex].run ?? '');
       if (earlyMasterUsesSkipOutput) {
         const setupOrClauses = buildSetupNodeStep.ifCondition
-          ? splitTopLevelOrClauses(buildSetupNodeStep.ifCondition)
+          ? splitTopLevelLogicalClauses(buildSetupNodeStep.ifCondition, '||')
           : null;
         if (
           !buildSetupNodeStep.ifCondition ||
