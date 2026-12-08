@@ -8,6 +8,7 @@ import {
   buildBlockExcerptSegments,
   clipReaderSearchExcerpt,
   compareSearchCfis,
+  createChapterSearchMatchIndex,
   normalizeReaderSearchQuery,
   searchSectionDocument,
   searchSectionMatches,
@@ -1847,5 +1848,94 @@ describe('reader search helpers', () => {
     } finally {
       session.destroy();
     }
+  });
+
+  it('keeps createChapterSearchMatchIndex and searchSectionMatches in parity for counts, Unicode offsets, aborts, and cursors', () => {
+    const doc = parseXhtml(
+      `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p>🧭 First o\uFB03ce match and <em>off</em><span>ice</span> second match.</p>
+        <p>İİİ İstanbul o\uFB03ce third match with soft\u00ADhyphen o\uFB03ce fourth match.</p>
+      </body></html>`,
+    );
+    const build = cfiBuilder('/6/2[parity]');
+
+    // 1. Match count, CFI, excerpt, and highlighted segment parity across Unicode ligatures and case expansion
+    const fullBatch = searchSectionMatches(doc, 'office', build, { includeSegments: true });
+    const chapterIndex = createChapterSearchMatchIndex(doc, 'office', build);
+
+    expect(chapterIndex.getMatchCount()).toBe(fullBatch.matches.length);
+    expect(fullBatch.matches).toHaveLength(4);
+
+    const indexedMatches = Array.from({ length: chapterIndex.getMatchCount() }, (_, idx) => {
+      const selection = chapterIndex.materializeMatchAt(idx);
+      expect(selection).not.toBeNull();
+      return selection!.match;
+    });
+    expect(indexedMatches).toEqual(fullBatch.matches);
+
+    // 2. Partial multi-letter NFKC ligature clamping parity
+    for (const partialQuery of ['off', 'ffi', 'ice']) {
+      const batch = searchSectionMatches(doc, partialQuery, build, { includeSegments: true });
+      const idx = createChapterSearchMatchIndex(doc, partialQuery, build);
+      expect(idx.getMatchCount(), partialQuery).toBe(batch.matches.length);
+      for (let i = 0; i < batch.matches.length; i += 1) {
+        const materialized = idx.materializeMatchAt(i);
+        expect(materialized?.match, `${partialQuery}[${i}]`).toEqual(batch.matches[i]);
+        const range = new EpubCFI(materialized!.match.cfi).toRange(doc);
+        expect(range, `${partialQuery}[${i}]`).not.toBeNull();
+        expect(range!.toString().length, `${partialQuery}[${i}]`).toBeGreaterThan(0);
+      }
+    }
+
+    // 3. Cursor batch resumption covers the exact same matches as createChapterSearchMatchIndex
+    const paginated: typeof fullBatch.matches = [];
+    let cursor = null;
+    for (let page = 0; page < 4; page += 1) {
+      const batch = searchSectionMatches(doc, 'office', build, {
+        limit: 2,
+        includeSegments: true,
+        cursor,
+      });
+      paginated.push(...batch.matches);
+      if (!batch.hasMore) {
+        expect(batch.nextCursor).toBeNull();
+        break;
+      }
+      expect(batch.nextCursor).not.toBeNull();
+      cursor = batch.nextCursor;
+    }
+    expect(paginated).toEqual(indexedMatches);
+
+    // 4. Pre-aborted AbortSignal throws AbortError identically in both paths
+    const preAborted = new AbortController();
+    preAborted.abort();
+    expect(() => createChapterSearchMatchIndex(doc, 'office', build, preAborted.signal)).toThrow(
+      expect.objectContaining({ name: 'AbortError' }),
+    );
+    expect(() => searchSectionMatches(doc, 'office', build, { signal: preAborted.signal })).toThrow(
+      expect.objectContaining({ name: 'AbortError' }),
+    );
+
+    // 5. Mid-materialization abort in createChapterSearchMatchIndex and mid-scan abort in searchSectionMatches
+    const stepAbort = new AbortController();
+    const abortingCfi = vi.fn((range: Range) => {
+      stepAbort.abort();
+      return build(range);
+    });
+    const abortableIndex = createChapterSearchMatchIndex(doc, 'office', abortingCfi);
+    expect(() => abortableIndex.materializeMatchAt(0, 'next', stepAbort.signal)).toThrow(
+      expect.objectContaining({ name: 'AbortError' }),
+    );
+    expect(abortingCfi).toHaveBeenCalledTimes(1);
+
+    const scanAbort = new AbortController();
+    const abortingScanCfi = vi.fn((range: Range) => {
+      scanAbort.abort();
+      return build(range);
+    });
+    expect(() =>
+      searchSectionMatches(doc, 'office', abortingScanCfi, { signal: scanAbort.signal }),
+    ).toThrow(expect.objectContaining({ name: 'AbortError' }));
+    expect(abortingScanCfi).toHaveBeenCalledTimes(1);
   });
 });

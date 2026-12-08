@@ -148,12 +148,25 @@ public final class TurnleafReaderChromePlugin: CAPPlugin, CAPBridgedPlugin {
 final class TurnleafVolumeButtonsController {
     static let shared = TurnleafVolumeButtonsController()
 
+    private static let minActiveVolume: Float = 0.0625
+    private static let maxActiveVolume: Float = 0.9375
+    private static let deltaThreshold: Float = 0.01
+
     private weak var bridge: CAPBridgeProtocol?
     private weak var volumeView: MPVolumeView?
     private var volumeObservation: NSKeyValueObservation?
+    private var didBecomeActiveObserver: NSObjectProtocol?
     private var lastVolume: Float = AVAudioSession.sharedInstance().outputVolume
+    private var savedUserVolume: Float?
     fileprivate var enabled = false
     private var suppressing = false
+    private var suppressionToken = 0
+
+    deinit {
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+        }
+    }
 
     func attach(to bridge: CAPBridgeProtocol?) {
         self.bridge = bridge
@@ -171,23 +184,84 @@ final class TurnleafVolumeButtonsController {
         }
     }
 
+    private static func clampedVolume(_ value: Float) -> Float {
+        min(maxActiveVolume, max(minActiveVolume, value))
+    }
+
     private func startObserving() {
         guard volumeObservation == nil, let bridge else { return }
         configureAudioSession()
         installHiddenVolumeView(in: bridge)
-        lastVolume = AVAudioSession.sharedInstance().outputVolume
+        let currentVolume = AVAudioSession.sharedInstance().outputVolume
+        savedUserVolume = currentVolume
+        let targetVolume = Self.clampedVolume(currentVolume)
+        lastVolume = targetVolume
         volumeObservation = AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { [weak self] _, change in
             guard let self, let newVolume = change.newValue else { return }
-            self.handleVolumeChange(to: newVolume)
+            if Thread.isMainThread {
+                self.handleVolumeChange(to: newVolume)
+            } else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.handleVolumeChange(to: newVolume)
+                }
+            }
+        }
+        if didBecomeActiveObserver == nil {
+            didBecomeActiveObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleDidBecomeActive()
+            }
+        }
+        if abs(targetVolume - currentVolume) > 0.001 {
+            restoreVolume(to: targetVolume)
+        }
+    }
+
+    private func handleDidBecomeActive() {
+        guard enabled, volumeObservation != nil else { return }
+        configureAudioSession()
+        let currentVolume = AVAudioSession.sharedInstance().outputVolume
+        if savedUserVolume == nil || abs(currentVolume - lastVolume) > Self.deltaThreshold {
+            savedUserVolume = currentVolume
+        }
+        let targetVolume = Self.clampedVolume(currentVolume)
+        lastVolume = targetVolume
+        if abs(targetVolume - currentVolume) > 0.001 {
+            restoreVolume(to: targetVolume)
         }
     }
 
     private func stopObserving() {
         volumeObservation?.invalidate()
         volumeObservation = nil
-        volumeView?.removeFromSuperview()
-        volumeView = nil
+        if let didBecomeActiveObserver {
+            NotificationCenter.default.removeObserver(didBecomeActiveObserver)
+            self.didBecomeActiveObserver = nil
+        }
+        suppressionToken += 1
         suppressing = false
+
+        let volumeToRestore = savedUserVolume
+        savedUserVolume = nil
+        let existingView = volumeView
+        volumeView = nil
+
+        if let volumeToRestore,
+           abs(volumeToRestore - AVAudioSession.sharedInstance().outputVolume) > 0.001,
+           let slider = existingView?.subviews.compactMap({ $0 as? UISlider }).first {
+            let clampedRestore = max(0, min(1, volumeToRestore))
+            slider.setValue(clampedRestore, animated: false)
+            slider.sendActions(for: .valueChanged)
+            lastVolume = clampedRestore
+            DispatchQueue.main.async {
+                existingView?.removeFromSuperview()
+            }
+        } else {
+            existingView?.removeFromSuperview()
+        }
     }
 
     private func configureAudioSession() {
@@ -210,13 +284,17 @@ final class TurnleafVolumeButtonsController {
 
     private func handleVolumeChange(to newVolume: Float) {
         guard enabled, !suppressing else {
+            return
+        }
+        guard UIApplication.shared.applicationState == .active else {
+            savedUserVolume = newVolume
             lastVolume = newVolume
             return
         }
 
-        let previousVolume = lastVolume
+        let previousVolume = Self.clampedVolume(lastVolume)
         let delta = newVolume - lastVolume
-        guard abs(delta) > 0.01 else {
+        guard abs(delta) > Self.deltaThreshold else {
             lastVolume = newVolume
             return
         }
@@ -224,7 +302,7 @@ final class TurnleafVolumeButtonsController {
         let direction = delta > 0 ? "previous" : "next"
         emit(direction: direction)
         lastVolume = previousVolume
-        restoreVolume(to: max(0, min(1, previousVolume)))
+        restoreVolume(to: previousVolume)
     }
 
     private func emit(direction: String) {
@@ -236,13 +314,23 @@ final class TurnleafVolumeButtonsController {
     }
 
     private func restoreVolume(to target: Float) {
-        guard let slider = volumeSlider else { return }
+        let clampedTarget = max(0, min(1, target))
+        suppressionToken += 1
+        let token = suppressionToken
         suppressing = true
         DispatchQueue.main.async { [weak self] in
-            slider.setValue(target, animated: false)
+            guard let self else { return }
+            guard let slider = self.volumeSlider else {
+                if self.suppressionToken == token {
+                    self.suppressing = false
+                }
+                return
+            }
+            slider.setValue(clampedTarget, animated: false)
             slider.sendActions(for: .valueChanged)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                self?.suppressing = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                guard let self, self.suppressionToken == token else { return }
+                self.suppressing = false
             }
         }
     }

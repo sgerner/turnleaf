@@ -32,6 +32,7 @@
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
+    resolveReaderHardwareAction,
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
     resolveReaderSwipeAction,
@@ -1640,6 +1641,7 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
+    commitPendingJumpExcursion();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -7317,7 +7319,7 @@
     if (destroyed || !appearance.volumeButtons || hasOpenReaderPanel()) return;
     const direction = readHardwareButtonDirection(event);
     if (direction) {
-      void turn(direction);
+      void turn(resolveReaderHardwareAction(direction, appearance.invertHardwareButtons));
     }
   }
 
@@ -7458,7 +7460,7 @@
       return;
     }
     if (hasInteractiveReaderFocus(null, viewport)) return;
-    void turn(direction);
+    void turn(resolveReaderHardwareAction(direction, appearance.invertHardwareButtons));
   }
 
   function activeReaderModal(): { panel: HTMLElement | null; close: () => void } | null {
@@ -7598,11 +7600,23 @@
       hasSelection: selectedText !== null,
       direction: activeDirection,
       axis: activeAxis,
+      flow: appearance.flow,
       container: viewport,
     });
     if (!action) return;
     event.preventDefault();
     if (action === 'clear-selection') return;
+    if (
+      action === 'scroll-line-down' ||
+      action === 'scroll-line-up' ||
+      action === 'scroll-page-down' ||
+      action === 'scroll-page-up' ||
+      action === 'scroll-start' ||
+      action === 'scroll-end'
+    ) {
+      session?.scrollContinuous?.(action, { repeat: event.repeat });
+      return;
+    }
     if (event.repeat) return;
     void turn(action);
   }
@@ -8921,6 +8935,16 @@
                     updateAppearance({ volumeButtons: event.currentTarget.checked })}
                 />
                 {t('reader.appearance.volumeButtons')}
+              </label>
+              <label class="mt-4 flex min-h-12 items-center gap-3">
+                <input
+                  class="checkbox shrink-0"
+                  type="checkbox"
+                  checked={appearance.invertHardwareButtons}
+                  onchange={(event) =>
+                    updateAppearance({ invertHardwareButtons: event.currentTarget.checked })}
+                />
+                {t('reader.appearance.invertHardwareButtons')}
               </label>
             {/if}
           </DialogShell>
@@ -10478,8 +10502,8 @@
     --reader-progress-height: 0.375rem;
   }
 
-  .reader-shell[data-axis='vertical'],
-  .reader-shell[data-axis='vertical'] .reader-top-reveal {
+  .reader-shell[data-axis='vertical']:not([data-flow='scrolled']),
+  .reader-shell[data-axis='vertical']:not([data-flow='scrolled']) .reader-top-reveal {
     touch-action: pan-x;
   }
 

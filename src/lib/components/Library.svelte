@@ -10779,6 +10779,12 @@
   async function fenceAndDrainActiveConnection(options?: {
     preserveConfirm?: boolean;
   }): Promise<void> {
+    if (flushReaderBeforeSync) {
+      flushReaderBeforeSync();
+      if (hasPendingLocalProgress()) {
+        await waitForPendingLocalProgress();
+      }
+    }
     connectionGeneration += 1;
     transitioningConnection = true;
     activeDownloadController?.abort();
