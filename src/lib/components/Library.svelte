@@ -11474,22 +11474,79 @@
 
   async function refreshBooksAfterNotesBackupRestore(
     session: NotesBackupSettingsSession,
+    matchedBookIds: readonly string[],
+    restoredBooks: readonly RestoredBackupBookSummary[],
   ): Promise<boolean> {
-    const latestBooks = await getBooks(session.serverId, { includeDescription: false });
+    if (matchedBookIds.length === 0) return true;
+    const matchedIdSet = new SvelteSet(matchedBookIds);
+    const restoredById = new SvelteMap<string, RestoredBackupBookSummary>();
+    for (const entry of restoredBooks) {
+      restoredById.set(entry.bookId, entry);
+    }
+    const presentIds = new SvelteSet<string>();
+    let changedInMemory = false;
+    const nextBooks = books.map((item) => {
+      presentIds.add(item.id);
+      if (!matchedIdSet.has(item.id)) return item;
+      const restored = restoredById.get(item.id);
+      const nextPercentage =
+        restored?.restoredPosition && typeof restored.readingPercentage === 'number'
+          ? restored.readingPercentage
+          : item.localPercentage;
+      const nextActiveLocator =
+        restored?.restoredPosition && typeof restored.readingPercentage === 'number'
+          ? restored.readingPercentage < 1
+          : item.hasActiveLocator;
+      if (
+        !item.hasLocalData ||
+        nextPercentage !== item.localPercentage ||
+        nextActiveLocator !== item.hasActiveLocator
+      ) {
+        changedInMemory = true;
+        return {
+          ...item,
+          hasLocalData: true,
+          ...(nextPercentage !== undefined ? { localPercentage: nextPercentage } : {}),
+          ...(nextActiveLocator !== undefined ? { hasActiveLocator: nextActiveLocator } : {}),
+        };
+      }
+      return item;
+    });
+    if (changedInMemory) {
+      books = nextBooks;
+    }
+    const missingIds = matchedBookIds.filter((id) => !presentIds.has(id));
+    if (missingIds.length === 0) return true;
+    const fetchedBooks = await getBooks(session.serverId, {
+      ids: missingIds,
+      includeDescription: false,
+    });
     if (!isCurrentNotesBackupSettingsSession(session)) return false;
-    const existingDescriptions = new Map(
-      books
-        .filter((item) => item.descriptionHtml !== null)
-        .map((item) => [item.id, item.descriptionHtml]),
-    );
-    books = mergeConcurrentDownloads(
-      latestBooks.map((item) => {
-        const cachedDescription = existingDescriptions.get(item.id);
-        return cachedDescription !== undefined && item.descriptionHtml === null
+    if (fetchedBooks.length === 0) return true;
+    const existingDescriptions = new SvelteMap<string, string | null>();
+    for (const item of books) {
+      if (item.descriptionHtml !== null) {
+        existingDescriptions.set(item.id, item.descriptionHtml);
+      }
+    }
+    const fetchedById = new SvelteMap<string, BookRecord>();
+    for (const item of fetchedBooks) {
+      const cachedDescription = existingDescriptions.get(item.id);
+      fetchedById.set(
+        item.id,
+        cachedDescription !== undefined && item.descriptionHtml === null
           ? { ...item, descriptionHtml: cachedDescription }
-          : item;
-      }),
-    );
+          : item,
+      );
+    }
+    const merged: BookRecord[] = books.map((item) => fetchedById.get(item.id) ?? item);
+    const mergedIds = new SvelteSet(merged.map((item) => item.id));
+    for (const item of fetchedById.values()) {
+      if (!mergedIds.has(item.id)) {
+        merged.push(item);
+      }
+    }
+    books = mergeConcurrentDownloads(merged);
     return true;
   }
 
@@ -11504,6 +11561,18 @@
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
+    const hydratedById = new SvelteMap<string, BookRecord>();
+    if (!localAccessBlocked) {
+      for (const source of [seededBooks, books]) {
+        for (const book of source) {
+          if (book.serverId === session.serverId) {
+            hydratedById.set(book.id, book);
+          }
+        }
+      }
+    }
+    const hydratedCatalogBooks = [...hydratedById.values()];
+    let matchedBookIds: readonly string[] = [];
     const {
       matchedBookCount,
       stagedBookCount,
@@ -11514,7 +11583,14 @@
       backup,
       session.serverId,
       () => isCurrentNotesBackupSettingsSession(session),
-      { stageUnmatchedBooks: options.stageUnmatchedBooks, includeSummary: true },
+      {
+        stageUnmatchedBooks: options.stageUnmatchedBooks,
+        includeSummary: true,
+        ...(hydratedCatalogBooks.length > 0 ? { catalogBooks: hydratedCatalogBooks } : {}),
+        onMatchedBookIds: (bookIds) => {
+          matchedBookIds = bookIds;
+        },
+      },
     );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
@@ -11526,7 +11602,11 @@
       return;
     }
     if (matchedBookCount > 0 && !localAccessBlocked) {
-      const refreshed = await refreshBooksAfterNotesBackupRestore(session);
+      const refreshed = await refreshBooksAfterNotesBackupRestore(
+        session,
+        matchedBookIds,
+        restoredBooks,
+      );
       if (!refreshed) return;
     }
     notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
