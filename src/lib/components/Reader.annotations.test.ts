@@ -1111,4 +1111,171 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
   });
+
+  it('captures chapter and visible page snippet when bookmarking, backfills legacy marks without overwriting custom names, and supports search/sort/chapter filters in #reader-bookmarks', async () => {
+    const legacyBookmarks = JSON.stringify([
+      {
+        id: 'epubcfi(/6/6!/4/2/1:0)|ch3.xhtml',
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        href: 'ch3.xhtml',
+        percentage: 0.72,
+        label: '72% · ch3.xhtml',
+        savedAt: '2026-04-01T10:00:00.000Z',
+      },
+      {
+        id: 'epubcfi(/6/2!/4/2/1:0)|ch1.xhtml',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'ch1.xhtml',
+        percentage: 0.12,
+        label: 'My custom arrival note',
+        savedAt: '2026-04-02T10:00:00.000Z',
+      },
+    ]);
+    const legacyHistory = JSON.stringify([
+      {
+        id: 'epubcfi(/6/4!/4/2/1:0)|ch2.xhtml',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'ch2.xhtml',
+        percentage: 0.41,
+        label: '41% · ch2.xhtml',
+        savedAt: '2026-04-03T10:00:00.000Z',
+      },
+    ]);
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([
+        ['readerBookmarks:book-rich-marks', legacyBookmarks],
+        ['readerHistory:book-rich-marks', legacyHistory],
+      ]),
+    );
+    mocks.getVisiblePassagesImpl.mockReturnValue([
+      {
+        cfi: 'epubcfi(/6/4!/4/4/1:0)',
+        text: 'Lanterns swayed gently above the wet cobblestone quay.',
+      },
+    ]);
+
+    const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-rich-marks',
+        title: 'Harbor Chronicles',
+        author: 'N. K. Author',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // Relocate to Chapter 2 and save a new bookmark via the corner ribbon
+    mocks.getHandlers()!.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/4/1:0)',
+        endCfi: 'epubcfi(/6/4!/4/8/1:0)',
+        href: 'ch2.xhtml',
+        xpath: null,
+        percentage: 0.45,
+        spineIndex: 1,
+        pageIndex: 1,
+        pageCount: 6,
+      },
+      'page',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    const bookmarkBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Bookmark this page"]',
+    );
+    expect(bookmarkBtn).not.toBeNull();
+    bookmarkBtn!.click();
+    await settle();
+
+    // Open Marks sheet
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+
+    const dialog = target.querySelector<HTMLElement>('#reader-bookmarks')!;
+    expect(dialog).not.toBeNull();
+
+    // Verify backfilled legacy mark preserved custom name and resolved chapter titles without raw filenames
+    const cardTexts = Array.from(
+      dialog.querySelectorAll<HTMLElement>('li[data-bookmark-index]'),
+    ).map((el) => el.textContent ?? '');
+    expect(cardTexts).toHaveLength(3);
+    // Default sort is reading order: ch1 -> ch2 -> ch3
+    expect(cardTexts[0]).toContain('Chapter 1: Arrival');
+    expect(cardTexts[0]).toContain('My custom arrival note');
+    expect(cardTexts[1]).toContain('Chapter 2: Lanterns');
+    expect(cardTexts[1]).toContain('Lanterns swayed gently above the wet cobblestone quay.');
+    expect(cardTexts[2]).toContain('Chapter 3: Departure');
+    expect(cardTexts[2]).not.toContain('ch3.xhtml');
+
+    // Recent locations should also display resolved chapter title rather than raw ch2.xhtml
+    const historyButtons = Array.from(
+      dialog.querySelectorAll<HTMLButtonElement>(
+        '[aria-labelledby="reader-history-list-title"] button',
+      ),
+    ).map((el) => el.textContent ?? '');
+    expect(historyButtons.some((text) => text.includes('Chapter 2: Lanterns'))).toBe(true);
+    expect(historyButtons.some((text) => text.includes('ch2.xhtml'))).toBe(false);
+
+    // Search by snippet text filters to Chapter 2 bookmark
+    const searchInput = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(searchInput).not.toBeNull();
+    searchInput.value = 'cobblestone';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await settle();
+
+    const searchedCards = dialog.querySelectorAll('li[data-bookmark-index]');
+    expect(searchedCards).toHaveLength(1);
+    expect(searchedCards[0]!.textContent).toContain('Chapter 2: Lanterns');
+
+    // Copy Markdown exports only the filtered subset
+    const copyBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Copy filtered Markdown (1)',
+    )!;
+    copyBtn.click();
+    await settle();
+    expect(writeText).toHaveBeenCalledOnce();
+    const filteredMd = writeText.mock.calls[0]![0];
+    expect(filteredMd).toContain('Chapter 2: Lanterns');
+    expect(filteredMd).toContain('  > Lanterns swayed gently above the wet cobblestone quay.');
+    expect(filteredMd).not.toContain('Chapter 3: Departure');
+
+    // Clear filters restores all 3 bookmarks
+    const clearBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Clear filters',
+    )!;
+    clearBtn.click();
+    await settle();
+    expect(dialog.querySelectorAll('li[data-bookmark-index]')).toHaveLength(3);
+
+    // Toggle sort order to newest-first puts newly saved Chapter 2 bookmark first
+    const sortSelect = dialog.querySelector<HTMLSelectElement>('select[aria-label="Sort order"]')!;
+    sortSelect.value = 'newest';
+    sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    const newestCards = Array.from(dialog.querySelectorAll<HTMLElement>('li[data-bookmark-index]'));
+    expect(newestCards[0]!.textContent).toContain('Chapter 2: Lanterns');
+
+    // Chapter filter narrows to Chapter 3
+    const chapterSelect = dialog.querySelector<HTMLSelectElement>('select[aria-label="Chapter"]')!;
+    chapterSelect.value = 'Chapter 3: Departure';
+    chapterSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    const ch3Cards = dialog.querySelectorAll('li[data-bookmark-index]');
+    expect(ch3Cards).toHaveLength(1);
+    expect(ch3Cards[0]!.textContent).toContain('Chapter 3: Departure');
+  });
 });

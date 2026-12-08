@@ -1,5 +1,6 @@
 import type { BookRecord } from '../database/database';
 import { t } from '../i18n/index.svelte';
+import { formatBookFileSize } from '../library/book-size';
 
 export type BookLabelTarget = Pick<
   BookRecord,
@@ -14,7 +15,8 @@ export type BookLabelTarget = Pick<
   | 'downloadPath'
   | 'downloadOutdated'
   | 'remoteAvailable'
->;
+> &
+  Partial<Pick<BookRecord, 'fileSize' | 'remoteFileSize' | 'downloadedBytes'>>;
 
 export type BookMetadataTarget = Pick<BookRecord, 'title' | 'author' | 'series'>;
 
@@ -25,6 +27,12 @@ export interface BookStatusOptions {
 
 export interface OpenBookLabelOptions extends BookStatusOptions {
   includeProgress?: boolean;
+}
+
+export interface ContinueReadingLabelOptions extends BookStatusOptions {
+  eyebrow: string;
+  unavailableOffline?: boolean | undefined;
+  downloadToResume?: boolean | undefined;
 }
 
 function progressPercent(
@@ -111,13 +119,55 @@ export function openBookLabel(
     parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
   }
 
+  const fileSize = formatBookFileSize(book);
+  if (fileSize) {
+    parts.push(fileSize);
+  }
+
   return parts.join(', ');
 }
 
 export function bookActionsLabel(book: BookLabelTarget, options: BookStatusOptions = {}): string {
-  return [
-    t('bookLabels.bookActionsFor', { title: book.title }),
+  const parts = [t('bookLabels.bookActionsFor', { title: book.title }), ...metadataParts(book)];
+  parts.push(...statusParts(book, options));
+  const fileSize = formatBookFileSize(book);
+  if (fileSize) {
+    parts.push(fileSize);
+  }
+  return parts.join(', ');
+}
+
+function splitPunctuatedSegments(text: string): string[] {
+  return text
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+export function continueReadingLabel(
+  book: BookLabelTarget,
+  options: ContinueReadingLabelOptions,
+): string {
+  const parts: string[] = [
+    ...splitPunctuatedSegments(options.eyebrow),
+    book.title,
     ...metadataParts(book),
-    ...statusParts(book, options),
-  ].join(', ');
+  ];
+
+  if (options.unavailableOffline) {
+    parts.push(...splitPunctuatedSegments(t('library.unavailableOfflineSuffix')));
+  } else if (options.downloadToResume) {
+    parts.push(...splitPunctuatedSegments(t('library.downloadToResumeSuffix')));
+  } else if (book.downloadPath) {
+    parts.push(t('bookLabels.downloadedForOffline'));
+  }
+
+  parts.push(...statusParts(book, options));
+
+  const progress = progressPercent(book);
+  if (progress > 0) {
+    parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
+  }
+
+  return parts.join(', ');
 }

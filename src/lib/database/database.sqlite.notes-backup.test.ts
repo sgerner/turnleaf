@@ -647,4 +647,109 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       hasLocalData: true,
     });
   });
+
+  it('upserts newer v4 reading_state rows in SQLite without overwriting newer local rows or queueing syncProgress:false uploads', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+
+    await database.saveServer({ ...testServer, id: 'primary', credentialRef: 'cred_primary' });
+
+    const unsyncedMultiFile = createTestBook({
+      id: 'primary:50:500:101',
+      serverId: 'primary',
+      seriesId: 50,
+      chapterId: 500,
+      fileId: 101,
+      title: 'Omnibus Box - Part 1.epub',
+      author: 'Omnibus Author',
+      series: 'Omnibus Collection',
+      fileName: 'Omnibus Box - Part 1.epub',
+      multiFileChapter: true,
+      syncProgress: false,
+    });
+    const newerLocalBook = createTestBook({
+      id: 'primary:60:600',
+      serverId: 'primary',
+      seriesId: 60,
+      chapterId: 600,
+      fileId: 102,
+      title: 'Newer Local Book',
+      author: 'Local Author',
+      series: null,
+    });
+    await database.reconcileBooks('primary', [unsyncedMultiFile, newerLocalBook]);
+    await database.saveLocalProgress(
+      newerLocalBook,
+      'epubcfi(/6/30!/4/2)',
+      '/body/p[30]',
+      0.9,
+      15,
+      'Chapter 15',
+    );
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: unsyncedMultiFile.id,
+            title: unsyncedMultiFile.title,
+            author: unsyncedMultiFile.author,
+            series: unsyncedMultiFile.series,
+            fileName: unsyncedMultiFile.fileName ?? null,
+            readingState: {
+              cfi: 'epubcfi(/6/14!/4/2/1:0)',
+              xpath: '/body/p[7]',
+              percentage: 0.68,
+              chapterLabel: 'Chapter 7',
+              localUpdatedAt: '2026-11-10T12:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: newerLocalBook.id,
+            title: newerLocalBook.title,
+            author: newerLocalBook.author,
+            series: newerLocalBook.series,
+            readingState: {
+              cfi: 'epubcfi(/6/4!/4/2)',
+              xpath: '/body/p[2]',
+              percentage: 0.12,
+              chapterLabel: 'Chapter 1',
+              localUpdatedAt: '2020-01-01T00:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'c'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      backup,
+      'primary',
+      () => true,
+      { includeSummary: true },
+    );
+    expect(outcome.matchedBookCount).toBe(2);
+    expect(outcome.restoredPositionCount).toBe(1);
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 17 });
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+    const states = await database.getReadingStatesForServer('primary');
+    expect(states.get(unsyncedMultiFile.id)).toMatchObject({
+      cfi: 'epubcfi(/6/14!/4/2/1:0)',
+      xpath: '/body/p[7]',
+      percentage: 0.68,
+      chapterLabel: 'Chapter 7',
+      localUpdatedAt: '2026-11-10T12:00:00.000Z',
+      pendingSync: false,
+    });
+    expect(states.get(newerLocalBook.id)?.percentage).toBe(0.9);
+    const queuedForUnsynced = native
+      .database!.prepare('SELECT * FROM sync_queue WHERE book_id = ?')
+      .all(unsyncedMultiFile.id);
+    expect(queuedForUnsynced).toEqual([]);
+  });
 });

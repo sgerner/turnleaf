@@ -735,10 +735,15 @@ describe('Android reading journey fixture', () => {
 
     const dom = new JSDOM(
       `<main>
-        <button type="button">
-          <p>Continue reading · Next volume</p>
-          <h2>${volumeTwoTitle}</h2>
-        </button>
+        <div data-continue-reading-banner>
+          <button type="button" data-continue-reading>
+            <span>
+              <span><span>Continue reading · Next volume</span></span>
+              <span data-continue-title>${volumeTwoTitle}</span>
+            </span>
+          </button>
+          <button type="button" data-continue-book-actions></button>
+        </div>
         <article>
           <button data-book-open aria-label="Open ${volumeTwoTitle}, 0% complete"></button>
         </article>
@@ -769,7 +774,7 @@ describe('Android reading journey fixture', () => {
       pagesRead: 1,
     };
     expect(openBookLabel(downloadedMidVolumeOne)).toBe(
-      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete, 21 KB`,
     );
 
     const startPage = {
@@ -873,7 +878,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,
@@ -980,7 +985,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,
@@ -1325,5 +1330,63 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
 
     expect(fixture.seriesMetadataRequests).toBe(4);
     expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('rejects chapters where h1 loses TurnleafSample font-family and passes when publisher h1 font-family is preserved alongside prose overrides', async () => {
+    const overriddenHeadingWindow = createJourneyWindow({
+      chapter: 1,
+      headingFontFamily: "'Literata Variable', Georgia, serif",
+    });
+    expect(await overriddenHeadingWindow.eval(styledChapter(1))).toBe(false);
+
+    const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+      runScripts: 'outside-only',
+    });
+    const { window } = dom;
+    try {
+      const frame = window.document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-same-origin');
+      window.document.body.appendChild(frame);
+      const doc = frame.contentDocument;
+      doc.open();
+      doc.write(`<!doctype html><html><head>
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; connect-src 'none'; form-action 'none'; img-src 'self' data: blob:; media-src 'self' data: blob:" />
+        <style>
+          h1 {
+            font-family: 'TurnleafSample', Georgia, serif;
+            letter-spacing: 0.04em;
+            border-bottom: 2px solid rgb(180, 83, 9);
+          }
+          p.lead {
+            border-left: 3px solid rgb(180, 83, 9);
+            padding-left: 0.75em;
+          }
+        </style>
+        <style id="epubjs-inserted-css-turnleaf">
+          :root:root body :is(p, span, div, section, article):not(h1):not(h1 *):not(h2):not(h2 *):not(h3):not(h3 *):not(h4):not(h4 *):not(h5):not(h5 *):not(h6):not(h6 *):not(hgroup):not(hgroup *) {
+            font-family: 'Literata Variable', Georgia, serif !important;
+          }
+        </style>
+      </head><body>
+        <h1>Chapter 1</h1>
+        <p class="lead">Lorem ipsum dolor sit amet.</p>
+      </body></html>`);
+      doc.close();
+      Object.defineProperty(doc, 'fonts', {
+        configurable: true,
+        value: Object.assign([{ family: "'TurnleafSample'", status: 'loaded' }], {
+          ready: Promise.resolve(),
+          load: vi.fn().mockResolvedValue([]),
+        }),
+      });
+
+      expect(window.eval(chapterIsolated(1))).toBe(true);
+      expect(await window.eval(styledChapter(1))).toBe(true);
+      expect(
+        frame.contentWindow.getComputedStyle(doc.querySelector('p.lead')).fontFamily,
+      ).toContain('Literata Variable');
+    } finally {
+      window.close();
+    }
   });
 });

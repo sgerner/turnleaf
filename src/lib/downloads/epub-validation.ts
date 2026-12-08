@@ -1,3 +1,5 @@
+import type { TocItem } from '../reader/toc';
+
 const ZIP_END_OF_CENTRAL_DIRECTORY = 0x06054b50;
 const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
 const ZIP_ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
@@ -2225,4 +2227,275 @@ export async function prepareDownloadedEpub(
     };
   }
   return extracted;
+}
+
+export interface ExtractedEpubTocAndSpine {
+  spineHrefs: string[];
+  toc: TocItem[];
+}
+
+function collapseTocText(value: string | null | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function resolveArchiveHref(
+  basePath: string,
+  href: string,
+  includeFragment = false,
+): string | null {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.includes('\\')) return null;
+  if (trimmed.startsWith('#')) {
+    if (!includeFragment) return null;
+    const baseClean = basePath.replace(/^\/+/, '');
+    return baseClean ? `${baseClean}${trimmed}` : trimmed;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return null;
+  try {
+    const encodedBase = basePath.split('/').map(encodeURIComponent).join('/');
+    const base = new URL(encodedBase, 'https://epub.invalid/');
+    const url = new URL(trimmed, base);
+    if (url.origin !== base.origin) return null;
+    const rawPath = url.pathname.slice(1);
+    if (!rawPath || rawPath.endsWith('/')) return null;
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(rawPath);
+    } catch {
+      decodedPath = rawPath;
+    }
+    return includeFragment && url.hash ? `${decodedPath}${url.hash}` : decodedPath;
+  } catch {
+    return null;
+  }
+}
+
+function findArchiveEntryByPath(
+  entries: readonly EpubArchiveEntry[],
+  targetPath: string,
+): EpubArchiveEntry | undefined {
+  let decodedPath: string | undefined;
+  try {
+    decodedPath = decodeURIComponent(targetPath);
+  } catch {
+    decodedPath = undefined;
+  }
+  return entries.find(
+    (entry) =>
+      !entry.name.endsWith('/') &&
+      (entry.name === targetPath || (decodedPath !== undefined && entry.name === decodedPath)),
+  );
+}
+
+function parseNavOlItems(ol: Element, navPath: string): TocItem[] {
+  const result: TocItem[] = [];
+  for (const child of Array.from(ol.children)) {
+    if (child.localName.toLowerCase() !== 'li') continue;
+    const liChildren = Array.from(child.children);
+    const anchor = liChildren.find((el) => el.localName.toLowerCase() === 'a');
+    const span = liChildren.find((el) => el.localName.toLowerCase() === 'span');
+    const nestedOl = liChildren.find((el) => el.localName.toLowerCase() === 'ol');
+    const rawHref = anchor?.getAttribute('href')?.trim() ?? '';
+    const resolvedHref = rawHref ? (resolveArchiveHref(navPath, rawHref, true) ?? rawHref) : '';
+    const label = collapseTocText(anchor?.textContent ?? span?.textContent);
+    const children = nestedOl ? parseNavOlItems(nestedOl, navPath) : [];
+    if (label || children.length > 0) {
+      result.push({ label, href: resolvedHref, children });
+    }
+  }
+  return result;
+}
+
+function parseEpub3NavToc(xml: string, navPath: string): TocItem[] {
+  if (typeof DOMParser === 'undefined') return [];
+  let doc = new DOMParser().parseFromString(xml, 'application/xhtml+xml');
+  if (doc.querySelector('parsererror')) {
+    doc = new DOMParser().parseFromString(xml, 'text/html');
+  }
+  const navElements = Array.from(doc.getElementsByTagName('*')).filter(
+    (el) => el.localName.toLowerCase() === 'nav',
+  );
+  const hasToken = (attr: string | null, token: string): boolean =>
+    (attr ?? '').trim().toLowerCase().split(/\s+/).includes(token);
+  const tocNav =
+    navElements.find((nav) => {
+      const epubType =
+        nav.getAttributeNS('http://www.idpf.org/2007/ops', 'type') ??
+        nav.getAttribute('epub:type') ??
+        nav.getAttribute('type');
+      return hasToken(epubType, 'toc') || hasToken(nav.getAttribute('role'), 'doc-toc');
+    }) ??
+    navElements.find((nav) =>
+      Array.from(nav.children).some((child) => child.localName.toLowerCase() === 'ol'),
+    );
+  if (!tocNav) return [];
+  const rootOl = Array.from(tocNav.children).find(
+    (child) => child.localName.toLowerCase() === 'ol',
+  );
+  return rootOl ? parseNavOlItems(rootOl, navPath) : [];
+}
+
+function parseNcxNavPoints(parent: Element, ncxPath: string): TocItem[] {
+  const result: TocItem[] = [];
+  for (const child of Array.from(parent.children)) {
+    if (child.localName.toLowerCase() !== 'navpoint') continue;
+    const directChildren = Array.from(child.children);
+    const navLabel = directChildren.find((el) => el.localName.toLowerCase() === 'navlabel');
+    const textEl = navLabel
+      ? Array.from(navLabel.children).find((el) => el.localName.toLowerCase() === 'text')
+      : undefined;
+    const contentEl = directChildren.find((el) => el.localName.toLowerCase() === 'content');
+    const label = collapseTocText(textEl?.textContent ?? navLabel?.textContent);
+    const rawSrc = contentEl?.getAttribute('src')?.trim() ?? '';
+    const href = rawSrc ? (resolveArchiveHref(ncxPath, rawSrc, true) ?? rawSrc) : '';
+    const children = parseNcxNavPoints(child, ncxPath);
+    if (label || children.length > 0) {
+      result.push({ label, href, children });
+    }
+  }
+  return result;
+}
+
+function parseEpub2NcxToc(xml: string, ncxPath: string): TocItem[] {
+  if (typeof DOMParser === 'undefined') return [];
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror')) return [];
+  const navMap = Array.from(doc.getElementsByTagName('*')).find(
+    (el) => el.localName.toLowerCase() === 'navmap',
+  );
+  return navMap ? parseNcxNavPoints(navMap, ncxPath) : [];
+}
+
+/**
+ * Extract the ordered OPF spine hrefs and TOC hierarchy from a local EPUB archive
+ * without instantiating a full epubjs Book/Rendition.
+ */
+export async function extractEpubTocAndSpine(
+  fileSize: number,
+  readRange: EpubRangeReader,
+): Promise<ExtractedEpubTocAndSpine | null> {
+  if (typeof DOMParser === 'undefined') return null;
+  try {
+    const inspected = await inspectZipArchive(fileSize, readRange);
+    const { archiveEntries, centralDirectoryOffset, readBufferedRange } = inspected;
+    const container = archiveEntries.find((entry) => entry.name === CONTAINER_PATH);
+    if (
+      !container ||
+      container.name.endsWith('/') ||
+      container.uncompressedSize === 0 ||
+      container.uncompressedSize > MAX_CONTAINER_XML_SIZE ||
+      container.compressedSize > MAX_CONTAINER_XML_SIZE + 1024
+    ) {
+      return null;
+    }
+    const containerXml = await readXmlEntry(
+      container,
+      centralDirectoryOffset,
+      fileSize,
+      readBufferedRange,
+    );
+    const rootfile = validateContainerXml(containerXml);
+    const packageEntry = findRootfileEntry(rootfile, archiveEntries);
+    if (
+      !packageEntry ||
+      packageEntry.name.endsWith('/') ||
+      packageEntry.uncompressedSize === 0 ||
+      packageEntry.uncompressedSize > MAX_CONTAINER_XML_SIZE ||
+      packageEntry.compressedSize > MAX_CONTAINER_XML_SIZE + 1024
+    ) {
+      return null;
+    }
+    const opfBytes = await readXmlEntry(
+      packageEntry,
+      centralDirectoryOffset,
+      fileSize,
+      readBufferedRange,
+    );
+    const opfXml = new TextDecoder('utf-8', { fatal: false }).decode(opfBytes);
+    const opfDoc = new DOMParser().parseFromString(opfXml, 'application/xml');
+    if (opfDoc.querySelector('parsererror')) return null;
+
+    const packagePath = packageEntry.name;
+    const root = opfDoc.documentElement;
+    const rootChildren = Array.from(root.children);
+    const manifestEl = rootChildren.find((el) => el.localName.toLowerCase() === 'manifest');
+    const spineEl = rootChildren.find((el) => el.localName.toLowerCase() === 'spine');
+    if (!manifestEl || !spineEl) return null;
+
+    const manifestById = new Map<string, string>();
+    let navPath: string | null = null;
+    let ncxFallbackPath: string | null = null;
+    for (const item of Array.from(manifestEl.children)) {
+      if (item.localName.toLowerCase() !== 'item') continue;
+      const id = item.getAttribute('id')?.trim();
+      const href = item.getAttribute('href')?.trim();
+      if (!id || !href) continue;
+      const resolved = resolveArchiveHref(packagePath, href, false);
+      if (!resolved) continue;
+      manifestById.set(id, resolved);
+      const properties = (item.getAttribute('properties') ?? '').trim().toLowerCase().split(/\s+/);
+      if (!navPath && properties.includes('nav')) {
+        navPath = resolved;
+      }
+      const mediaType = (item.getAttribute('media-type') ?? '').trim().toLowerCase();
+      if (!ncxFallbackPath && mediaType === 'application/x-dtbncx+xml') {
+        ncxFallbackPath = resolved;
+      }
+    }
+
+    const spineHrefs: string[] = [];
+    for (const itemref of Array.from(spineEl.children)) {
+      if (itemref.localName.toLowerCase() !== 'itemref') continue;
+      const idref = itemref.getAttribute('idref')?.trim();
+      if (!idref) continue;
+      const href = manifestById.get(idref);
+      if (href) spineHrefs.push(href);
+    }
+    if (spineHrefs.length === 0) return null;
+
+    const spineTocId = spineEl.getAttribute('toc')?.trim();
+    const ncxPath = (spineTocId ? manifestById.get(spineTocId) : undefined) ?? ncxFallbackPath;
+
+    const readTocXml = async (entryPath: string | null): Promise<string | null> => {
+      if (!entryPath) return null;
+      const entry = findArchiveEntryByPath(archiveEntries, entryPath);
+      if (
+        !entry ||
+        entry.uncompressedSize === 0 ||
+        entry.uncompressedSize > MAX_CONTAINER_XML_SIZE ||
+        entry.compressedSize > MAX_CONTAINER_XML_SIZE + 1024
+      ) {
+        return null;
+      }
+      try {
+        const bytes = await readXmlEntry(
+          entry,
+          centralDirectoryOffset,
+          fileSize,
+          readBufferedRange,
+        );
+        return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      } catch {
+        return null;
+      }
+    };
+
+    let toc: TocItem[] = [];
+    if (navPath) {
+      const navXml = await readTocXml(navPath);
+      if (navXml) {
+        toc = parseEpub3NavToc(navXml, navPath);
+      }
+    }
+    if (toc.length === 0 && ncxPath) {
+      const ncxXml = await readTocXml(ncxPath);
+      if (ncxXml) {
+        toc = parseEpub2NcxToc(ncxXml, ncxPath);
+      }
+    }
+
+    return { spineHrefs, toc };
+  } catch {
+    return null;
+  }
 }

@@ -116,6 +116,7 @@ export function computeReadingListBookOrder(
 export interface DerivedShelfCatalog {
   readonly bookCountByLibraryId: ReadonlyMap<number, number>;
   readonly distinctBookLibraryIds: readonly number[];
+  readonly wantToReadBookCount: number;
   readonly readingListMemberships: ReadonlyMap<number, ReadonlyMap<string, number>>;
   readonly collectionBookCounts: ReadonlyMap<number, number>;
 }
@@ -131,6 +132,10 @@ export function deriveShelfCatalog(
     bookCountBySeriesId.set(book.seriesId, (bookCountBySeriesId.get(book.seriesId) ?? 0) + 1);
   }
   const distinctBookLibraryIds = [...bookCountByLibraryId.keys()].sort((a, b) => a - b);
+  let wantToReadBookCount = 0;
+  for (const seriesId of new Set(shelves.wantToReadSeriesIds)) {
+    wantToReadBookCount += bookCountBySeriesId.get(seriesId) ?? 0;
+  }
   const readingListMemberships = new Map<number, ReadonlyMap<string, number>>();
   for (const list of shelves.readingLists) {
     readingListMemberships.set(list.id, computeReadingListBookOrder(list, books));
@@ -146,6 +151,7 @@ export function deriveShelfCatalog(
   return {
     bookCountByLibraryId,
     distinctBookLibraryIds,
+    wantToReadBookCount,
     readingListMemberships,
     collectionBookCounts,
   };

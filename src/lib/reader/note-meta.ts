@@ -1,7 +1,7 @@
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
 export const ANNOTATIONS_PREFERENCE_PREFIX = 'readerAnnotations:';
 export const NOTE_META_PREFERENCE_PREFIX = 'readerNoteMeta:';
-export const NOTES_BACKUP_VERSION = 3;
+export const NOTES_BACKUP_VERSION = 4;
 
 export const READING_NOTE_PREFERENCE_PREFIXES = [
   BOOKMARKS_PREFERENCE_PREFIX,
@@ -19,6 +19,7 @@ export function readingNotePreferencePrefixesForServer(
 
 export interface PortableBookFields {
   chapterKey?: string | null;
+  fileName?: string | null;
   libraryId?: number | null;
   seriesId?: number | null;
   chapterId?: number | null;
@@ -46,18 +47,21 @@ function normalizeOptionalInt(value: unknown): number | undefined {
 
 export function optionalPortableBookFields(source: {
   chapterKey?: unknown;
+  fileName?: unknown;
   libraryId?: unknown;
   seriesId?: unknown;
   chapterId?: unknown;
   fileId?: unknown;
 }): PortableBookFields {
   const chapterKey = normalizeOptionalString(source.chapterKey);
+  const fileName = normalizeOptionalString(source.fileName);
   const libraryId = normalizeOptionalInt(source.libraryId);
   const seriesId = normalizeOptionalInt(source.seriesId);
   const chapterId = normalizeOptionalInt(source.chapterId);
   const fileId = normalizeOptionalInt(source.fileId);
   return {
     ...(chapterKey !== undefined ? { chapterKey } : {}),
+    ...(fileName !== undefined ? { fileName } : {}),
     ...(libraryId !== undefined ? { libraryId } : {}),
     ...(seriesId !== undefined ? { seriesId } : {}),
     ...(chapterId !== undefined ? { chapterId } : {}),
@@ -71,6 +75,7 @@ export function mergePortableBookFields(
 ): PortableBookFields {
   return optionalPortableBookFields({
     chapterKey: first.chapterKey ?? second.chapterKey,
+    fileName: first.fileName ?? second.fileName,
     libraryId: first.libraryId ?? second.libraryId,
     seriesId: first.seriesId ?? second.seriesId,
     chapterId: first.chapterId ?? second.chapterId,

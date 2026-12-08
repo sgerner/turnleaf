@@ -1078,14 +1078,14 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(rootItem.hasAttribute('aria-expanded')).toBe(false);
     expect(rootItem.parentElement?.getAttribute('role')).toBe('none');
     expect(rootItem.closest('li')?.getAttribute('role')).toBe('none');
-    expect((rootItem.parentElement as HTMLElement).style.marginLeft).toBe('');
+    expect((rootItem.parentElement as HTMLElement).style.marginInlineStart).toBe('');
 
     const deepItem = panel.querySelector<HTMLButtonElement>('[data-toc-index="6"]')!;
     expect(deepItem.getAttribute('aria-level')).toBe('7');
     expect(deepItem.getAttribute('aria-posinset')).toBe('1');
     expect(deepItem.getAttribute('aria-setsize')).toBe('1');
     expect(deepItem.hasAttribute('aria-selected')).toBe(false);
-    expect((deepItem.parentElement as HTMLElement).style.marginLeft).toBe('min(4rem, 30%)');
+    expect((deepItem.parentElement as HTMLElement).style.marginInlineStart).toBe('min(4rem, 30%)');
 
     const siblingItem = panel.querySelector<HTMLButtonElement>('[data-toc-index="7"]')!;
     expect(siblingItem.getAttribute('aria-level')).toBe('2');
@@ -5655,14 +5655,17 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       'This search result is no longer available in the current EPUB.',
     );
 
-    // Valid search result closes #reader-search.
+    // Valid search result closes #reader-search and hides reading controls.
     displayCfiMock.mockResolvedValueOnce(true);
     resultButtons[1]!.click();
     await settle();
     expect(target.querySelector('#reader-search')).toBeNull();
+    expect(target.querySelector('header.reader-top')).toBeNull();
 
     // 2. Superseded bookmark jump (displayCfi resolving false after TOC jump started) skips saved.href page-1 fallback.
     displayMock.mockClear();
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
     target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
     await settle();
 
@@ -7885,5 +7888,683 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       expect.objectContaining({ flow: 'paginated' }),
     );
     expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+  });
+
+  it('pins focused cards and active inline editors in virtualized Marks, Notes, and Search across End/PageDown jumps', async () => {
+    const bookId = 'book-pinned-panels';
+    const keys = readerPreferenceKeys(bookId);
+    const manyBookmarks: StoredReaderLocation[] = Array.from({ length: 80 }, (_, index) => ({
+      id: `bm-${index}`,
+      cfi: `epubcfi(/6/2!/4/2/${index * 2 + 2}:0)`,
+      href: 'ch1.xhtml',
+      percentage: index / 80,
+      label: `Bookmark ${index + 1}`,
+      savedAt: `2026-01-01T00:${String(index % 60).padStart(2, '0')}:00.000Z`,
+    }));
+    const manyAnnotations: StoredAnnotation[] = Array.from({ length: 80 }, (_, index) => ({
+      id: `note-${index}`,
+      cfi: `epubcfi(/6/2!/4/4/${index * 2 + 2}:0)`,
+      href: 'ch1.xhtml',
+      percentage: index / 80,
+      excerpt: `Passage excerpt number ${index + 1}`,
+      note: `Saved note ${index + 1}`,
+      createdAt: `2026-01-01T00:${String(index % 60).padStart(2, '0')}:00.000Z`,
+      updatedAt: `2026-01-01T00:${String(index % 60).padStart(2, '0')}:00.000Z`,
+    }));
+    const manySearchResults: ReaderSearchResult[] = Array.from({ length: 80 }, (_, index) => ({
+      cfi: `epubcfi(/6/2!/4/6/${index * 2 + 2}:0)`,
+      href: 'ch1.xhtml',
+      spineIndex: 0,
+      excerpt: `Search match passage ${index + 1}`,
+      segments: [{ text: `Search match passage ${index + 1}`, match: false }],
+    }));
+
+    getPreferencesMock.mockResolvedValue(
+      new Map<string, string>([
+        [keys.bookmarks, serializeLocations(manyBookmarks)],
+        [keys.annotations, serializeAnnotations(manyAnnotations)],
+      ]),
+    );
+    streamSearchMock.mockImplementation(async (_query, options) => {
+      const progress: ReaderSearchProgress = {
+        results: manySearchResults,
+        scannedChapters: 1,
+        totalChapters: 1,
+        truncated: false,
+        limit: 200,
+      };
+      options?.onProgress?.(progress);
+      return progress;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId,
+        title: 'Pinned Panels Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+
+    // 1. Marks: focus card 0, press End -> card 0 stays mounted and focused inside #reader-bookmarks
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    const marksDialog = target.querySelector<HTMLElement>('#reader-bookmarks')!;
+    const marksBody = marksDialog.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(marksBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(marksBody, 'scrollHeight', { value: 5200, configurable: true });
+    marksBody.scrollTop = 0;
+
+    const firstBookmarkBtn = marksDialog.querySelector<HTMLButtonElement>(
+      '[data-bookmark-index="0"] button',
+    )!;
+    firstBookmarkBtn.focus();
+    firstBookmarkBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(marksBody.scrollTop).toBeGreaterThan(4000);
+    expect(marksDialog.contains(document.activeElement)).toBe(true);
+    expect(marksDialog.querySelector('[data-bookmark-index="0"]')).not.toBeNull();
+    // Unpinned middle items remain unmounted
+    expect(marksDialog.querySelector('[data-bookmark-index="40"]')).toBeNull();
+
+    // Open inline bookmark editor on card 0 and scroll to bottom -> editor remains mounted
+    marksBody.scrollTop = 0;
+    marksBody.dispatchEvent(new Event('scroll'));
+    await settle();
+    const editBmBtn = marksDialog.querySelector<HTMLButtonElement>(
+      '[data-bookmark-index="0"] [data-reader-focus="bookmark-rename"]',
+    )!;
+    editBmBtn.click();
+    await settle();
+    const bmEditorInput = marksDialog.querySelector<HTMLInputElement>(
+      '[data-bookmark-index="0"] input',
+    )!;
+    bmEditorInput.focus();
+    bmEditorInput.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(marksBody.scrollTop).toBeGreaterThan(0);
+    expect(marksDialog.contains(document.activeElement)).toBe(true);
+    expect(marksDialog.querySelector('[data-bookmark-index="0"] input')).toBe(bmEditorInput);
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Close bookmarks and history"]')!.click();
+    await settle();
+
+    // 2. Notes: focus card 0 and press End -> focus stays inside #reader-annotations
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const notesDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    const notesBody = notesDialog.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(notesBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(notesBody, 'scrollHeight', { value: 11000, configurable: true });
+    notesBody.scrollTop = 0;
+
+    const firstNoteBtn = notesDialog.querySelector<HTMLButtonElement>(
+      '[data-annotation-index="0"] button',
+    )!;
+    firstNoteBtn.focus();
+    firstNoteBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(notesBody.scrollTop).toBeGreaterThan(9000);
+    expect(notesDialog.contains(document.activeElement)).toBe(true);
+    expect(notesDialog.querySelector('[data-annotation-index="0"]')).not.toBeNull();
+    expect(notesDialog.querySelector('[data-annotation-index="40"]')).toBeNull();
+
+    target.querySelector<HTMLButtonElement>('[aria-label="Close highlights and notes"]')!.click();
+    await settle();
+
+    // 3. Search: focus result 0 and press End -> focus stays inside #reader-search
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+    const searchDialog = target.querySelector<HTMLElement>('#reader-search')!;
+    const searchInput = searchDialog.querySelector<HTMLInputElement>('#reader-search-query')!;
+    searchInput.value = 'passage';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    searchDialog.querySelector<HTMLButtonElement>('[data-search-find-all]')!.click();
+    await settle();
+
+    const searchBody = searchDialog.querySelector<HTMLElement>('.dialog-body')!;
+    Object.defineProperty(searchBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(searchBody, 'scrollHeight', { value: 7600, configurable: true });
+    searchBody.scrollTop = 0;
+
+    const firstSearchBtn = searchDialog.querySelector<HTMLButtonElement>(
+      '[data-search-result-index="0"] button',
+    )!;
+    firstSearchBtn.focus();
+    firstSearchBtn.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(searchBody.scrollTop).toBeGreaterThan(6000);
+    expect(searchDialog.contains(document.activeElement)).toBe(true);
+    expect(searchDialog.querySelector('[data-search-result-index="0"]')).not.toBeNull();
+    expect(searchDialog.querySelector('[data-search-result-index="40"]')).toBeNull();
+  });
+
+  it('supports RTL TOC arrow inversion, logical styles, and PageDown/PageUp scrolling from focused treeitems', async () => {
+    readingDirectionMock.mockReturnValue('rtl');
+    const rtlToc: TocItem[] = [
+      {
+        label: 'الفصل الأول',
+        href: 'ch1.xhtml',
+        children: [{ label: 'القسم الفرعي', href: 'ch1.xhtml#s1', children: [] }],
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        label: `الفصل ${idx + 2}`,
+        href: `ch${idx + 2}.xhtml`,
+        children: [],
+      })),
+    ];
+    tocMock.mockReturnValue(rtlToc);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'rtl-book.epub',
+        bookId: 'book-rtl-toc',
+        title: 'RTL Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    sessionHooks.onLocation?.(makeLocation({ direction: 'rtl' }), 'restore');
+    await settle();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-contents"]')!.click();
+    await settle();
+
+    const tocDialog = target.querySelector<HTMLElement>('#reader-contents')!;
+    const tocBody = tocDialog.querySelector<HTMLElement>('.dialog-body')!;
+    const tree = tocDialog.querySelector<HTMLElement>('[role="tree"]')!;
+    expect(tree.getAttribute('dir')).toBe('rtl');
+
+    const parentItem = tocDialog.querySelector<HTMLButtonElement>('[data-toc-index="0"]')!;
+    const childItem = tocDialog.querySelector<HTMLButtonElement>('[data-toc-index="1"]')!;
+    expect(parentItem.className).toContain('text-start');
+
+    // In RTL treeview, ArrowLeft enters child and ArrowRight returns to parent
+    parentItem.focus();
+    parentItem.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(childItem);
+
+    childItem.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    await settle();
+    expect(document.activeElement).toBe(parentItem);
+
+    // PageDown / PageUp from focused treeitem scrolls Contents body
+    Object.defineProperty(tocBody, 'clientHeight', { value: 240, configurable: true });
+    Object.defineProperty(tocBody, 'scrollHeight', { value: 1200, configurable: true });
+    tocBody.scrollTop = 0;
+
+    const pageDown = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    parentItem.dispatchEvent(pageDown);
+    expect(pageDown.defaultPrevented).toBe(true);
+    expect(tocBody.scrollTop).toBe(210);
+
+    const pageUp = new KeyboardEvent('keydown', {
+      key: 'PageUp',
+      bubbles: true,
+      cancelable: true,
+    });
+    parentItem.dispatchEvent(pageUp);
+    expect(pageUp.defaultPrevented).toBe(true);
+    expect(tocBody.scrollTop).toBe(0);
+  });
+
+  it('hides reading chrome on search jump, dismisses chrome before search dock on Escape, makes search dock keyboard-scrollable, and keeps the search match on flow switch', async () => {
+    const matchCfi = 'epubcfi(/6/4!/4/2/1:5)';
+    const stepOutcome: ReaderSearchStepOutcome = {
+      match: {
+        cfi: matchCfi,
+        href: 'ch2.xhtml',
+        spineIndex: 1,
+        excerpt: 'Found match passage',
+        segments: [{ text: 'Found match passage', match: true }],
+      },
+      wrapped: false,
+      chapterMatchIndex: 0,
+      chapterMatchCount: 2,
+      scannedChapters: 2,
+      totalChapters: 2,
+    };
+    stepSearchMock.mockResolvedValue(stepOutcome);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'book.epub',
+        bookId: 'book-search-dock-flow',
+        title: 'Search Dock Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // Reveal controls and run incremental search jump
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    expect(target.querySelector('header.reader-top')).not.toBeNull();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-search"]')!.click();
+    await settle();
+
+    const searchInput = target.querySelector<HTMLInputElement>('#reader-search-query')!;
+    searchInput.value = 'match';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    target.querySelector<HTMLFormElement>('#reader-search form')!.requestSubmit();
+    await settle();
+
+    // Committing search jump hides header/footer and docks #reader-search-match-bar
+    const matchBar = target.querySelector<HTMLElement>('#reader-search-match-bar')!;
+    expect(matchBar).not.toBeNull();
+    expect(target.querySelector('header.reader-top')).toBeNull();
+    expect(target.querySelector('footer.reader-controls-bottom')).toBeNull();
+    expect(setSearchHighlightMock).toHaveBeenLastCalledWith(matchCfi);
+
+    // Search dock exposes keyboard-scrollable overflow while preserving role="region"
+    Object.defineProperty(matchBar, 'clientHeight', { value: 96, configurable: true });
+    Object.defineProperty(matchBar, 'scrollHeight', { value: 180, configurable: true });
+    matchBar.scrollTop = 0;
+    window.dispatchEvent(new Event('resize'));
+    expect(matchBar.getAttribute('role')).toBe('region');
+    await vi.waitFor(() => expect(matchBar.getAttribute('tabindex')).toBe('0'));
+
+    const nextBtn = matchBar.querySelector<HTMLButtonElement>('[aria-label="Next search match"]')!;
+    nextBtn.focus();
+    const barPageDown = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    nextBtn.dispatchEvent(barPageDown);
+    expect(barPageDown.defaultPrevented).toBe(true);
+    expect(matchBar.scrollTop).toBeGreaterThan(0);
+
+    // Reveal reading controls over #reader-search-match-bar -> first Escape hides controls, keeping search dock
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    expect(target.querySelector('header.reader-top')).not.toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    await settle();
+    expect(target.querySelector('header.reader-top')).toBeNull();
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+
+    // Switch flow mode (paginated -> scrolled) while the search dock is active
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    await settle();
+    applyAppearanceMock.mockClear();
+
+    const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+    const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Reading mode'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(modeSelect).not.toBeNull();
+    modeSelect!.value = 'scrolled';
+    modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(applyAppearanceMock).toHaveBeenCalledWith(expect.objectContaining({ flow: 'scrolled' }));
+    expect(openSessionMock).toHaveBeenCalledTimes(1);
+    await settle();
+
+    expect(setSearchHighlightMock).toHaveBeenLastCalledWith(matchCfi);
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+
+    // Close appearance, dismiss controls, then second Escape dismisses search dock
+    target.querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!.click();
+    await settle();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    await settle();
+    expect(target.querySelector('header.reader-top')).toBeNull();
+    expect(target.querySelector('#reader-search-match-bar')).not.toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    await settle();
+    expect(target.querySelector('#reader-search-match-bar')).toBeNull();
+  });
+
+  it('coalesces continuous scroll progress and history writes on settle while flushing immediately on exit, visibilitychange, appStateChange, and jumps', async () => {
+    vi.useFakeTimers();
+    const previousIsNative = nativeState.isNative;
+    const previousPlatform = nativeState.platform;
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+    const relocatedCalls: ReaderLocation[] = [];
+    const onBack = vi.fn();
+    appAddListenerMock.mockClear();
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-coalesce',
+          bookId: 'book-scroll-coalesce',
+          title: 'Scroll Coalesce Book',
+          onBack,
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Rapid scroll ticks update UI chrome live without flooding onRelocated or SQLite history
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/4/1:0)', percentage: 0.12, pageIndex: 1 }),
+        'page',
+      );
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/6/1:0)', percentage: 0.18, pageIndex: 2 }),
+        'page',
+      );
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/8/1:0)', percentage: 0.25, pageIndex: 3 }),
+        'page',
+      );
+      await tick();
+
+      expect(relocatedCalls).toHaveLength(0);
+      // Show controls and confirm live UI chrome reflects the 25% scrolled position before settle
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+        ?.click();
+      await tick();
+      expect(target.textContent).toContain('25%');
+
+      // Once scrolling settles, progress commits once with the latest position
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+      expect(relocatedCalls[0]?.cfi).toBe('epubcfi(/6/2!/4/8/1:0)');
+
+      // Unsettled scroll flushes immediately on visibilitychange -> hidden
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/10/1:0)', percentage: 0.3, pageIndex: 4 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(1);
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'hidden',
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(relocatedCalls).toHaveLength(2);
+      expect(relocatedCalls[1]?.cfi).toBe('epubcfi(/6/2!/4/10/1:0)');
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        value: 'visible',
+      });
+
+      // Unsettled scroll flushes immediately on appStateChange -> background
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/12/1:0)', percentage: 0.35, pageIndex: 5 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(2);
+      const appStateCall = (appAddListenerMock.mock.calls as unknown[][]).find(
+        (call) => call[0] === 'appStateChange',
+      );
+      const appStateListener = appStateCall?.[1] as
+        ((state: { isActive: boolean }) => void) | undefined;
+      expect(appStateListener).toBeTypeOf('function');
+      appStateListener?.({ isActive: false });
+      expect(relocatedCalls).toHaveLength(3);
+      expect(relocatedCalls[2]?.cfi).toBe('epubcfi(/6/2!/4/12/1:0)');
+
+      // Unsettled scroll flushes immediately before an explicit jump/link
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/14/1:0)', percentage: 0.4, pageIndex: 6 }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(3);
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 0.6,
+          spineIndex: 1,
+          href: 'ch2.xhtml',
+        }),
+        'link',
+        { cfi: 'epubcfi(/6/2!/4/14/1:0)', href: 'ch1.xhtml' },
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(4);
+      expect(relocatedCalls[3]?.cfi).toBe('epubcfi(/6/2!/4/14/1:0)');
+
+      // Unsettled scroll flushes immediately on exit (Back button)
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/6!/4/2/1:0)',
+          percentage: 0.75,
+          spineIndex: 2,
+          href: 'ch3.xhtml',
+        }),
+        'page',
+      );
+      await tick();
+      expect(relocatedCalls).toHaveLength(4);
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')
+        ?.click();
+      await tick();
+      const backBtn = target.querySelector<HTMLButtonElement>(
+        '.reader-toolbar-actions button[aria-label="Back to library"]',
+      );
+      expect(backBtn).not.toBeNull();
+      backBtn!.click();
+      expect(relocatedCalls).toHaveLength(5);
+      expect(relocatedCalls[4]?.cfi).toBe('epubcfi(/6/6!/4/2/1:0)');
+    } finally {
+      nativeState.isNative = previousIsNative;
+      nativeState.platform = previousPlatform;
+      vi.useRealTimers();
+    }
+  });
+
+  it('gates scrolled link excursions by two viewport heights of cumulative scroll or a spine change', async () => {
+    vi.useFakeTimers();
+    const relocatedCalls: ReaderLocation[] = [];
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-excursion',
+          bookId: 'book-scroll-excursion',
+          title: 'Scroll Excursion Book',
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      let currentScrollTop = 100;
+      const activeInstance = sessionInstances[sessionInstances.length - 1]! as unknown as {
+        getScrollMetrics?: () => { scrollTop: number; viewportHeight: number };
+      };
+      activeInstance.getScrollMetrics = () => ({
+        scrollTop: currentScrollTop,
+        viewportHeight: 500,
+      });
+
+      // Initial reading location
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', percentage: 0.1, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+
+      // Tap internal footnote link within same chapter
+      currentScrollTop = 1000;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/20/1:0)', percentage: 0.4, spineIndex: 0 }),
+        'link',
+        { cfi: 'epubcfi(/6/2!/4/2/1:0)', href: 'ch1.xhtml' },
+      );
+      await tick();
+
+      // Minor scroll ticks totaling 900px (<= 2 * 500 = 1000px) keep returnStack intact and withhold progress
+      for (const delta of [300, 300, 300]) {
+        currentScrollTop += delta;
+        sessionHooks.onLocation?.(
+          makeLocation({
+            cfi: `epubcfi(/6/2!/4/${20 + currentScrollTop}/1:0)`,
+            percentage: 0.42,
+            spineIndex: 0,
+          }),
+          'page',
+        );
+        await vi.advanceTimersByTimeAsync(350);
+      }
+      expect(relocatedCalls).toHaveLength(1);
+      expect(target.querySelector('.reader-link-return')).not.toBeNull();
+
+      // Next scroll tick pushes cumulative displacement to 1100px (> 1000px), committing and clearing returnStack
+      currentScrollTop += 200;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/40/1:0)', percentage: 0.48, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(2);
+      expect(relocatedCalls[1]?.cfi).toBe('epubcfi(/6/2!/4/40/1:0)');
+      expect(target.querySelector('.reader-link-return')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes pending scrolled progress when changing flow before the progress debounce fires and restores the last rendered position on reopen', async () => {
+    vi.useFakeTimers();
+    const relocatedCalls: ReaderLocation[] = [];
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-flow-flush',
+          bookId: 'book-scroll-flow-flush',
+          title: 'Scroll Flow Flush Book',
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      // Emit a scrolled page relocation without letting the 300ms debounce fire
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/8/1:0)',
+          xpath: '//body/DocFragment[2]/body/p[4]',
+          percentage: 0.44,
+          href: 'ch2.xhtml',
+          spineIndex: 1,
+          pageIndex: 3,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      expect(relocatedCalls).toHaveLength(0);
+
+      // Open Appearance and change Reading mode before the 300ms progress debounce fires
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      await tick();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      await tick();
+
+      const appearancePanel = target.querySelector<HTMLElement>('#reader-appearance')!;
+      const modeSelect = [...appearancePanel.querySelectorAll<HTMLLabelElement>('label')]
+        .find((label) => label.textContent?.includes('Reading mode'))
+        ?.querySelector<HTMLSelectElement>('select');
+      expect(modeSelect).not.toBeNull();
+      expect(modeSelect?.value).toBe('scrolled');
+
+      modeSelect!.value = 'paginated';
+      modeSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await tick();
+
+      // Pending scrolled progress must be saved immediately on flow switch (before debounce)
+      expect(relocatedCalls).toHaveLength(1);
+      const savedBeforeReopen = relocatedCalls[0]!;
+      expect(savedBeforeReopen.cfi).toBe('epubcfi(/6/4!/4/8/1:0)');
+      expect(savedBeforeReopen.xpath).toBe('//body/DocFragment[2]/body/p[4]');
+      expect(savedBeforeReopen.percentage).toBe(0.44);
+
+      // Advancing past the 300ms debounce window must not emit a duplicate save
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+
+      // Unmount and reopen the reader with the saved progress to verify it restores the last rendered position
+      unmount(mounted);
+      mounted = null;
+      openSessionMock.mockClear();
+
+      getPreferencesMock.mockResolvedValueOnce(
+        new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'paginated' })]]),
+      );
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-flow-flush',
+          bookId: 'book-scroll-flow-flush',
+          title: 'Scroll Flow Flush Book',
+          initialCfi: savedBeforeReopen.cfi,
+          initialXPath: savedBeforeReopen.xpath,
+          initialPercentage: savedBeforeReopen.percentage,
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      const reopenCall = openSessionMock.mock.calls[0]!;
+      expect(reopenCall[1]).toBe('epubcfi(/6/4!/4/8/1:0)');
+      expect(reopenCall[2]).toBe('//body/DocFragment[2]/body/p[4]');
+      expect(reopenCall[3]).toBe(0.44);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

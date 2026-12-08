@@ -190,21 +190,38 @@ function resolveOrderedPageBounds(current: ReaderPageRange): OrderedPageBounds |
   }
 }
 
+function cfiSpineBase(cfi: string): string | null {
+  if (!cfi.startsWith('epubcfi(')) return null;
+  const bang = cfi.indexOf('!');
+  if (bang <= 8) return null;
+  return cfi.slice(8, bang);
+}
+
+function isCrossChapterRange(current: ReaderPageRange): boolean {
+  if (!current.endCfi || current.endCfi === current.cfi) return false;
+  const startBase = cfiSpineBase(current.cfi);
+  const endBase = cfiSpineBase(current.endCfi);
+  return startBase !== null && endBase !== null && startBase !== endBase;
+}
+
 export function isBookmarkInRange(
   bookmark: Pick<StoredReaderLocation, 'id' | 'cfi' | 'href'>,
   current: ReaderPageRange,
 ): boolean {
   const exactId = `${current.cfi}|${current.href}`;
   if (bookmark.id === exactId) return true;
+  const crossChapter = isCrossChapterRange(current);
   if (
-    bookmark.href === current.href &&
-    (bookmark.cfi === current.cfi ||
-      (current.endCfi !== undefined && bookmark.cfi === current.endCfi))
+    (bookmark.href === current.href && bookmark.cfi === current.cfi) ||
+    (current.endCfi !== undefined &&
+      bookmark.cfi === current.endCfi &&
+      (crossChapter || bookmark.href === current.href))
   ) {
     return true;
   }
 
   if (
+    !crossChapter &&
     bookmark.href &&
     current.href &&
     canonicalHref(bookmark.href) !== canonicalHref(current.href)
@@ -237,6 +254,7 @@ export function findBookmarksInRange(
 ): StoredReaderLocation[] {
   if (bookmarks.length === 0) return [];
   const exactId = `${current.cfi}|${current.href}`;
+  const crossChapter = isCrossChapterRange(current);
   const currentHasHref = Boolean(current.href);
   const currentCanonicalHref = currentHasHref ? canonicalHref(current.href) : '';
   let orderedBounds: OrderedPageBounds | null | undefined;
@@ -249,14 +267,20 @@ export function findBookmarksInRange(
       continue;
     }
     if (
-      bookmark.href === current.href &&
-      (bookmark.cfi === current.cfi ||
-        (current.endCfi !== undefined && bookmark.cfi === current.endCfi))
+      (bookmark.href === current.href && bookmark.cfi === current.cfi) ||
+      (current.endCfi !== undefined &&
+        bookmark.cfi === current.endCfi &&
+        (crossChapter || bookmark.href === current.href))
     ) {
       matched.push(bookmark);
       continue;
     }
-    if (bookmark.href && currentHasHref && canonicalHref(bookmark.href) !== currentCanonicalHref) {
+    if (
+      !crossChapter &&
+      bookmark.href &&
+      currentHasHref &&
+      canonicalHref(bookmark.href) !== currentCanonicalHref
+    ) {
       continue;
     }
     if (!isValidEpubCfi(bookmark.cfi)) {
@@ -292,6 +316,17 @@ export function togglePageBookmark(
 ): StoredReaderLocation[] {
   const visible = new Set(findBookmarksInRange(bookmarks, current).map((bookmark) => bookmark.id));
   if (visible.size) return bookmarks.filter((bookmark) => !visible.has(bookmark.id));
-  const { cfi, href, percentage } = current;
-  return toggleBookmark(bookmarks, { cfi, href, percentage }, savedAt, currentPageLabel);
+  const { cfi, href, percentage, chapter, excerpt } = current;
+  return toggleBookmark(
+    bookmarks,
+    {
+      cfi,
+      href,
+      percentage,
+      ...(chapter !== undefined ? { chapter } : {}),
+      ...(excerpt !== undefined ? { excerpt } : {}),
+    },
+    savedAt,
+    currentPageLabel,
+  );
 }

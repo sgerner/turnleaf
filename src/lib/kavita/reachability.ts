@@ -153,7 +153,12 @@ export function isKavitaNetworkFailure(error: unknown): boolean {
     return error.kind === 'network' && !error.transportDenied;
   }
   if (isTransferError(error)) {
-    return Boolean(error.connectionFailed) && !error.transportDenied && !error.invalidUrl;
+    return (
+      Boolean(error.connectionFailed) &&
+      !error.transportDenied &&
+      !error.invalidUrl &&
+      !error.storageFull
+    );
   }
   if (error instanceof AggregateError) {
     return error.errors.some((cause) => isKavitaNetworkFailure(cause));

@@ -1,10 +1,14 @@
 import EpubCFI from 'epubjs/src/epubcfi';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_BOOKMARK_EXCERPT_CODE_POINTS,
   MAX_BOOKMARKS,
   MAX_RETURN_STACK,
   findBookmark,
   hasCustomBookmarkLabel,
+  locationLabel,
+  mergeReaderPreferenceValue,
+  normalizeBookmarkExcerpt,
   parseBookmarks,
   parseLocationHistory,
   parseReturnStack,
@@ -459,5 +463,139 @@ describe('reader bookmarks and history', () => {
       ),
     ).toBe(true);
     expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('stores resolved chapter and normalized excerpt clipped to 280 Unicode code points without splitting surrogate pairs', () => {
+    const exact280 = '📖'.repeat(MAX_BOOKMARK_EXCERPT_CODE_POINTS);
+    expect(normalizeBookmarkExcerpt(exact280)).toBe(exact280);
+
+    const overLimit = `${'🌟'.repeat(MAX_BOOKMARK_EXCERPT_CODE_POINTS - 2)}  extra\n\twords  🚀`;
+    const clipped = normalizeBookmarkExcerpt(overLimit);
+    expect(clipped).toBeDefined();
+    expect(Array.from(clipped!).length).toBe(MAX_BOOKMARK_EXCERPT_CODE_POINTS);
+    // Ensure no lone UTF-16 surrogates
+    expect(clipped!).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+
+    const added = toggleBookmark(
+      [],
+      {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        href: 'OEBPS/Text/ch02.xhtml',
+        percentage: 0.42,
+        chapter: '  Chapter 2: The Lanterns  ',
+        excerpt: '  A quiet breeze   moved across\n the harbor.  ',
+      },
+      '2026-06-01T10:00:00.000Z',
+    );
+    expect(added[0]).toMatchObject({
+      chapter: 'Chapter 2: The Lanterns',
+      excerpt: 'A quiet breeze moved across the harbor.',
+      label: '42% · Chapter 2: The Lanterns',
+    });
+    expect(
+      locationLabel(0.42, 'OEBPS/Text/ch02.xhtml', 'current page', 'Chapter 2: The Lanterns'),
+    ).toBe('42% · Chapter 2: The Lanterns');
+    expect(hasCustomBookmarkLabel(added[0]!)).toBe(false);
+
+    // Legacy href-based default label is still recognized as non-custom even after chapter is backfilled
+    const backfilledLegacy = {
+      ...added[0]!,
+      label: '42% · ch02.xhtml',
+    };
+    expect(hasCustomBookmarkLabel(backfilledLegacy)).toBe(false);
+
+    const customNamed = renameBookmark(added, added[0]!.id, 'Harbor quote')[0]!;
+    expect(hasCustomBookmarkLabel(customNamed)).toBe(true);
+
+    // togglePageBookmark forwards chapter and excerpt when adding
+    const pageAdded = togglePageBookmark(
+      [],
+      {
+        cfi: 'epubcfi(/6/6!/4/2/1:0)',
+        endCfi: 'epubcfi(/6/6!/4/6/1:0)',
+        href: 'OEBPS/Text/ch03.xhtml',
+        percentage: 0.65,
+        chapter: 'Chapter 3: Departure',
+        excerpt: 'The fog lifted before dawn.',
+      },
+      '2026-06-02T10:00:00.000Z',
+    );
+    expect(pageAdded[0]).toMatchObject({
+      chapter: 'Chapter 3: Departure',
+      excerpt: 'The fog lifted before dawn.',
+      label: '65% · Chapter 3: Departure',
+    });
+
+    // mergeReaderPreferenceValue preserves chapter and excerpt across reloads
+    const legacyEntry = {
+      id: added[0]!.id,
+      cfi: added[0]!.cfi,
+      href: added[0]!.href,
+      percentage: added[0]!.percentage,
+      label: '42% · ch02.xhtml',
+      savedAt: added[0]!.savedAt,
+    };
+    const legacyRaw = serializeLocations([legacyEntry]);
+    const enrichedRaw = serializeLocations(added);
+    const merged = parseBookmarks(
+      mergeReaderPreferenceValue('readerBookmarks:', legacyRaw, enrichedRaw) ?? null,
+    );
+    expect(merged[0]).toMatchObject({
+      chapter: 'Chapter 2: The Lanterns',
+      excerpt: 'A quiet breeze moved across the harbor.',
+    });
+  });
+
+  it('matches bookmarks across stacked chapter seams when endCfi spans a later spine section', () => {
+    const ch1Before = 'epubcfi(/6/2!/4/2/1:0)';
+    const ch1Start = 'epubcfi(/6/2!/4/6/1:0)';
+    const ch1Mid = 'epubcfi(/6/2!/4/8/1:12)';
+    const ch2Top = 'epubcfi(/6/4!/4/2/1:0)';
+    const ch2End = 'epubcfi(/6/4!/4/4/1:40)';
+    const ch2After = 'epubcfi(/6/4!/4/8/1:0)';
+    const ch3 = 'epubcfi(/6/6!/4/2/1:0)';
+
+    let bookmarks = toggleBookmark([], { cfi: ch1Before, href: 'ch1.xhtml', percentage: 0.1 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch1Mid, href: 'ch1.xhtml', percentage: 0.3 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2Top, href: 'ch2.xhtml', percentage: 0.45 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2End, href: 'ch2.xhtml', percentage: 0.5 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2After, href: 'ch2.xhtml', percentage: 0.6 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch3, href: 'ch3.xhtml', percentage: 0.8 });
+
+    const seamRange = {
+      cfi: ch1Start,
+      endCfi: ch2End,
+      href: 'ch1.xhtml',
+    };
+
+    expect(
+      isBookmarkInRange(
+        { id: `${ch1Before}|ch1.xhtml`, cfi: ch1Before, href: 'ch1.xhtml' },
+        seamRange,
+      ),
+    ).toBe(false);
+    expect(
+      isBookmarkInRange({ id: `${ch1Mid}|ch1.xhtml`, cfi: ch1Mid, href: 'ch1.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange({ id: `${ch2Top}|ch2.xhtml`, cfi: ch2Top, href: 'ch2.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange({ id: `${ch2End}|ch2.xhtml`, cfi: ch2End, href: 'ch2.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange(
+        { id: `${ch2After}|ch2.xhtml`, cfi: ch2After, href: 'ch2.xhtml' },
+        seamRange,
+      ),
+    ).toBe(false);
+    expect(
+      isBookmarkInRange({ id: `${ch3}|ch3.xhtml`, cfi: ch3, href: 'ch3.xhtml' }, seamRange),
+    ).toBe(false);
+
+    const matched = findBookmarksInRange(bookmarks, seamRange);
+    expect(matched.map((item) => item.cfi)).toEqual([ch2End, ch2Top, ch1Mid]);
   });
 });
