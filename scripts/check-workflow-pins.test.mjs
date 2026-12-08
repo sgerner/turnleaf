@@ -32,11 +32,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 57 pinned uses steps', async () => {
+  it('passes on all repository workflows with 58 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(5);
-    expect(result.checkedCount).toBe(57);
+    expect(result.checkedCount).toBe(58);
     expect(result.violations).toEqual([]);
   });
 
@@ -144,6 +144,31 @@ describe('workflow SHA pin verification', () => {
     );
     expect(codeqlWorkflow).toContain("TURNLEAF_REUSE_WEB_BUILD: 'true'");
     expect(codeqlWorkflow).toContain('dist/index.html');
+    expect(codeqlWorkflow).toContain('run: node scripts/ios-sync.mjs --cache-keys');
+    expect(codeqlWorkflow).not.toContain('--spm-only');
+    expect(codeqlWorkflow).toContain('path: ios/App/DerivedData/Build/Intermediates.noindex');
+    expect(codeqlWorkflow).toContain(
+      'key: ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-${{ steps.ios-cache-keys.outputs.spm_key }}-${{ steps.ios-cache-keys.outputs.intermediates_key }}',
+    );
+    const swiftJobSection = codeqlWorkflow.slice(codeqlWorkflow.indexOf('analyze-swift:'));
+    expect(swiftJobSection).toContain('ios/App/DerivedData/Build/Intermediates.noindex/App.build');
+    expect(swiftJobSection).toContain(
+      'ios/App/DerivedData/Build/Intermediates.noindex/CapApp-SPM.build',
+    );
+    expect(swiftJobSection).toContain(
+      'ios/App/DerivedData/Build/Products/Debug-iphonesimulator/App.app',
+    );
+    expect(swiftJobSection).toContain(
+      "find ios/App/App ios/App/CapApp-SPM/Sources -name '*.swift' -exec touch {} +",
+    );
+    expect(
+      swiftJobSection.indexOf('ios/App/DerivedData/Build/Intermediates.noindex/App.build'),
+    ).toBeLessThan(swiftJobSection.indexOf('- name: Initialize CodeQL'));
+    expect(
+      swiftJobSection.indexOf(
+        "find ios/App/App ios/App/CapApp-SPM/Sources -name '*.swift' -exec touch {} +",
+      ),
+    ).toBeLessThan(swiftJobSection.indexOf('- name: Initialize CodeQL'));
     expect(codeqlWorkflow).toContain('category: /language:swift');
     expect(codeqlWorkflow).toContain('codeql-gate:');
     expect(codeqlWorkflow).toContain("if: always() && github.event.action != 'closed'");

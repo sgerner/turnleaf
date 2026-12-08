@@ -176,9 +176,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      - name: Compute iOS SwiftPM cache key
+      - name: Compute iOS Swift cache keys
         id: ios-cache-keys
-        run: node scripts/ios-sync.mjs --cache-keys --spm-only
+        run: node scripts/ios-sync.mjs --cache-keys
 
       - name: Cache SwiftPM packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -187,6 +187,15 @@ jobs:
           key: spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.spm_key }}
           restore-keys: |
             spm-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Xcode DerivedData intermediates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ios/App/DerivedData/Build/Intermediates.noindex
+          key: ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-${{ steps.ios-cache-keys.outputs.spm_key }}-${{ steps.ios-cache-keys.outputs.intermediates_key }}
+          restore-keys: |
+            ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-${{ steps.ios-cache-keys.outputs.spm_key }}-
+            ios-intermediates-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios-cache-keys.outputs.xcode_key }}-
 
       - name: Prepare iOS Capacitor project
         env:
@@ -197,6 +206,11 @@ jobs:
           mkdir -p dist
           printf '<!doctype html><title>Turnleaf</title>\n' > dist/index.html
           npm run ios:check
+          rm -rf \
+            ios/App/DerivedData/Build/Intermediates.noindex/App.build \
+            ios/App/DerivedData/Build/Intermediates.noindex/CapApp-SPM.build \
+            ios/App/DerivedData/Build/Products/Debug-iphonesimulator/App.app
+          find ios/App/App ios/App/CapApp-SPM/Sources -name '*.swift' -exec touch {} +
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

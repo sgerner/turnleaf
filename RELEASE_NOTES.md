@@ -4,6 +4,8 @@
 
 - fix(ci): avoid regex backtracking in check-workflow-pins
 - Align workflow Node.js runtimes and validators with .nvmrc
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
