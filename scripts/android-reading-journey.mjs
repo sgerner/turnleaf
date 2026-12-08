@@ -2120,6 +2120,51 @@ async function run() {
         );
       },
     );
+    const downloadsBeforeRevised = fixture.downloads;
+    await waitFor('tap revised remote chapter after manual refresh', () =>
+      web.evaluate(click(`[aria-label^="Open ${revisedTitle},"]`)),
+    );
+    await waitFor(
+      'revised remote chapter downloaded and opened in reader',
+      async () =>
+        fixture.downloads > downloadsBeforeRevised &&
+        (await web.evaluate(
+          `((${settledChapter(1)}) || (${settledChapter(2)})) && document.title.includes(${JSON.stringify(revisedTitle)})`,
+        )),
+    );
+    await waitFor('return to library after opening revised remote chapter', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor(
+      'revised remote chapter downloaded and retained offline copy preserved in SQLite',
+      async () => {
+        const books = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT series_id, chapter_id, title, pages_read, download_path, download_status, remote_available FROM books WHERE series_id = 1 ORDER BY chapter_id',
+          values: [],
+        })`);
+        const rows = Array.isArray(books?.values) ? books.values : [];
+        const revisedDownloaded = rows.some(
+          (book) =>
+            Number(book.chapter_id) === 1 &&
+            book.title === revisedTitle &&
+            Boolean(book.download_path) &&
+            book.download_status === 'available' &&
+            Number(book.remote_available) === 1,
+        );
+        const preservedOfflineDownload = rows.some(
+          (book) =>
+            Number(book.chapter_id) === 1 &&
+            book.title === title &&
+            Boolean(book.download_path) &&
+            book.download_status === 'available' &&
+            Number(book.remote_available) === 0,
+        );
+        return revisedDownloaded && preservedOfflineDownload;
+      },
+    );
     const finalFingerprints = await readSqliteSeriesFingerprints(web);
     if (
       finalFingerprints.length !== 2 ||

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: ignore offline rows when building book archive targets
 - chore(bench): run library benchmark once by default
 - fix(reader): deregister destroyed rendition spine hooks on flow swap
 - fix(reader): scroll by line, page, Home, and End in continuous scroll

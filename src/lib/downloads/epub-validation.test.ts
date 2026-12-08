@@ -1952,61 +1952,62 @@ describe('EPUB container validation', () => {
     expect(readOffsets.every((r) => r.length <= 66_000)).toBe(true);
   });
 
+  const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
+    const encodedItems = items.map((item) => ({
+      name: new TextEncoder().encode(item.name),
+      data: item.data,
+      crc: crc32(item.data) >>> 0,
+    }));
+    const localBytes = encodedItems.reduce(
+      (sum, item) => sum + 30 + item.name.length + item.data.length,
+      0,
+    );
+    const centralBytes = encodedItems.reduce((sum, item) => sum + 46 + item.name.length, 0);
+    const zip = new Uint8Array(localBytes + centralBytes + 22);
+    let pos = 0;
+    const offsets: number[] = [];
+    for (const item of encodedItems) {
+      offsets.push(pos);
+      write32(zip, pos, 0x04034b50);
+      write16(zip, pos + 4, 20);
+      write32(zip, pos + 14, item.crc);
+      write32(zip, pos + 18, item.data.length);
+      write32(zip, pos + 22, item.data.length);
+      write16(zip, pos + 26, item.name.length);
+      pos += 30;
+      zip.set(item.name, pos);
+      pos += item.name.length;
+      zip.set(item.data, pos);
+      pos += item.data.length;
+    }
+    const centralPos = pos;
+    encodedItems.forEach((item, idx) => {
+      write32(zip, pos, 0x02014b50);
+      write16(zip, pos + 4, 20);
+      write16(zip, pos + 6, 20);
+      write32(zip, pos + 16, item.crc);
+      write32(zip, pos + 20, item.data.length);
+      write32(zip, pos + 24, item.data.length);
+      write16(zip, pos + 28, item.name.length);
+      write32(zip, pos + 42, offsets[idx]!);
+      pos += 46;
+      zip.set(item.name, pos);
+      pos += item.name.length;
+    });
+    write32(zip, pos, 0x06054b50);
+    write16(zip, pos + 8, encodedItems.length);
+    write16(zip, pos + 10, encodedItems.length);
+    write32(zip, pos + 12, centralBytes);
+    write32(zip, pos + 16, centralPos);
+    return zip;
+  };
+
   it('extracts a unique .epub basename from a multi-file chapter archive when remoteFileSize is 0 or shifted, while rejecting duplicate basenames', async () => {
     vi.stubGlobal('Blob', NodeBlob);
     const duneEpub = makeZip(validEntries());
     const otherEpub = makeZip(
       validEntries([{ name: 'OEBPS/appendix.xhtml', data: new Uint8Array(2048) }]),
     );
-    const makeStoredArchiveWithCrc = (items: Array<{ name: string; data: Uint8Array }>) => {
-      const encodedItems = items.map((item) => ({
-        name: new TextEncoder().encode(item.name),
-        data: item.data,
-        crc: crc32(item.data) >>> 0,
-      }));
-      const localBytes = encodedItems.reduce(
-        (sum, item) => sum + 30 + item.name.length + item.data.length,
-        0,
-      );
-      const centralBytes = encodedItems.reduce((sum, item) => sum + 46 + item.name.length, 0);
-      const zip = new Uint8Array(localBytes + centralBytes + 22);
-      let pos = 0;
-      const offsets: number[] = [];
-      for (const item of encodedItems) {
-        offsets.push(pos);
-        write32(zip, pos, 0x04034b50);
-        write16(zip, pos + 4, 20);
-        write32(zip, pos + 14, item.crc);
-        write32(zip, pos + 18, item.data.length);
-        write32(zip, pos + 22, item.data.length);
-        write16(zip, pos + 26, item.name.length);
-        pos += 30;
-        zip.set(item.name, pos);
-        pos += item.name.length;
-        zip.set(item.data, pos);
-        pos += item.data.length;
-      }
-      const centralPos = pos;
-      encodedItems.forEach((item, idx) => {
-        write32(zip, pos, 0x02014b50);
-        write16(zip, pos + 4, 20);
-        write16(zip, pos + 6, 20);
-        write32(zip, pos + 16, item.crc);
-        write32(zip, pos + 20, item.data.length);
-        write32(zip, pos + 24, item.data.length);
-        write16(zip, pos + 28, item.name.length);
-        write32(zip, pos + 42, offsets[idx]!);
-        pos += 46;
-        zip.set(item.name, pos);
-        pos += item.name.length;
-      });
-      write32(zip, pos, 0x06054b50);
-      write16(zip, pos + 8, encodedItems.length);
-      write16(zip, pos + 10, encodedItems.length);
-      write32(zip, pos + 12, centralBytes);
-      write32(zip, pos + 16, centralPos);
-      return zip;
-    };
 
     const mixedArchive = makeStoredArchiveWithCrc([
       { name: 'Dune.pdf', data: new Uint8Array(8192) },
@@ -2108,6 +2109,127 @@ describe('EPUB container validation', () => {
         multiEpubArchive.length,
         async (offset, length) => multiEpubArchive.slice(offset, offset + length),
         buildBookArchiveTarget(sibling2114StaleSize, duplicateCatalogSiblings),
+      ),
+    ).rejects.toBeInstanceOf(EpubValidationError);
+  });
+
+  it('ignores retained offline rows (remoteAvailable: false) when building single-file and multi-EPUB archive targets', async () => {
+    vi.stubGlobal('Blob', NodeBlob);
+    const duneEpub = makeZip(validEntries());
+    const otherEpub = makeZip(
+      validEntries([{ name: 'OEBPS/appendix.xhtml', data: new Uint8Array(2048) }]),
+    );
+
+    const revisedSingleBook = {
+      id: 'primary:1:1',
+      serverId: 'primary',
+      seriesId: 1,
+      chapterId: 1,
+      fileName: 'Chapter-1-Revised.epub',
+      fileSize: duneEpub.length,
+      remoteFileSize: duneEpub.length,
+      remoteAvailable: true,
+    };
+    const retainedDistinctOfflineSibling = {
+      id: 'primary:1:1:offline',
+      serverId: 'primary',
+      seriesId: 1,
+      chapterId: 1,
+      fileName: 'Chapter-1-Original.epub',
+      fileSize: duneEpub.length,
+      remoteFileSize: duneEpub.length,
+      remoteAvailable: false,
+    };
+    const distinctTarget = buildBookArchiveTarget(revisedSingleBook, [
+      revisedSingleBook,
+      retainedDistinctOfflineSibling,
+    ]);
+    expect(distinctTarget.multiEpub).toBeFalsy();
+    expect(distinctTarget.ambiguous).toBeFalsy();
+    const distinctInspected = await inspectDownloadedChapterResponse(
+      duneEpub.length,
+      async (offset, length) => duneEpub.slice(offset, offset + length),
+      distinctTarget,
+    );
+    expect(distinctInspected.kind).toBe('direct-epub');
+
+    const retainedMatchingOfflineSibling = {
+      ...retainedDistinctOfflineSibling,
+      fileName: 'Chapter-1-Revised.epub',
+    };
+    const matchingTarget = buildBookArchiveTarget(revisedSingleBook, [
+      revisedSingleBook,
+      retainedMatchingOfflineSibling,
+    ]);
+    expect(matchingTarget.multiEpub).toBeFalsy();
+    expect(matchingTarget.ambiguous).toBeFalsy();
+    const matchingInspected = await inspectDownloadedChapterResponse(
+      duneEpub.length,
+      async (offset, length) => duneEpub.slice(offset, offset + length),
+      matchingTarget,
+    );
+    expect(matchingInspected.kind).toBe('direct-epub');
+
+    const multiEpubArchive = makeStoredArchiveWithCrc([
+      { name: 'ed1/File-2114.epub', data: duneEpub },
+      { name: 'ed2/File-2115.epub', data: otherEpub },
+    ]);
+    const activeMultiA = {
+      id: 'primary:82:1406:2114',
+      serverId: 'primary',
+      seriesId: 82,
+      chapterId: 1406,
+      fileName: 'File-2114.epub',
+      fileSize: duneEpub.length,
+      remoteFileSize: duneEpub.length,
+      remoteAvailable: true,
+    };
+    const activeMultiB = {
+      id: 'primary:82:1406:2115',
+      serverId: 'primary',
+      seriesId: 82,
+      chapterId: 1406,
+      fileName: 'File-2115.epub',
+      fileSize: otherEpub.length,
+      remoteFileSize: otherEpub.length,
+    };
+    const retainedMultiOffline = {
+      id: 'primary:82:1406:2114:offline',
+      serverId: 'primary',
+      seriesId: 82,
+      chapterId: 1406,
+      fileName: 'File-2114.epub',
+      fileSize: duneEpub.length,
+      remoteFileSize: duneEpub.length,
+      remoteAvailable: false,
+    };
+    const multiTargetWithOffline = buildBookArchiveTarget(activeMultiA, [
+      activeMultiA,
+      activeMultiB,
+      retainedMultiOffline,
+    ]);
+    expect(multiTargetWithOffline.multiEpub).toBe(true);
+    expect(multiTargetWithOffline.ambiguous).toBeFalsy();
+    await expect(
+      prepareDownloadedEpub(
+        multiEpubArchive.length,
+        async (offset, length) => multiEpubArchive.slice(offset, offset + length),
+        multiTargetWithOffline,
+      ),
+    ).resolves.toEqual(duneEpub);
+
+    const activeAmbiguousTarget = buildBookArchiveTarget(activeMultiA, [
+      activeMultiA,
+      { ...activeMultiB, fileName: 'File-2114.epub' },
+      retainedMultiOffline,
+    ]);
+    expect(activeAmbiguousTarget.multiEpub).toBe(true);
+    expect(activeAmbiguousTarget.ambiguous).toBe(true);
+    await expect(
+      inspectDownloadedChapterResponse(
+        multiEpubArchive.length,
+        async (offset, length) => multiEpubArchive.slice(offset, offset + length),
+        activeAmbiguousTarget,
       ),
     ).rejects.toBeInstanceOf(EpubValidationError);
   });

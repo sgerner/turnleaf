@@ -7233,14 +7233,14 @@
       }
       const { beginEpubDownloadSession } = downloadSessionMod;
       const { buildBookArchiveTarget } = epubValidationMod;
-      const primaryArchiveTarget = buildBookArchiveTarget(book, books);
+      const remoteAvailableBooks = books.filter((item) => item.remoteAvailable !== false);
+      const primaryArchiveTarget = buildBookArchiveTarget(book, remoteAvailableBooks);
       if (!primaryArchiveTarget.ambiguous) {
-        for (const candidate of books) {
+        for (const candidate of remoteAvailableBooks) {
           if (
             candidate.serverId !== downloadServerId ||
             candidate.chapterId !== book.chapterId ||
-            candidate.id === book.id ||
-            candidate.remoteAvailable === false
+            candidate.id === book.id
           ) {
             continue;
           }
@@ -7251,7 +7251,7 @@
             (localEpubFiles === null ||
               localEpubFiles.some((entry) => entry.relativePath === candidate.downloadPath));
           if (hasUpToDateLocalFile) continue;
-          const candidateArchiveTarget = buildBookArchiveTarget(candidate, books);
+          const candidateArchiveTarget = buildBookArchiveTarget(candidate, remoteAvailableBooks);
           if (candidateArchiveTarget.ambiguous) continue;
           siblingCandidateMap.set(candidate.id, {
             bookId: candidate.id,
