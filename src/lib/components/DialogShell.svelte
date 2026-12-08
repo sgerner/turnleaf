@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { fade, fly } from 'svelte/transition';
   import { observeScrollableRegion, trapModalKeydown } from '../a11y/modal-focus';
+  import { motionFade, motionFly } from '../a11y/motion';
   import { forwardDialogScrollKey } from '../a11y/stage-scroll';
 
   type DialogWidth = 'sm' | 'md' | 'lg';
@@ -60,7 +60,7 @@
     : 'dialog-backdrop fixed inset-0 z-50 grid place-items-center bg-black/55 p-4'}
   role="presentation"
   {inert}
-  transition:fade={{ duration: isReaderSheet ? 120 : 150 }}
+  transition:motionFade={{ duration: isReaderSheet ? 120 : 150 }}
   onclick={(event) => event.target === event.currentTarget && onClose()}
 >
   <div
@@ -83,7 +83,7 @@
         bodyElement ?? event.currentTarget.querySelector<HTMLElement>('.dialog-body'),
       );
     }}
-    transition:fly={{ y: isReaderSheet ? 12 : 16, duration: 150 }}
+    transition:motionFly={{ y: isReaderSheet ? 12 : 16, duration: 150 }}
     onoutroend={onOutroEnd}
   >
     <div class="dialog-header shrink-0 {isReaderSheet ? 'px-5 pb-3 pt-5' : 'px-6 pb-3 pt-6'}">

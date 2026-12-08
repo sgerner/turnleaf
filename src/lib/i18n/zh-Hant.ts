@@ -621,6 +621,7 @@ export const zhHant: PartialMessages = {
   'reader.appearance.readingShortcuts': '顯示閱讀快捷按鈕',
   'reader.appearance.keepAwake': '閱讀時保持螢幕常亮',
   'reader.appearance.volumeButtons': '使用音量鍵翻頁',
+  'reader.appearance.invertHardwareButtons': '反轉實體翻頁鍵',
 
   // Reader contents (TOC) panel
   'reader.toc.title': '目錄',
