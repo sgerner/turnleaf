@@ -714,6 +714,7 @@ export const pt: PartialMessages = {
   'reader.appearance.readingShortcuts': 'Mostrar atalhos de leitura',
   'reader.appearance.keepAwake': 'Manter a tela ligada durante a leitura',
   'reader.appearance.volumeButtons': 'Virar páginas com botões de volume',
+  'reader.appearance.invertHardwareButtons': 'Inverter botões físicos de página',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Sumário',

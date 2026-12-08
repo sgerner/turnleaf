@@ -252,6 +252,14 @@ export function resolveReaderTapZone(
   return 'next';
 }
 
+export function resolveReaderHardwareAction(
+  direction: 'next' | 'previous',
+  invert = false,
+): 'next' | 'previous' {
+  if (!invert) return direction;
+  return direction === 'next' ? 'previous' : 'next';
+}
+
 export function resolveReaderKeyboardAction(
   event: KeyboardEvent,
   options: {

@@ -706,6 +706,7 @@ export const ja: PartialMessages = {
   'reader.appearance.readingShortcuts': '読書ショートカットを表示',
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
+  'reader.appearance.invertHardwareButtons': 'ハードウェアのページ送りボタンを反転',
 
   // Reader contents (TOC) panel
   'reader.toc.title': '目次',

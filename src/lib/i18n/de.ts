@@ -725,6 +725,7 @@ export const de: PartialMessages = {
   'reader.appearance.readingShortcuts': 'Lese-Kurzbefehle anzeigen',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',
+  'reader.appearance.invertHardwareButtons': 'Hardware-Blättertasten umkehren',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Inhalt',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(reader): invert hardware buttons and clamp iOS volume
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
