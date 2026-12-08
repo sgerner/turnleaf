@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci: align workflow Node.js runtimes and validators with .nvmrc
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

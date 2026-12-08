@@ -4,6 +4,9 @@
   "version": "0.10.0",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0 <23.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "check": "svelte-check --tsconfig ./tsconfig.app.json --fail-on-warnings && tsc -p tsconfig.node.json",

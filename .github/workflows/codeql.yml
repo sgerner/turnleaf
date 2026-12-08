@@ -44,6 +44,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
       - name: Detect iOS changes
         id: ios_changes
         env:
@@ -59,13 +65,6 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
         run: node scripts/detect-ios-changes.mjs
-
-      - name: Set up Node.js
-        if: github.event_name != 'pull_request' || steps.ios_changes.outputs.ios_changed == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
 
       - name: Validate iOS Capacitor manifests
         if: github.event_name != 'pull_request' || steps.ios_changes.outputs.ios_changed == 'true'
@@ -102,7 +101,7 @@ jobs:
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Set up Java
@@ -174,7 +173,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
 
       - name: Compute iOS Swift cache keys
@@ -241,6 +240,15 @@ jobs:
       actions: read
 
     steps:
+      - name: Set up Node.js
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.action == 'edited' &&
+          !github.event.changes.base.ref.from
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
       - name: Verify CodeQL job results
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

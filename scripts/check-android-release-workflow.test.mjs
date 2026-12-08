@@ -1114,4 +1114,68 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
       ]);
     }
   });
+
+  it('enforces setup-node ordering, .nvmrc parity, sparse-checkout, and cache omission in android-release.yml', async () => {
+    const validRelease = await readFile(releaseWorkflowPath, 'utf8');
+
+    // build-release-apk: hardcoded node-version instead of node-version-file: .nvmrc
+    const hardcodedBuildNode = validRelease.replace(
+      '          node-version-file: .nvmrc\n          cache: npm',
+      '          node-version: 22\n          cache: npm',
+    );
+    expect(auditAndroidReleaseWorkflow(hardcodedBuildNode, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'build-release-apk must set with.node-version-file: .nvmrc',
+        ),
+      }),
+    ]);
+
+    // build-release-apk: setup-node gated on already_released (impossible before release_preflight)
+    const misgatedBuildNode = validRelease.replace(
+      "      - name: Set up Node.js\n        if: steps.confirm_current_master.outputs.is_current == 'true'\n",
+      "      - name: Set up Node.js\n        if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true'\n",
+    );
+    expect(auditAndroidReleaseWorkflow(misgatedBuildNode, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          "actions/setup-node in build-release-apk must guard execution on steps.confirm_current_master.outputs.is_current == 'true'",
+        ),
+      }),
+    ]);
+
+    // publish-github-release: missing .nvmrc in sparse-checkout
+    const missingSparseNvmrc = validRelease.replace('            .nvmrc\n', '');
+    expect(auditAndroidReleaseWorkflow(missingSparseNvmrc, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'sparse-checkout in publish-github-release must include .nvmrc',
+        ),
+      }),
+    ]);
+
+    // publish-github-release: cache: npm forbidden because package-lock.json is excluded
+    const publishWithCache = validRelease.replace(
+      '      - name: Set up Node.js\n        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version-file: .nvmrc\n\n      - name: Download tested release artifacts',
+      '      - name: Set up Node.js\n        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version-file: .nvmrc\n          cache: npm\n\n      - name: Download tested release artifacts',
+    );
+    expect(auditAndroidReleaseWorkflow(publishWithCache, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining('publish-github-release must omit cache'),
+      }),
+    ]);
+
+    // publish-github-release: missing setup-node step before verify-release-apk.mjs
+    const publishMissingSetupNode = validRelease.replace(
+      '      - name: Set up Node.js\n        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-version-file: .nvmrc\n\n',
+      '',
+    );
+    expect(auditAndroidReleaseWorkflow(publishMissingSetupNode, 'android-release.yml')).toEqual([
+      expect.objectContaining({
+        reason: expect.stringContaining(
+          'publish-github-release must run actions/setup-node after actions/checkout and before verify-release-apk.mjs',
+        ),
+      }),
+    ]);
+  });
 });
