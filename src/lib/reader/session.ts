@@ -36,7 +36,11 @@ import {
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
-import { TurnleafContinuousViewManager, readViewContentOrigin } from './continuous-view-manager';
+import {
+  TurnleafContinuousViewManager,
+  readViewContentInsets,
+  readViewContentOrigin,
+} from './continuous-view-manager';
 import { hasInteractiveReaderFocus } from './interactive-focus';
 import {
   parseCfiSpineIndex,
@@ -7183,6 +7187,11 @@ export class ReaderSession {
   private lockedScrollLeft = 0;
   private lockedScrollTop = 0;
   private userScrolledSinceRelocation = false;
+  private flowSwapGeneration = 0;
+  private pendingFlowSwapCfi: string | null = null;
+  private pendingScrollReportCleanup: (() => void) | null = null;
+  private contentSelectionHook: ((contents: Contents) => void) | null = null;
+  private contentKeyboardHook: ((contents: Contents) => void) | null = null;
   private displayOperationCount = 0;
   private syncingColumnLinksDepth = 0;
   private aligningFocusTarget: Element | null = null;
@@ -7599,60 +7608,15 @@ export class ReaderSession {
       this.onIllustration = onIllustration ?? null;
       this.viewportTarget = target;
       this.tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
-      const initialRect = target.getBoundingClientRect();
-      const initialLayout = resolveReaderPaginationLayout(
-        initialRect.width,
-        initialRect.height,
-        appearance,
-      );
-      const hasInitialBounds = initialLayout.stageWidth > 0 && initialLayout.stageHeight > 0;
-      const isScrolled = appearance.flow === 'scrolled';
       this.appearance = appearance;
-      this.appliedStageSize = hasInitialBounds
-        ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
-        : null;
-      this.appliedStageAxis = 'horizontal';
-      type RenditionRenderOptions = Omit<
-        NonNullable<Parameters<typeof this.book.renderTo>[1]>,
-        'manager'
-      > & {
-        gap?: number;
-        manager?: string | typeof TurnleafContinuousViewManager;
-      };
-      const renderOptions: RenditionRenderOptions = {
-        width: hasInitialBounds ? initialLayout.stageWidth : '100%',
-        height: hasInitialBounds ? initialLayout.stageHeight : '100%',
-        gap: initialLayout.gap,
-        minSpreadWidth: initialLayout.minSpreadWidth,
-        manager: isScrolled ? TurnleafContinuousViewManager : 'default',
-        flow: isScrolled ? 'scrolled' : 'paginated',
-        spread: isScrolled ? 'none' : 'auto',
-        resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
-        allowScriptedContent: false,
-      };
-      this.rendition = this.book.renderTo(
-        target,
-        renderOptions as Parameters<typeof this.book.renderTo>[1],
-      );
-      this.installViewExpansion(this.rendition);
+      this.createRendition(target, appearance);
       this.observeViewport(target);
-      this.bindEpubContainer();
-      this.installRenditionHooks();
-      this.startedListener = () => this.installRenditionHooks();
-      this.rendition.on('started', this.startedListener);
     } catch (error) {
       this.destroy();
       throw error;
     }
-    this.rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
-    if (!this.unloadedHookRegistered && this.rendition.hooks.unloaded?.register) {
-      this.unloadedHookRegistered = true;
-      this.rendition.hooks.unloaded.register((view: EpubHighlightView | undefined) => {
-        this.disposeHighlightView(view);
-      });
-    }
     if (onSelection) {
-      this.rendition.hooks.content.register((contents: Contents) => {
+      this.contentSelectionHook = (contents: Contents) => {
         if (!this.isContentsAlive(contents)) return;
         const frame = contents.window?.frameElement as Node | null | undefined;
         if (frame) this.contentsFrames.set(contents, frame);
@@ -7792,7 +7756,9 @@ export class ReaderSession {
           contents.window.removeEventListener?.('blur', handleWindowBlur);
           contents.window.removeEventListener?.('focus', clearBlurGuard);
         });
-      });
+      };
+    } else {
+      this.contentSelectionHook = null;
     }
     this.onLocation = onLocation;
     this.onSelection = onSelection;
@@ -8075,7 +8041,6 @@ export class ReaderSession {
     this.relocated = (location) => {
       this.applyRelocation?.(location, true);
     };
-    this.rendition.on('relocated', this.relocated);
 
     this.renderedListener = (section, view) => {
       this.handleViewRendered(section, view);
@@ -8152,10 +8117,6 @@ export class ReaderSession {
         ).catch(() => {});
       }
     };
-    this.rendition.on('rendered', this.renderedListener);
-    this.rendition.on('displayed', this.displayedListener);
-    this.rendition.on('removed', this.removedListener);
-    this.rendition.on('resized', this.resizedListener);
     const emitTapAtClientPoint = (clientX: number, clientY: number, contents?: Contents): void => {
       if (this.isScrolledFlow()) {
         onTap('center');
@@ -8406,17 +8367,10 @@ export class ReaderSession {
         contents,
       );
     };
-    this.rendition.on('touchstart', this.contentTouchStart);
-    this.rendition.on('touchmove', this.contentTouchMove);
-    this.rendition.on('touchend', this.contentTouchEnd);
-    this.rendition.on('mousedown', this.contentMouseDown);
-    this.rendition.on('mousemove', this.contentMouseMove);
-    this.rendition.on('mouseup', this.contentMouseUp);
-    this.rendition.on('click', this.contentClick);
     if (onKeyboardNavigation || onContentFocusChange) {
       this.keyboardNavigation = onKeyboardNavigation ?? null;
       this.contentFocusChange = onContentFocusChange ?? null;
-      this.rendition.hooks.content.register((contents: Contents) => {
+      this.contentKeyboardHook = (contents: Contents) => {
         if (!this.isContentsAlive(contents)) return;
         const frame = contents.window?.frameElement as Node | null | undefined;
         if (frame) this.contentsFrames.set(contents, frame);
@@ -8449,8 +8403,11 @@ export class ReaderSession {
           this.keydownDocuments.delete(doc);
           focusListener?.();
         });
-      });
+      };
+    } else {
+      this.contentKeyboardHook = null;
     }
+    this.attachRenditionHooksAndListeners();
     this.viewportClick = (event: MouseEvent) => {
       if (this.consumeSuppressedClick(event)) return;
       if (event.defaultPrevented) return;
@@ -8591,7 +8548,13 @@ export class ReaderSession {
       linearIndexes.get(matchedHref);
     const divisor = this.activeSpreadDivisor(location);
     const pageCount = Math.max(1, Math.ceil(start.displayed.total / divisor));
-    const pageIndex = this.pageIndex(start.displayed.page, pageCount, divisor);
+    const pageIndex = this.pageIndex(
+      start.displayed.page,
+      pageCount,
+      divisor,
+      start.href,
+      start.index,
+    );
     const sectionProgress = pageIndex / pageCount;
     const atSectionEnd =
       pageIndex >= pageCount - 1 ||
@@ -8751,6 +8714,48 @@ export class ReaderSession {
     return contentAxis;
   }
 
+  private resolveRtlScrollType(): 'negative' | 'default' | 'reverse' {
+    const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
+      ?.manager;
+    const rtlScrollType = (manager?.settings as { rtlScrollType?: string } | undefined)
+      ?.rtlScrollType;
+    if (rtlScrollType === 'default' || rtlScrollType === 'reverse') {
+      return rtlScrollType;
+    }
+    return 'negative';
+  }
+
+  private resolveHorizontalViewportLeft(container: HTMLElement, pageWidth: number): number {
+    const maxScroll = Math.max(0, container.scrollWidth - pageWidth);
+    if (this.getDirection() !== 'rtl') {
+      return Math.max(0, Math.min(maxScroll, container.scrollLeft));
+    }
+    const rtlScrollType = this.resolveRtlScrollType();
+    if (rtlScrollType === 'default') {
+      return Math.max(0, Math.min(maxScroll, container.scrollLeft));
+    }
+    if (rtlScrollType === 'reverse') {
+      return Math.max(0, Math.min(maxScroll, maxScroll - container.scrollLeft));
+    }
+    return Math.max(0, Math.min(maxScroll, maxScroll + container.scrollLeft));
+  }
+
+  private toHorizontalScrollLeft(desiredViewportLeft: number, maxScroll: number): number {
+    const clamped = Math.max(0, Math.min(maxScroll, Math.round(desiredViewportLeft)));
+    if (this.getDirection() !== 'rtl') {
+      return clamped;
+    }
+    const rtlScrollType = this.resolveRtlScrollType();
+    if (rtlScrollType === 'default') {
+      return clamped;
+    }
+    if (rtlScrollType === 'reverse') {
+      return maxScroll - clamped;
+    }
+    const offsetFromRight = maxScroll - clamped;
+    return offsetFromRight === 0 ? 0 : -offsetFromRight;
+  }
+
   private isAtScrolledLinearEnd(fallback: boolean): boolean {
     const container = this.epubContainer ?? this.bindEpubContainer();
     if (!container) return fallback;
@@ -8760,10 +8765,7 @@ export class ReaderSession {
       const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
       if (maxScroll <= tolerancePx) return fallback;
       if (this.getDirection() === 'rtl') {
-        const manager = (this.rendition as (Rendition & { manager?: EpubManagerInternal }) | null)
-          ?.manager;
-        const rtlScrollType = (manager?.settings as { rtlScrollType?: string } | undefined)
-          ?.rtlScrollType;
+        const rtlScrollType = this.resolveRtlScrollType();
         if (container.scrollLeft < 0 || rtlScrollType === 'negative') {
           return Math.abs(container.scrollLeft) >= maxScroll - tolerancePx;
         }
@@ -8779,6 +8781,78 @@ export class ReaderSession {
     return container.scrollTop >= maxScroll - tolerancePx;
   }
 
+  private clearPendingScrollReport(): void {
+    this.pendingScrollReportCleanup?.();
+    this.pendingScrollReportCleanup = null;
+  }
+
+  private scheduleScrolledLocationReport(
+    container: HTMLElement,
+    targetOffset: number,
+    axis: ReaderAxis = 'vertical',
+  ): void {
+    this.clearPendingScrollReport();
+    const rendition = this.rendition;
+    if (!rendition) return;
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const readOffset = (): number =>
+      axis === 'horizontal' ? container.scrollLeft : container.scrollTop;
+    const recordOffset = (): void => {
+      if (axis === 'horizontal') {
+        this.lockedScrollLeft = container.scrollLeft;
+      } else {
+        this.lockedScrollTop = container.scrollTop;
+      }
+    };
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      container.removeEventListener('scroll', onScroll);
+      container.removeEventListener('scrollend', onScrollEnd);
+      if (this.pendingScrollReportCleanup === cleanup) {
+        this.pendingScrollReportCleanup = null;
+      }
+    };
+
+    const report = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (this.destroyed || this.rendition !== rendition || !this.isScrolledFlow()) return;
+      recordOffset();
+      void rendition.reportLocation?.();
+    };
+
+    const scheduleTimer = (delayMs: number) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(report, delayMs);
+    };
+
+    const onScroll = () => {
+      if (settled) return;
+      recordOffset();
+      if (Math.abs(readOffset() - targetOffset) < 1) {
+        scheduleTimer(60);
+      } else {
+        scheduleTimer(150);
+      }
+    };
+
+    const onScrollEnd = () => {
+      report();
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    container.addEventListener('scrollend', onScrollEnd, { once: true });
+    this.pendingScrollReportCleanup = cleanup;
+    scheduleTimer(160);
+  }
+
   private scrollContinuousBy(direction: 'next' | 'previous'): boolean {
     if (!this.isScrolledFlow()) return false;
     const container = this.bindEpubContainer();
@@ -8788,11 +8862,19 @@ export class ReaderSession {
       const step = Math.max(120, Math.round(container.clientWidth * 0.85));
       const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
       const isRtl = this.getDirection() === 'rtl';
-      const delta = direction === 'next' ? (isRtl ? -step : step) : isRtl ? step : -step;
+      const rtlScrollType = isRtl ? this.resolveRtlScrollType() : null;
       const currentLeft = container.scrollLeft;
-      const nextLeft = isRtl
-        ? Math.max(-maxLeft, Math.min(0, currentLeft + delta))
-        : Math.max(0, Math.min(maxLeft, currentLeft + delta));
+      let nextLeft: number;
+      if (!isRtl || rtlScrollType === 'reverse') {
+        const delta = direction === 'next' ? step : -step;
+        nextLeft = Math.max(0, Math.min(maxLeft, currentLeft + delta));
+      } else if (rtlScrollType === 'default') {
+        const delta = direction === 'next' ? -step : step;
+        nextLeft = Math.max(0, Math.min(maxLeft, currentLeft + delta));
+      } else {
+        const delta = direction === 'next' ? -step : step;
+        nextLeft = Math.max(-maxLeft, Math.min(0, currentLeft + delta));
+      }
       if (Math.abs(nextLeft - currentLeft) < 1) return false;
       if (typeof container.scrollTo === 'function') {
         container.scrollTo({ top: container.scrollTop, left: nextLeft, behavior: 'smooth' });
@@ -8801,16 +8883,16 @@ export class ReaderSession {
       }
       this.lockedScrollLeft = nextLeft;
       this.userScrolledSinceRelocation = true;
-      void this.rendition?.reportLocation?.();
+      this.scheduleScrolledLocationReport(container, nextLeft, 'horizontal');
       return true;
     }
     if (container.clientHeight <= 0) return false;
     const step = Math.max(120, Math.round(container.clientHeight * 0.85));
     const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    const currentTop = container.scrollTop;
     const nextTop =
-      direction === 'next'
-        ? Math.min(maxTop, container.scrollTop + step)
-        : Math.max(0, container.scrollTop - step);
+      direction === 'next' ? Math.min(maxTop, currentTop + step) : Math.max(0, currentTop - step);
+    if (Math.abs(nextTop - currentTop) < 1) return false;
     if (typeof container.scrollTo === 'function') {
       container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior: 'smooth' });
     } else {
@@ -8818,7 +8900,7 @@ export class ReaderSession {
     }
     this.lockedScrollTop = nextTop;
     this.userScrolledSinceRelocation = true;
-    void this.rendition?.reportLocation?.();
+    this.scheduleScrolledLocationReport(container, nextTop, 'vertical');
     return true;
   }
 
@@ -10070,6 +10152,32 @@ export class ReaderSession {
       searchHighlight: palette.searchHighlight,
     });
 
+    const flowChanged = previous !== null && previous.flow !== value.flow;
+    if (flowChanged) {
+      const anchorCfi =
+        this.resolveCurrentLocation()?.start.cfi ??
+        this.current?.start.cfi ??
+        this.rendition?.location?.start.cfi ??
+        this.pendingFlowSwapCfi ??
+        this.initialDisplayTarget ??
+        null;
+      const fallbackHref =
+        this.resolveCurrentLocation()?.start.href ??
+        this.current?.start.href ??
+        this.rendition?.location?.start.href ??
+        null;
+      this.pendingFlowSwapCfi = anchorCfi;
+      this.appliedThemeKey = nextThemeKey;
+      if (this.viewportTarget) {
+        this.viewportTarget.style.background = palette.background;
+        this.viewportTarget.style.colorScheme = value.mode;
+      }
+      this.themeCss = this.buildThemeCss(value, palette, this.appliedStageAxis);
+      this.flowSwapGeneration += 1;
+      void this.swapRenditionForFlow(value, anchorCfi, fallbackHref, this.flowSwapGeneration);
+      return;
+    }
+
     const layoutChanged =
       previous !== null &&
       (previous.fontFamily !== value.fontFamily ||
@@ -10281,7 +10389,280 @@ export class ReaderSession {
     }
   }
 
+  private createRendition(target: HTMLElement, appearance: Appearance): void {
+    this.assertSpineSanitizerReady();
+    const initialRect = target.getBoundingClientRect();
+    const rectWidth = initialRect.width > 0 ? initialRect.width : (this.viewportSize?.width ?? 0);
+    const rectHeight =
+      initialRect.height > 0 ? initialRect.height : (this.viewportSize?.height ?? 0);
+    const initialLayout = resolveReaderPaginationLayout(rectWidth, rectHeight, appearance);
+    const hasInitialBounds = initialLayout.stageWidth > 0 && initialLayout.stageHeight > 0;
+    const isScrolled = appearance.flow === 'scrolled';
+    this.appliedStageSize = hasInitialBounds
+      ? { width: initialLayout.stageWidth, height: initialLayout.stageHeight }
+      : null;
+    this.appliedStageAxis = 'horizontal';
+    type RenditionRenderOptions = Omit<
+      NonNullable<Parameters<typeof this.book.renderTo>[1]>,
+      'manager'
+    > & {
+      gap?: number;
+      manager?: string | typeof TurnleafContinuousViewManager;
+    };
+    const renderOptions: RenditionRenderOptions = {
+      width: hasInitialBounds ? initialLayout.stageWidth : '100%',
+      height: hasInitialBounds ? initialLayout.stageHeight : '100%',
+      gap: initialLayout.gap,
+      minSpreadWidth: initialLayout.minSpreadWidth,
+      manager: isScrolled ? TurnleafContinuousViewManager : 'default',
+      flow: isScrolled ? 'scrolled' : 'paginated',
+      spread: isScrolled ? 'none' : 'auto',
+      resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
+      allowScriptedContent: false,
+    };
+    this.rendition = this.book.renderTo(
+      target,
+      renderOptions as Parameters<typeof this.book.renderTo>[1],
+    );
+    this.installViewExpansion(this.rendition);
+    this.bindEpubContainer();
+    this.installRenditionHooks();
+    this.startedListener = () => this.installRenditionHooks();
+    this.rendition.on('started', this.startedListener);
+  }
+
+  private attachRenditionHooksAndListeners(): void {
+    const rendition = this.rendition;
+    if (!rendition) return;
+    rendition.hooks.content.register((contents: Contents) => this.prepareContents(contents));
+    if (!this.unloadedHookRegistered && rendition.hooks.unloaded?.register) {
+      this.unloadedHookRegistered = true;
+      rendition.hooks.unloaded.register((view: EpubHighlightView | undefined) => {
+        this.disposeHighlightView(view);
+      });
+    }
+    if (this.contentSelectionHook) {
+      rendition.hooks.content.register(this.contentSelectionHook);
+    }
+    if (this.relocated) rendition.on('relocated', this.relocated);
+    if (this.renderedListener) rendition.on('rendered', this.renderedListener);
+    if (this.displayedListener) rendition.on('displayed', this.displayedListener);
+    if (this.removedListener) rendition.on('removed', this.removedListener);
+    if (this.resizedListener) rendition.on('resized', this.resizedListener);
+    if (this.contentTouchStart) rendition.on('touchstart', this.contentTouchStart);
+    if (this.contentTouchMove) rendition.on('touchmove', this.contentTouchMove);
+    if (this.contentTouchEnd) rendition.on('touchend', this.contentTouchEnd);
+    if (this.contentMouseDown) rendition.on('mousedown', this.contentMouseDown);
+    if (this.contentMouseMove) rendition.on('mousemove', this.contentMouseMove);
+    if (this.contentMouseUp) rendition.on('mouseup', this.contentMouseUp);
+    if (this.contentClick) rendition.on('click', this.contentClick);
+    if (this.contentKeyboardHook) {
+      rendition.hooks.content.register(this.contentKeyboardHook);
+    }
+  }
+
+  private teardownRendition(): void {
+    this.clearPendingScrollReport();
+    (
+      this.rendition as unknown as { starting?: { resolve?: () => void } } | null
+    )?.starting?.resolve?.();
+    this.locationGeneration += 1;
+    this.activeNavigationGeneration = null;
+    this.synchronousNavigationDepth = 0;
+    this.activeReflowTokens.clear();
+    this.pendingPreReflowCaptures.clear();
+    this.reflowAnchorCfi = null;
+    this.reflowPending = false;
+    this.renditionStarted = false;
+    this.pendingLayoutSync = false;
+    this.handlingResizedEvent = false;
+    this.pendingStageRecoveryPromise = null;
+    this.pendingReports.length = 0;
+    this.appliedLayoutState = null;
+    this.invalidateTextNodeCache();
+    this.pendingPreviousRetry = null;
+    this.activeTurn = null;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.pendingLinkOperation = null;
+    this.clearPendingUserNavigation(true);
+    for (const abort of [...this.pendingViewWaits]) {
+      abort();
+    }
+    this.pendingViewWaits.clear();
+    for (const contents of [
+      ...new Set([...this.trackedContents, ...this.contentLinkStates.keys()]),
+    ]) {
+      this.cleanupContents(contents);
+    }
+    this.trackedContents.clear();
+    this.hardeningContents.clear();
+    this.contentCleanups.clear();
+    this.contentLinkStates.clear();
+    for (const doc of new Set([
+      ...this.savedLightInlineStyles.keys(),
+      ...this.lightSurfaceStates.keys(),
+    ])) {
+      this.restoreLightPublisherSurfaces(doc);
+    }
+    if (this.epubContainer) {
+      this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
+      this.epubContainer = null;
+    }
+    if (this.rendition && this.startedListener) this.rendition.off('started', this.startedListener);
+    if (this.rendition && this.relocated) this.rendition.off('relocated', this.relocated);
+    if (this.rendition && this.renderedListener) {
+      this.rendition.off('rendered', this.renderedListener);
+    }
+    if (this.rendition && this.displayedListener) {
+      this.rendition.off('displayed', this.displayedListener);
+    }
+    if (this.rendition && this.removedListener) this.rendition.off('removed', this.removedListener);
+    if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
+    if (this.rendition && this.contentTouchStart) {
+      this.rendition.off('touchstart', this.contentTouchStart);
+    }
+    if (this.rendition && this.contentTouchMove) {
+      this.rendition.off('touchmove', this.contentTouchMove);
+    }
+    if (this.rendition && this.contentTouchEnd) {
+      this.rendition.off('touchend', this.contentTouchEnd);
+    }
+    if (this.rendition && this.contentMouseDown) {
+      this.rendition.off('mousedown', this.contentMouseDown);
+    }
+    if (this.rendition && this.contentMouseMove) {
+      this.rendition.off('mousemove', this.contentMouseMove);
+    }
+    if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
+    if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
+    if (this.keyboardNavigation || this.contentFocusChange) {
+      for (const doc of this.keydownDocuments) {
+        if (this.keyboardNavigation) {
+          doc.removeEventListener('keydown', this.keyboardNavigation);
+        }
+        if (this.contentFocusChange) {
+          doc.removeEventListener('focusin', this.contentFocusChange);
+          doc.removeEventListener('focusout', this.contentFocusChange);
+        }
+      }
+    }
+    this.keydownDocuments.clear();
+    for (const view of [...this.activeViews.keys()]) {
+      this.disposeHighlightView(view);
+    }
+    this.resizingViews.clear();
+    this.cancelPendingSelections();
+    this.pendingSelectionCancels.clear();
+    try {
+      this.rendition?.destroy();
+    } catch {
+      // EPUB.js can throw when teardown precedes attachment of its view manager.
+    }
+    this.appliedStageSize = null;
+    this.appliedStageAxis = 'horizontal';
+    this.pendingManagerResize = null;
+    this.lockedScrollLeft = 0;
+    this.lockedScrollTop = 0;
+    this.userScrolledSinceRelocation = false;
+    this.displayOperationCount = 0;
+    this.enqueuingAwaitedDisplay = false;
+    this.currentDisplayOwnedBySession = null;
+    this.activeTargetOperations = 0;
+    this.unloadedHookRegistered = false;
+    this.rendition = null;
+    this.startedListener = null;
+  }
+
+  private async swapRenditionForFlow(
+    value: Appearance,
+    anchorCfi: string | null,
+    fallbackHref: string | null,
+    swapGeneration: number,
+  ): Promise<void> {
+    const target = this.viewportTarget;
+    if (!target || this.destroyed) return;
+    this.teardownRendition();
+    if (this.destroyed || swapGeneration !== this.flowSwapGeneration) return;
+    this.initialDisplayTarget = anchorCfi ?? fallbackHref;
+    this.createRendition(target, value);
+    this.attachRenditionHooksAndListeners();
+    const rendition = this.rendition;
+    if (!rendition) return;
+    const restoreGeneration = this.beginRestoreOperation();
+    await rendition.started;
+    if (this.spineSanitizerError) throw this.spineSanitizerError;
+    if (
+      this.destroyed ||
+      this.rendition !== rendition ||
+      swapGeneration !== this.flowSwapGeneration
+    ) {
+      return;
+    }
+    this.renditionStarted = true;
+    this.assertSpineSanitizerReady();
+    this.instrumentRenditionManager();
+    this.installViewExpansion(rendition);
+    this.installRenditionHooks();
+    this.bindEpubContainer();
+    if (!this.isCurrentLocationOperation(restoreGeneration)) return;
+    const latestAppearance = this.appearance ?? value;
+    this.applyPreDisplayStageSettings(latestAppearance);
+    this.activeTargetOperations += 1;
+    try {
+      await this.runDisplayOperation(async () => {
+        if (anchorCfi) {
+          try {
+            await rendition.display(anchorCfi);
+            return;
+          } catch {
+            // Fall back to section href or start of book if CFI display fails.
+          }
+        }
+        if (fallbackHref) {
+          try {
+            await rendition.display(fallbackHref);
+            return;
+          } catch {
+            // Fall back to opening the start of the book.
+          }
+        }
+        await rendition.display();
+      });
+    } catch {
+      return;
+    } finally {
+      this.activeTargetOperations = Math.max(0, this.activeTargetOperations - 1);
+      if (this.activeTargetOperations === 0) this.flushPreReflowCaptures();
+    }
+    if (
+      this.destroyed ||
+      this.rendition !== rendition ||
+      swapGeneration !== this.flowSwapGeneration
+    ) {
+      return;
+    }
+    this.pendingFlowSwapCfi = null;
+    this.bindEpubContainer();
+    this.syncScrollLock();
+    const activeAppearance = this.appearance ?? value;
+    const palette = this.resolvePalette(activeAppearance.mode);
+    const nextCss = this.buildThemeCss(activeAppearance, palette, this.getAxis());
+    this.themeCss = nextCss;
+    this.syncThemeCss(nextCss, activeAppearance.publisherStyles, false);
+    this.syncPaginationLayout(activeAppearance, true);
+    this.syncActiveHighlights(true);
+    this.syncHighlightUnderlayStacking();
+    await rendition.reportLocation?.();
+  }
+
   destroy(): void {
+    this.clearPendingScrollReport();
+    this.flowSwapGeneration += 1;
+    this.pendingFlowSwapCfi = null;
+    this.contentSelectionHook = null;
+    this.contentKeyboardHook = null;
     if (!this.destroyed) {
       this.flushPendingNavigation(false);
     }
@@ -15660,13 +16041,9 @@ export class ReaderSession {
                 };
               }
             )?.manager;
-            const intraSectionDelta = this.isScrolledFlow()
-              ? this.getScrollAxis() === 'vertical'
-                ? this.epubContainer?.clientHeight || manager?.layout?.height || 0
-                : this.epubContainer?.clientWidth || manager?.layout?.width || 0
-              : (manager?.layout?.delta ?? 0);
             const canMoveIntraSection =
-              intraSectionDelta > 0 && typeof manager?.moveTo === 'function';
+              this.isScrolledFlow() ||
+              ((manager?.layout?.delta ?? 0) > 0 && typeof manager?.moveTo === 'function');
             if (
               canMoveIntraSection &&
               !(await this.moveToSectionPage(targetPageIndex, totalPages, generation, section.href))
@@ -15737,6 +16114,122 @@ export class ReaderSession {
     return this.current?.start ? this.current : null;
   }
 
+  private resolveScrolledPageLength(
+    container: HTMLElement,
+    axis: ReaderAxis = 'vertical',
+    manager?: { layout?: { width?: number; height?: number } } | null,
+  ): number {
+    if (axis === 'horizontal') {
+      if (container.clientWidth > 0) return container.clientWidth;
+      const rectWidth = container.getBoundingClientRect?.().width ?? 0;
+      if (rectWidth > 0) return rectWidth;
+      if (manager?.layout?.width && manager.layout.width > 0) return manager.layout.width;
+      return this.viewportSize?.width ?? 0;
+    }
+    if (container.clientHeight > 0) return container.clientHeight;
+    const rectHeight = container.getBoundingClientRect?.().height ?? 0;
+    if (rectHeight > 0) return rectHeight;
+    if (manager?.layout?.height && manager.layout.height > 0) return manager.layout.height;
+    return this.viewportSize?.height ?? 0;
+  }
+
+  private resolveScrolledSectionViewOrigin(
+    container: HTMLElement,
+    expectedHref: string | null = null,
+    expectedIndex: number | null = null,
+    pageWidth = 0,
+  ): {
+    left: number;
+    top: number;
+    view:
+      | {
+          displayed?: boolean;
+          element?: HTMLElement;
+          section?: { href?: string; index?: number };
+          width?: () => number;
+          height?: () => number;
+        }
+      | undefined;
+  } {
+    type ScrolledView = {
+      displayed?: boolean;
+      element?: HTMLElement;
+      section?: { href?: string; index?: number };
+      width?: () => number;
+      height?: () => number;
+    };
+    const manager = (
+      this.rendition as unknown as {
+        manager?: {
+          views?: {
+            forEach?: (callback: (view: ScrolledView) => void) => void;
+            all?: () => ScrolledView[];
+            first?: () => ScrolledView | undefined;
+          };
+        };
+      } | null
+    )?.manager;
+    let matchedView: ScrolledView | null = null;
+    const visitView = (view: ScrolledView): void => {
+      if (!view || view.displayed === false) return;
+      if (expectedIndex !== null && view.section?.index === expectedIndex) {
+        matchedView = view;
+        return;
+      }
+      if (
+        !matchedView &&
+        expectedHref &&
+        typeof view.section?.href === 'string' &&
+        this.matchesSpineHref(view.section.href, expectedHref)
+      ) {
+        matchedView = view;
+      }
+    };
+    if (typeof manager?.views?.forEach === 'function') {
+      manager.views.forEach(visitView);
+    } else if (typeof manager?.views?.all === 'function') {
+      manager.views.all().forEach(visitView);
+    }
+    const targetView: ScrolledView | undefined = matchedView ?? manager?.views?.first?.();
+    const element = targetView?.element;
+    if (!element) return { left: 0, top: 0, view: targetView };
+    const insets = readViewContentInsets(element);
+    const containerRect = container.getBoundingClientRect?.();
+    const viewRect = element.getBoundingClientRect?.();
+    const hasLayoutRects = Boolean(
+      containerRect &&
+      viewRect &&
+      (containerRect.height > 0 ||
+        viewRect.height > 0 ||
+        viewRect.top !== 0 ||
+        containerRect.top !== 0 ||
+        containerRect.width > 0 ||
+        viewRect.width > 0 ||
+        viewRect.left !== 0 ||
+        containerRect.left !== 0),
+    );
+    if (hasLayoutRects) {
+      const top = Math.max(
+        0,
+        Math.round(viewRect!.top - containerRect!.top + container.scrollTop + insets.top),
+      );
+      const effectivePageWidth =
+        pageWidth > 0 ? pageWidth : this.resolveScrolledPageLength(container, 'horizontal');
+      const viewportLeft = this.resolveHorizontalViewportLeft(container, effectivePageWidth);
+      const left = Math.max(
+        0,
+        Math.round(viewRect!.left - containerRect!.left + viewportLeft + insets.left),
+      );
+      return { left, top, view: targetView };
+    }
+    const fallbackOrigin = readViewContentOrigin({ element });
+    return {
+      left: Math.max(0, fallbackOrigin.left),
+      top: Math.max(0, fallbackOrigin.top),
+      view: targetView,
+    };
+  }
+
   private async moveToSectionPage(
     targetPageIndex: number,
     totalPages: number,
@@ -15750,6 +16243,10 @@ export class ReaderSession {
       rendition as unknown as {
         manager?: {
           isPaginated?: boolean;
+          container?: HTMLElement;
+          scrollTop?: number;
+          scrollLeft?: number;
+          scrollTo?: (x: number, y: number, silent?: boolean) => void;
           settings?: { axis?: string; direction?: string };
           layout?: { delta?: number; width?: number; height?: number };
           views?: {
@@ -15761,31 +16258,30 @@ export class ReaderSession {
                   height?: () => number;
                 }
               | undefined;
-            all?: () => Array<{
-              element?: HTMLElement;
-              section?: { href?: string };
-              width?: () => number;
-              height?: () => number;
-            }>;
           };
           moveTo?: (offset: { left: number; top: number }, width?: number) => void;
         };
       }
     ).manager;
     const isScrolled = this.isScrolledFlow();
-    const isVertical = isScrolled
-      ? this.getScrollAxis() === 'vertical'
-      : Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
-        this.getAxis() === 'vertical';
-    const delta = isScrolled
-      ? isVertical
-        ? this.epubContainer?.clientHeight || manager?.layout?.height || 0
-        : this.epubContainer?.clientWidth || manager?.layout?.width || 0
-      : ((isVertical
-          ? manager?.layout?.delta || manager?.layout?.height
-          : manager?.layout?.delta) ?? 0);
+    const scrollAxis = isScrolled ? this.getScrollAxis() : null;
+    const isVertical =
+      Boolean(manager?.isPaginated && manager.settings?.axis === 'vertical') ||
+      this.getAxis() === 'vertical';
+    const scrolledContainer = isScrolled ? (manager?.container ?? this.bindEpubContainer()) : null;
+    const scrolledPageLength =
+      isScrolled && scrolledContainer && scrollAxis
+        ? this.resolveScrolledPageLength(scrolledContainer, scrollAxis, manager)
+        : 0;
+    const delta =
+      (isVertical ? manager?.layout?.delta || manager?.layout?.height : manager?.layout?.delta) ??
+      0;
     const moveTo = manager?.moveTo;
-    if (delta <= 0 || typeof moveTo !== 'function') return false;
+    if (isScrolled) {
+      if (!scrolledContainer || !(scrolledPageLength > 0)) return false;
+    } else if (delta <= 0 || typeof moveTo !== 'function') {
+      return false;
+    }
     const resizeRevision = this.resizeRevision;
     const queue = (
       rendition as Rendition & {
@@ -15800,34 +16296,85 @@ export class ReaderSession {
         ) {
           return;
         }
-        const allViews = manager?.views?.all?.() ?? [];
-        const targetView =
-          (isScrolled && expectedHref
-            ? allViews.find(
-                (view) =>
-                  typeof view.section?.href === 'string' &&
-                  this.matchesSpineHref(view.section.href, expectedHref),
-              )
-            : undefined) ?? manager?.views?.first?.();
-        const origin =
-          isScrolled && targetView?.element
-            ? readViewContentOrigin({ element: targetView.element })
-            : { left: 0, top: 0 };
-        if (isVertical) {
-          const viewHeight = targetView?.height?.() ?? totalPages * delta;
-          const withinViewTop = isScrolled
-            ? Math.min(Math.max(0, viewHeight - delta), targetPageIndex * delta)
-            : targetPageIndex * delta;
-          moveTo.call(manager, { left: 0, top: origin.top + withinViewTop }, viewHeight);
+        if (isScrolled && scrolledContainer && scrollAxis) {
+          const activeHref =
+            expectedHref ??
+            this.current?.start.href ??
+            this.rendition?.location?.start.href ??
+            null;
+          const origin = this.resolveScrolledSectionViewOrigin(
+            scrolledContainer,
+            activeHref,
+            null,
+            scrollAxis === 'horizontal' ? scrolledPageLength : 0,
+          );
+          if (scrollAxis === 'horizontal') {
+            const maxLeft = Math.max(0, scrolledContainer.scrollWidth - scrolledPageLength);
+            const viewWidth =
+              origin.view?.width?.() ||
+              origin.view?.element?.offsetWidth ||
+              totalPages * scrolledPageLength;
+            let targetLeft: number;
+            if (this.getDirection() === 'rtl') {
+              const withinViewFromRight = Math.min(
+                Math.max(0, viewWidth - scrolledPageLength),
+                targetPageIndex * scrolledPageLength,
+              );
+              const desiredViewportLeft =
+                origin.left + viewWidth - withinViewFromRight - scrolledPageLength;
+              targetLeft = this.toHorizontalScrollLeft(desiredViewportLeft, maxLeft);
+            } else {
+              const withinViewLeft = Math.min(
+                Math.max(0, viewWidth - scrolledPageLength),
+                targetPageIndex * scrolledPageLength,
+              );
+              const desiredViewportLeft = Math.max(0, Math.round(origin.left + withinViewLeft));
+              targetLeft =
+                maxLeft > 0 ? Math.min(maxLeft, desiredViewportLeft) : desiredViewportLeft;
+            }
+            if (typeof manager?.scrollTo === 'function') {
+              manager.scrollTo(targetLeft, scrolledContainer.scrollTop, true);
+            } else {
+              scrolledContainer.scrollLeft = targetLeft;
+              if (manager) manager.scrollLeft = targetLeft;
+            }
+            this.lockedScrollLeft = targetLeft;
+          } else {
+            const viewHeight =
+              origin.view?.height?.() ||
+              origin.view?.element?.offsetHeight ||
+              totalPages * scrolledPageLength;
+            const withinViewTop = Math.min(
+              Math.max(0, viewHeight - scrolledPageLength),
+              targetPageIndex * scrolledPageLength,
+            );
+            const desiredTop = Math.max(0, Math.round(origin.top + withinViewTop));
+            const maxTop =
+              scrolledContainer.scrollHeight > scrolledPageLength
+                ? scrolledContainer.scrollHeight - scrolledPageLength
+                : null;
+            const targetTop = maxTop !== null ? Math.min(maxTop, desiredTop) : desiredTop;
+            if (typeof manager?.scrollTo === 'function') {
+              manager.scrollTo(scrolledContainer.scrollLeft, targetTop, true);
+            } else {
+              scrolledContainer.scrollTop = targetTop;
+              if (manager) manager.scrollTop = targetTop;
+            }
+            this.lockedScrollTop = targetTop;
+          }
         } else {
-          const viewWidth = targetView?.width?.() ?? totalPages * delta;
-          const isHorizontalRtl = manager?.settings?.direction === 'rtl';
-          const withinViewLeft = isHorizontalRtl
-            ? Math.max(0, viewWidth - (targetPageIndex + 1) * delta)
-            : isScrolled
-              ? Math.min(Math.max(0, viewWidth - delta), targetPageIndex * delta)
+          const firstView = manager?.views?.first?.();
+          if (isVertical) {
+            const viewHeight = firstView?.height?.() ?? totalPages * delta;
+            moveTo!.call(manager, { left: 0, top: targetPageIndex * delta }, viewHeight);
+          } else {
+            const viewWidth = firstView?.width?.() ?? totalPages * delta;
+            const isHorizontalRtl = manager?.settings?.direction === 'rtl';
+            const left = isHorizontalRtl
+              ? Math.max(0, viewWidth - (targetPageIndex + 1) * delta)
               : targetPageIndex * delta;
-          moveTo.call(manager, { left: origin.left + withinViewLeft, top: 0 }, viewWidth);
+            moveTo!.call(manager, { left, top: 0 }, viewWidth);
+          }
         }
         const postMove = this.readCurrentRenditionLocation();
         const postMoveMatches =
@@ -16247,26 +16794,77 @@ export class ReaderSession {
                   const manager = (
                     rendition as unknown as {
                       manager?: {
-                        layout?: { delta?: number };
+                        container?: HTMLElement;
+                        scrollTop?: number;
+                        scrollLeft?: number;
+                        scrollTo?: (x: number, y: number, silent?: boolean) => void;
+                        layout?: { delta?: number; width?: number; height?: number };
                         views?: { first?: () => { width?: () => number } | undefined };
                         moveTo?: (offset: { left: number; top: number }, width?: number) => void;
                       };
                     }
                   ).manager;
-                  const delta = manager?.layout?.delta ?? 0;
-                  if (
-                    pageCount > 1 &&
-                    pageIndex < pageCount - 1 &&
-                    delta > 0 &&
-                    typeof manager?.moveTo === 'function'
-                  ) {
-                    const viewWidth = manager.views?.first?.()?.width?.() ?? pageCount * delta;
-                    operation.reportQueued = false;
-                    if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
-                      this.pendingNavigations.unshift(operation);
+                  if (this.isScrolledFlow()) {
+                    const container = manager?.container ?? this.bindEpubContainer();
+                    const scrollAxis = this.getScrollAxis();
+                    const pageLength = container
+                      ? this.resolveScrolledPageLength(container, scrollAxis, manager)
+                      : 0;
+                    if (container && pageLength > 0) {
+                      if (scrollAxis === 'horizontal' && container.scrollWidth > pageLength) {
+                        const maxLeft = Math.max(0, container.scrollWidth - pageLength);
+                        const targetLeft =
+                          this.getDirection() === 'rtl'
+                            ? this.toHorizontalScrollLeft(0, maxLeft)
+                            : maxLeft;
+                        if (targetLeft !== container.scrollLeft) {
+                          operation.reportQueued = false;
+                          if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
+                            this.pendingNavigations.unshift(operation);
+                          }
+                          if (typeof manager?.scrollTo === 'function') {
+                            manager.scrollTo(targetLeft, container.scrollTop, true);
+                          } else {
+                            container.scrollLeft = targetLeft;
+                            if (manager) manager.scrollLeft = targetLeft;
+                          }
+                          this.lockedScrollLeft = targetLeft;
+                          await rendition.reportLocation?.();
+                        }
+                      } else if (scrollAxis === 'vertical' && container.scrollHeight > pageLength) {
+                        const targetTop = Math.max(0, container.scrollHeight - pageLength);
+                        if (targetTop !== container.scrollTop) {
+                          operation.reportQueued = false;
+                          if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
+                            this.pendingNavigations.unshift(operation);
+                          }
+                          if (typeof manager?.scrollTo === 'function') {
+                            manager.scrollTo(container.scrollLeft, targetTop, true);
+                          } else {
+                            container.scrollTop = targetTop;
+                            if (manager) manager.scrollTop = targetTop;
+                          }
+                          this.lockedScrollTop = targetTop;
+                          await rendition.reportLocation?.();
+                        }
+                      }
                     }
-                    manager.moveTo({ left: (pageCount - 1) * delta, top: 0 }, viewWidth);
-                    await rendition.reportLocation?.();
+                  } else {
+                    const delta = manager?.layout?.delta ?? 0;
+                    if (
+                      pageCount > 1 &&
+                      pageIndex < pageCount - 1 &&
+                      delta > 0 &&
+                      typeof manager?.moveTo === 'function'
+                    ) {
+                      const viewWidth = manager.views?.first?.()?.width?.() ?? pageCount * delta;
+                      operation.reportQueued = false;
+                      if (!operation.aborted && !this.pendingNavigations.includes(operation)) {
+                        this.pendingNavigations.unshift(operation);
+                      }
+                      manager.moveTo({ left: (pageCount - 1) * delta, top: 0 }, viewWidth);
+                      await rendition.reportLocation?.();
+                    }
                   }
                 }
               }
@@ -18551,11 +19149,12 @@ export class ReaderSession {
       return findAdjacent(pivotPosition);
     }
 
-    if (beforeSection?.linear === false) {
+    if (beforeSection && (beforeSection.linear === false || this.isScrolledFlow())) {
       const atBoundary =
-        direction === 'next'
+        this.isScrolledFlow() ||
+        (direction === 'next'
           ? !beforePosition || beforePosition.pageIndex >= beforePosition.pageCount - 1
-          : !beforePosition || beforePosition.pageIndex <= 0;
+          : !beforePosition || beforePosition.pageIndex <= 0);
       const afterPosition = afterLocation?.start ? this.locationPagePosition(afterLocation) : null;
       const moved = Boolean(
         beforeLocation?.start &&
@@ -18645,20 +19244,67 @@ export class ReaderSession {
   private locationPagePosition(location: Location): { pageIndex: number; pageCount: number } {
     const divisor = this.activeSpreadDivisor(location);
     const pageCount = Math.max(1, Math.ceil(location.start.displayed.total / divisor));
-    const pageIndex = this.pageIndex(location.start.displayed.page, pageCount, divisor);
+    const pageIndex = this.pageIndex(
+      location.start.displayed.page,
+      pageCount,
+      divisor,
+      location.start.href,
+      location.start.index,
+    );
     return { pageIndex, pageCount };
   }
 
-  private pageIndex(displayedPage: number, pageCount: number, divisor: number): number {
+  private pageIndex(
+    displayedPage: number,
+    pageCount: number,
+    divisor: number,
+    sectionHref: string | null = null,
+    sectionIndex: number | null = null,
+  ): number {
     const displayedIndex = Math.min(
       pageCount - 1,
       Math.max(0, Math.floor((displayedPage - 1) / divisor)),
     );
-    if (this.isScrolledFlow()) {
-      return displayedIndex;
-    }
     const container = this.epubContainer;
     if (pageCount > 1 && container) {
+      if (this.isScrolledFlow()) {
+        if (this.getScrollAxis() === 'horizontal') {
+          const pageWidth = this.resolveScrolledPageLength(container, 'horizontal');
+          if (pageWidth > 0 && (container.scrollWidth > pageWidth || container.scrollLeft !== 0)) {
+            const origin = this.resolveScrolledSectionViewOrigin(
+              container,
+              sectionHref,
+              sectionIndex,
+              pageWidth,
+            );
+            const viewportLeft = this.resolveHorizontalViewportLeft(container, pageWidth);
+            const relativeOffset =
+              this.getDirection() === 'rtl'
+                ? Math.max(
+                    0,
+                    origin.left +
+                      (origin.view?.width?.() ||
+                        origin.view?.element?.offsetWidth ||
+                        pageCount * pageWidth) -
+                      (viewportLeft + pageWidth),
+                  )
+                : Math.max(0, viewportLeft - origin.left);
+            return Math.min(pageCount - 1, Math.max(0, Math.round(relativeOffset / pageWidth)));
+          }
+        } else {
+          const pageHeight = this.resolveScrolledPageLength(container, 'vertical');
+          if (pageHeight > 0 && (container.scrollHeight > pageHeight || container.scrollTop > 0)) {
+            const origin = this.resolveScrolledSectionViewOrigin(
+              container,
+              sectionHref,
+              sectionIndex,
+            );
+            const relativeScrollTop = Math.max(0, container.scrollTop - origin.top);
+            return Math.min(pageCount - 1, Math.max(0, Math.round(relativeScrollTop / pageHeight)));
+          }
+        }
+        return displayedIndex;
+      }
       if (this.getAxis() === 'vertical') {
         if (container.clientHeight > 0 && container.scrollTop > 0) {
           const scrolledIndex = Math.min(

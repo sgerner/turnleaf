@@ -731,7 +731,8 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
     document.body.appendChild(container);
 
     let currentPage = 1;
-    const moveToCalls: Array<{ left: number; top: number }> = [];
+    const scrollToCalls: Array<{ left: number; top: number; silent?: boolean }> = [];
+    const moveToSpy = vi.fn();
 
     const makeLocation = (page: number): Location =>
       ({
@@ -760,13 +761,17 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
         getContents: () => unknown[];
         manager: {
           isPaginated: boolean;
+          container: HTMLElement;
+          scrollTop: number;
+          scrollLeft: number;
           settings: { axis: string; direction: string };
           layout: { delta: number; width: number; height: number };
           views: {
             first: () => unknown;
             all: () => unknown[];
           };
-          moveTo: (offset: { left: number; top: number }) => void;
+          scrollTo: (x: number, y: number, silent?: boolean) => void;
+          moveTo: ReturnType<typeof vi.fn>;
         };
       };
       relocated: (location: Location) => void;
@@ -816,19 +821,26 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
       getContents: () => [],
       manager: {
         isPaginated: false,
+        container,
+        scrollTop: 0,
+        scrollLeft: 0,
         settings: { axis: 'vertical', direction: 'ltr' },
         layout: { delta: 760, width: 760, height: 600 },
         views: {
           first: () => view1,
           all: () => [view1, view2],
         },
-        moveTo: (offset) => {
-          moveToCalls.push(offset);
-          container.scrollTop = offset.top;
-          const withinChapter2 = Math.max(0, offset.top - (1224 + 25));
+        scrollTo: (x, y, silent) => {
+          scrollToCalls.push({ left: x, top: y, ...(silent !== undefined ? { silent } : {}) });
+          container.scrollLeft = x;
+          container.scrollTop = y;
+          internal.rendition.manager.scrollLeft = x;
+          internal.rendition.manager.scrollTop = y;
+          const withinChapter2 = Math.max(0, y - (1224 + 25));
           currentPage = Math.floor(withinChapter2 / 600) + 1;
           internal.rendition.location = makeLocation(currentPage);
         },
+        moveTo: moveToSpy,
       },
     };
     Object.assign(internal.rendition.manager, {
@@ -842,6 +854,7 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
       display: vi.fn(async (href: string) => {
         if (href === 'chapter-2.xhtml') {
           currentPage = 1;
+          container.scrollTop = 1249;
           internal.rendition.location = makeLocation(1);
         }
       }),
@@ -861,15 +874,17 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
 
     const ok = await session.jumpToPage(5);
     // Chapter 2 content origin = 1224 + 1 + 24 = 1249; page 5 = index 4 * 600 = 2400 -> 3649
-    expect(moveToCalls).toEqual([{ left: 0, top: 1249 + 2400 }]);
+    expect(scrollToCalls).toEqual([{ left: 0, top: 1249 + 2400, silent: true }]);
+    expect(container.scrollTop).toBe(3649);
+    expect(moveToSpy).not.toHaveBeenCalled();
     expect(ok).toBe(true);
     expect(session.hasPendingUserNavigation()).toBe(false);
 
     // Also verify jumpToPercentage scrolls within Chapter 2 and settles pending navigation
-    moveToCalls.length = 0;
+    scrollToCalls.length = 0;
     const pctOk = await session.jumpToPercentage(0.8);
     expect(pctOk).toBe(true);
-    expect(moveToCalls.length).toBeGreaterThan(0);
+    expect(scrollToCalls.length).toBeGreaterThan(0);
     expect(session.hasPendingUserNavigation()).toBe(false);
 
     session.destroy();
@@ -1042,5 +1057,715 @@ describe('Continuous scroll layout, completion gating, and jumps', () => {
     expect(reported.at(-1)?.atLinearEnd).toBe(true);
 
     session.destroy();
+  });
+
+  it('ports TurnleafContinuousViewManager onto createRendition and swaps renditions in-session while retaining listeners and searchHighlight', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    document.body.appendChild(host);
+
+    const renderToCalls: Array<Record<string, unknown>> = [];
+    const createdRenditions: Array<{
+      destroy: ReturnType<typeof vi.fn>;
+      display: ReturnType<typeof vi.fn>;
+      on: ReturnType<typeof vi.fn>;
+      off: ReturnType<typeof vi.fn>;
+      hooks: {
+        content: { register: ReturnType<typeof vi.fn> };
+        unloaded: { register: ReturnType<typeof vi.fn> };
+      };
+      reportLocation: ReturnType<typeof vi.fn>;
+    }> = [];
+    const sections = [
+      { href: 'ch1.xhtml', index: 0, linear: true },
+      { href: 'ch2.xhtml', index: 1, linear: true },
+    ];
+    const makeLoc = (cfi: string, href = 'ch2.xhtml', index = 1): Location =>
+      ({
+        start: { href, index, cfi, displayed: { page: 1, total: 4 } },
+        end: { href, index, cfi, displayed: { page: 1, total: 4 } },
+      }) as unknown as Location;
+
+    const session = new ReaderSession('book.epub');
+    const internal = session as unknown as {
+      book: Record<string, unknown>;
+      spineSanitizerRegistered: boolean;
+      spineSanitizerError: Error | null;
+      installedSpineContentHook: unknown;
+      installedSpineHookTask: unknown;
+    };
+    const sanitizerTask = vi.fn();
+    const contentHook = {
+      register: vi.fn(),
+      list: () => [sanitizerTask],
+      trigger: vi.fn(),
+    };
+    internal.spineSanitizerRegistered = true;
+    internal.spineSanitizerError = null;
+    internal.installedSpineContentHook = contentHook;
+    internal.installedSpineHookTask = sanitizerTask;
+    internal.book = {
+      ready: Promise.resolve(),
+      navigation: { toc: [] },
+      loaded: {
+        navigation: Promise.resolve({ toc: [] }),
+        spine: Promise.resolve(),
+        metadata: Promise.resolve({}),
+        resources: Promise.resolve({}),
+      },
+      spine: {
+        spineItems: sections,
+        each: (cb: (s: (typeof sections)[number]) => void) => sections.forEach(cb),
+        get: (target?: string | number) => {
+          if (typeof target === 'number') return sections[target] ?? null;
+          if (typeof target === 'string') {
+            return (
+              sections.find((s) => s.href === target || target.includes('/6/4')) ?? sections[0]
+            );
+          }
+          return sections[0];
+        },
+        hooks: {
+          content: contentHook,
+        },
+      },
+      on: vi.fn(),
+      off: vi.fn(),
+      destroy: vi.fn(),
+      renderTo: vi.fn((_target: HTMLElement, options: Record<string, unknown>) => {
+        renderToCalls.push(options);
+        const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+        const container = document.createElement('div');
+        container.className = 'epub-container';
+        Object.defineProperty(container, 'clientHeight', { value: 900, configurable: true });
+        Object.defineProperty(container, 'scrollHeight', { value: 3600, configurable: true });
+        Object.defineProperty(container, 'clientWidth', { value: 588, configurable: true });
+        host.replaceChildren(container);
+
+        const isScrolled = options.flow === 'scrolled';
+        const mockView = {
+          displayed: true,
+          section: sections[1],
+          element: document.createElement('div'),
+          window: window,
+          document: document,
+        };
+        const rendition = {
+          started: Promise.resolve(),
+          settings: { ...options },
+          location: undefined as Location | undefined,
+          manager: {
+            isPaginated: !isScrolled,
+            container,
+            scrollTop: 0,
+            scrollLeft: 0,
+            settings: {
+              ...options,
+              axis: isScrolled ? 'vertical' : 'horizontal',
+              direction: 'ltr',
+            },
+            layout: { delta: 588, width: 588, height: 900, divisor: isScrolled ? 1 : 2 },
+            views: {
+              length: 1,
+              forEach: (cb: (view: typeof mockView) => void) => cb(mockView),
+              all: () => [mockView],
+              first: () => mockView,
+            },
+            moveTo: vi.fn(),
+            updateLayout: vi.fn(),
+            isRendered: () => true,
+          },
+          hooks: {
+            content: { register: vi.fn(), list: () => [] },
+            unloaded: { register: vi.fn() },
+            render: { register: vi.fn() },
+          },
+          on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+            let set = listeners.get(event);
+            if (!set) {
+              set = new Set();
+              listeners.set(event, set);
+            }
+            set.add(fn);
+          }),
+          off: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+            listeners.get(event)?.delete(fn);
+          }),
+          display: vi.fn(async (targetArg?: string) => {
+            const loc = makeLoc(targetArg ?? 'epubcfi(/6/4!/4/6/1:10)');
+            rendition.location = loc;
+            for (const fn of [...(listeners.get('relocated') ?? [])]) fn(loc);
+            return loc;
+          }),
+          resize: vi.fn(),
+          spread: vi.fn(),
+          destroy: vi.fn(),
+          themes: {
+            default: vi.fn(),
+            override: vi.fn(),
+            register: vi.fn(),
+            select: vi.fn(),
+          },
+          annotations: {
+            highlight: vi.fn(),
+            remove: vi.fn(),
+            add: vi.fn(),
+          },
+          getContents: vi.fn(() => []),
+          currentLocation: vi.fn(() => rendition.location),
+          reportLocation: vi.fn(async () => {
+            const loc = rendition.location ?? makeLoc('epubcfi(/6/4!/4/6/1:10)');
+            for (const fn of [...(listeners.get('relocated') ?? [])]) fn(loc);
+            return loc;
+          }),
+          views: () => ({ forEach: vi.fn() }),
+        };
+        createdRenditions.push(rendition);
+        return rendition;
+      }),
+    };
+
+    try {
+      await session.open(
+        host,
+        'epubcfi(/6/4!/4/6/1:10)',
+        null,
+        null,
+        { ...defaultAppearance, fontSize: 18, margin: 24, flow: 'paginated' },
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+        vi.fn(),
+      );
+
+      expect(renderToCalls).toHaveLength(1);
+      expect(renderToCalls[0]).toMatchObject({
+        manager: 'default',
+        flow: 'paginated',
+        spread: 'auto',
+      });
+      session.setSearchHighlight('epubcfi(/6/4!/4/6/1:10)');
+
+      // Swap in-session to scrolled: must construct TurnleafContinuousViewManager and reattach listeners
+      session.applyAppearance({ ...defaultAppearance, fontSize: 18, margin: 24, flow: 'scrolled' });
+      await vi.waitFor(() => expect(renderToCalls).toHaveLength(2));
+
+      expect(createdRenditions[0]!.destroy).toHaveBeenCalledTimes(1);
+      expect(renderToCalls[1]).toMatchObject({
+        manager: TurnleafContinuousViewManager,
+        flow: 'scrolled',
+        spread: 'none',
+        width: 588,
+      });
+
+      const scrolledRendition = createdRenditions[1]!;
+      await vi.waitFor(() =>
+        expect(scrolledRendition.display).toHaveBeenCalledWith('epubcfi(/6/4!/4/6/1:10)'),
+      );
+      expect(scrolledRendition.on).toHaveBeenCalledWith('relocated', expect.any(Function));
+      expect(scrolledRendition.on).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(scrolledRendition.hooks.content.register.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(session.getSearchHighlight()).toBe('epubcfi(/6/4!/4/6/1:10)');
+
+      // Swap back to paginated in-session
+      session.applyAppearance({
+        ...defaultAppearance,
+        fontSize: 18,
+        margin: 24,
+        flow: 'paginated',
+      });
+      await vi.waitFor(() => expect(renderToCalls).toHaveLength(3));
+      expect(scrolledRendition.destroy).toHaveBeenCalledTimes(1);
+      expect(renderToCalls[2]).toMatchObject({
+        manager: 'default',
+        flow: 'paginated',
+        spread: 'auto',
+      });
+      expect(session.getSearchHighlight()).toBe('epubcfi(/6/4!/4/6/1:10)');
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
+
+  it('debounces scrolled location reporting until scrollend or settle timer on both vertical and horizontal axes', () => {
+    vi.useFakeTimers();
+    try {
+      const session = new ReaderSession('book.epub');
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 600 });
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 2400 });
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 800 });
+      Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 2400 });
+      container.scrollTop = 0;
+      container.scrollLeft = 0;
+      container.scrollTo = vi.fn((options?: ScrollToOptions | number) => {
+        if (typeof options === 'object' && options !== null) {
+          if (typeof options.top === 'number') container.scrollTop = options.top;
+          if (typeof options.left === 'number') container.scrollLeft = options.left;
+        }
+      }) as typeof container.scrollTo;
+
+      const reportLocation = vi.fn(() => Promise.resolve());
+      const internal = session as unknown as {
+        appearance: typeof defaultAppearance;
+        epubContainer: HTMLElement;
+        appliedStageAxis: 'horizontal' | 'vertical';
+        rendition: {
+          reportLocation: typeof reportLocation;
+          manager: {
+            writingMode?: string;
+            settings: { direction: string; rtlScrollType?: string };
+          };
+        };
+        scrollContinuousBy: (direction: 'next' | 'previous') => boolean;
+      };
+      internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+      internal.epubContainer = container;
+      internal.appliedStageAxis = 'horizontal';
+      internal.rendition = {
+        reportLocation,
+        manager: {
+          settings: { direction: 'ltr' },
+        },
+      };
+
+      // Vertical scroll defers reportLocation until scrollend
+      expect(internal.scrollContinuousBy('next')).toBe(true);
+      expect(container.scrollTop).toBe(510);
+      expect(reportLocation).not.toHaveBeenCalled();
+
+      container.dispatchEvent(new Event('scrollend'));
+      expect(reportLocation).toHaveBeenCalledTimes(1);
+
+      // Vertical boundary returns false so next() falls through to spine turn
+      container.scrollTop = 1800;
+      expect(internal.scrollContinuousBy('next')).toBe(false);
+
+      // Horizontal vertical-rl scroll defers reportLocation and settles via fallback timer
+      reportLocation.mockClear();
+      internal.appliedStageAxis = 'vertical';
+      internal.rendition.manager.writingMode = 'vertical-rl';
+      internal.rendition.manager.settings = { direction: 'rtl', rtlScrollType: 'negative' };
+      container.scrollLeft = 0;
+
+      expect(internal.scrollContinuousBy('next')).toBe(true);
+      expect(container.scrollLeft).toBe(-680);
+      expect(reportLocation).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(160);
+      expect(reportLocation).toHaveBeenCalledTimes(1);
+
+      session.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles section-relative jumps and physical-end completion in horizontal RTL, vertical-lr, and vertical-rl (negative/default/reverse) books', async () => {
+    // 1. Horizontal-tb RTL (Arabic/Hebrew): vertical scroll axis, RTL inline direction
+    {
+      const session = new ReaderSession('rtl-horizontal.epub');
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 600 });
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 4200 });
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 588 });
+      container.scrollTop = 1200;
+
+      const ch1El = document.createElement('div');
+      Object.defineProperty(ch1El, 'offsetTop', { configurable: true, value: 0 });
+      const ch2El = document.createElement('div');
+      Object.defineProperty(ch2El, 'offsetTop', { configurable: true, value: 1200 });
+      container.append(ch1El, ch2El);
+
+      const reported: Array<{ pageIndex: number; pageCount: number; atLinearEnd: boolean }> = [];
+      const makeLoc = (page: number): Location =>
+        ({
+          start: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: `epubcfi(/6/4!/4/${page * 2}/1:0)`,
+            displayed: { page, total: 5 },
+          },
+          end: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: `epubcfi(/6/4!/4/${page * 2}/1:20)`,
+            displayed: { page, total: 5 },
+          },
+        }) as unknown as Location;
+
+      const internal = session as unknown as {
+        appearance: typeof defaultAppearance;
+        epubContainer: HTMLElement;
+        current: Location;
+        onLocation: (loc: { pageIndex: number; pageCount: number; atLinearEnd: boolean }) => void;
+        assertSpineSanitizerReady: () => void;
+        book: {
+          navigation: { toc: [] };
+          spine: {
+            each: (cb: (s: { href: string; index: number; linear: string }) => void) => void;
+          };
+        };
+        rendition: {
+          location: Location;
+          currentLocation: () => Location;
+          reportLocation: () => Promise<void>;
+          getContents: () => [];
+          manager: {
+            isPaginated: boolean;
+            container: HTMLElement;
+            scrollTop: number;
+            scrollLeft: number;
+            settings: { axis: string; direction: string };
+            layout: { delta: number; width: number; height: number };
+            views: {
+              length: number;
+              first: () => unknown;
+              forEach: (cb: (v: unknown) => void) => void;
+            };
+          };
+          off: ReturnType<typeof vi.fn>;
+          destroy: ReturnType<typeof vi.fn>;
+        };
+        relocated: (loc: Location) => void;
+        reportLocation: (loc: Location, origin: 'page') => void;
+      };
+      const views = [
+        {
+          displayed: true,
+          element: ch1El,
+          section: { href: 'ch1.xhtml', index: 0 },
+          height: () => 1200,
+        },
+        {
+          displayed: true,
+          element: ch2El,
+          section: { href: 'ch2.xhtml', index: 1 },
+          height: () => 3000,
+        },
+      ];
+      internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+      internal.assertSpineSanitizerReady = () => {};
+      internal.epubContainer = container;
+      internal.current = makeLoc(1);
+      internal.onLocation = (loc) => reported.push(loc);
+      internal.book = {
+        navigation: { toc: [] },
+        spine: {
+          each: (cb) => {
+            cb({ href: 'ch1.xhtml', index: 0, linear: 'yes' });
+            cb({ href: 'ch2.xhtml', index: 1, linear: 'yes' });
+          },
+        },
+      };
+      internal.rendition = {
+        location: makeLoc(1),
+        currentLocation: () => makeLoc(1),
+        reportLocation: async () => {
+          internal.reportLocation(makeLoc(1), 'page');
+        },
+        getContents: () => [],
+        manager: {
+          isPaginated: false,
+          container,
+          scrollTop: 1200,
+          scrollLeft: 0,
+          settings: { axis: 'vertical', direction: 'rtl' },
+          layout: { delta: 588, width: 588, height: 600 },
+          views: { length: 2, first: () => views[0], forEach: (cb) => views.forEach(cb) },
+        },
+        off: vi.fn(),
+        destroy: vi.fn(),
+      };
+      internal.relocated = (loc) => internal.reportLocation(loc, 'page');
+
+      // Jump to page 4 (index 3) of ch2: 1200 + 3 * 600 = 3000 (not yet at bottom 3600)
+      expect(await session.jumpToPage(4)).toBe(true);
+      expect(container.scrollTop).toBe(3000);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 3, pageCount: 5, atLinearEnd: false });
+
+      // Jump to page 5 (index 4) of ch2: 1200 + 4 * 600 = 3600 (physical bottom)
+      expect(await session.jumpToPage(5)).toBe(true);
+      expect(container.scrollTop).toBe(3600);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 4, pageCount: 5, atLinearEnd: true });
+      session.destroy();
+    }
+
+    // 2. Vertical-rl RTL across all three rtlScrollType conventions ('negative', 'default', 'reverse')
+    // Multi-view container: scrollWidth = 5000, clientWidth = 600 (maxScroll = 4400)
+    // Ch1 (width 2000) is at DOM left [3000, 5000]; Ch2 (width 3000, 5 pages) is at DOM left [0, 3000]
+    for (const rtlScrollType of ['negative', 'default', 'reverse'] as const) {
+      const session = new ReaderSession(`vertical-rl-${rtlScrollType}.epub`);
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 600 });
+      Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 5000 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 800 });
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 800 });
+      // Start at page 1 of Ch2 (viewportLeft = 2400)
+      container.scrollLeft =
+        rtlScrollType === 'negative' ? -2000 : rtlScrollType === 'default' ? 2400 : 2000;
+
+      const ch1El = document.createElement('div');
+      Object.defineProperty(ch1El, 'offsetLeft', { configurable: true, value: 3000 });
+      const ch2El = document.createElement('div');
+      Object.defineProperty(ch2El, 'offsetLeft', { configurable: true, value: 0 });
+      container.append(ch2El, ch1El);
+
+      const reported: Array<{ pageIndex: number; pageCount: number; atLinearEnd: boolean }> = [];
+      const makeLoc = (): Location =>
+        ({
+          start: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            displayed: { page: 1, total: 5 },
+          },
+          end: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: 'epubcfi(/6/4!/4/10/1:0)',
+            displayed: { page: 5, total: 5 },
+          },
+        }) as unknown as Location;
+
+      const internal = session as unknown as {
+        appearance: typeof defaultAppearance;
+        epubContainer: HTMLElement;
+        appliedStageAxis: 'horizontal' | 'vertical';
+        current: Location;
+        onLocation: (loc: { pageIndex: number; pageCount: number; atLinearEnd: boolean }) => void;
+        assertSpineSanitizerReady: () => void;
+        book: {
+          navigation: { toc: [] };
+          spine: {
+            each: (cb: (s: { href: string; index: number; linear: string }) => void) => void;
+          };
+        };
+        rendition: {
+          location: Location;
+          currentLocation: () => Location;
+          reportLocation: () => Promise<void>;
+          getContents: () => [];
+          manager: {
+            isPaginated: boolean;
+            container: HTMLElement;
+            writingMode: string;
+            scrollTop: number;
+            scrollLeft: number;
+            settings: { axis: string; direction: string; rtlScrollType: string };
+            layout: { delta: number; width: number; height: number };
+            views: {
+              length: number;
+              first: () => unknown;
+              forEach: (cb: (v: unknown) => void) => void;
+            };
+          };
+          off: ReturnType<typeof vi.fn>;
+          destroy: ReturnType<typeof vi.fn>;
+        };
+        relocated: (loc: Location) => void;
+        reportLocation: (loc: Location, origin: 'page') => void;
+      };
+      const views = [
+        {
+          displayed: true,
+          element: ch1El,
+          section: { href: 'ch1.xhtml', index: 0 },
+          width: () => 2000,
+        },
+        {
+          displayed: true,
+          element: ch2El,
+          section: { href: 'ch2.xhtml', index: 1 },
+          width: () => 3000,
+        },
+      ];
+      internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+      internal.assertSpineSanitizerReady = () => {};
+      internal.epubContainer = container;
+      internal.appliedStageAxis = 'vertical';
+      internal.current = makeLoc();
+      internal.onLocation = (loc) => reported.push(loc);
+      internal.book = {
+        navigation: { toc: [] },
+        spine: {
+          each: (cb) => {
+            cb({ href: 'ch1.xhtml', index: 0, linear: 'yes' });
+            cb({ href: 'ch2.xhtml', index: 1, linear: 'yes' });
+          },
+        },
+      };
+      internal.rendition = {
+        location: makeLoc(),
+        currentLocation: () => makeLoc(),
+        reportLocation: async () => {
+          internal.reportLocation(makeLoc(), 'page');
+        },
+        getContents: () => [],
+        manager: {
+          isPaginated: false,
+          container,
+          writingMode: 'vertical-rl',
+          scrollTop: 0,
+          scrollLeft: container.scrollLeft,
+          settings: { axis: 'horizontal', direction: 'rtl', rtlScrollType },
+          layout: { delta: 600, width: 600, height: 800 },
+          views: { length: 2, first: () => views[0], forEach: (cb) => views.forEach(cb) },
+        },
+        off: vi.fn(),
+        destroy: vi.fn(),
+      };
+      internal.relocated = (loc) => internal.reportLocation(loc, 'page');
+
+      // Jump to page 3 (0-indexed 2) of Ch2: desiredViewportLeft = 1200
+      expect(await session.jumpToPage(3)).toBe(true);
+      const expectedMidLeft =
+        rtlScrollType === 'negative' ? -3200 : rtlScrollType === 'default' ? 1200 : 3200;
+      expect(container.scrollLeft).toBe(expectedMidLeft);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 2, pageCount: 5, atLinearEnd: false });
+
+      // Jump to page 5 (0-indexed 4, physical end) of Ch2: desiredViewportLeft = 0
+      expect(await session.jumpToPage(5)).toBe(true);
+      const expectedEndLeft =
+        rtlScrollType === 'negative' ? -4400 : rtlScrollType === 'default' ? 0 : 4400;
+      expect(container.scrollLeft).toBe(expectedEndLeft);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 4, pageCount: 5, atLinearEnd: true });
+      session.destroy();
+    }
+
+    // 3. Vertical-lr LTR: horizontal scroll axis, LTR progression
+    {
+      const session = new ReaderSession('vertical-lr.epub');
+      const container = document.createElement('div');
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 600 });
+      Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 4200 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 800 });
+      Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 800 });
+      container.scrollLeft = 1200;
+
+      const ch1El = document.createElement('div');
+      Object.defineProperty(ch1El, 'offsetLeft', { configurable: true, value: 0 });
+      const ch2El = document.createElement('div');
+      Object.defineProperty(ch2El, 'offsetLeft', { configurable: true, value: 1200 });
+      container.append(ch1El, ch2El);
+
+      const reported: Array<{ pageIndex: number; pageCount: number; atLinearEnd: boolean }> = [];
+      const makeLoc = (): Location =>
+        ({
+          start: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            displayed: { page: 1, total: 5 },
+          },
+          end: {
+            href: 'ch2.xhtml',
+            index: 1,
+            cfi: 'epubcfi(/6/4!/4/10/1:0)',
+            displayed: { page: 5, total: 5 },
+          },
+        }) as unknown as Location;
+
+      const internal = session as unknown as {
+        appearance: typeof defaultAppearance;
+        epubContainer: HTMLElement;
+        appliedStageAxis: 'horizontal' | 'vertical';
+        current: Location;
+        onLocation: (loc: { pageIndex: number; pageCount: number; atLinearEnd: boolean }) => void;
+        assertSpineSanitizerReady: () => void;
+        book: {
+          navigation: { toc: [] };
+          spine: {
+            each: (cb: (s: { href: string; index: number; linear: string }) => void) => void;
+          };
+        };
+        rendition: {
+          location: Location;
+          currentLocation: () => Location;
+          reportLocation: () => Promise<void>;
+          getContents: () => [];
+          manager: {
+            isPaginated: boolean;
+            container: HTMLElement;
+            writingMode: string;
+            scrollTop: number;
+            scrollLeft: number;
+            settings: { axis: string; direction: string };
+            layout: { delta: number; width: number; height: number };
+            views: {
+              length: number;
+              first: () => unknown;
+              forEach: (cb: (v: unknown) => void) => void;
+            };
+          };
+          off: ReturnType<typeof vi.fn>;
+          destroy: ReturnType<typeof vi.fn>;
+        };
+        relocated: (loc: Location) => void;
+        reportLocation: (loc: Location, origin: 'page') => void;
+      };
+      const views = [
+        {
+          displayed: true,
+          element: ch1El,
+          section: { href: 'ch1.xhtml', index: 0 },
+          width: () => 1200,
+        },
+        {
+          displayed: true,
+          element: ch2El,
+          section: { href: 'ch2.xhtml', index: 1 },
+          width: () => 3000,
+        },
+      ];
+      internal.appearance = { ...defaultAppearance, flow: 'scrolled' };
+      internal.assertSpineSanitizerReady = () => {};
+      internal.epubContainer = container;
+      internal.appliedStageAxis = 'vertical';
+      internal.current = makeLoc();
+      internal.onLocation = (loc) => reported.push(loc);
+      internal.book = {
+        navigation: { toc: [] },
+        spine: {
+          each: (cb) => {
+            cb({ href: 'ch1.xhtml', index: 0, linear: 'yes' });
+            cb({ href: 'ch2.xhtml', index: 1, linear: 'yes' });
+          },
+        },
+      };
+      internal.rendition = {
+        location: makeLoc(),
+        currentLocation: () => makeLoc(),
+        reportLocation: async () => {
+          internal.reportLocation(makeLoc(), 'page');
+        },
+        getContents: () => [],
+        manager: {
+          isPaginated: false,
+          container,
+          writingMode: 'vertical-lr',
+          scrollTop: 0,
+          scrollLeft: 1200,
+          settings: { axis: 'horizontal', direction: 'ltr' },
+          layout: { delta: 600, width: 600, height: 800 },
+          views: { length: 2, first: () => views[0], forEach: (cb) => views.forEach(cb) },
+        },
+        off: vi.fn(),
+        destroy: vi.fn(),
+      };
+      internal.relocated = (loc) => internal.reportLocation(loc, 'page');
+
+      // Jump to page 4 (index 3) of Ch2: 1200 + 3 * 600 = 3000 (not yet at end 3600)
+      expect(await session.jumpToPage(4)).toBe(true);
+      expect(container.scrollLeft).toBe(3000);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 3, pageCount: 5, atLinearEnd: false });
+
+      // Jump to page 5 (index 4, physical end): 1200 + 4 * 600 = 3600
+      expect(await session.jumpToPage(5)).toBe(true);
+      expect(container.scrollLeft).toBe(3600);
+      expect(reported.at(-1)).toMatchObject({ pageIndex: 4, pageCount: 5, atLinearEnd: true });
+      session.destroy();
+    }
   });
 });

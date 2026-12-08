@@ -496,15 +496,15 @@ export class TurnleafContinuousViewManager extends BaseContinuousViewManager {
       const viewWidth = view.width() || view.element?.offsetWidth || 0;
       const targetLeft = contentOrigin.left + (targetOffset.left || 0);
       if (this.isRtlDirection()) {
-        if (this.settings.rtlScrollType === 'negative') {
-          const scrollWidth = this.container?.scrollWidth ?? viewWidth;
-          const clientWidth = this.container?.clientWidth ?? this._bounds?.width ?? 0;
-          const distFromRight = Math.max(0, scrollWidth - (targetLeft + clientWidth));
-          this.scrollTo(-distFromRight, 0, true);
-        } else if (this.settings.rtlScrollType === 'default') {
-          this.scrollTo(targetLeft, 0, true);
-        } else {
+        const scrollWidth = this.container?.scrollWidth || viewWidth;
+        const clientWidth = this.container?.clientWidth || this._bounds?.width || 0;
+        const distFromRight = Math.max(0, scrollWidth - (targetLeft + clientWidth));
+        if (this.settings.rtlScrollType === 'default') {
           this.scrollTo(Math.max(0, targetLeft), 0, true);
+        } else if (this.settings.rtlScrollType === 'reverse') {
+          this.scrollTo(distFromRight, 0, true);
+        } else {
+          this.scrollTo(distFromRight === 0 ? 0 : -distFromRight, 0, true);
         }
       } else {
         this.scrollTo(Math.max(0, targetLeft), 0, true);
@@ -552,13 +552,15 @@ export class TurnleafContinuousViewManager extends BaseContinuousViewManager {
     if (this.isHorizontalAxis()) {
       const targetLeft = Number.isFinite(offset.left) ? offset.left : 0;
       if (this.isRtlDirection()) {
-        const viewWidth = width ?? this.container?.scrollWidth ?? 0;
-        if (this.settings.rtlScrollType === 'negative') {
-          const clientWidth = this.container?.clientWidth ?? this._bounds?.width ?? 0;
-          const distFromRight = Math.max(0, viewWidth - targetLeft - clientWidth);
-          this.scrollTo(-distFromRight, 0, true);
+        const totalWidth = this.container?.scrollWidth || width || 0;
+        const clientWidth = this.container?.clientWidth || this._bounds?.width || 0;
+        const distFromRight = Math.max(0, totalWidth - targetLeft - clientWidth);
+        if (this.settings.rtlScrollType === 'default') {
+          this.scrollTo(Math.max(0, targetLeft), 0, true);
+        } else if (this.settings.rtlScrollType === 'reverse') {
+          this.scrollTo(distFromRight, 0, true);
         } else {
-          this.scrollTo(targetLeft, 0, true);
+          this.scrollTo(distFromRight === 0 ? 0 : -distFromRight, 0, true);
         }
       } else {
         this.scrollTo(Math.max(0, targetLeft), 0, true);
