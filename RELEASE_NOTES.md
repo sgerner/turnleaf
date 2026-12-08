@@ -4,6 +4,8 @@
 
 - fix: guard continuous scroll hooks, keyboard stepping, jumps, focus, and layout
 - fix(reader): implement in-session continuous scroll engine and single-column layout
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
