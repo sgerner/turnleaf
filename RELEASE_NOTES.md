@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(ci): detect quoted sh -c and bash -c Node invocations before setup-node
 - fix(ci): avoid regex backtracking in check-workflow-pins
 - Align workflow Node.js runtimes and validators with .nvmrc
 - ci(ios): hash Xcode inputs and cache CodeQL intermediates

@@ -2217,4 +2217,59 @@ describe('workflow SHA pin verification', () => {
       },
     ]);
   });
+
+  it('catches quoted sh -c and bash -c Node invocations before actions/setup-node without false positives', () => {
+    const safeShellCWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  safe-shell-c:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      "      - run: sh -c 'echo ok'",
+      '      - run: bash -euo pipefail -c "echo node"',
+      '      - run: echo "bash -c \'node -v\'"',
+      "      - run: /usr/bin/env bash -lc 'true && echo npm'",
+    ].join('\n');
+
+    expect(
+      auditWorkflowContent(safeShellCWorkflow, '.github/workflows/ci.yml', {
+        nvmrcVersion: '22',
+      }).violations,
+    ).toEqual([]);
+
+    const shellCNodeWorkflow = [
+      'concurrency: { group: ci, cancel-in-progress: false }',
+      'jobs:',
+      '  shell-c-node:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 10',
+      '    permissions: { contents: read }',
+      '    steps:',
+      "      - run: sh -c 'node scripts/test.mjs'",
+      '      - run: bash -c "npm ci"',
+      '      - run: /bin/sh -ec \'FOO="a b" npx vitest\'',
+      '      - run: bash -euo pipefail -c "echo ok && node -v"',
+      '      - run: /usr/bin/env bash -lc "sh -c \'node -v\'"',
+      "      - run: bash -c $'echo ok\\nnode -v'",
+      "      - run: if sh -c 'node -v'; then echo ok; fi",
+    ].join('\n');
+
+    const expectedReason =
+      'step in job "shell-c-node" invokes node, npm, or npx before actions/setup-node configures the Node.js runtime';
+    expect(
+      auditWorkflowContent(shellCNodeWorkflow, '.github/workflows/ci.yml', {
+        nvmrcVersion: '22',
+      }).violations,
+    ).toEqual([
+      { filePath: '.github/workflows/ci.yml', line: 8, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 9, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 10, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 11, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 12, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 13, reason: expectedReason },
+      { filePath: '.github/workflows/ci.yml', line: 14, reason: expectedReason },
+    ]);
+  });
 });

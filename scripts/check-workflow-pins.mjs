@@ -67,7 +67,30 @@ const EXPECTED_PR_CANCEL_IN_PROGRESS =
   "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base.ref.from) }}";
 const NVMRC_VERSION_PATTERN = /^v?(\d+(?:\.\d+(?:\.\d+)?)?)$/;
 const ENV_ASSIGNMENT_PREFIX_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SHORT_FLAGS_PATTERN = /^-[A-Za-z]+$/;
 const NODE_RUNTIME_COMMANDS = new Set(['node', 'npm', 'npx']);
+const POSIX_SHELL_COMMANDS = new Set(['sh', 'bash', 'dash', 'zsh', 'ash', 'ksh']);
+const COMMAND_WRAPPER_COMMANDS = new Set(['env', 'command', 'exec', 'nohup', 'time']);
+const SHELL_PREFIX_KEYWORDS = new Set([
+  'if',
+  'then',
+  'elif',
+  'else',
+  'do',
+  'while',
+  'until',
+  '!',
+  '{',
+]);
+const MAX_SHELL_NESTING_DEPTH = 8;
+
+function getCommandBasename(token) {
+  if (!token) {
+    return '';
+  }
+  const slashIndex = token.lastIndexOf('/');
+  return slashIndex === -1 ? token : token.slice(slashIndex + 1);
+}
 
 function parseNvmrcPin(rawContent) {
   const nonEmptyLines = String(rawContent ?? '')
@@ -98,7 +121,10 @@ function readNvmrcPinFromDir(dir) {
   }
 }
 
-function stepInvokesNodeRuntime(scriptText) {
+function stepInvokesNodeRuntime(scriptText, depth = 0) {
+  if (depth > MAX_SHELL_NESTING_DEPTH) {
+    return true;
+  }
   if (typeof scriptText !== 'string' || !scriptText.trim()) {
     return false;
   }
@@ -108,45 +134,104 @@ function stepInvokesNodeRuntime(scriptText) {
 
   const consumeSingleQuoted = () => {
     i += 1;
+    const start = i;
     while (i < len && scriptText[i] !== "'") {
+      i += 1;
+    }
+    const content = scriptText.slice(start, i);
+    if (i < len) {
+      i += 1;
+    }
+    return content;
+  };
+
+  const consumeAnsiCQuoted = () => {
+    i += 2; // skip $'
+    let content = '';
+    while (i < len && scriptText[i] !== "'") {
+      if (scriptText[i] === '\\' && i + 1 < len) {
+        const next = scriptText[i + 1];
+        if (next === 'n') content += '\n';
+        else if (next === 'r') content += '\r';
+        else if (next === 't') content += '\t';
+        else content += next;
+        i += 2;
+        continue;
+      }
+      content += scriptText[i];
       i += 1;
     }
     if (i < len) {
       i += 1;
     }
+    return content;
   };
 
   const consumeDoubleQuoted = () => {
     i += 1;
+    let content = '';
     while (i < len && scriptText[i] !== '"') {
       if (scriptText[i] === '\\' && i + 1 < len) {
+        const next = scriptText[i + 1];
+        if (next === '\n') {
+          i += 2;
+          continue;
+        }
+        if (next === '"' || next === '\\' || next === '$' || next === '`') {
+          content += next;
+        } else {
+          content += `\\${next}`;
+        }
         i += 2;
         continue;
       }
       if (scriptText[i] === '$' && scriptText[i + 1] === '(') {
         i += 2;
         if (scanCommandList(')')) {
-          return true;
+          return { invokesNode: true, content };
         }
         continue;
       }
       if (scriptText[i] === '`') {
         i += 1;
         if (scanCommandList('`')) {
-          return true;
+          return { invokesNode: true, content };
         }
         continue;
       }
+      content += scriptText[i];
       i += 1;
     }
     if (i < len) {
       i += 1;
     }
-    return false;
+    return { invokesNode: false, content };
+  };
+
+  const classifyCommand = (decoded) => {
+    if (SHELL_PREFIX_KEYWORDS.has(decoded)) {
+      return { phase: 'start', invokesNode: false };
+    }
+    const cmd = getCommandBasename(decoded);
+    if (NODE_RUNTIME_COMMANDS.has(cmd)) {
+      return { phase: 'args', invokesNode: true };
+    }
+    if (cmd === 'env') {
+      return { phase: 'wrapper-env', invokesNode: false };
+    }
+    if (COMMAND_WRAPPER_COMMANDS.has(cmd)) {
+      return { phase: 'wrapper-generic', invokesNode: false };
+    }
+    if (POSIX_SHELL_COMMANDS.has(cmd)) {
+      return { phase: 'shell-args', invokesNode: false };
+    }
+    return { phase: 'args', invokesNode: false };
   };
 
   const scanCommandList = (stopChar) => {
-    let localCommandStart = true;
+    let commandPhase = 'start';
+    let pendingShellCommandString = false;
+
     while (i < len) {
       const ch = scriptText[i];
       if (stopChar && ch === stopChar) {
@@ -157,8 +242,13 @@ function stepInvokesNodeRuntime(scriptText) {
         i += 1;
         continue;
       }
+      if (ch === '\\' && scriptText[i + 1] === '\n') {
+        i += 2;
+        continue;
+      }
       if (ch === '\n' || ch === ';' || ch === '&' || ch === '|') {
-        localCommandStart = true;
+        commandPhase = 'start';
+        pendingShellCommandString = false;
         i += 1;
         continue;
       }
@@ -173,7 +263,8 @@ function stepInvokesNodeRuntime(scriptText) {
         if (scanCommandList(')')) {
           return true;
         }
-        localCommandStart = false;
+        commandPhase = 'args';
+        pendingShellCommandString = false;
         continue;
       }
       if (ch === '$' && scriptText[i + 1] === '(') {
@@ -181,7 +272,8 @@ function stepInvokesNodeRuntime(scriptText) {
         if (scanCommandList(')')) {
           return true;
         }
-        localCommandStart = false;
+        commandPhase = 'args';
+        pendingShellCommandString = false;
         continue;
       }
       if (ch === '`') {
@@ -189,17 +281,19 @@ function stepInvokesNodeRuntime(scriptText) {
         if (scanCommandList('`')) {
           return true;
         }
-        localCommandStart = false;
+        commandPhase = 'args';
+        pendingShellCommandString = false;
         continue;
       }
       if (ch === ')') {
         i += 1;
-        localCommandStart = false;
+        commandPhase = 'args';
+        pendingShellCommandString = false;
         continue;
       }
 
       const tokenStart = i;
-      let hasQuotesOrSubst = false;
+      let decoded = '';
       while (i < len) {
         const c = scriptText[i];
         if (
@@ -218,41 +312,112 @@ function stepInvokesNodeRuntime(scriptText) {
           break;
         }
         if (c === '\\' && i + 1 < len) {
-          hasQuotesOrSubst = true;
+          if (scriptText[i + 1] !== '\n') {
+            decoded += scriptText[i + 1];
+          }
           i += 2;
           continue;
         }
+        if (c === '$' && scriptText[i + 1] === "'") {
+          decoded += consumeAnsiCQuoted();
+          continue;
+        }
         if (c === "'") {
-          hasQuotesOrSubst = true;
-          consumeSingleQuoted();
+          decoded += consumeSingleQuoted();
           continue;
         }
         if (c === '"') {
-          hasQuotesOrSubst = true;
-          if (consumeDoubleQuoted()) {
+          const dq = consumeDoubleQuoted();
+          if (dq.invokesNode) {
             return true;
           }
+          decoded += dq.content;
           continue;
         }
         if (c === '$' && scriptText[i + 1] === '(') {
-          hasQuotesOrSubst = true;
           i += 2;
           if (scanCommandList(')')) {
             return true;
           }
           continue;
         }
+        decoded += c;
         i += 1;
       }
 
       const rawToken = scriptText.slice(tokenStart, i);
-      if (localCommandStart) {
-        if (!hasQuotesOrSubst && NODE_RUNTIME_COMMANDS.has(rawToken)) {
+      if (commandPhase === 'start') {
+        if (!ENV_ASSIGNMENT_PREFIX_PATTERN.test(rawToken)) {
+          const classified = classifyCommand(decoded);
+          if (classified.invokesNode) {
+            return true;
+          }
+          commandPhase = classified.phase;
+          pendingShellCommandString = false;
+        }
+      } else if (commandPhase === 'wrapper-skip-arg') {
+        commandPhase = 'wrapper-env';
+      } else if (commandPhase === 'wrapper-env') {
+        if (decoded === '--') {
+          commandPhase = 'start';
+        } else if (decoded === '-S') {
+          commandPhase = 'shell-command-string';
+        } else if (
+          decoded === '-u' ||
+          decoded === '-C' ||
+          decoded === '--unset' ||
+          decoded === '--chdir'
+        ) {
+          commandPhase = 'wrapper-skip-arg';
+        } else if (
+          !(decoded.startsWith('-') && decoded.length > 1) &&
+          !ENV_ASSIGNMENT_PREFIX_PATTERN.test(rawToken)
+        ) {
+          const classified = classifyCommand(decoded);
+          if (classified.invokesNode) {
+            return true;
+          }
+          commandPhase = classified.phase;
+          pendingShellCommandString = false;
+        }
+      } else if (commandPhase === 'wrapper-generic') {
+        if (decoded === '--') {
+          commandPhase = 'start';
+        } else if (!(decoded.startsWith('-') && decoded.length > 1)) {
+          const classified = classifyCommand(decoded);
+          if (classified.invokesNode) {
+            return true;
+          }
+          commandPhase = classified.phase;
+          pendingShellCommandString = false;
+        }
+      } else if (commandPhase === 'shell-skip-option-arg') {
+        commandPhase = pendingShellCommandString ? 'shell-command-string' : 'shell-args';
+        pendingShellCommandString = false;
+      } else if (commandPhase === 'shell-args') {
+        if (decoded === '--') {
+          commandPhase = 'args';
+        } else if (decoded === '-o' || decoded === '+o') {
+          commandPhase = 'shell-skip-option-arg';
+        } else if (SHORT_FLAGS_PATTERN.test(decoded)) {
+          const hasC = decoded.includes('c');
+          const endsWithO = decoded.endsWith('o');
+          if (hasC && endsWithO) {
+            pendingShellCommandString = true;
+            commandPhase = 'shell-skip-option-arg';
+          } else if (hasC) {
+            commandPhase = 'shell-command-string';
+          } else if (endsWithO) {
+            commandPhase = 'shell-skip-option-arg';
+          }
+        } else if (!(decoded.startsWith('--') || (decoded.startsWith('+') && decoded.length > 1))) {
+          commandPhase = 'args';
+        }
+      } else if (commandPhase === 'shell-command-string') {
+        if (stepInvokesNodeRuntime(decoded, depth + 1)) {
           return true;
         }
-        if (!ENV_ASSIGNMENT_PREFIX_PATTERN.test(rawToken)) {
-          localCommandStart = false;
-        }
+        commandPhase = 'args';
       }
     }
     return false;
