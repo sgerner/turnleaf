@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
+- fix(reader): patch scroll state, seams, and vertical link bucketing
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
