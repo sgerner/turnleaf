@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(reader): patch scroll state, seams, vertical bucketing, and archive cache
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
