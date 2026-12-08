@@ -1,6 +1,7 @@
 import { appendFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hasCompleteReleaseAssets } from './github-release.mjs';
 import { runPipedCommand } from './run-command.mjs';
 
 export const RELEASE_INPUTS_COMMAND_TIMEOUT_MS = 30_000;
@@ -29,12 +30,17 @@ export const EXACT_SHIPPING_PATHS = new Set([
   'tsconfig.app.json',
   'capacitor.config.ts',
   'scripts/android-build.mjs',
+  'scripts/android-smoke.mjs',
   'scripts/capacitor-plugins.mjs',
   'scripts/check-android-sdk.mjs',
   'scripts/check-capacitor-manifests.mjs',
   'scripts/dev-proxy.ts',
   'scripts/epubjs-bundle-stubs.ts',
+  'scripts/finalize-release-notes.mjs',
+  'scripts/github-release.mjs',
+  'scripts/release-notes.mjs',
   'scripts/run-command.mjs',
+  'scripts/verify-release-apk.mjs',
 ]);
 
 export const EXACT_BUILD_DEV_DEPENDENCIES = new Set([
@@ -42,6 +48,11 @@ export const EXACT_BUILD_DEV_DEPENDENCIES = new Set([
   'svelte',
   'tailwindcss',
   'typescript',
+  'rolldown',
+  'lightningcss',
+  'postcss',
+  'esbuild',
+  'terser',
   '@capacitor/android',
   '@capacitor/cli',
 ]);
@@ -50,6 +61,7 @@ export const SCOPED_BUILD_DEV_DEPENDENCY_PREFIXES = [
   '@sveltejs/',
   '@tailwindcss/',
   '@skeletonlabs/',
+  '@vitejs/',
 ];
 
 const NON_SHIPPING_SRC_FILE_PATTERN = /^.+\.(?:test|spec|bench)\..+$/;
@@ -552,8 +564,18 @@ function isCleanGithubRelease(release) {
     !Array.isArray(release) &&
     release.draft !== true &&
     release.prerelease !== true &&
-    isCleanSemverTag(release.tag_name),
+    isCleanSemverTag(release.tag_name) &&
+    hasCompleteReleaseAssets(release),
   );
+}
+
+function resolveExcludedTargetTag(env) {
+  const currentRefType = String(env?.GITHUB_REF_TYPE ?? '').trim();
+  const currentRefName = String(env?.GITHUB_REF_NAME ?? '').trim();
+  if (currentRefType === 'tag' && currentRefName) {
+    return currentRefName;
+  }
+  return null;
 }
 
 export function parsePaginatedReleases(rawOutput) {
@@ -632,7 +654,7 @@ export function parsePaginatedReleases(rawOutput) {
   return releases;
 }
 
-async function fetchCleanGithubReleases({ repository, ...execOptions }) {
+async function fetchCleanGithubReleases({ repository, excludedTag = null, ...execOptions }) {
   if (!repository) return [];
 
   let latestParsed;
@@ -651,7 +673,11 @@ async function fetchCleanGithubReleases({ repository, ...execOptions }) {
     return [];
   }
 
-  if (isCleanGithubRelease(latestParsed)) {
+  const isEligibleRelease = (release) =>
+    isCleanGithubRelease(release) &&
+    (!excludedTag || String(release.tag_name ?? '').trim() !== excludedTag);
+
+  if (isEligibleRelease(latestParsed)) {
     return [latestParsed];
   }
 
@@ -661,7 +687,7 @@ async function fetchCleanGithubReleases({ repository, ...execOptions }) {
       ['api', '--paginate', `repos/${repository}/releases?per_page=100`],
       execOptions,
     );
-    return parsePaginatedReleases(stdout).filter(isCleanGithubRelease);
+    return parsePaginatedReleases(stdout).filter(isEligibleRelease);
   } catch {
     return [];
   }
@@ -669,10 +695,9 @@ async function fetchCleanGithubReleases({ repository, ...execOptions }) {
 
 async function findNearestVersionTagAncestor(headRevision, execOptions) {
   const excludedPatterns = ['*+*', '*-*'];
-  const currentRefType = (execOptions.env?.GITHUB_REF_TYPE ?? '').trim();
-  const currentRefName = (execOptions.env?.GITHUB_REF_NAME ?? '').trim();
-  if (currentRefType === 'tag' && currentRefName) {
-    excludedPatterns.push(currentRefName);
+  const excludedTag = resolveExcludedTargetTag(execOptions.env);
+  if (excludedTag) {
+    excludedPatterns.push(excludedTag);
   }
 
   for (let attempt = 0; attempt < 32; attempt += 1) {
@@ -727,11 +752,19 @@ export async function resolveBaselineRevision({
     };
   }
 
+  const excludedTag = resolveExcludedTargetTag(env);
   const repository = await resolveRepositorySlug({ explicitRepo, ...execOptions });
-  const candidateReleases = await fetchCleanGithubReleases({ repository, ...execOptions });
+  const candidateReleases = await fetchCleanGithubReleases({
+    repository,
+    excludedTag,
+    ...execOptions,
+  });
 
   for (const release of candidateReleases) {
     const releaseTag = String(release.tag_name ?? '').trim();
+    if (excludedTag && releaseTag === excludedTag) {
+      continue;
+    }
     const testedRevision = extractTestedRevision(release.body);
     if (testedRevision) {
       const resolvedTested = await tryResolveCommit(testedRevision, execOptions);

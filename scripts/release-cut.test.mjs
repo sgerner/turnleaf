@@ -98,6 +98,7 @@ function setupReleaseRepoFixture({
   for (const scriptName of [
     'run-command.mjs',
     'capacitor-plugins.mjs',
+    'github-release.mjs',
     'check-release-inputs.mjs',
     'release-notes-source.mjs',
     'finalize-release-notes.mjs',
@@ -931,6 +932,96 @@ describe('release-cut main() integration with bare remote', { timeout: 90_000 },
     );
     expect(git(worktree, ['rev-parse', 'HEAD']).trim()).toBe(initialHead);
     expect(git(worktree, ['status', '--porcelain']).trim()).toBe('');
+  });
+
+  it('syncs missing remote clean SemVer tags when gh is offline and rejects conflicting local tags without overwriting them', async () => {
+    const { worktree, remoteDir } = setupReleaseRepoFixture({
+      hasShippingChanges: false,
+      releaseNotes: [
+        '# Release Notes',
+        '',
+        '## Unreleased',
+        '',
+        '- fix: update docs only',
+        '',
+        '## 0.4.0',
+        '',
+        '- feat: initial release notes entry',
+        '',
+      ].join('\n'),
+    });
+
+    const v040CommitSha = git(remoteDir, ['rev-parse', 'refs/tags/v0.4.0^{commit}']).trim();
+
+    // Commit a non-shipping docs edit on master and push it to origin
+    writeFileSync(join(worktree, 'README.md'), '# Turnleaf\n\nOffline tag sync test.\n');
+    git(worktree, ['add', 'README.md']);
+    git(worktree, ['commit', '-m', 'docs: offline tag sync test']);
+    git(worktree, ['push', 'origin', 'master']);
+    const headSha = git(worktree, ['rev-parse', 'HEAD']).trim();
+
+    // Add a snapshot tag on origin to confirm sync skips non-clean tags
+    git(remoteDir, ['update-ref', 'refs/tags/v0.4.0+999', headSha]);
+
+    // Simulate offline gh for evaluateReleaseInputs
+    const offlineGhSpawn = (command, args, options) => {
+      if (command === 'gh') {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        queueMicrotask(() => {
+          child.stderr.emit('data', Buffer.from('offline: gh unavailable\n', 'utf8'));
+          child.emit('close', 1, null);
+        });
+        return child;
+      }
+      return spawn(command, args, options);
+    };
+
+    // 1. Delete local v0.4.0 tag -> release-cut syncs missing clean v0.4.0 from origin (skipping v0.4.0+999) and blocks non-shipping cut
+    git(worktree, ['tag', '-d', 'v0.4.0']);
+    expect(git(worktree, ['tag', '-l', 'v0.4.0']).trim()).toBe('');
+
+    await expect(
+      main(['patch', '--dry-run'], {
+        root: worktree,
+        stdio: 'pipe',
+        spawnImpl: offlineGhSpawn,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/without Android shipping changes.*--allow-non-shipping/);
+
+    expect(git(worktree, ['rev-parse', 'refs/tags/v0.4.0^{commit}']).trim()).toBe(v040CommitSha);
+    expect(git(worktree, ['tag', '-l', 'v0.4.0+999']).trim()).toBe('');
+
+    // 2. Local lightweight tag pointing to the SAME peeled commit SHA as annotated remote tag -> accepted without overwriting
+    git(worktree, ['tag', '-d', 'v0.4.0']);
+    git(worktree, ['tag', 'v0.4.0', v040CommitSha]);
+    expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.4.0']).trim()).toBe('commit');
+
+    const drySamePeeled = await main(['patch', '--dry-run', '--allow-non-shipping'], {
+      root: worktree,
+      stdio: 'pipe',
+      spawnImpl: offlineGhSpawn,
+      log: () => {},
+    });
+    expect(drySamePeeled.tag).toBe('v0.4.1');
+    expect(git(worktree, ['cat-file', '-t', 'refs/tags/v0.4.0']).trim()).toBe('commit');
+
+    // 3. Conflicting local v0.4.0 tag pointing to a different commit -> rejected without overwriting local tag
+    git(worktree, ['tag', '-f', 'v0.4.0', headSha]);
+    expect(git(worktree, ['rev-parse', 'refs/tags/v0.4.0^{commit}']).trim()).toBe(headSha);
+
+    await expect(
+      main(['patch', '--dry-run', '--allow-non-shipping'], {
+        root: worktree,
+        stdio: 'pipe',
+        spawnImpl: offlineGhSpawn,
+        log: () => {},
+      }),
+    ).rejects.toThrow(/Local tag v0\.4\.0 .* conflicts with origin/);
+
+    expect(git(worktree, ['rev-parse', 'refs/tags/v0.4.0^{commit}']).trim()).toBe(headSha);
   });
 
   it('resets HEAD without tagging or pushing when verify or ios:check fails during a subdirectory run', async () => {

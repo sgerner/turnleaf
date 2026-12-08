@@ -4,6 +4,8 @@
 
 - fix(android): synchronize SAF picker dismissal in reading journey
 - fix: spool Android exports in native cache with SAF JSON import
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
