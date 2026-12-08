@@ -11,6 +11,7 @@ describe('reader preferences helpers', () => {
       bookmarks: 'readerBookmarks:42',
       history: 'readerHistory:42',
       annotations: 'readerAnnotations:42',
+      noteMeta: 'readerNoteMeta:42',
     });
   });
 

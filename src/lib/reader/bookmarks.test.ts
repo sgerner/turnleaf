@@ -547,4 +547,55 @@ describe('reader bookmarks and history', () => {
       excerpt: 'A quiet breeze moved across the harbor.',
     });
   });
+
+  it('matches bookmarks across stacked chapter seams when endCfi spans a later spine section', () => {
+    const ch1Before = 'epubcfi(/6/2!/4/2/1:0)';
+    const ch1Start = 'epubcfi(/6/2!/4/6/1:0)';
+    const ch1Mid = 'epubcfi(/6/2!/4/8/1:12)';
+    const ch2Top = 'epubcfi(/6/4!/4/2/1:0)';
+    const ch2End = 'epubcfi(/6/4!/4/4/1:40)';
+    const ch2After = 'epubcfi(/6/4!/4/8/1:0)';
+    const ch3 = 'epubcfi(/6/6!/4/2/1:0)';
+
+    let bookmarks = toggleBookmark([], { cfi: ch1Before, href: 'ch1.xhtml', percentage: 0.1 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch1Mid, href: 'ch1.xhtml', percentage: 0.3 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2Top, href: 'ch2.xhtml', percentage: 0.45 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2End, href: 'ch2.xhtml', percentage: 0.5 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch2After, href: 'ch2.xhtml', percentage: 0.6 });
+    bookmarks = toggleBookmark(bookmarks, { cfi: ch3, href: 'ch3.xhtml', percentage: 0.8 });
+
+    const seamRange = {
+      cfi: ch1Start,
+      endCfi: ch2End,
+      href: 'ch1.xhtml',
+    };
+
+    expect(
+      isBookmarkInRange(
+        { id: `${ch1Before}|ch1.xhtml`, cfi: ch1Before, href: 'ch1.xhtml' },
+        seamRange,
+      ),
+    ).toBe(false);
+    expect(
+      isBookmarkInRange({ id: `${ch1Mid}|ch1.xhtml`, cfi: ch1Mid, href: 'ch1.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange({ id: `${ch2Top}|ch2.xhtml`, cfi: ch2Top, href: 'ch2.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange({ id: `${ch2End}|ch2.xhtml`, cfi: ch2End, href: 'ch2.xhtml' }, seamRange),
+    ).toBe(true);
+    expect(
+      isBookmarkInRange(
+        { id: `${ch2After}|ch2.xhtml`, cfi: ch2After, href: 'ch2.xhtml' },
+        seamRange,
+      ),
+    ).toBe(false);
+    expect(
+      isBookmarkInRange({ id: `${ch3}|ch3.xhtml`, cfi: ch3, href: 'ch3.xhtml' }, seamRange),
+    ).toBe(false);
+
+    const matched = findBookmarksInRange(bookmarks, seamRange);
+    expect(matched.map((item) => item.cfi)).toEqual([ch2End, ch2Top, ch1Mid]);
+  });
 });

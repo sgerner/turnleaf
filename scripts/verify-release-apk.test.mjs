@@ -1082,11 +1082,17 @@ describe('Android release APK verification', () => {
       });
     const buildStepNames = buildSteps.map((step) => step.name);
 
-    expect(buildStepNames.slice(0, 3)).toEqual([
+    expect(buildStepNames.slice(0, 4)).toEqual([
       'Check out source',
       'Confirm release revision is current master',
+      'Set up Node.js',
       'Check for existing release',
     ]);
+    const setupNodeStep = buildSteps[2];
+    expect(setupNodeStep.body).toContain(
+      "steps.confirm_current_master.outputs.is_current == 'true'",
+    );
+    expect(setupNodeStep.body).toContain('node-version-file: .nvmrc');
     const initialMasterCheckStep = buildSteps[1];
     expect(initialMasterCheckStep.name).toBe('Confirm release revision is current master');
     expect(initialMasterCheckStep.body).not.toContain('if:');
@@ -1114,7 +1120,7 @@ describe('Android release APK verification', () => {
     expect(stageReleaseStep?.body).not.toContain('--allow-any-cert');
     expect(stageReleaseStep?.body).not.toContain('ANDROID_ALLOW_ANY_CERT');
 
-    for (const step of buildSteps.slice(3)) {
+    for (const step of buildSteps.slice(4)) {
       if (step.name === 'Clean up signing files') {
         expect(step.body).toContain('if: always()');
         continue;
@@ -1169,6 +1175,7 @@ describe('Android release APK verification', () => {
 
     expect(publishSteps).toEqual([
       'Check out release helper',
+      'Set up Node.js',
       'Download tested release artifacts',
       'Verify release provenance',
       'Verify APK provenance attestation',
@@ -1192,6 +1199,7 @@ describe('Android release APK verification', () => {
     const { requiredPaths } = collectPublishSparseCheckoutClosure(projectRoot);
     expect([...sparsePaths].sort()).toEqual(requiredPaths);
     expect(sparsePaths).toEqual([
+      '.nvmrc',
       'scripts/github-release.mjs',
       'scripts/verify-release-apk.mjs',
       'scripts/android-build.mjs',
