@@ -54,7 +54,7 @@ public final class AppPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
         let maxBytes = requestedMaximum.flatMap { $0 > 0 ? Int64($0) : nil }
             .map { min($0, Self.maxChapterArchiveBytes) } ?? Self.maxChapterArchiveBytes
         let readTimeout = max(1, call.getInt("readTimeout", 60_000))
-        let transferID = call.getString("transferId") ?? call.callbackId
+        let transferID = call.getString("transferId") ?? call.callbackId ?? UUID().uuidString
         let operation = BoundedPrivateDownload(
             call: call,
             url: url,
@@ -304,8 +304,8 @@ private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @u
         let event: JSObject = [
             "type": "download",
             "url": url,
-            "bytes": bytesWritten,
-            "contentLength": contentLength,
+            "bytes": Int(bytesWritten),
+            "contentLength": Int(contentLength),
             "lengthComputable": contentLength > 0,
         ]
         onProgress(event)
