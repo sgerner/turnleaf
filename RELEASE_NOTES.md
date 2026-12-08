@@ -5,6 +5,12 @@
 - fix(android): reconcile AppPrivateTransferPlugin with storage-full handling
 - fix(android): synchronize SAF picker dismissal in reading journey
 - fix: spool Android exports in native cache with SAF JSON import
+- fix(reader): enforce selected prose fonts with language-aware stacks
+- feat(reader): add paginated column preference to reading appearance
+- fix(reader): patch scroll state, seams, and vertical link bucketing
+
+## 0.10.0
+
 - ci(release): gate APK signing with android-release environment
 - fix: pin panel focus, dialog paging, RTL treeview, and search dock
 - perf(a11y): coalesce and gate modal scroll observers
