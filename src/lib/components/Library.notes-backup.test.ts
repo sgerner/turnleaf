@@ -3,6 +3,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as CapacitorCoreModule from '@capacitor/core';
+import type { RestoredListenerEvent } from '@capacitor/app';
 import type { ConnectionStatus } from '@capacitor/network';
 import type * as DatabaseModule from '../database/database';
 import type * as NativeDownloadModule from '../downloads/native-download';
@@ -25,6 +26,7 @@ import {
 
 const {
   runtimeState,
+  restoredListeners,
   mockExportAndroidDocument,
   mockImportAndroidJsonDocument,
   mockExportIosDocument,
@@ -37,6 +39,7 @@ const {
   runtimeState: {
     platform: 'web' as 'web' | 'android' | 'ios',
   },
+  restoredListeners: new Set<(event: RestoredListenerEvent) => void>(),
   mockExportAndroidDocument: vi.fn(),
   mockImportAndroidJsonDocument: vi.fn(),
   mockExportIosDocument: vi.fn(),
@@ -71,7 +74,19 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })),
+    addListener: vi.fn(
+      async (event: string, listener: (payload: RestoredListenerEvent) => void) => {
+        if (event === 'appRestoredResult') {
+          restoredListeners.add(listener);
+          return {
+            remove: vi.fn(async () => {
+              restoredListeners.delete(listener);
+            }),
+          };
+        }
+        return { remove: vi.fn(async () => {}) };
+      },
+    ),
     exitApp: vi.fn(async () => {}),
   },
 }));
@@ -151,6 +166,10 @@ import {
   type BookRecord,
   type ServerConfig,
 } from '../database/database';
+import {
+  resetRestoredTransferCoordinator,
+  startRestoredTransferListener,
+} from '../native/restored-transfer';
 import Library from './Library.svelte';
 
 class MemoryStorage implements Storage {
@@ -1276,8 +1295,10 @@ describe('Library Settings reading notes backup and native export', () => {
     runtimeState.platform = 'android';
     // First tap: user cancels SAF picker cleanly.
     restoreBtn.click();
+    await flushUi();
     await vi.waitFor(() => {
       expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+      expect(restoreBtn.disabled).toBe(false);
     });
     const backupSection = dialog.querySelector<HTMLElement>(
       '[aria-labelledby="library-settings-notes-backup-title"]',
@@ -1303,5 +1324,368 @@ describe('Library Settings reading notes backup and native export', () => {
     });
     const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
     expect(prefsAfter.get(annotationsPreferenceKey(book.id))).toContain('Recovered passage');
+  });
+
+  it('guards pickAndroidNotesBackupFile with notesBackupBusy against rapid repeated taps', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    const identity = {
+      accountKey: '7:alice',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+    };
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: identity.accountKey,
+        libraryFingerprint: identity.libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, identity);
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [],
+          annotations: [
+            {
+              id: 'ann-busy-lock',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Busy lock excerpt',
+              note: 'Restored after single picker launch',
+              createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      binding,
+    );
+
+    let resolvePicker!: (value: { imported: boolean; content?: string; fileName?: string }) => void;
+    mockImportAndroidJsonDocument.mockReset();
+    mockImportAndroidJsonDocument.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        }),
+    );
+
+    const dialog = await openSettingsDialog(server);
+    const restoreBtn = findButton(dialog, 'Restore JSON backup')!;
+    runtimeState.platform = 'android';
+
+    restoreBtn.click();
+    restoreBtn.click();
+    await tick();
+
+    expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+    expect(restoreBtn.disabled).toBe(true);
+
+    // Switch back to web DB backing before resolving so JSDOM executes browser storage restore.
+    runtimeState.platform = 'web';
+    resolvePicker({
+      imported: true,
+      content: payload,
+      fileName: 'turnleaf-notes-backup.json',
+    });
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+      expect(restoreBtn.disabled).toBe(false);
+    });
+    const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
+    expect(prefsAfter.get(annotationsPreferenceKey(book.id))).toContain('Busy lock excerpt');
+  });
+
+  it('delivers buffered appRestoredResult importJsonDocument events on Library mount and handles cancel and errors', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    const identity = {
+      accountKey: '7:alice',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+    };
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: identity.accountKey,
+        libraryFingerprint: identity.libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, identity);
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [],
+          annotations: [
+            {
+              id: 'ann-restored-buffer',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Restored across process death',
+              note: 'Buffered appRestoredResult payload',
+              createdAt: '2026-11-01T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      binding,
+    );
+
+    const stopCoordinator = startRestoredTransferListener();
+    try {
+      await vi.waitFor(() => {
+        expect(restoredListeners.size).toBe(1);
+      });
+
+      // Emit BEFORE Library.svelte mounts to simulate early Capacitor appRestoredResult delivery.
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: true,
+          data: {
+            imported: true,
+            content: payload,
+            fileName: 'restored-backup.json',
+          },
+        });
+      }
+
+      component = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'secret-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      await vi.waitFor(() => {
+        const dialog = target.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-title"]',
+        );
+        const backupSection = dialog?.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-notes-backup-title"]',
+        );
+        expect(backupSection?.querySelector('p[role="status"]')?.textContent).toContain(
+          'Restored bookmarks and notes for 1 book.',
+        );
+      });
+
+      const dialog = target.querySelector<HTMLElement>(
+        '[aria-labelledby="library-settings-title"]',
+      )!;
+      const backupSection = dialog.querySelector<HTMLElement>(
+        '[aria-labelledby="library-settings-notes-backup-title"]',
+      )!;
+      const restoreBtn = findButton(dialog, 'Restore JSON backup')!;
+      expect(restoreBtn.disabled).toBe(false);
+
+      // Clean cancel produces no error alert and leaves notesBackupBusy false.
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: true,
+          data: { imported: false },
+        });
+      }
+      await tick();
+      expect(backupSection.querySelector('p[role="alert"]')).toBeNull();
+      expect(restoreBtn.disabled).toBe(false);
+
+      // Oversized failure displays size-limit alert in Settings.
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: false,
+          error: { message: 'Selected JSON file exceeds the 5 MiB limit.' },
+        });
+      }
+      await vi.waitFor(() => {
+        expect(backupSection.querySelector('p[role="alert"]')?.textContent).toContain(
+          'too large to import safely',
+        );
+      });
+
+      // Generic read failure displays fileReadFailed alert in Settings.
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: false,
+          error: { message: 'Could not read selected JSON document.' },
+        });
+      }
+      await vi.waitFor(() => {
+        expect(backupSection.querySelector('p[role="alert"]')?.textContent).toContain(
+          'Could not read the selected backup file.',
+        );
+      });
+    } finally {
+      stopCoordinator();
+      resetRestoredTransferCoordinator();
+      restoredListeners.clear();
+    }
+  });
+
+  it('surfaces restored exportDocument, exportMarkdown, and exportText outcomes and retryable errors', async () => {
+    const server = makeServer('primary');
+    await saveServer(server);
+
+    const stopCoordinator = startRestoredTransferListener();
+    try {
+      await vi.waitFor(() => {
+        expect(restoredListeners.size).toBe(1);
+      });
+
+      component = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'secret-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+      await vi.waitFor(() => {
+        expect(target.querySelector('[aria-label="Open settings"]')).not.toBeNull();
+      });
+
+      const emit = (event: RestoredListenerEvent): void => {
+        for (const listener of restoredListeners) {
+          listener(event);
+        }
+      };
+
+      // Clean export cancel stays silent.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: false },
+      });
+      await tick();
+      expect(target.querySelector('[data-banner="status-message"]')).toBeNull();
+      expect(target.querySelector('[data-banner="restored-export-error"]')).toBeNull();
+
+      // Restored JSON export success surfaces saved filename.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'my-notes-backup.json' },
+      });
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-banner="status-message"]')?.textContent).toContain(
+          'my-notes-backup.json',
+        );
+      });
+
+      // Restored Markdown export success surfaces saved filename.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportMarkdown',
+        success: true,
+        data: { exported: true, fileName: 'book-notes.md' },
+      });
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-banner="status-message"]')?.textContent).toContain(
+          'book-notes.md',
+        );
+      });
+
+      // Restored diagnostics export success surfaces saved filename.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportText',
+        success: true,
+        data: { exported: true, fileName: 'turnleaf-diagnostics-123.txt' },
+      });
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-banner="status-message"]')?.textContent).toContain(
+          'turnleaf-diagnostics-123.txt',
+        );
+      });
+
+      // Restored diagnostics export failure shows a visible retryable alert banner.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportText',
+        success: false,
+        error: { message: 'Could not export text file.' },
+      });
+      await vi.waitFor(() => {
+        const alert = target.querySelector('[data-banner="restored-export-error"]');
+        expect(alert?.textContent).toContain('Could not save the diagnostics log.');
+      });
+
+      // Restored backup export failure opens Settings and shows retryable alert in backup section.
+      emit({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: false,
+        error: { message: 'Could not export document.' },
+      });
+      await vi.waitFor(() => {
+        const dialog = target.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-title"]',
+        );
+        const backupSection = dialog?.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-notes-backup-title"]',
+        );
+        expect(backupSection?.querySelector('p[role="alert"]')?.textContent).toContain(
+          'Could not save the exported file.',
+        );
+      });
+    } finally {
+      stopCoordinator();
+      resetRestoredTransferCoordinator();
+      restoredListeners.clear();
+    }
   });
 });

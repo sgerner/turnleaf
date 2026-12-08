@@ -56,6 +56,7 @@ export const zhHans: PartialMessages = {
   'notesBackup.readFailed': 'Turnleaf 无法读取已保存的书签和笔记。',
   'notesBackup.restoreFailed': 'Turnleaf 无法恢复阅读笔记备份。',
   'notesBackup.fileReadFailed': '无法读取所选备份文件。',
+  'notesBackup.exportFailed': '无法保存导出的文件。请重试导出。',
   'notesBackup.error.tooLarge': '备份文件过大，无法安全导入。',
   'notesBackup.error.invalidJson': '备份文件不是有效的 JSON。',
   'notesBackup.error.notObject': '文件中没有 Turnleaf 阅读笔记备份对象。',
@@ -204,6 +205,7 @@ export const zhHans: PartialMessages = {
   'diagnostics.savedToDocuments': '已保存为 {filename}。分享前请先检查。',
   'diagnostics.downloadReviewHint': '分享前请先检查日志。如果文件未自动下载，请在下方选择并复制。',
   'diagnostics.downloadUnavailable': '此处无法下载。请全选下方文本手动复制日志。',
+  'diagnostics.exportFailed': '无法保存诊断日志。请重新尝试下载。',
   'diagnostics.cleared': '已清除诊断信息。',
 
   // Library header, search, filters & views

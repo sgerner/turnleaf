@@ -58,6 +58,8 @@ export const pt: PartialMessages = {
   'notesBackup.readFailed': 'O Turnleaf não conseguiu ler os marcadores e notas salvos.',
   'notesBackup.restoreFailed': 'O Turnleaf não conseguiu restaurar o backup das notas de leitura.',
   'notesBackup.fileReadFailed': 'Não foi possível ler o arquivo de backup selecionado.',
+  'notesBackup.exportFailed':
+    'Não foi possível salvar o arquivo exportado. Tente exportar novamente.',
   'notesBackup.error.tooLarge': 'O arquivo de backup é grande demais para importar com segurança.',
   'notesBackup.error.invalidJson': 'O arquivo de backup não contém JSON válido.',
   'notesBackup.error.notObject':
@@ -233,6 +235,8 @@ export const pt: PartialMessages = {
     'Revise o registro antes de compartilhar. Se o arquivo não foi baixado, selecione e copie abaixo.',
   'diagnostics.downloadUnavailable':
     'O download não está disponível aqui. Selecione todo o texto abaixo para copiar manualmente.',
+  'diagnostics.exportFailed':
+    'Não foi possível salvar o log de diagnóstico. Tente baixar novamente.',
   'diagnostics.cleared': 'Diagnóstico limpo.',
 
   // Library header, search, filters & views

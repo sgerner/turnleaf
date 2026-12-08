@@ -41,6 +41,7 @@ export const zhHant: PartialMessages = {
   'notesBackup.readFailed': 'Turnleaf 無法讀取已儲存的書籤和筆記。',
   'notesBackup.restoreFailed': 'Turnleaf 無法還原閱讀筆記與進度備份。',
   'notesBackup.fileReadFailed': '無法讀取所選備份檔案。',
+  'notesBackup.exportFailed': '無法儲存匯出的檔案。請再試一次匯出。',
   'notesBackup.error.tooLarge': '備份檔案過大，無法安全匯入。',
   'notesBackup.error.invalidJson': '備份檔案不是有效的 JSON。',
   'notesBackup.error.notObject': '檔案中沒有 Turnleaf 閱讀筆記與進度備份物件。',
@@ -189,6 +190,7 @@ export const zhHant: PartialMessages = {
   'diagnostics.savedToDocuments': '已儲存為 {filename}。分享前請先檢查。',
   'diagnostics.downloadReviewHint': '分享前請先檢查記錄。如果檔案未自動下載，請在下方選取並複製。',
   'diagnostics.downloadUnavailable': '此處無法下載。請全選下方文字手動複製記錄。',
+  'diagnostics.exportFailed': '無法儲存診斷記錄。請重新嘗試下載。',
   'diagnostics.cleared': '已清除診斷資訊。',
 
   // Library header, search, filters & views

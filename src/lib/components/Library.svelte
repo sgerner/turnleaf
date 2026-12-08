@@ -94,6 +94,10 @@
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
   import { AppPrivateTransfer } from '../native/private-transfer';
+  import {
+    subscribeRestoredTransfer,
+    type RestoredTransferEvent,
+  } from '../native/restored-transfer';
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
@@ -1324,6 +1328,7 @@
   let notesBackupBusy = $state(false);
   let notesBackupMessage = $state('');
   let notesBackupError = $state('');
+  let restoredExportError = $state('');
   let notesBackupFallback = $state('');
   type NotesBackupRestoreSummary = {
     matchedBookCount: number;
@@ -3603,6 +3608,10 @@
     cleanups.push(
       await registerListener(await App.addListener('appStateChange', handleAppStateChange)),
     );
+    const unsubscribeRestoredTransfer = subscribeRestoredTransfer(handleRestoredTransferEvent);
+    cleanups.push(async () => {
+      unsubscribeRestoredTransfer();
+    });
     if (fallbackBackStack) {
       cleanups.push(
         await registerListener(
@@ -10580,6 +10589,7 @@
 
   function openSettings(): void {
     settingsSequence += 1;
+    restoredExportError = '';
     const active = activeElement();
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
@@ -12266,11 +12276,15 @@
     session = captureNotesBackupSettingsSession(),
     fromPaste = false,
     opener: HTMLElement | null = activeElement(),
+    options: { assumeBusyLock?: boolean } = {},
   ): Promise<void> {
-    if (notesBackupBusy) return;
+    const ownsBusyLock = !options.assumeBusyLock;
+    if (ownsBusyLock && notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoreOpener = opener ?? activeElement();
-    notesBackupBusy = true;
+    if (ownsBusyLock) {
+      notesBackupBusy = true;
+    }
     notesBackupMessage = '';
     notesBackupError = '';
     lastRestoreSummary = null;
@@ -12311,8 +12325,81 @@
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
       }
     } finally {
-      notesBackupBusy = false;
+      if (ownsBusyLock) {
+        notesBackupBusy = false;
+      }
     }
+  }
+
+  function formatAndroidNotesImportError(messageText: string): string {
+    return /5\s*MiB|too large/i.test(messageText)
+      ? t('notesBackup.error.tooLarge')
+      : t('notesBackup.fileReadFailed');
+  }
+
+  function handleRestoredTransferEvent(event: RestoredTransferEvent): void {
+    if (destroyed) return;
+
+    if (event.methodName === 'importJsonDocument') {
+      if (event.success) {
+        if (!event.data.imported || typeof event.data.content !== 'string') {
+          return;
+        }
+        if (!settingsVisible) {
+          openSettings();
+        }
+        const session = captureNotesBackupSettingsSession();
+        const opener = restoreFileBackupButton ?? settingsDialog ?? activeElement();
+        void restoreNotesFromRawJson(event.data.content, session, false, opener);
+        return;
+      }
+      if (!settingsVisible) {
+        openSettings();
+      }
+      notesBackupMessage = '';
+      lastRestoreSummary = null;
+      notesBackupError = formatAndroidNotesImportError(event.errorMessage);
+      return;
+    }
+
+    if (event.success) {
+      if (!event.data.exported) {
+        return;
+      }
+      restoredExportError = '';
+      let status: string;
+      if (event.methodName === 'exportText') {
+        const filename = event.data.fileName || 'turnleaf-diagnostics.txt';
+        status = t('diagnostics.savedToDocuments', { filename });
+      } else if (
+        event.methodName === 'exportMarkdown' ||
+        (event.data.fileName && /\.md$/i.test(event.data.fileName))
+      ) {
+        const filename = event.data.fileName || 'turnleaf-notes.md';
+        status = t('notesBackup.savedMarkdown', { filename });
+      } else {
+        const filename = event.data.fileName || 'turnleaf-notes-backup.json';
+        status = t('notesBackup.savedJson', { filename });
+      }
+      setMessage(status);
+      if (settingsVisible && event.methodName !== 'exportText') {
+        notesBackupError = '';
+        notesBackupMessage = status;
+      }
+      return;
+    }
+
+    if (event.methodName === 'exportText') {
+      restoredExportError = t('diagnostics.exportFailed');
+      return;
+    }
+
+    if (!settingsVisible) {
+      openSettings();
+    }
+    notesBackupMessage = '';
+    lastRestoreSummary = null;
+    notesBackupError = t('notesBackup.exportFailed');
   }
 
   function openNotesBackupRestorePicker(): void {
@@ -12329,21 +12416,27 @@
   }
 
   async function pickAndroidNotesBackupFile(): Promise<void> {
+    if (notesBackupBusy) return;
     const session = captureNotesBackupSettingsSession();
+    const opener = restoreFileBackupButton ?? activeElement();
+    notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
     try {
       const picked = await AppPrivateTransfer.importJsonDocument!();
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       if (!picked.imported || typeof picked.content !== 'string') return;
-      await restoreNotesFromRawJson(picked.content, session);
+      await restoreNotesFromRawJson(picked.content, session, false, opener, {
+        assumeBusyLock: true,
+      });
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(session)) {
-        const messageText = cause instanceof Error ? cause.message : '';
-        notesBackupError = /5\s*MiB|too large/i.test(messageText)
-          ? t('notesBackup.error.tooLarge')
-          : t('notesBackup.fileReadFailed');
+        notesBackupError = formatAndroidNotesImportError(
+          cause instanceof Error ? cause.message : '',
+        );
       }
+    } finally {
+      notesBackupBusy = false;
     }
   }
 
@@ -13984,6 +14077,25 @@
               transitioningConnection}
           >
             {t('continuity.gateDismissed.reviewAction')}
+          </button>
+        </div>
+      {/if}
+      {#if restoredExportError}
+        <div
+          class="alert preset-tonal-error mt-4 flex flex-wrap items-center justify-between gap-3"
+          data-banner="restored-export-error"
+          role="alert"
+          transition:fade
+        >
+          <p class="min-w-0 flex-1 break-words">{restoredExportError}</p>
+          <button
+            class="btn btn-sm preset-tonal-surface min-h-11 shrink-0"
+            type="button"
+            onclick={() => {
+              restoredExportError = '';
+            }}
+          >
+            {t('common.dismiss')}
           </button>
         </div>
       {/if}
