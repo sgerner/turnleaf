@@ -628,6 +628,7 @@ export const en = {
   'reader.appearance.readingShortcuts': 'Show reading shortcuts',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
+  'reader.appearance.invertHardwareButtons': 'Invert hardware page buttons',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Contents',

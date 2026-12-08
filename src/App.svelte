@@ -28,8 +28,8 @@
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
-  import { fade } from 'svelte/transition';
   import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
+  import { motionFade } from './lib/a11y/motion';
   import { startRestoredTransferListener } from './lib/native/restored-transfer';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
@@ -1164,7 +1164,7 @@
       .filter((part): part is string => Boolean(part))
       .join(' · ')}
     {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
-    <div class="release-banner" inert={appOverlayActive} transition:fade>
+    <div class="release-banner" inert={appOverlayActive} transition:motionFade>
       <div
         class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
       >
@@ -1528,7 +1528,6 @@
             <OnboardingView
               savedServer={server}
               autoFocus={autoFocusOnboarding}
-              eink={uiTheme === 'eink'}
               showLanguageSelect={false}
               previousStaleCredentialRefs={staleCredentialRefs}
               previousCleanupJournal={pendingCleanupJournal}

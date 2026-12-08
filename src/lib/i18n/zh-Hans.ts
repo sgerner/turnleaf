@@ -651,6 +651,7 @@ export const zhHans: PartialMessages = {
   'reader.appearance.readingShortcuts': '显示阅读快捷按钮',
   'reader.appearance.keepAwake': '阅读时保持屏幕常亮',
   'reader.appearance.volumeButtons': '使用音量键翻页',
+  'reader.appearance.invertHardwareButtons': '反转实体翻页键',
 
   // Reader contents (TOC) panel
   'reader.toc.title': '目录',

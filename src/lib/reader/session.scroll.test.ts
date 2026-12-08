@@ -497,4 +497,33 @@ describe('ReaderSession continuous scroll state, bucketing, seams, prefill, and 
     expect(mockHarness.getLatestRendition()?.manager.settings.offset).toBe(500);
     expect(mockHarness.getLatestRendition()?.settings.offset).toBe(500);
   });
+
+  it('passes zero prefill offset during mid-book paginated-to-scrolled swap and restores lookahead offset after display completes', async () => {
+    session = new ReaderSession('book.epub', 'Prefill Book');
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, flow: 'paginated' },
+      vi.fn(),
+      vi.fn(),
+    );
+
+    const paginatedRendition = mockHarness.getLatestRendition()!;
+    session.applyAppearance(scrolledAppearance);
+
+    const scrolledRendition = mockHarness.getLatestRendition()!;
+    expect(scrolledRendition).not.toBe(paginatedRendition);
+    const reportLocationSpy = vi.spyOn(scrolledRendition, 'reportLocation');
+
+    await vi.waitFor(() => {
+      expect(reportLocationSpy).toHaveBeenCalledTimes(1);
+    });
+
+    expect(mockHarness.getLatestRenderOptions()?.offset).toBe(0);
+    expect(mockHarness.getInitialOffsetDuringDisplay()).toBe(0);
+    expect(mockHarness.getLatestRendition()?.manager.settings.offset).toBe(500);
+    expect(mockHarness.getLatestRendition()?.settings.offset).toBe(500);
+  });
 });

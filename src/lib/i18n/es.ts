@@ -725,6 +725,7 @@ export const es: PartialMessages = {
   'reader.appearance.readingShortcuts': 'Mostrar accesos rápidos de lectura',
   'reader.appearance.keepAwake': 'Mantener la pantalla encendida al leer',
   'reader.appearance.volumeButtons': 'Pasar páginas con botones de volumen',
+  'reader.appearance.invertHardwareButtons': 'Invertir botones físicos de página',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Índice',

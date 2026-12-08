@@ -101,7 +101,7 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-  import { fade, fly } from 'svelte/transition';
+  import { motionFade, motionFly } from '../a11y/motion';
   import {
     deleteSeriesFingerprint,
     getBookById,
@@ -10789,6 +10789,12 @@
   async function fenceAndDrainActiveConnection(options?: {
     preserveConfirm?: boolean;
   }): Promise<void> {
+    if (flushReaderBeforeSync) {
+      flushReaderBeforeSync();
+      if (hasPendingLocalProgress()) {
+        await waitForPendingLocalProgress();
+      }
+    }
     connectionGeneration += 1;
     transitioningConnection = true;
     activeDownloadController?.abort();
@@ -13745,7 +13751,7 @@
         <div
           class="card preset-tonal-surface mt-4 flex items-start gap-2 p-2 sm:mt-6 sm:gap-3 sm:p-3"
           data-continue-reading-banner
-          transition:fade
+          transition:motionFade
         >
           <button
             class="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-4 rounded-lg p-1 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5"
@@ -13874,7 +13880,7 @@
           role="region"
           aria-labelledby="library-filter-panel-title"
           onkeydown={handleFilterPanelKeydown}
-          transition:fly={{ y: -8, duration: 160 }}
+          transition:motionFly={{ y: -8, duration: 160 }}
         >
           <div class="flex items-center justify-between gap-3">
             <h2 id="library-filter-panel-title" class="text-sm font-medium">
@@ -14005,7 +14011,7 @@
           {/if}
         </div>
       {:else if offlineMessage}
-        <div class="alert preset-tonal-warning mt-5" transition:fade>
+        <div class="alert preset-tonal-warning mt-5" transition:motionFade>
           {offlineMessage}
         </div>
       {/if}
@@ -14014,7 +14020,7 @@
           class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
           data-banner="download-failure"
           role="alert"
-          transition:fade
+          transition:motionFade
         >
           <p class="min-w-0 flex-1">{downloadFailureMessage}</p>
           {#if failedDownloadCleanupPath}
@@ -14085,7 +14091,7 @@
           class="alert preset-tonal-error mt-4 flex flex-wrap items-center justify-between gap-3"
           data-banner="restored-export-error"
           role="alert"
-          transition:fade
+          transition:motionFade
         >
           <p class="min-w-0 flex-1 break-words">{restoredExportError}</p>
           <button
@@ -14104,7 +14110,7 @@
           class="alert preset-tonal-surface mt-4"
           data-banner="status-message"
           role="status"
-          transition:fade
+          transition:motionFade
         >
           {message}
         </p>
@@ -14226,7 +14232,7 @@
             class="alert preset-tonal-surface flex flex-wrap items-center justify-between gap-3 shadow-md"
             data-banner="active-download"
             role="status"
-            transition:fade
+            transition:motionFade
           >
             <p class="min-w-0 flex-1">
               {t('library.msg.downloadingBook', { title: activeDownloadBook?.title ?? '' })}
@@ -14264,7 +14270,7 @@
         aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-4 text-surface-700-300"
-        in:fade
+        in:motionFade
       >
         <svg
           aria-hidden="true"
@@ -14284,7 +14290,7 @@
         aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        in:fade
+        in:motionFade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -14309,7 +14315,7 @@
         aria-label={t('library.booksSectionAriaLabel')}
         tabindex="-1"
         class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
-        in:fade
+        in:motionFade
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" class="h-12 w-12 text-surface-400-600">
           <path
@@ -14512,7 +14518,7 @@
                     >
                       {#if bookCover}
                         <img
-                          class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
+                          class="library-cover-image h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.04]"
                           src={bookCover}
                           loading="lazy"
                           decoding="async"
@@ -15259,7 +15265,7 @@
           {#if nextServerUrl.trim().toLowerCase().startsWith('http://')}
             <label
               class="card preset-tonal-warning flex min-h-12 min-w-0 items-start gap-3 p-3 text-sm"
-              transition:fade
+              transition:motionFade
             >
               <input
                 class="checkbox mt-0.5 shrink-0"
@@ -16076,6 +16082,11 @@
 
   .library-list-card {
     container-type: inline-size;
+  }
+
+  :global(:root[data-theme='eink']) .library-cover-image {
+    transform: none !important;
+    scale: none !important;
   }
 
   @container (max-width: 18rem) {
