@@ -1234,11 +1234,15 @@ it('queries single books by id and skips redundant server-scoped title sorting',
   expect(mocks.db.query.mock.calls[0]?.[0]).toContain('cover_path');
   expect(mocks.db.query.mock.calls[1]?.[0]).toContain('cover_path');
   expect(mocks.db.query.mock.calls[0]).toEqual([
-    expect.stringContaining('FROM books WHERE server_id = ?'),
+    expect.stringMatching(
+      /FROM books\s+LEFT JOIN reading_state rs ON rs\.book_id = books\.id\s+LEFT JOIN sync_queue sq ON sq\.book_id = books\.id\s+WHERE books\.server_id = \?/,
+    ),
     [book.serverId],
   ]);
   expect(mocks.db.query.mock.calls[1]).toEqual([
-    expect.stringContaining('FROM books WHERE id = ? LIMIT 1'),
+    expect.stringMatching(
+      /FROM books\s+LEFT JOIN reading_state rs ON rs\.book_id = books\.id\s+LEFT JOIN sync_queue sq ON sq\.book_id = books\.id\s+WHERE books\.id = \? LIMIT 1/,
+    ),
     [book.id],
   ]);
   expect(allBooks).toEqual([singleBook]);

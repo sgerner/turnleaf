@@ -2197,7 +2197,11 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
     let failNextBooksReadInGate = false;
     const originalQueryImpl = harness.dbConnection.query.getMockImplementation()!;
     harness.dbConnection.query.mockImplementation(async (statement, values) => {
-      if (failNextBooksReadInGate && statement.includes('FROM books WHERE server_id = ?')) {
+      if (
+        failNextBooksReadInGate &&
+        statement.includes('FROM books') &&
+        statement.includes('WHERE books.server_id = ?')
+      ) {
         failNextBooksReadInGate = false;
         throw new Error('SQLITE_CORRUPT: failed to read local books');
       }

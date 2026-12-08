@@ -6939,23 +6939,41 @@ function formatBrowserBook(
   return nextBook;
 }
 
+const BOOK_SELECT_FROM = `FROM books
+      LEFT JOIN reading_state rs ON rs.book_id = books.id
+      LEFT JOIN sync_queue sq ON sq.book_id = books.id`;
+
+const BOOK_PREFERENCES_WITH_LOCAL_DATA_SUBQUERY = `SELECT SUBSTR(key, INSTR(key, ':') + 1)
+        FROM preferences
+        WHERE (
+          (key >= 'readerBookmarks:' AND key < 'readerBookmarks;')
+          OR (key >= 'readerAnnotations:' AND key < 'readerAnnotations;')
+          OR (key >= 'readerHistory:' AND key < 'readerHistory;')
+          OR (key >= 'readerReturnStack:' AND key < 'readerReturnStack;')
+        )
+        AND TRIM(value) NOT IN ('', '[]')`;
+
 function bookSelectColumns(includeDescription: boolean): string {
-  return `id, server_id, library_id, series_id, volume_id, chapter_id, file_id, file_name,
-      title, author, writers_json, series, cover_path, format, pages, pages_read, created_at, last_read_at,
-      download_path, download_status, file_size, remote_file_size, downloaded_bytes,
-      downloaded_pages, chapter_key, chapter_epub_index, multi_file_chapter, sync_progress,
-      remote_available, has_cover_image, sort_order, min_number, volume_number,
-      (SELECT percentage FROM reading_state WHERE reading_state.book_id = books.id) AS reading_percentage,
-      CASE WHEN EXISTS (
-        SELECT 1 FROM reading_state
-        WHERE reading_state.book_id = books.id
-          AND (reading_state.percentage IS NULL OR reading_state.percentage < 1)
-          AND (
-            (reading_state.cfi IS NOT NULL AND TRIM(reading_state.cfi) <> '')
-            OR (reading_state.kavita_xpath IS NOT NULL AND TRIM(reading_state.kavita_xpath) <> '')
-          )
-      ) THEN 1 ELSE 0 END AS has_active_locator,
-      CASE WHEN ${retainedBookCondition} THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', description_html' : ''}`;
+  return `books.id, books.server_id, books.library_id, books.series_id, books.volume_id, books.chapter_id, books.file_id, books.file_name,
+      books.title, books.author, books.writers_json, books.series, books.cover_path, books.format, books.pages, books.pages_read, books.created_at, books.last_read_at,
+      books.download_path, books.download_status, books.file_size, books.remote_file_size, books.downloaded_bytes,
+      books.downloaded_pages, books.chapter_key, books.chapter_epub_index, books.multi_file_chapter, books.sync_progress,
+      books.remote_available, books.has_cover_image, books.sort_order, books.min_number, books.volume_number,
+      rs.percentage AS reading_percentage,
+      CASE WHEN rs.book_id IS NOT NULL
+        AND (rs.percentage IS NULL OR rs.percentage < 1)
+        AND (
+          (rs.cfi IS NOT NULL AND TRIM(rs.cfi) <> '')
+          OR (rs.kavita_xpath IS NOT NULL AND TRIM(rs.kavita_xpath) <> '')
+        )
+      THEN 1 ELSE 0 END AS has_active_locator,
+      CASE WHEN (
+        books.download_path IS NOT NULL
+        OR books.download_status = 'available'
+        OR rs.book_id IS NOT NULL
+        OR sq.book_id IS NOT NULL
+        OR books.id IN (${BOOK_PREFERENCES_WITH_LOCAL_DATA_SUBQUERY})
+      ) THEN 1 ELSE 0 END AS has_local_data${includeDescription ? ', books.description_html' : ''}`;
 }
 
 function parseBookRow(row: Record<string, unknown>): BookRecord {
@@ -7025,6 +7043,66 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
   };
 }
 
+export async function queryBooksOnConnection(
+  db: Pick<SQLiteDBConnection, 'query'>,
+  serverId: string,
+  {
+    includeDescription = true,
+    ids,
+    seriesIds,
+  }: {
+    includeDescription?: boolean;
+    ids?: readonly string[];
+    seriesIds?: readonly number[];
+  } = {},
+  useQueue = false,
+): Promise<BookRecord[]> {
+  if (
+    (ids !== undefined && ids.length === 0) ||
+    (seriesIds !== undefined && seriesIds.length === 0)
+  ) {
+    return [];
+  }
+  const query = (statement: string, values?: unknown[]) =>
+    useQueue
+      ? executeNativeQuery(db as SQLiteDBConnection, statement, values)
+      : values === undefined
+        ? db.query(statement)
+        : db.query(statement, values);
+  const columns = bookSelectColumns(includeDescription);
+  if (ids) {
+    const seriesSet = seriesIds ? new Set(seriesIds) : null;
+    const rows: Record<string, unknown>[] = [];
+    for (const chunk of chunkValues(ids)) {
+      const result = await query(
+        `SELECT ${columns} ${BOOK_SELECT_FROM} WHERE books.server_id = ? AND books.id IN (${placeholders(chunk.length)})`,
+        [serverId, ...chunk],
+      );
+      if (result.values) rows.push(...result.values);
+    }
+    const parsed = rows.map((row) => parseBookRow(row));
+    return seriesSet ? parsed.filter((book) => seriesSet.has(book.seriesId)) : parsed;
+  }
+  if (seriesIds) {
+    const rows: Record<string, unknown>[] = [];
+    for (const chunk of chunkValues(seriesIds)) {
+      const result = await query(
+        `SELECT ${columns} ${BOOK_SELECT_FROM} WHERE books.server_id = ? AND books.series_id IN (${placeholders(chunk.length)})`,
+        [serverId, ...chunk],
+      );
+      if (result.values) rows.push(...result.values);
+    }
+    return rows.map((row) => parseBookRow(row));
+  }
+  const result = await query(
+    `SELECT ${columns}
+      ${BOOK_SELECT_FROM}
+      WHERE books.server_id = ?`,
+    [serverId],
+  );
+  return (result.values ?? []).map((row) => parseBookRow(row));
+}
+
 export async function getBooks(
   serverId: string,
   {
@@ -7057,40 +7135,16 @@ export async function getBooks(
       .map((book) => formatBrowserBook(state, book, includeDescription));
   }
   const db = await openDatabase();
-  const columns = bookSelectColumns(includeDescription);
-  if (ids) {
-    const seriesSet = seriesIds ? new Set(seriesIds) : null;
-    const rows: Record<string, unknown>[] = [];
-    for (const chunk of chunkValues(ids)) {
-      const result = await executeNativeQuery(
-        db,
-        `SELECT ${columns} FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
-        [serverId, ...chunk],
-      );
-      if (result.values) rows.push(...result.values);
-    }
-    const parsed = rows.map((row) => parseBookRow(row));
-    return seriesSet ? parsed.filter((book) => seriesSet.has(book.seriesId)) : parsed;
-  }
-  if (seriesIds) {
-    const rows: Record<string, unknown>[] = [];
-    for (const chunk of chunkValues(seriesIds)) {
-      const result = await executeNativeQuery(
-        db,
-        `SELECT ${columns} FROM books WHERE server_id = ? AND series_id IN (${placeholders(chunk.length)})`,
-        [serverId, ...chunk],
-      );
-      if (result.values) rows.push(...result.values);
-    }
-    return rows.map((row) => parseBookRow(row));
-  }
-  const result = await executeNativeQuery(
+  return queryBooksOnConnection(
     db,
-    `SELECT ${columns}
-      FROM books WHERE server_id = ?`,
-    [serverId],
+    serverId,
+    {
+      includeDescription,
+      ...(ids !== undefined ? { ids } : {}),
+      ...(seriesIds !== undefined ? { seriesIds } : {}),
+    },
+    true,
   );
-  return (result.values ?? []).map((row) => parseBookRow(row));
 }
 
 export async function getBookNoteMetadata(
@@ -7129,6 +7183,28 @@ export async function getBookNoteMetadata(
   }));
 }
 
+export async function queryBookByIdOnConnection(
+  db: Pick<SQLiteDBConnection, 'query'>,
+  bookId: string,
+  { includeDescription = true } = {},
+  useQueue = false,
+): Promise<BookRecord | null> {
+  const query = (statement: string, values?: unknown[]) =>
+    useQueue
+      ? executeNativeQuery(db as SQLiteDBConnection, statement, values)
+      : values === undefined
+        ? db.query(statement)
+        : db.query(statement, values);
+  const result = await query(
+    `SELECT ${bookSelectColumns(includeDescription)}
+      ${BOOK_SELECT_FROM}
+      WHERE books.id = ? LIMIT 1`,
+    [bookId],
+  );
+  const row = result.values?.[0] as Record<string, unknown> | undefined;
+  return row ? parseBookRow(row) : null;
+}
+
 export async function getBookById(
   bookId: string,
   { includeDescription = true } = {},
@@ -7139,14 +7215,7 @@ export async function getBookById(
     return book ? formatBrowserBook(state, book, includeDescription) : null;
   }
   const db = await openDatabase();
-  const result = await executeNativeQuery(
-    db,
-    `SELECT ${bookSelectColumns(includeDescription)}
-      FROM books WHERE id = ? LIMIT 1`,
-    [bookId],
-  );
-  const row = result.values?.[0] as Record<string, unknown> | undefined;
-  return row ? parseBookRow(row) : null;
+  return queryBookByIdOnConnection(db, bookId, { includeDescription }, true);
 }
 
 export interface MarkDownloadedBaseline {

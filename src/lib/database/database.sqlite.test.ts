@@ -11,6 +11,8 @@ import * as databaseModule from './database';
 import {
   migrateDatabase,
   planBookFileReconciliation,
+  queryBookByIdOnConnection,
+  queryBooksOnConnection,
   queryPreferencesByPrefixOnConnection,
   reconcileBooksInTransaction,
   replaceBooksInTransaction,
@@ -6596,5 +6598,294 @@ describe('SQLite shelf query plans and diffed batched multi-row persistence', ()
     expect(
       Object.fromEntries(await queryPreferencesByPrefixOnConnection(adapter, ['\u{10FFFF}'])),
     ).toEqual({ '\u{10FFFF}:top': 'top-scalar' });
+  });
+
+  it('matches legacy correlated subquery results for getBooks and getBookById across local data and colon-delimited IDs', async () => {
+    const now = '2026-10-01T00:00:00.000Z';
+    const { db, adapter } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary server',
+      baseUrl: 'https://primary.example.com',
+      credentialRef: 'primary-credential',
+      kavitaVersion: null,
+      lastConnectedAt: now,
+    });
+    activeDb = db;
+
+    db.prepare(
+      `INSERT INTO server_config (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run('secondary', 'Secondary', 'https://secondary.example.com', 'cred-2', null, now);
+
+    const makeBook = (id: string, overrides: Partial<BookRecord> = {}): BookRecord =>
+      createTestBook({
+        ...baseBook,
+        id,
+        serverId: 'primary',
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: null,
+        descriptionHtml: `<p>Desc ${id}</p>`,
+        ...overrides,
+      });
+
+    const primaryBooks: BookRecord[] = [
+      makeBook('primary:1:10', { seriesId: 1, chapterId: 10 }),
+      makeBook('primary:1:11', {
+        seriesId: 1,
+        chapterId: 11,
+        downloadPath: 'books/dl.epub',
+        downloadStatus: 'none',
+        fileSize: 2048,
+      }),
+      makeBook('primary:1:12', {
+        seriesId: 1,
+        chapterId: 12,
+        downloadPath: null,
+        downloadStatus: 'available',
+      }),
+      makeBook('primary:1:13', { seriesId: 1, chapterId: 13 }),
+      makeBook('primary:1:14', { seriesId: 2, chapterId: 14 }),
+      makeBook('primary:1:15', { seriesId: 2, chapterId: 15 }),
+      makeBook('primary:1:16', { seriesId: 2, chapterId: 16 }),
+      makeBook('primary:1:17', { seriesId: 2, chapterId: 17 }),
+      makeBook('primary:1:18', { seriesId: 3, chapterId: 18 }),
+      makeBook('primary:1:19', { seriesId: 3, chapterId: 19 }),
+      makeBook('primary:1:20', { seriesId: 3, chapterId: 20 }),
+      makeBook('primary:1:21', { seriesId: 3, chapterId: 21 }),
+      makeBook('primary:1:22', { seriesId: 3, chapterId: 22 }),
+      makeBook('primary:nested:colon:23', { seriesId: 4, chapterId: 23 }),
+      makeBook('primary:nested:colon:24', { seriesId: 4, chapterId: 24 }),
+    ];
+
+    await replaceBooksInTransaction(adapter, 'primary', primaryBooks, now);
+    await replaceBooksInTransaction(
+      adapter,
+      'secondary',
+      [makeBook('secondary:1:10', { serverId: 'secondary', seriesId: 1, chapterId: 10 })],
+      now,
+    );
+
+    const insertReadingState = db.prepare(
+      `INSERT INTO reading_state (book_id, cfi, kavita_xpath, percentage, local_updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    );
+    insertReadingState.run('primary:1:13', 'epubcfi(/6/4)', null, 0.42, now);
+    insertReadingState.run('primary:1:14', '   ', '/html/body/p[2]', 0.75, now);
+    insertReadingState.run('primary:1:15', 'epubcfi(/6/8)', '/html/body/p[9]', 1, now);
+    insertReadingState.run('primary:1:16', '  ', '   ', 0.2, now);
+
+    db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run('primary:1:17', '{"pageNum":12}', now, now);
+
+    const insertPref = db.prepare(
+      'INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)',
+    );
+    insertPref.run('readerBookmarks:primary:1:18', '[{"id":"b1"}]', now);
+    insertPref.run('readerAnnotations:primary:1:19', '[{"id":"a1"}]', now);
+    insertPref.run('readerHistory:primary:1:20', '[{"cfi":"c1"}]', now);
+    insertPref.run('readerReturnStack:primary:1:21', '[{"cfi":"r1"}]', now);
+    // Empty/whitespace/[] preferences, non-retained prefix, and ';' ASCII boundary trap must not mark hasLocalData
+    insertPref.run('readerBookmarks:primary:1:22', '[]', now);
+    insertPref.run('readerAnnotations:primary:1:22', '  []  ', now);
+    insertPref.run('readerHistory:primary:1:22', '', now);
+    insertPref.run('readerReturnStack:primary:1:22', '   ', now);
+    insertPref.run('readerNoteMeta:primary:1:22', '{"title":"Meta"}', now);
+    insertPref.run('readerBookmarks;primary:1:22', '[{"id":"boundary-trap"}]', now);
+    // Colon-delimited book IDs
+    insertPref.run('readerBookmarks:primary:nested:colon:23', '[{"id":"colon-bm"}]', now);
+    insertPref.run('readerBookmarks:primary:nested:colon:24', '[]', now);
+
+    const legacyRows = db
+      .prepare(
+        `SELECT id,
+          (SELECT percentage FROM reading_state WHERE reading_state.book_id = books.id) AS reading_percentage,
+          CASE WHEN EXISTS (
+            SELECT 1 FROM reading_state
+            WHERE reading_state.book_id = books.id
+              AND (reading_state.percentage IS NULL OR reading_state.percentage < 1)
+              AND (
+                (reading_state.cfi IS NOT NULL AND TRIM(reading_state.cfi) <> '')
+                OR (reading_state.kavita_xpath IS NOT NULL AND TRIM(reading_state.kavita_xpath) <> '')
+              )
+          ) THEN 1 ELSE 0 END AS has_active_locator,
+          CASE WHEN (download_path IS NOT NULL OR download_status='available'
+            OR EXISTS (SELECT 1 FROM reading_state WHERE reading_state.book_id=books.id)
+            OR EXISTS (SELECT 1 FROM sync_queue WHERE sync_queue.book_id=books.id)
+            OR EXISTS (
+              SELECT 1 FROM preferences
+              WHERE preferences.key IN (
+                'readerBookmarks:' || books.id,
+                'readerAnnotations:' || books.id,
+                'readerHistory:' || books.id,
+                'readerReturnStack:' || books.id
+              )
+              AND TRIM(preferences.value) NOT IN ('', '[]')
+            )) THEN 1 ELSE 0 END AS has_local_data
+        FROM books
+        WHERE server_id = ?
+        ORDER BY id`,
+      )
+      .all('primary') as Array<{
+      id: string;
+      reading_percentage: number | null;
+      has_active_locator: number;
+      has_local_data: number;
+    }>;
+
+    const allBooks = await queryBooksOnConnection(adapter, 'primary');
+    const byId = new Map(allBooks.map((item) => [item.id, item]));
+    expect(allBooks).toHaveLength(primaryBooks.length);
+
+    for (const legacy of legacyRows) {
+      const actual = byId.get(legacy.id);
+      expect(actual).toBeDefined();
+      expect(actual?.hasLocalData).toBe(legacy.has_local_data !== 0);
+      expect(actual?.localPercentage).toBe(
+        legacy.reading_percentage === null ? undefined : legacy.reading_percentage,
+      );
+      expect(Boolean(actual?.hasActiveLocator)).toBe(legacy.has_active_locator !== 0);
+      expect(actual?.descriptionHtml).toBe(`<p>Desc ${legacy.id}</p>`);
+
+      const single = await queryBookByIdOnConnection(adapter, legacy.id);
+      expect(single).toEqual(actual);
+    }
+
+    expect(byId.get('primary:1:10')?.hasLocalData).toBe(false);
+    expect(byId.get('primary:1:11')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:12')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:13')).toMatchObject({
+      hasLocalData: true,
+      localPercentage: 0.42,
+      hasActiveLocator: true,
+    });
+    expect(byId.get('primary:1:14')).toMatchObject({
+      hasLocalData: true,
+      localPercentage: 0.75,
+      hasActiveLocator: true,
+    });
+    expect(byId.get('primary:1:15')).toMatchObject({
+      hasLocalData: true,
+      localPercentage: 1,
+    });
+    expect(byId.get('primary:1:15')?.hasActiveLocator).toBeUndefined();
+    expect(byId.get('primary:1:16')).toMatchObject({
+      hasLocalData: true,
+      localPercentage: 0.2,
+    });
+    expect(byId.get('primary:1:16')?.hasActiveLocator).toBeUndefined();
+    expect(byId.get('primary:1:17')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:18')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:19')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:20')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:21')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:1:22')?.hasLocalData).toBe(false);
+    expect(byId.get('primary:nested:colon:23')?.hasLocalData).toBe(true);
+    expect(byId.get('primary:nested:colon:24')?.hasLocalData).toBe(false);
+
+    const withoutDesc = await queryBooksOnConnection(adapter, 'primary', {
+      includeDescription: false,
+      ids: ['primary:1:13', 'primary:nested:colon:23'],
+    });
+    expect(withoutDesc.map((item) => item.id).sort()).toEqual([
+      'primary:1:13',
+      'primary:nested:colon:23',
+    ]);
+    expect(withoutDesc.every((item) => item.descriptionHtml === null)).toBe(true);
+
+    const seriesFour = await queryBooksOnConnection(adapter, 'primary', { seriesIds: [4] });
+    expect(seriesFour.map((item) => item.id).sort()).toEqual([
+      'primary:nested:colon:23',
+      'primary:nested:colon:24',
+    ]);
+    expect(await queryBookByIdOnConnection(adapter, 'primary:missing')).toBeNull();
+  });
+
+  it('plans getBooks and getBookById without correlated scalar subqueries or nested-loop LEFT-JOIN scans', async () => {
+    const now = '2026-10-01T00:00:00.000Z';
+    const { db } = await createMemorySqliteDatabase({
+      id: 'primary',
+      displayName: 'Primary server',
+      baseUrl: 'https://primary.example.com',
+      credentialRef: 'primary-credential',
+      kavitaVersion: null,
+      lastConnectedAt: now,
+    });
+    activeDb = db;
+    const capturedQueries: Array<{ statement: string; values: unknown[] }> = [];
+    const adapter = createSqliteTestAdapter({
+      databasePath: ':memory:',
+      database: db,
+      isOpen: true,
+      beforeQuery(statement, values = []) {
+        capturedQueries.push({ statement, values });
+      },
+    });
+
+    await replaceBooksInTransaction(
+      adapter,
+      'primary',
+      [
+        createTestBook({ ...baseBook, id: 'primary:1:10', serverId: 'primary', seriesId: 1 }),
+        createTestBook({ ...baseBook, id: 'primary:1:11', serverId: 'primary', seriesId: 1 }),
+      ],
+      now,
+    );
+    db.prepare(
+      `INSERT INTO reading_state (book_id, cfi, kavita_xpath, percentage, local_updated_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run('primary:1:10', 'epubcfi(/6/4)', null, 0.5, now);
+    db.prepare(
+      `INSERT INTO sync_queue (book_id, payload_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?)`,
+    ).run('primary:1:11', '{}', now, now);
+    db.prepare('INSERT INTO preferences (key, value, updated_at) VALUES (?, ?, ?)').run(
+      'readerBookmarks:primary:1:11',
+      '[{"id":"bm1"}]',
+      now,
+    );
+
+    capturedQueries.length = 0;
+    await queryBooksOnConnection(adapter, 'primary');
+    await queryBooksOnConnection(adapter, 'primary', { ids: ['primary:1:10', 'primary:1:11'] });
+    await queryBooksOnConnection(adapter, 'primary', { seriesIds: [1] });
+    await queryBookByIdOnConnection(adapter, 'primary:1:10');
+
+    expect(capturedQueries).toHaveLength(4);
+    for (const { statement, values } of capturedQueries) {
+      const planDetails = (
+        db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all(...(values as SQLInputValue[])) as Array<{
+          detail: string;
+        }>
+      ).map((row) => row.detail);
+
+      expect(planDetails.length).toBeGreaterThan(0);
+      expect(planDetails.some((detail) => detail.includes('CORRELATED SCALAR SUBQUERY'))).toBe(
+        false,
+      );
+      expect(planDetails.some((detail) => detail.includes('CORRELATED'))).toBe(false);
+      expect(
+        planDetails.some((detail) =>
+          /\bSCAN\b.*\b(rs|sq|reading_state|sync_queue|preferences|SUBQUERY|CTE)\b/i.test(detail),
+        ),
+      ).toBe(false);
+      expect(
+        planDetails.some((detail) =>
+          detail.includes('SEARCH rs USING INDEX sqlite_autoindex_reading_state_1'),
+        ),
+      ).toBe(true);
+      expect(
+        planDetails.some((detail) =>
+          detail.includes('SEARCH sq USING COVERING INDEX sqlite_autoindex_sync_queue_1'),
+        ),
+      ).toBe(true);
+      expect(
+        planDetails.some((detail) =>
+          detail.includes('SEARCH preferences USING INDEX sqlite_autoindex_preferences_1'),
+        ),
+      ).toBe(true);
+    }
   });
 });

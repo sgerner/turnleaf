@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(database): replace correlated book query subqueries with joins and range subquery
 - chore(bench): run library benchmark once by default
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
