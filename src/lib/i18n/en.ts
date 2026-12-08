@@ -254,6 +254,15 @@ export const en = {
   'library.syncErrorHint': 'Check your Kavita connection or open Settings to copy diagnostics.',
   'library.retrying': 'Retrying...',
   'library.retrySync': 'Retry sync',
+  'library.conflictPausedOne': 'Reading conflict paused sync for {title}.',
+  'library.conflictPausedOther': '{count} books have reading conflicts pausing sync.',
+  'library.conflictPositions':
+    'This device is at {localPercent}% and Kavita is at {remotePercent}%. Choose where to continue.',
+  'library.conflictChooseWhere': 'Choose where to continue.',
+  'library.reviewConflict': 'Review conflict',
+  'library.conflictBadge': 'Conflict',
+  'library.msg.syncConflictPaused':
+    'Reading conflict paused sync. Review conflict to choose where to continue.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'No network connection. Showing your saved library.',

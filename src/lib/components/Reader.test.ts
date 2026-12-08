@@ -1900,6 +1900,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       keys.bookmarks,
       keys.history,
       keys.annotations,
+      keys.noteMeta,
       returnStackPreferenceKey('book-prefs'),
     ]);
     expect(updateHighlightsMock).toHaveBeenCalledWith([initialAnnotation]);

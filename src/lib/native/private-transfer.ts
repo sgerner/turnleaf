@@ -12,10 +12,17 @@ export interface PrivateTransferDownloadOptions {
   disableRedirects?: boolean;
   serverOrigin?: string;
   transferId?: string;
+  maxDownloadBytes?: number;
 }
 
 export interface PrivateTransferExportResult {
   exported: boolean;
+  fileName?: string;
+}
+
+export interface PrivateTransferImportResult {
+  imported: boolean;
+  content?: string;
   fileName?: string;
 }
 
@@ -36,6 +43,7 @@ export interface AppPrivateTransferPlugin {
     options: PrivateTransferDocumentExportOptions,
   ): Promise<PrivateTransferExportResult>;
   exportText(options: { fileName: string; content: string }): Promise<PrivateTransferExportResult>;
+  importJsonDocument?(): Promise<PrivateTransferImportResult>;
   addListener(
     eventName: 'progress',
     listenerFunc: (progress: ProgressStatus) => void,
@@ -61,5 +69,12 @@ export const AppPrivateTransfer: AppPrivateTransferPlugin = {
       : plugin.exportMarkdown(options);
   },
   exportText: (options) => resolvePlugin().exportText(options),
+  importJsonDocument: () => {
+    const plugin = resolvePlugin();
+    if (typeof plugin.importJsonDocument !== 'function') {
+      return Promise.reject(new Error('Native JSON document import is unavailable.'));
+    }
+    return plugin.importJsonDocument();
+  },
   addListener: (eventName, listenerFunc) => resolvePlugin().addListener(eventName, listenerFunc),
 };

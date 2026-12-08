@@ -11,6 +11,11 @@ import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
 
 import { clearDiagnostics, exportDiagnostics } from './lib/diagnostics/log';
+import {
+  createLibraryFingerprint,
+  serializeServerIdentityBinding,
+  SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+} from './lib/kavita/connection';
 
 const {
   runtimeState,
@@ -1093,7 +1098,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
   });
 
   it('offers Export backup first in a confirmation dialog before Reset local data when saved notes exist', async () => {
-    getServerMock.mockRejectedValueOnce(new Error('corrupt server table'));
+    getServerMock.mockRejectedValue(new Error('corrupt server table'));
     getPreferencesByPrefixMock.mockResolvedValue(
       new Map([
         [
@@ -1108,17 +1113,30 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
             },
           ]),
         ],
-        [
-          'readerNoteMeta:primary:1:10',
-          JSON.stringify({
-            title: 'Recovered Novel',
-            author: 'Recovered Author',
-            series: null,
-          }),
-        ],
       ]),
     );
-    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:backup');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    getPreferencesMock.mockImplementation(async (keys: string[]) => {
+      const result = new Map<string, string>();
+      if (keys.includes(SERVER_IDENTITY_BINDING_PREFERENCE_KEY)) {
+        result.set(
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          serializeServerIdentityBinding({
+            serverId: 'primary',
+            accountKey: '7:reader',
+            libraryFingerprint: createLibraryFingerprint(libraries),
+            libraries,
+            verifiedAt: '2026-10-01T00:00:00.000Z',
+          }),
+        );
+      }
+      return result;
+    });
+    let exportedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlob = blob as Blob;
+      return 'blob:backup';
+    });
     const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const anchorClickSpy = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
@@ -1163,6 +1181,21 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
           'Downloaded reading notes JSON backup.',
         );
       });
+      expect(exportedBlob).not.toBeNull();
+      const exportedText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+        reader.readAsText(exportedBlob!);
+      });
+      const parsedExport = JSON.parse(exportedText) as {
+        accountFingerprint?: string;
+        books: Array<{ bookId: string; annotations: Array<{ excerpt: string }> }>;
+      };
+      expect(parsedExport.accountFingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(parsedExport.books).toHaveLength(1);
+      expect(parsedExport.books[0]?.bookId).toBe('primary:1:10');
+      expect(parsedExport.books[0]?.annotations[0]?.excerpt).toBe('Recoverable highlight');
       expect(resetLocalDatabaseMock).not.toHaveBeenCalled();
 
       const confirmResetBtn = [
@@ -1174,7 +1207,9 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
         expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
       });
     } finally {
+      getServerMock.mockResolvedValue(savedServer);
       getPreferencesByPrefixMock.mockResolvedValue(new Map());
+      getPreferencesMock.mockResolvedValue(new Map());
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
