@@ -1471,6 +1471,14 @@
       (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads') ||
       (notesBackupBusy && libraryConfirm?.kind === 'notes-backup-mismatch'),
   );
+  const settingsDismissBusy = $derived(
+    libraryConfirmBusy ||
+      savingServerAddress ||
+      replacingApiKey ||
+      deletingServer ||
+      retryingCredentialCleanup ||
+      notesBackupBusy,
+  );
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
   let actionMenuSynopsis = $state('');
@@ -2695,7 +2703,7 @@
         resolvingOpenProgress,
         editingServerAddress,
         savingServerAddress,
-        settingsBusy: replacingApiKey || deletingServer || libraryConfirmBusy,
+        settingsBusy: settingsDismissBusy,
         retryingCredentialCleanup,
         settingsVisible,
         hasOpenCombobox: openCombobox !== null,
@@ -10589,7 +10597,7 @@
   }
 
   function closeSettings(force = false): void {
-    if (libraryConfirmBusy && !force) return;
+    if (settingsDismissBusy && !force) return;
     if (!settingsVisible && !settingsOpener) return;
     const handoff = beginFocusHandoff(
       settingsOpener ?? settingsTriggerButton,
@@ -11148,7 +11156,7 @@
         closeSettings(true);
       }
     } else {
-      closeSettings();
+      closeSettings(true);
     }
 
     return postRotateGeneration;
@@ -11854,143 +11862,189 @@
     return false;
   }
 
-  async function exportLibraryNotesBackup(copy = false): Promise<void> {
+  async function runNotesBackupAction(
+    options: {
+      opener: HTMLElement | null;
+      fallbackFocus: () => HTMLElement | null;
+    },
+    action: () => Promise<void>,
+  ): Promise<void> {
     if (notesBackupBusy) return;
     const session = captureNotesBackupSettingsSession();
-    notesBackupBusy = true;
-    notesBackupMessage = '';
-    notesBackupError = '';
-    notesBackupFallback = '';
-    lastRestoreSummary = null;
-    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
-      libraryConfirm = null;
+    const hadSettingsFocus =
+      typeof document !== 'undefined' &&
+      Boolean(
+        settingsDialog && document.activeElement && settingsDialog.contains(document.activeElement),
+      );
+    if (hadSettingsFocus) {
+      settingsDialog?.focus();
     }
+    notesBackupBusy = true;
     try {
-      const [
-        { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
-        documentExportMod,
-      ] = await Promise.all([
-        preloadNotesBackup(),
-        copy ? Promise.resolve(null) : preloadDocumentExport(),
-      ]);
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      const items = await loadLibraryNotesBackupItems(session);
-      if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (items.length === 0) {
-        notesBackupMessage = t('notesBackup.emptyLibrary');
-        return;
-      }
-      const context = await getNotesBackupServerContext(session);
-      if (!context || !isCurrentNotesBackupSettingsSession(session)) return;
-      const content = serializeReadingNotesBackup(items, context.binding);
-      if (copy) {
-        const copied = await copyTextWithExecFallback(content);
-        if (!isCurrentNotesBackupSettingsSession(session)) return;
-        if (copied) {
-          notesBackupMessage = t('notesBackup.copied');
-        } else {
-          notesBackupMessage = t('notesBackup.copyFallback');
-          notesBackupFallback = content;
-        }
-        return;
-      }
-      try {
-        const outcome = await documentExportMod!.exportTextDocument({
-          fileName: createNotesExportFileName('json'),
-          content,
-          mimeType: 'application/json',
-        });
-        if (!isCurrentNotesBackupSettingsSession(session)) return;
-        if (outcome.kind === 'saved') {
-          notesBackupMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
-        } else if (outcome.kind === 'downloaded') {
-          notesBackupMessage = t('notesBackup.downloaded');
-        }
-      } catch {
-        const copied = await copyTextWithExecFallback(content);
-        if (!isCurrentNotesBackupSettingsSession(session)) return;
-        if (copied) {
-          notesBackupMessage = t('notesBackup.copied');
-        } else {
-          notesBackupMessage = t('notesBackup.copyFallback');
-          notesBackupFallback = content;
-        }
-      }
-    } catch (cause) {
-      if (isCurrentNotesBackupSettingsSession(session)) {
-        notesBackupError =
-          cause instanceof Error &&
-          (cause.message === t('notesBackup.error.tooLarge') ||
-            cause.message === t('notesBackup.error.serverIdentityUnavailable'))
-            ? cause.message
-            : t('notesBackup.readFailed');
-      }
+      await action();
     } finally {
       notesBackupBusy = false;
+      if (
+        !destroyed &&
+        settingsVisible &&
+        settingsSequence === session.sequence &&
+        libraryConfirm === null
+      ) {
+        restoreModalFocus(options.opener, () => options.fallbackFocus() ?? settingsDialog);
+      }
     }
   }
 
-  async function exportLibraryNotesMarkdown(): Promise<void> {
-    if (notesBackupBusy) return;
-    const session = captureNotesBackupSettingsSession();
-    notesBackupBusy = true;
-    notesBackupMessage = '';
-    notesBackupError = '';
-    notesBackupFallback = '';
-    lastRestoreSummary = null;
-    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
-      libraryConfirm = null;
-    }
-    try {
-      const [
-        { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
-        { exportTextDocument },
-      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      const items = await loadLibraryNotesBackupItems(session);
-      if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-      const markdownItems = items.filter(
-        (item) => item.bookmarks.length > 0 || item.annotations.length > 0,
-      );
-      if (markdownItems.length === 0) {
-        notesBackupMessage = t('notesBackup.emptyLibrary');
-        return;
-      }
-      const content = libraryReadingNotesMarkdown(markdownItems, {
-        locale: getResolvedLocale(),
-        heading: t('notesBackup.markdownHeading'),
-        bookmarksHeading: t('reader.bookmarks.title'),
-        defaultChapter: t('reader.annotations.savedTitle'),
-      });
-      try {
-        const outcome = await exportTextDocument({
-          fileName: createNotesExportFileName('md'),
-          content,
-          mimeType: 'text/markdown',
-        });
-        if (!isCurrentNotesBackupSettingsSession(session)) return;
-        if (outcome.kind === 'saved') {
-          notesBackupMessage = t('notesBackup.savedMarkdown', { filename: outcome.fileName });
-        } else if (outcome.kind === 'downloaded') {
-          notesBackupMessage = t('notesBackup.downloadedMarkdown');
+  async function exportLibraryNotesBackup(
+    copy = false,
+    opener: HTMLElement | null = activeElement(),
+  ): Promise<void> {
+    await runNotesBackupAction(
+      {
+        opener: opener ?? activeElement(),
+        fallbackFocus: () => settingsDialog,
+      },
+      async () => {
+        const session = captureNotesBackupSettingsSession();
+        notesBackupMessage = '';
+        notesBackupError = '';
+        notesBackupFallback = '';
+        lastRestoreSummary = null;
+        if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+          libraryConfirm = null;
         }
-      } catch {
-        const copied = await copyTextWithExecFallback(content);
-        if (!isCurrentNotesBackupSettingsSession(session)) return;
-        if (copied) {
-          notesBackupMessage = t('notesBackup.markdownCopied');
-        } else {
-          notesBackupMessage = t('notesBackup.copyFallback');
-          notesBackupFallback = content;
+        try {
+          const [
+            { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
+            documentExportMod,
+          ] = await Promise.all([
+            preloadNotesBackup(),
+            copy ? Promise.resolve(null) : preloadDocumentExport(),
+          ]);
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          const items = await loadLibraryNotesBackupItems(session);
+          if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
+          if (items.length === 0) {
+            notesBackupMessage = t('notesBackup.emptyLibrary');
+            return;
+          }
+          const context = await getNotesBackupServerContext(session);
+          if (!context || !isCurrentNotesBackupSettingsSession(session)) return;
+          const content = serializeReadingNotesBackup(items, context.binding);
+          if (copy) {
+            const copied = await copyTextWithExecFallback(content);
+            if (!isCurrentNotesBackupSettingsSession(session)) return;
+            if (copied) {
+              notesBackupMessage = t('notesBackup.copied');
+            } else {
+              notesBackupMessage = t('notesBackup.copyFallback');
+              notesBackupFallback = content;
+            }
+            return;
+          }
+          try {
+            const outcome = await documentExportMod!.exportTextDocument({
+              fileName: createNotesExportFileName('json'),
+              content,
+              mimeType: 'application/json',
+            });
+            if (!isCurrentNotesBackupSettingsSession(session)) return;
+            if (outcome.kind === 'saved') {
+              notesBackupMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
+            } else if (outcome.kind === 'downloaded') {
+              notesBackupMessage = t('notesBackup.downloaded');
+            }
+          } catch {
+            const copied = await copyTextWithExecFallback(content);
+            if (!isCurrentNotesBackupSettingsSession(session)) return;
+            if (copied) {
+              notesBackupMessage = t('notesBackup.copied');
+            } else {
+              notesBackupMessage = t('notesBackup.copyFallback');
+              notesBackupFallback = content;
+            }
+          }
+        } catch (cause) {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            notesBackupError =
+              cause instanceof Error &&
+              (cause.message === t('notesBackup.error.tooLarge') ||
+                cause.message === t('notesBackup.error.serverIdentityUnavailable'))
+                ? cause.message
+                : t('notesBackup.readFailed');
+          }
         }
-      }
-    } catch {
-      if (isCurrentNotesBackupSettingsSession(session)) {
-        notesBackupError = t('notesBackup.readFailed');
-      }
-    } finally {
-      notesBackupBusy = false;
-    }
+      },
+    );
+  }
+
+  async function exportLibraryNotesMarkdown(
+    opener: HTMLElement | null = activeElement(),
+  ): Promise<void> {
+    await runNotesBackupAction(
+      {
+        opener: opener ?? activeElement(),
+        fallbackFocus: () => settingsDialog,
+      },
+      async () => {
+        const session = captureNotesBackupSettingsSession();
+        notesBackupMessage = '';
+        notesBackupError = '';
+        notesBackupFallback = '';
+        lastRestoreSummary = null;
+        if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+          libraryConfirm = null;
+        }
+        try {
+          const [
+            { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
+            { exportTextDocument },
+          ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          const items = await loadLibraryNotesBackupItems(session);
+          if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
+          const markdownItems = items.filter(
+            (item) => item.bookmarks.length > 0 || item.annotations.length > 0,
+          );
+          if (markdownItems.length === 0) {
+            notesBackupMessage = t('notesBackup.emptyLibrary');
+            return;
+          }
+          const content = libraryReadingNotesMarkdown(markdownItems, {
+            locale: getResolvedLocale(),
+            heading: t('notesBackup.markdownHeading'),
+            bookmarksHeading: t('reader.bookmarks.title'),
+            defaultChapter: t('reader.annotations.savedTitle'),
+          });
+          try {
+            const outcome = await exportTextDocument({
+              fileName: createNotesExportFileName('md'),
+              content,
+              mimeType: 'text/markdown',
+            });
+            if (!isCurrentNotesBackupSettingsSession(session)) return;
+            if (outcome.kind === 'saved') {
+              notesBackupMessage = t('notesBackup.savedMarkdown', { filename: outcome.fileName });
+            } else if (outcome.kind === 'downloaded') {
+              notesBackupMessage = t('notesBackup.downloadedMarkdown');
+            }
+          } catch {
+            const copied = await copyTextWithExecFallback(content);
+            if (!isCurrentNotesBackupSettingsSession(session)) return;
+            if (copied) {
+              notesBackupMessage = t('notesBackup.markdownCopied');
+            } else {
+              notesBackupMessage = t('notesBackup.copyFallback');
+              notesBackupFallback = content;
+            }
+          }
+        } catch {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            notesBackupError = t('notesBackup.readFailed');
+          }
+        }
+      },
+    );
   }
 
   function selectNotesBackupOutput(): void {
@@ -12271,16 +12325,13 @@
     return true;
   }
 
-  async function restoreNotesFromRawJson(
+  async function restoreNotesFromRawJsonLocked(
     raw: string,
-    session = captureNotesBackupSettingsSession(),
-    fromPaste = false,
-    opener: HTMLElement | null = activeElement(),
+    session: NotesBackupSettingsSession,
+    fromPaste: boolean,
+    restoreOpener: HTMLElement | null,
   ): Promise<void> {
-    if (notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
-    const restoreOpener = opener ?? activeElement();
-    notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
     lastRestoreSummary = null;
@@ -12320,59 +12371,98 @@
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
       }
-    } finally {
-      notesBackupBusy = false;
     }
   }
 
-  function openNotesBackupRestorePicker(): void {
+  async function restoreNotesFromRawJson(
+    raw: string,
+    session = captureNotesBackupSettingsSession(),
+    fromPaste = false,
+    opener: HTMLElement | null = activeElement(),
+  ): Promise<void> {
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const restoreOpener = opener ?? activeElement();
+    await runNotesBackupAction(
+      {
+        opener: restoreOpener,
+        fallbackFocus: () =>
+          (fromPaste ? pasteRestoreToggleButton : restoreFileBackupButton) ?? settingsDialog,
+      },
+      async () => {
+        await restoreNotesFromRawJsonLocked(raw, session, fromPaste, restoreOpener);
+      },
+    );
+  }
+
+  function openNotesBackupRestorePicker(opener?: HTMLElement | null): void {
     if (notesBackupBusy) return;
     if (
       Capacitor.isNativePlatform() &&
       Capacitor.getPlatform() === 'android' &&
       typeof AppPrivateTransfer.importJsonDocument === 'function'
     ) {
-      void pickAndroidNotesBackupFile();
+      void pickAndroidNotesBackupFile(opener ?? restoreFileBackupButton ?? activeElement());
       return;
     }
     notesBackupFileInput?.click();
   }
 
-  async function pickAndroidNotesBackupFile(): Promise<void> {
-    const session = captureNotesBackupSettingsSession();
-    notesBackupMessage = '';
-    notesBackupError = '';
-    try {
-      const picked = await AppPrivateTransfer.importJsonDocument!();
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      if (!picked.imported || typeof picked.content !== 'string') return;
-      await restoreNotesFromRawJson(picked.content, session);
-    } catch (cause) {
-      if (isCurrentNotesBackupSettingsSession(session)) {
-        const messageText = cause instanceof Error ? cause.message : '';
-        notesBackupError = /5\s*MiB|too large/i.test(messageText)
-          ? t('notesBackup.error.tooLarge')
-          : t('notesBackup.fileReadFailed');
-      }
-    }
+  async function pickAndroidNotesBackupFile(
+    opener: HTMLElement | null = restoreFileBackupButton ?? activeElement(),
+  ): Promise<void> {
+    const restoreOpener = opener ?? restoreFileBackupButton ?? activeElement();
+    await runNotesBackupAction(
+      {
+        opener: restoreOpener,
+        fallbackFocus: () => restoreFileBackupButton ?? settingsDialog,
+      },
+      async () => {
+        const session = captureNotesBackupSettingsSession();
+        notesBackupMessage = '';
+        notesBackupError = '';
+        try {
+          const picked = await AppPrivateTransfer.importJsonDocument!();
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          if (!picked.imported || typeof picked.content !== 'string') return;
+          await restoreNotesFromRawJsonLocked(picked.content, session, false, restoreOpener);
+        } catch (cause) {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            const messageText = cause instanceof Error ? cause.message : '';
+            notesBackupError = /5\s*MiB|too large/i.test(messageText)
+              ? t('notesBackup.error.tooLarge')
+              : t('notesBackup.fileReadFailed');
+          }
+        }
+      },
+    );
   }
 
   async function handleNotesBackupFileSelected(event: Event): Promise<void> {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
-    const session = captureNotesBackupSettingsSession();
-    const opener = restoreFileBackupButton ?? activeElement();
     input.value = '';
     if (!file) return;
-    try {
-      const raw = await file.text();
-      if (!isCurrentNotesBackupSettingsSession(session)) return;
-      await restoreNotesFromRawJson(raw, session, false, opener);
-    } catch {
-      if (isCurrentNotesBackupSettingsSession(session)) {
-        notesBackupError = t('notesBackup.fileReadFailed');
-      }
-    }
+    const session = captureNotesBackupSettingsSession();
+    const restoreOpener = restoreFileBackupButton ?? activeElement();
+    await runNotesBackupAction(
+      {
+        opener: restoreOpener,
+        fallbackFocus: () => restoreFileBackupButton ?? settingsDialog,
+      },
+      async () => {
+        notesBackupMessage = '';
+        notesBackupError = '';
+        try {
+          const raw = await file.text();
+          if (!isCurrentNotesBackupSettingsSession(session)) return;
+          await restoreNotesFromRawJsonLocked(raw, session, false, restoreOpener);
+        } catch {
+          if (isCurrentNotesBackupSettingsSession(session)) {
+            notesBackupError = t('notesBackup.fileReadFailed');
+          }
+        }
+      },
+    );
   }
 
   async function clearCache(): Promise<void> {
@@ -14926,13 +15016,7 @@
         else cancelLibraryConfirm();
       } else if (editingServerAddress) {
         cancelServerAddressEdit();
-      } else if (
-        !libraryConfirmBusy &&
-        !savingServerAddress &&
-        !replacingApiKey &&
-        !deletingServer &&
-        !retryingCredentialCleanup
-      ) {
+      } else if (!settingsDismissBusy) {
         closeSettings();
       }
     }}
@@ -14949,11 +15033,7 @@
           class="btn btn-sm preset-tonal-surface h-11 w-11 shrink-0 p-0"
           type="button"
           onclick={() => closeSettings()}
-          disabled={libraryConfirmBusy ||
-            savingServerAddress ||
-            replacingApiKey ||
-            deletingServer ||
-            retryingCredentialCleanup}
+          disabled={settingsDismissBusy}
           aria-label={t('settings.closeAriaLabel')}
           title={t('common.close')}
         >
@@ -15416,7 +15496,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => void exportLibraryNotesBackup(false)}
+          onclick={(event) => void exportLibraryNotesBackup(false, event.currentTarget)}
         >
           {t('notesBackup.exportJsonBackup')}
         </button>
@@ -15424,7 +15504,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => void exportLibraryNotesMarkdown()}
+          onclick={(event) => void exportLibraryNotesMarkdown(event.currentTarget)}
         >
           {t('notesBackup.exportMarkdown')}
         </button>
@@ -15432,7 +15512,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => void exportLibraryNotesBackup(true)}
+          onclick={(event) => void exportLibraryNotesBackup(true, event.currentTarget)}
         >
           {t('notesBackup.copyJsonBackup')}
         </button>
@@ -15450,7 +15530,7 @@
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          onclick={() => openNotesBackupRestorePicker()}
+          onclick={(event) => openNotesBackupRestorePicker(event.currentTarget)}
         >
           {t('notesBackup.restoreJsonBackup')}
         </button>
@@ -15506,11 +15586,14 @@
           </button>
         {/if}
       </div>
-      {#if notesBackupMessage}
-        <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
-          {notesBackupMessage}
-        </p>
-      {/if}
+      <p
+        class={notesBackupMessage
+          ? 'mt-2 break-words text-sm text-surface-700-300'
+          : 'break-words text-sm text-surface-700-300'}
+        role="status"
+      >
+        {notesBackupMessage}
+      </p>
       {#if lastRestoreSummary}
         {@const totalRestored =
           lastRestoreSummary.matchedBookCount + lastRestoreSummary.stagedBookCount}
@@ -15565,9 +15648,14 @@
           {/if}
         </article>
       {/if}
-      {#if notesBackupError}
-        <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>
-      {/if}
+      <p
+        class={notesBackupError
+          ? 'mt-2 break-words text-sm text-error-700-300'
+          : 'break-words text-sm text-error-700-300'}
+        role="alert"
+      >
+        {notesBackupError}
+      </p>
       {#if notesBackupFallback}
         <div class="mt-3 grid gap-2">
           <label class="label">

@@ -6,6 +6,7 @@
 - fix(kavita): keep mixed-format chapter progress local only
 - fix: clear sync queue on backup restore and guard sync invariants
 - feat(database): store staged reading notes in dedicated table
+- fix: unify notes backup busy guard, focus retention, and live regions
 - chore(bench): run library benchmark once by default
 - fix(reader): deregister destroyed rendition spine hooks on flow swap
 - fix(reader): scroll by line, page, Home, and End in continuous scroll

@@ -3384,7 +3384,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         'The backup file did not contain any bookmarks or highlights.',
       );
     });
-    expect(notesSection.querySelector('[role="alert"]')).toBeNull();
+    expect(notesSection.querySelector('[role="alert"]')?.textContent?.trim() ?? '').toBe('');
 
     // 5. Restoring a valid v2 backup collapses #settings-notes-paste-panel while keeping it mounted
     const serverFingerprint = await createReadingNotesServerFingerprint(server.baseUrl, {
@@ -3628,7 +3628,7 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
         'The backup file did not contain any bookmarks or highlights.',
       );
     });
-    expect(notesSection.querySelector('[role="alert"]')).toBeNull();
+    expect(notesSection.querySelector('[role="alert"]')?.textContent?.trim() ?? '').toBe('');
 
     // 5. Restoring a valid v2 backup collapses #settings-notes-paste-panel while keeping it mounted
     const serverFingerprint = await createReadingNotesServerFingerprint(server.baseUrl, {

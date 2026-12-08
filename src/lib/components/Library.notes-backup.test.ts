@@ -25,6 +25,7 @@ import {
 
 const {
   runtimeState,
+  backListeners,
   mockExportAndroidDocument,
   mockImportAndroidJsonDocument,
   mockExportIosDocument,
@@ -37,6 +38,7 @@ const {
   runtimeState: {
     platform: 'web' as 'web' | 'android' | 'ios',
   },
+  backListeners: [] as Array<() => void>,
   mockExportAndroidDocument: vi.fn(),
   mockImportAndroidJsonDocument: vi.fn(),
   mockExportIosDocument: vi.fn(),
@@ -71,7 +73,15 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn(async () => ({ remove: vi.fn(async () => {}) })),
+    addListener: vi.fn(async (eventName: string, callback: () => void) => {
+      if (eventName === 'backButton') backListeners.push(callback);
+      return {
+        remove: vi.fn(async () => {
+          const index = backListeners.indexOf(callback);
+          if (index >= 0) backListeners.splice(index, 1);
+        }),
+      };
+    }),
     exitApp: vi.fn(async () => {}),
   },
 }));
@@ -238,6 +248,7 @@ describe('Library Settings reading notes backup and native export', () => {
       value: new MemoryStorage(),
     });
     runtimeState.platform = 'web';
+    backListeners.length = 0;
     mockExportAndroidDocument.mockReset();
     mockExportIosDocument.mockReset();
     await resetLocalDatabase();
@@ -1283,13 +1294,15 @@ describe('Library Settings reading notes backup and native export', () => {
     runtimeState.platform = 'android';
     // First tap: user cancels SAF picker cleanly.
     restoreBtn.click();
+    await flushUi();
     await vi.waitFor(() => {
       expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+      expect(restoreBtn.disabled).toBe(false);
     });
     const backupSection = dialog.querySelector<HTMLElement>(
       '[aria-labelledby="library-settings-notes-backup-title"]',
     )!;
-    expect(backupSection.querySelector('p[role="alert"]')).toBeNull();
+    expect(backupSection.querySelector('p[role="alert"]')?.textContent?.trim() ?? '').toBe('');
 
     // Second tap: user picks the startup-recovery backup JSON.
     restoreBtn.click();
@@ -1310,5 +1323,334 @@ describe('Library Settings reading notes backup and native export', () => {
     });
     const prefsAfter = await getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES);
     expect(prefsAfter.get(annotationsPreferenceKey(book.id))).toContain('Recovered passage');
+  });
+
+  it('parks focus on settingsDialog, blocks Settings dismissal while busy, restores focus to clicked export buttons, and keeps live regions mounted in place', async () => {
+    const server = makeServer('primary');
+    const book = makeBook('primary');
+    const storedNotes = new Map<string, string>([
+      [
+        annotationsPreferenceKey(book.id),
+        JSON.stringify([
+          {
+            id: 'ann-focus',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            excerpt: 'Focus test passage',
+            note: 'Focus test note',
+            chapter: 'Chapter 1',
+            percentage: 0.25,
+            createdAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+      ],
+    ]);
+
+    let resolvePendingRead: ((value: Map<string, string>) => void) | null = null;
+    spyGetPreferences.mockResolvedValue(new Map());
+    spyGetBookNoteMetadata.mockResolvedValue([book]);
+    spyGetPreferencesByPrefix.mockImplementation(
+      () =>
+        new Promise<Map<string, string>>((resolve) => {
+          resolvePendingRead = resolve;
+        }),
+    );
+
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    runtimeState.platform = 'android';
+    mockExportAndroidDocument.mockResolvedValue({
+      exported: true,
+      fileName: 'turnleaf-notes.json',
+    });
+
+    const dialog = await openSettingsDialog(server);
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    const statusRegion = backupSection.querySelector<HTMLParagraphElement>('p[role="status"]');
+    const alertRegion = backupSection.querySelector<HTMLParagraphElement>('p[role="alert"]');
+    expect(statusRegion).not.toBeNull();
+    expect(alertRegion).not.toBeNull();
+    expect(statusRegion?.textContent?.trim()).toBe('');
+    expect(alertRegion?.textContent?.trim()).toBe('');
+    expect(statusRegion?.className).not.toContain('mt-2');
+    expect(alertRegion?.className).not.toContain('mt-2');
+
+    const exportJsonBtn = findButton(dialog, 'Export JSON backup')!;
+    const exportMdBtn = findButton(dialog, 'Export Markdown')!;
+    const copyJsonBtn = findButton(dialog, 'Copy JSON backup')!;
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('button[title="Close"]')!;
+    const backdrop = dialog.parentElement as HTMLElement;
+
+    // 1. Export JSON backup: focus parks on settingsDialog while busy, and all dismissals are blocked
+    exportJsonBtn.focus();
+    expect(document.activeElement).toBe(exportJsonBtn);
+    exportJsonBtn.click();
+    await flushUi();
+
+    expect(document.activeElement).toBe(dialog);
+    expect(exportJsonBtn.disabled).toBe(true);
+    expect(exportMdBtn.disabled).toBe(true);
+    expect(copyJsonBtn.disabled).toBe(true);
+    expect(closeBtn.disabled).toBe(true);
+
+    // Attempt Escape, backdrop click, Close button, and Android Back while busy
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    closeBtn.click();
+    for (const listener of backListeners) listener();
+    await flushUi();
+    expect(dialog.isConnected).toBe(true);
+
+    resolvePendingRead!(storedNotes);
+    await vi.waitFor(() => {
+      expect(statusRegion?.textContent).toContain(
+        'Saved reading notes JSON backup as turnleaf-notes.json.',
+      );
+      expect(document.activeElement).toBe(exportJsonBtn);
+    });
+    expect(backupSection.querySelector('p[role="status"]')).toBe(statusRegion);
+    expect(statusRegion?.className).toContain('mt-2');
+    expect(closeBtn.disabled).toBe(false);
+
+    // 2. Export Markdown: returns focus to Export Markdown button on failure and updates mounted alert region in place
+    spyGetPreferencesByPrefix.mockRejectedValueOnce(new Error('DB read failed'));
+    exportMdBtn.focus();
+    exportMdBtn.click();
+    await vi.waitFor(() => {
+      expect(alertRegion?.textContent?.trim().length).toBeGreaterThan(0);
+      expect(document.activeElement).toBe(exportMdBtn);
+    });
+    expect(backupSection.querySelector('p[role="alert"]')).toBe(alertRegion);
+    expect(alertRegion?.className).toContain('mt-2');
+
+    // 3. Copy JSON backup: returns focus to Copy JSON backup button on completion
+    spyGetPreferencesByPrefix.mockResolvedValueOnce(storedNotes);
+    copyJsonBtn.focus();
+    copyJsonBtn.click();
+    await vi.waitFor(() => {
+      expect(statusRegion?.textContent).toContain('Reading notes JSON copied to clipboard.');
+      expect(document.activeElement).toBe(copyJsonBtn);
+    });
+    expect(alertRegion?.textContent?.trim()).toBe('');
+    expect(alertRegion?.className).not.toContain('mt-2');
+  });
+
+  it('restores focus to pasteRestoreToggleButton after compatible paste restore collapses the paste panel', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    const libraryFingerprint = createLibraryFingerprint(libraries);
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:alice',
+      libraryFingerprint,
+    });
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'bm-paste-focus',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.3,
+              label: 'Focus fallback bookmark',
+              savedAt: '2026-11-06T08:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      binding,
+    );
+
+    const dialog = await openSettingsDialog(server);
+    const pasteToggleBtn = findButton(dialog, 'Paste JSON backup')!;
+    pasteToggleBtn.click();
+    await flushUi();
+
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('#settings-notes-paste-input')!;
+    textarea.value = payload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const restorePastedBtn = findButton(dialog, 'Restore pasted JSON')!;
+    restorePastedBtn.focus();
+    expect(document.activeElement).toBe(restorePastedBtn);
+    restorePastedBtn.click();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+      expect(dialog.querySelector('#settings-notes-paste-input')).toBeNull();
+      expect(document.activeElement).toBe(pasteToggleBtn);
+    });
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('locks notes backup actions across Android SAF importJsonDocument and restores focus to restoreFileBackupButton on cancel, error, and completion', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    const libraryFingerprint = createLibraryFingerprint(libraries);
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '7:alice',
+        libraryFingerprint,
+        libraries,
+        verifiedAt: '2026-11-05T08:00:00.000Z',
+      }),
+    });
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:alice',
+      libraryFingerprint,
+    });
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'bm-saf-lock',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.4,
+              label: 'SAF lock bookmark',
+              savedAt: '2026-11-06T08:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      binding,
+    );
+
+    mockImportAndroidJsonDocument.mockReset();
+    let resolvePicker:
+      ((value: { imported: boolean; content?: string; fileName?: string }) => void) | null = null;
+    let rejectPicker: ((error: Error) => void) | null = null;
+
+    const dialog = await openSettingsDialog(server);
+    const restoreBtn = findButton(dialog, 'Restore JSON backup')!;
+    const exportJsonBtn = findButton(dialog, 'Export JSON backup')!;
+    const closeBtn = dialog.querySelector<HTMLButtonElement>('button[title="Close"]')!;
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+
+    // 1. Pending SAF picker disables all buttons, blocks duplicate picker / concurrent export / Back / Escape, and restores focus on cancel
+    runtimeState.platform = 'android';
+    mockImportAndroidJsonDocument.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePicker = resolve;
+        }),
+    );
+
+    restoreBtn.focus();
+    restoreBtn.click();
+    await flushUi();
+
+    expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(dialog);
+    expect(restoreBtn.disabled).toBe(true);
+    expect(exportJsonBtn.disabled).toBe(true);
+    expect(closeBtn.disabled).toBe(true);
+
+    // Concurrent clicks and dismissals while SAF picker is open do nothing
+    restoreBtn.click();
+    exportJsonBtn.click();
+    dialog.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    for (const listener of backListeners) listener();
+    await flushUi();
+    expect(mockImportAndroidJsonDocument).toHaveBeenCalledTimes(1);
+    expect(mockExportAndroidDocument).not.toHaveBeenCalled();
+    expect(dialog.isConnected).toBe(true);
+
+    resolvePicker!({ imported: false });
+    await vi.waitFor(() => {
+      expect(restoreBtn.disabled).toBe(false);
+      expect(document.activeElement).toBe(restoreBtn);
+    });
+
+    // 2. SAF picker error restores focus to restoreFileBackupButton and announces error
+    mockImportAndroidJsonDocument.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectPicker = reject;
+        }),
+    );
+    restoreBtn.focus();
+    restoreBtn.click();
+    await flushUi();
+    expect(document.activeElement).toBe(dialog);
+    rejectPicker!(new Error('Selected file is too large (5 MiB limit)'));
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="alert"]')?.textContent?.trim()).not.toBe('');
+      expect(document.activeElement).toBe(restoreBtn);
+    });
+
+    // 3. SAF picker completion holds busy lock through restore without re-entrancy early return and restores focus
+    mockImportAndroidJsonDocument.mockImplementationOnce(async () => {
+      runtimeState.platform = 'web';
+      return {
+        imported: true,
+        content: payload,
+        fileName: 'turnleaf-notes.json',
+      };
+    });
+    restoreBtn.focus();
+    restoreBtn.click();
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('p[role="status"]')?.textContent).toContain(
+        'Restored bookmarks and notes for 1 book.',
+      );
+      expect(document.activeElement).toBe(restoreBtn);
+    });
   });
 });
