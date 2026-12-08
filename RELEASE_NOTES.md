@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- refactor(reader): extract shared section match scanner helper
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
