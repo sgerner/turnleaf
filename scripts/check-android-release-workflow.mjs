@@ -30,6 +30,8 @@ const PUBLISH_REQUIRED_ENTRYPOINT_SCRIPTS = [
   'scripts/verify-release-apk.mjs',
 ];
 const PUBLISH_REQUIRED_DATA_PATHS = ['android/variables.gradle', 'package.json'];
+const MAX_LOCAL_SPECIFIER_CACHE_ENTRIES = 256;
+const localModuleSpecifierCache = new Map();
 
 function normalizeRepoRelativePath(rawPath) {
   return String(rawPath ?? '')
@@ -47,6 +49,12 @@ function getStaticStringValue(node) {
 }
 
 function extractLocalModuleSpecifiers(sourceText, relativeFilePath) {
+  const cacheKey = `${relativeFilePath}\0${sourceText}`;
+  const cached = localModuleSpecifierCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const scriptKind = relativeFilePath.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS;
   const sourceFile = ts.createSourceFile(
     relativeFilePath,
@@ -87,7 +95,15 @@ function extractLocalModuleSpecifiers(sourceText, relativeFilePath) {
   }
 
   visit(sourceFile);
-  return specifiers;
+  const frozenSpecifiers = Object.freeze(specifiers);
+  if (localModuleSpecifierCache.size >= MAX_LOCAL_SPECIFIER_CACHE_ENTRIES) {
+    const oldestKey = localModuleSpecifierCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      localModuleSpecifierCache.delete(oldestKey);
+    }
+  }
+  localModuleSpecifierCache.set(cacheKey, frozenSpecifiers);
+  return frozenSpecifiers;
 }
 
 export function collectPublishSparseCheckoutClosure(

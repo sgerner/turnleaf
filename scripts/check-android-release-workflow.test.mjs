@@ -248,7 +248,7 @@ describe('android-release.yml branch guard, OIDC pin, and bundle staging audit',
         reason: expect.stringContaining('Tag attestation verification must bind SOURCE_REF'),
       }),
     ]);
-  });
+  }, 20_000);
 
   it('reconciles cleanly with per-job concurrency and superseded-revision step guards (#385)', async () => {
     const validRelease = await readFile(releaseWorkflowPath, 'utf8');

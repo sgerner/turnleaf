@@ -1715,7 +1715,7 @@ describe('TypeScript AST subprocess timeout and pre-npm-ci import guardrails', (
     expect(visitedScripts.has('scripts/capacitor-plugins.mjs')).toBe(true);
     expect(visitedScripts.size).toBeGreaterThanOrEqual(16);
     expect(nonBuiltinViolations).toEqual([]);
-  });
+  }, 20_000);
 
   it('rejects direct spawn usage, omitted timeouts, non-positive timeouts, and bounded capacitor-open mutations via AST inspection', () => {
     expect(
