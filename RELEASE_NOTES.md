@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(a11y): bound inline filter popups, continue banner, and card transfer overlays
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 
