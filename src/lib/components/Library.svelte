@@ -128,6 +128,7 @@
     ServerCasMismatchError,
     setPreference,
     type BookRecord,
+    type HeldSyncConflict,
     type RestoredBackupBookSummary,
     type SeriesFingerprint,
     type ServerConfig,
@@ -1147,7 +1148,7 @@
   } | null>(null);
   let conflict = $state<{
     book: BookRecord;
-    url: string;
+    url: string | null;
     local: StoredReadingState;
     remote: KavitaProgress;
     launchSource?: 'continue-banner' | 'catalog' | undefined;
@@ -1256,12 +1257,32 @@
   let activeResumeProbe: Promise<void> | null = null;
   let message = $state('');
   let messageRevision = 0;
+  function normalizeSyncStatus(status: SyncStatus): SyncStatus {
+    const conflicts = Array.isArray(status.conflicts) ? status.conflicts : [];
+    const conflictCount =
+      typeof status.conflictCount === 'number' ? status.conflictCount : conflicts.length;
+    return {
+      ...status,
+      conflictCount,
+      conflicts,
+    };
+  }
+
   let syncStatus = $state<SyncStatus>({
     pendingCount: 0,
     failedCount: 0,
+    conflictCount: 0,
+    conflicts: [],
     lastError: null,
     lastUpdatedAt: null,
   });
+  let nonConflictPendingCount = $derived(
+    Math.max(0, syncStatus.pendingCount - (syncStatus.conflictCount ?? 0)),
+  );
+  let conflictBookIds = $derived(
+    new Set((syncStatus.conflicts ?? []).map((entry) => entry.bookId)),
+  );
+  let primaryConflict = $derived((syncStatus.conflicts ?? [])[0] ?? null);
   let lastSyncError = $state<unknown>(null);
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
@@ -3808,7 +3829,7 @@
     ) {
       return;
     }
-    if (syncStatus.pendingCount > 0) {
+    if (syncStatus.pendingCount > syncStatus.conflictCount) {
       void syncProgress(false);
       return;
     }
@@ -3822,9 +3843,10 @@
       !serverTransferBlocked &&
       isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
     ) {
-      syncStatus = current;
+      const normalized = normalizeSyncStatus(current);
+      syncStatus = normalized;
       if (
-        current.pendingCount > 0 &&
+        normalized.pendingCount > normalized.conflictCount &&
         !isNativeTransportUnsettled() &&
         canAttemptKavitaRequest(reachability)
       ) {
@@ -4069,7 +4091,7 @@
         connectionGeneration === expectedGeneration &&
         activeServer.id === expectedServerId
       ) {
-        syncStatus = status;
+        syncStatus = normalizeSyncStatus(status);
         if (!status.lastError) {
           lastSyncError = null;
         }
@@ -4194,6 +4216,8 @@
     syncStatus = {
       pendingCount: 0,
       failedCount: 0,
+      conflictCount: 0,
+      conflicts: [],
       lastError: null,
       lastUpdatedAt: null,
     };
@@ -4311,6 +4335,7 @@
         if (
           outcome.status === 'completed' &&
           syncStatus.pendingCount === 0 &&
+          syncStatus.conflictCount === 0 &&
           (outcome.uploadedCount > 0 || !reachability.kavitaUnreachable)
         ) {
           setMessage(t('library.msg.progressSynced'));
@@ -4318,7 +4343,8 @@
           setMessage(t('library.msg.syncWaiting'));
         } else if (
           outcome.status === 'unavailable' ||
-          (outcome.status === 'abortedByDisconnect' && syncStatus.pendingCount > 0)
+          (outcome.status === 'abortedByDisconnect' &&
+            syncStatus.pendingCount > syncStatus.conflictCount)
         ) {
           setMessage(t('library.msg.syncOffline'));
         }
@@ -4523,7 +4549,7 @@
       const remaining = await getSyncStatus(flushServerId).catch(() => null);
       if (!destroyed && isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef)) {
         if (remaining) {
-          syncStatus = remaining;
+          syncStatus = normalizeSyncStatus(remaining);
           if (!remaining.lastError) {
             lastSyncError = null;
           }
@@ -4531,13 +4557,17 @@
           lastSyncError = null;
         }
       }
+      const remainingNonConflictPending = Math.max(
+        0,
+        (remaining?.pendingCount ?? 0) - (remaining?.conflictCount ?? 0),
+      );
       if (
         isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef) &&
         disconnectRevision === disconnectAtFlushStart &&
         !stoppedByTransport &&
         !reachability.offline
       ) {
-        if ((remaining?.pendingCount ?? 0) > 0) {
+        if (remainingNonConflictPending > 0) {
           if (showFeedback) setMessage(t('library.msg.syncOffline'));
           if (
             reconnectBringUpActive &&
@@ -4557,7 +4587,7 @@
           !reachability.kavitaUnreachable &&
           !refreshWork &&
           !reconnectRefreshNeeded &&
-          (remaining?.pendingCount ?? 0) === 0
+          remainingNonConflictPending === 0
         ) {
           clearReconnectSyncRetryTimer();
           reconnectSyncRetryCount = 0;
@@ -4565,17 +4595,21 @@
         }
         if (
           showFeedback &&
-          (remaining?.pendingCount ?? 0) === 0 &&
+          remainingNonConflictPending === 0 &&
           (uploadedCount > 0 || !reachability.kavitaUnreachable)
         ) {
-          setMessage(t('library.msg.progressSynced'));
+          setMessage(
+            (remaining?.conflictCount ?? 0) > 0
+              ? t('library.msg.syncConflictPaused')
+              : t('library.msg.progressSynced'),
+          );
         }
         return { status: 'completed', uploadedCount };
       }
       if (
         isCurrentConnection(syncGeneration, flushServerId, flushCredentialRef) &&
         showFeedback &&
-        (remaining?.pendingCount ?? 0) > 0
+        remainingNonConflictPending > 0
       ) {
         setMessage(t('library.msg.syncOffline'));
       }
@@ -9278,6 +9312,8 @@
     xpath: string | null;
     percentage: number | null;
     accept?: (resolvedCfi?: string) => Promise<void>;
+    stay?: () => Promise<void>;
+    forceConfirm?: boolean;
   } | null> {
     const expectedReaderSession = readingSessionSeq;
     flushReaderBeforeSync?.();
@@ -9376,17 +9412,38 @@
       if (manual) throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
       return null;
     }
+    let heldConflictForBook = false;
     if (local?.pendingSync) {
       if (manual) {
-        throw new Error(
-          t(
-            offline
-              ? 'library.msg.kavitaUnavailableSavedHere'
-              : 'library.msg.newerPositionSavedHere',
+        const currentStatus = await getSyncStatus(expectedServerId).catch(() => null);
+        if (
+          serverTransferBlocked ||
+          !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+        ) {
+          throw new Error(t('library.msg.kavitaUnavailableSavedHere'));
+        }
+        const normalizedStatus = currentStatus ? normalizeSyncStatus(currentStatus) : null;
+        if (normalizedStatus) {
+          syncStatus = normalizedStatus;
+        }
+        heldConflictForBook = Boolean(
+          (normalizedStatus ?? syncStatus).conflicts.some(
+            (entry) => entry.bookId === targetBook.id,
           ),
         );
       }
-      return null;
+      if (!heldConflictForBook) {
+        if (manual) {
+          throw new Error(
+            t(
+              offline
+                ? 'library.msg.kavitaUnavailableSavedHere'
+                : 'library.msg.newerPositionSavedHere',
+            ),
+          );
+        }
+        return null;
+      }
     }
     const readerClientGuard = createTransportGenerationGuard({ manual });
     const readerClient = new KavitaClient(
@@ -9475,6 +9532,31 @@
         ? null
         : scopeKavitaXPath(remote.bookScrollId, remote.pageNum, targetBook.pages),
       percentage: pageRatio(targetBook, remote.pageNum),
+      ...(heldConflictForBook ? { forceConfirm: true } : {}),
+      ...(heldConflictForBook && local
+        ? {
+            stay: async () => {
+              await waitForPendingLocalProgress();
+              await syncWork;
+              const acknowledged = await trackLocalProgressWrite(async () => {
+                if (
+                  localAccessBlocked ||
+                  !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+                ) {
+                  return false;
+                }
+                return await acknowledgeConflictBaseline(targetBook, remote, local);
+              });
+              if (!acknowledged) throw new Error(t('library.msg.savedPositionChangedResync'));
+              if (
+                isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+              ) {
+                await refreshSyncStatus();
+                void syncProgress(false);
+              }
+            },
+          }
+        : {}),
       accept: async (resolvedCfi) => {
         acceptingRemoteProgress = true;
         try {
@@ -9487,6 +9569,22 @@
               !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
             ) {
               return false;
+            }
+            if (heldConflictForBook && local && local.syncRevision != null) {
+              return resolvedCfi !== undefined
+                ? await acceptRemoteProgress(
+                    targetBook,
+                    remote,
+                    local.syncRevision,
+                    local.localUpdatedAt,
+                    resolvedCfi,
+                  )
+                : await acceptRemoteProgress(
+                    targetBook,
+                    remote,
+                    local.syncRevision,
+                    local.localUpdatedAt,
+                  );
             }
             return await saveRemoteProgress(targetBook, remote, local, resolvedCfi);
           });
@@ -10082,6 +10180,103 @@
     restoreOverlayFocusAfterTick(handoff);
   }
 
+  function heldConflictDetailText(entry: HeldSyncConflict): string {
+    const localPercent =
+      entry.localPercentage != null && Number.isFinite(entry.localPercentage)
+        ? Math.max(0, Math.min(100, Math.round(entry.localPercentage * 100)))
+        : null;
+    const remoteRatio =
+      entry.remote && entry.pages > 0
+        ? Math.max(0, Math.min(1, entry.remote.pageNum / entry.pages))
+        : null;
+    const remotePercent = remoteRatio !== null ? Math.round(remoteRatio * 100) : null;
+    if (localPercent !== null && remotePercent !== null) {
+      return t('library.conflictPositions', { localPercent, remotePercent });
+    }
+    return t('library.conflictChooseWhere');
+  }
+
+  async function reviewHeldConflict(
+    held: HeldSyncConflict,
+    opener: HTMLElement | null = activeElement(),
+  ): Promise<void> {
+    if (
+      destroyed ||
+      deletingServer ||
+      localAccessBlocked ||
+      conflict ||
+      reading ||
+      acceptingRemoteProgress
+    ) {
+      return;
+    }
+    const reviewGeneration = connectionGeneration;
+    const reviewServerId = activeServer.id;
+    const reviewCredentialRef = activeServer.credentialRef;
+    let targetBook = books.find((item) => item.id === held.bookId) ?? null;
+    if (!targetBook) {
+      const storedBooks = await getBooks(reviewServerId).catch(() => []);
+      targetBook = storedBooks.find((item) => item.id === held.bookId) ?? null;
+    }
+    if (
+      !targetBook ||
+      destroyed ||
+      deletingServer ||
+      localAccessBlocked ||
+      conflict ||
+      reading ||
+      !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
+    ) {
+      return;
+    }
+    const local = await getReadingState(targetBook.id).catch(() => null);
+    if (
+      !local ||
+      destroyed ||
+      deletingServer ||
+      localAccessBlocked ||
+      conflict ||
+      reading ||
+      !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
+    ) {
+      return;
+    }
+    let remote = held.remote;
+    if (!remote && !offline && !serverTransferBlocked) {
+      const reviewGuard = createTransportGenerationGuard({ manual: true });
+      const reviewClient = new KavitaClient(
+        activeServer.baseUrl,
+        activeApiKey,
+        async (signal) =>
+          !destroyed &&
+          !serverTransferBlocked &&
+          isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef) &&
+          (await reviewGuard(signal)),
+      );
+      remote = await reviewClient.getProgress(targetBook.chapterId).catch(() => null);
+    }
+    if (
+      !remote ||
+      destroyed ||
+      deletingServer ||
+      localAccessBlocked ||
+      conflict ||
+      reading ||
+      !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
+    ) {
+      return;
+    }
+    openConflict(
+      {
+        book: targetBook,
+        url: null,
+        local,
+        remote,
+      },
+      opener,
+    );
+  }
+
   function continueFromLocal(): void {
     const current = conflict;
     const conflictGeneration = connectionGeneration;
@@ -10109,6 +10304,23 @@
       }
       return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
     }).catch(() => false);
+    if (current.url === null) {
+      dismissConflict({ restoreFocus: true });
+      void baselineUpdate.then(async () => {
+        if (
+          destroyed ||
+          deletingServer ||
+          localAccessBlocked ||
+          cleanupInProgress ||
+          !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+        ) {
+          return;
+        }
+        await refreshSyncStatus();
+        void syncProgress(false);
+      });
+      return;
+    }
     readingSessionSeq += 1;
     reading = {
       ...buildLocalReading(current.book, current.url, current.local),
@@ -10175,8 +10387,43 @@
         latestLocal.syncRevision !== local.syncRevision ||
         latestLocal.localUpdatedAt !== local.localUpdatedAt
       ) {
+        if (current.url === null) {
+          conflictError = t('conflict.localChanged');
+          return;
+        }
         const handoff = dismissConflictForHandoff();
         await open(current.book, { handoff });
+        return;
+      }
+
+      if (current.url === null) {
+        const accepted = await trackLocalProgressWrite(async () => {
+          if (
+            localAccessBlocked ||
+            deletingServer ||
+            !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+          ) {
+            return false;
+          }
+          return await acceptRemoteProgress(
+            current.book,
+            current.remote,
+            local.syncRevision!,
+            local.localUpdatedAt,
+          );
+        });
+        if (!accepted) {
+          conflictError = t('conflict.localChanged');
+          return;
+        }
+        if (
+          !destroyed &&
+          isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+        ) {
+          updateRemoteBookProgress(current.book, current.remote);
+          await refreshSyncStatus();
+          dismissConflict({ restoreFocus: true });
+        }
         return;
       }
 
@@ -13784,7 +14031,35 @@
           </button>
         </div>
       {/if}
-      {#if syncStatus.pendingCount > 0 && !localAccessBlocked}
+      {#if syncStatus.conflictCount > 0 && primaryConflict && !localAccessBlocked}
+        <div
+          class="alert preset-tonal-warning mt-4 flex flex-col gap-3 rounded-2xl border border-warning-500/40 p-4 sm:flex-row sm:items-center sm:justify-between"
+          role="alert"
+          data-sync-conflict-banner
+        >
+          <div class="min-w-0 flex-1 space-y-1">
+            <p class="font-medium leading-snug">
+              {syncStatus.conflictCount === 1
+                ? t('library.conflictPausedOne', { title: primaryConflict.title })
+                : t('library.conflictPausedOther', { count: syncStatus.conflictCount })}
+            </p>
+            <p class="text-sm text-surface-700-300">
+              {syncStatus.conflictCount === 1
+                ? heldConflictDetailText(primaryConflict)
+                : t('library.conflictChooseWhere')}
+            </p>
+          </div>
+          <button
+            class="btn btn-multiline preset-filled-primary-700-300 min-h-11 w-full shrink-0 sm:w-auto"
+            type="button"
+            data-review-conflict
+            onclick={(event) => void reviewHeldConflict(primaryConflict, event.currentTarget)}
+          >
+            {t('library.reviewConflict')}
+          </button>
+        </div>
+      {/if}
+      {#if nonConflictPendingCount > 0 && !localAccessBlocked}
         <div
           class="alert preset-tonal-warning mt-4 flex flex-wrap items-center justify-between gap-3"
           role="status"
@@ -13801,10 +14076,10 @@
                     },
                   )
                 : t(
-                    syncStatus.pendingCount === 1
+                    nonConflictPendingCount === 1
                       ? 'library.syncPendingOne'
                       : 'library.syncPendingOther',
-                    { count: syncStatus.pendingCount },
+                    { count: nonConflictPendingCount },
                   )}
             </p>
             {#if syncStatus.lastError}
@@ -13999,9 +14274,19 @@
                         >
                           {book.title}
                         </h2>
-                        <p class="mt-1 truncate text-sm text-surface-700-300">
-                          {book.author ?? t('library.unknownAuthor')}
-                        </p>
+                        <div class="mt-1 flex items-center gap-2">
+                          <p class="min-w-0 truncate text-sm text-surface-700-300">
+                            {book.author ?? t('library.unknownAuthor')}
+                          </p>
+                          {#if conflictBookIds.has(book.id)}
+                            <span
+                              class="badge preset-tonal-warning shrink-0 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                              data-book-conflict-badge
+                            >
+                              {t('library.conflictBadge')}
+                            </span>
+                          {/if}
+                        </div>
                         {#if bookSeries && bookSize}
                           <p class="mt-1 truncate text-xs text-surface-700-300">
                             {bookSeries} ·
@@ -14094,9 +14379,19 @@
                       >
                         {book.title}
                       </h2>
-                      <p class="mt-1 truncate text-sm text-surface-700-300">
-                        {book.author ?? t('library.unknownAuthor')}
-                      </p>
+                      <div class="mt-1 flex items-center gap-2">
+                        <p class="min-w-0 truncate text-sm text-surface-700-300">
+                          {book.author ?? t('library.unknownAuthor')}
+                        </p>
+                        {#if conflictBookIds.has(book.id)}
+                          <span
+                            class="badge preset-tonal-warning shrink-0 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                            data-book-conflict-badge
+                          >
+                            {t('library.conflictBadge')}
+                          </span>
+                        {/if}
+                      </div>
                       {#if bookSeries && bookSize}
                         <p class="mt-1 truncate text-xs text-surface-700-300">
                           {bookSeries} · <span class="tabular-nums" data-book-size>{bookSize}</span>

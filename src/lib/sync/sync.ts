@@ -1,9 +1,11 @@
 import { type MessageDescriptor } from '../i18n/index.svelte';
 import {
+  clearSyncConflictHold,
   confirmSync,
   getActivePendingSyncItem,
   getPendingSync,
   getReadingState,
+  markSyncConflictHold,
   markSyncFailure,
   type PendingSyncItem,
   type StoredReadingState,
@@ -43,15 +45,7 @@ interface ActiveFlush {
   subscribers: Set<symbol>;
 }
 
-interface DeferredConflictHold {
-  epoch: SyncStorageEpoch;
-  baselinePageNum: number | null;
-  baselineXpath: string | null;
-  baselineUpdatedAt: string | null;
-}
-
 const flushing = new Map<string, ActiveFlush>();
-const deferredConflictHolds = new Map<string, DeferredConflictHold>();
 
 function normalizeScrollId(value: string | null | undefined): string | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';
@@ -78,17 +72,6 @@ function chapterIdOf(progress: KavitaProgress | null | undefined): number | null
   return typeof chapterId === 'number' && Number.isFinite(chapterId) ? chapterId : null;
 }
 
-function deferredConflictKeyFor(
-  serverId: string,
-  chapterId: number | null,
-  bookId: string,
-  revision: number,
-  updatedAt: string,
-): string {
-  const scope = chapterId !== null ? `chapter:${chapterId}` : `book:${bookId}`;
-  return `${serverId}\0${scope}\0${revision}\0${updatedAt}`;
-}
-
 function extractSavedServerBaseline(readingState: StoredReadingState | null): {
   pageNum: number | null;
   xpath: string | null;
@@ -102,6 +85,33 @@ function extractSavedServerBaseline(readingState: StoredReadingState | null): {
     xpath: normalizeLocatorXPath(readingState?.serverXpath),
     updatedAt: readingState?.serverUpdatedAt ?? null,
   };
+}
+
+function savedBaselineMatchesHold(
+  readingState: StoredReadingState | null,
+  item: Pick<
+    PendingSyncItem,
+    'conflictBaselinePageNum' | 'conflictBaselineXpath' | 'conflictBaselineUpdatedAt'
+  >,
+): boolean {
+  const current = extractSavedServerBaseline(readingState);
+  const holdPageNum =
+    typeof item.conflictBaselinePageNum === 'number' &&
+    Number.isFinite(item.conflictBaselinePageNum)
+      ? item.conflictBaselinePageNum
+      : null;
+  const holdXpath = normalizeLocatorXPath(item.conflictBaselineXpath);
+  const currentUpdatedAt =
+    normalizeKavitaUtcTimestamp(current.updatedAt) ?? current.updatedAt ?? null;
+  const holdUpdatedAt =
+    normalizeKavitaUtcTimestamp(item.conflictBaselineUpdatedAt) ??
+    item.conflictBaselineUpdatedAt ??
+    null;
+  return (
+    current.pageNum === holdPageNum &&
+    current.xpath === holdXpath &&
+    currentUpdatedAt === holdUpdatedAt
+  );
 }
 
 function remoteMatchesSavedBaseline(
@@ -397,14 +407,7 @@ async function run(
         matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
           ? matchingUpload.serverUpdatedAt
           : undefined;
-
-      const holdKey = deferredConflictKeyFor(
-        serverId,
-        itemChapterId,
-        item.bookId,
-        item.revision,
-        item.updatedAt,
-      );
+      let itemConflictHold = Boolean(item.conflictHold);
 
       if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
@@ -462,7 +465,7 @@ async function run(
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
               confirmedPayload = acceptedPayload;
               serverUpdatedAt = reconciledAt;
-              deferredConflictHolds.delete(holdKey);
+              itemConflictHold = false;
               attempted.set(item.bookId, item);
             } catch (receiptError) {
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
@@ -489,6 +492,36 @@ async function run(
               remoteMatchesSavedBaseline(readingState, remote) ||
               remotePredatesIntent(remote, matchingUpload);
             if (!canRetryIntent) {
+              let holdPersisted: boolean;
+              try {
+                holdPersisted = await markSyncConflictHold(
+                  item.bookId,
+                  {
+                    remote,
+                    baselinePageNum:
+                      typeof readingState?.serverPageNum === 'number' &&
+                      Number.isFinite(readingState.serverPageNum)
+                        ? readingState.serverPageNum
+                        : null,
+                    baselineXpath: readingState?.serverXpath ?? null,
+                    baselineUpdatedAt: readingState?.serverUpdatedAt ?? null,
+                  },
+                  item.revision,
+                  item.updatedAt,
+                  { serverId, epoch },
+                );
+              } catch (holdWriteError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, holdWriteError);
+                continue;
+              }
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              if (!holdPersisted) {
+                continue;
+              }
               try {
                 await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
               } catch (journalDeleteError) {
@@ -499,17 +532,26 @@ async function run(
                 continue;
               }
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-              const baseline = extractSavedServerBaseline(readingState);
-              deferredConflictHolds.set(holdKey, {
-                epoch,
-                baselinePageNum: baseline.pageNum,
-                baselineXpath: baseline.xpath,
-                baselineUpdatedAt: baseline.updatedAt,
-              });
               attempted.set(item.bookId, item);
               continue;
             }
-            deferredConflictHolds.delete(holdKey);
+            if (itemConflictHold) {
+              try {
+                await clearSyncConflictHold(item.bookId, item.revision, item.updatedAt, {
+                  serverId,
+                  epoch,
+                });
+              } catch (holdClearError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, holdClearError);
+                continue;
+              }
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              itemConflictHold = false;
+            }
           }
         }
       }
@@ -517,34 +559,37 @@ async function run(
       if (!serverUpdatedAt) {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
 
-        const existingHold = deferredConflictHolds.get(holdKey);
-        if (existingHold) {
-          if (!isSyncStorageEpochCurrent(serverId, existingHold.epoch)) {
-            deferredConflictHolds.delete(holdKey);
-          } else {
-            let currentReadingState: StoredReadingState | null;
-            try {
-              currentReadingState = await getReadingState(item.bookId);
-            } catch (readingStateError) {
-              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-              if (signal.aborted) break;
-              attempted.set(item.bookId, item);
-              failures.set(item.bookId, readingStateError);
-              continue;
-            }
+        if (itemConflictHold) {
+          let currentReadingState: StoredReadingState | null;
+          try {
+            currentReadingState = await getReadingState(item.bookId);
+          } catch (readingStateError) {
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             if (signal.aborted) break;
-            const currentBaseline = extractSavedServerBaseline(currentReadingState);
-            if (
-              currentBaseline.pageNum === existingHold.baselinePageNum &&
-              currentBaseline.xpath === existingHold.baselineXpath &&
-              currentBaseline.updatedAt === existingHold.baselineUpdatedAt
-            ) {
-              attempted.set(item.bookId, item);
-              continue;
-            }
-            deferredConflictHolds.delete(holdKey);
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, readingStateError);
+            continue;
           }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+          if (savedBaselineMatchesHold(currentReadingState, item)) {
+            attempted.set(item.bookId, item);
+            continue;
+          }
+          try {
+            await clearSyncConflictHold(item.bookId, item.revision, item.updatedAt, {
+              serverId,
+              epoch,
+            });
+          } catch (holdClearError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, holdClearError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
         }
 
         let activeItem: PendingSyncItem | null;
@@ -741,7 +786,6 @@ async function run(
           },
         );
         if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
-        deferredConflictHolds.delete(holdKey);
         await deleteUnconfirmedUpload(serverId, item.bookId, epoch).catch(() => {});
         failures.delete(item.bookId);
       } catch (confirmError) {
