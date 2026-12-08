@@ -528,9 +528,9 @@ export const en = {
   'settings.error.deleteServerGeneric':
     'Could not remove the server safely. The connection was left in place; retry Delete server.',
 
-  'settings.notesBackupTitle': 'Reading notes backup',
+  'settings.notesBackupTitle': 'Reading notes & progress backup',
   'settings.notesBackupDescription':
-    'Save bookmarks, highlights, and notes to a JSON backup or Markdown file, or copy JSON to the clipboard. Restore merges newer edits and keeps saved entries.',
+    'Save bookmarks, highlights, notes, and local reading positions to a JSON backup, or export notes as Markdown.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -697,6 +697,9 @@ export const en = {
   'reader.bookmarks.recentEmpty': 'Recent page turns will appear here.',
   'reader.bookmarks.currentPage': 'current page',
   'reader.bookmarks.markdownHeading': 'Bookmarks for {title}',
+  'reader.bookmarks.searchLabel': 'Search bookmarks',
+  'reader.bookmarks.searchPlaceholder': 'Search bookmarks, snippets, or chapters',
+  'reader.bookmarks.noMatches': 'No bookmarks match your filters.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Highlights and notes',
@@ -857,6 +860,21 @@ export const en = {
     'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
   'notesBackup.restoredWithSkippedOther':
     'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
+  'notesBackup.summaryHeadingBooksOnlyOne': 'Restored {count} book',
+  'notesBackup.summaryHeadingBooksOnlyOther': 'Restored {count} books',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    'Restored {books} book and {positions} reading position',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    'Restored {books} book and {positions} reading positions',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    'Restored {books} books and {positions} reading position',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    'Restored {books} books and {positions} reading positions',
+  'notesBackup.summarySkippedOne': '{count} entry skipped',
+  'notesBackup.summarySkippedOther': '{count} entries skipped',
+  'notesBackup.summaryNoteCountOne': '{count} note',
+  'notesBackup.summaryNoteCountOther': '{count} notes',
+  'notesBackup.summaryMoreBooks': '+{count} more',
   'notesBackup.confirmMismatchTitle': 'Restore backup from another server or account?',
   'notesBackup.confirmMismatchBody':
     'This backup was exported from a different Kavita account or server address. Matching books in your current library can still be restored.',

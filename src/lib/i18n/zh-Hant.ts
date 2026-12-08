@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const zhHant: PartialMessages = {
-  'settings.notesBackupTitle': '閱讀筆記備份',
+  'settings.notesBackupTitle': '閱讀筆記與進度備份',
   'settings.notesBackupDescription':
-    '將書籤、螢光筆標記和筆記儲存為 JSON 備份或 Markdown 檔案，或複製 JSON 到剪貼簿。還原時會合併較新的修改並保留已儲存的項目。',
+    '將書籤、醒目標示、筆記與本機閱讀位置儲存為 JSON 備份，或將筆記匯出為 Markdown。',
   'notesBackup.exportJsonBackup': '匯出 JSON 備份',
   'notesBackup.exportMarkdown': '匯出 Markdown',
   'notesBackup.exportBackupFirst': '先匯出備份',
@@ -39,11 +39,11 @@ export const zhHant: PartialMessages = {
     '此備份匯出自其他 Kavita 帳號或伺服器網址。目前書庫中相符的書籍仍可還原。',
   'notesBackup.confirmMismatchAction': '還原相符的書籍',
   'notesBackup.readFailed': 'Turnleaf 無法讀取已儲存的書籤和筆記。',
-  'notesBackup.restoreFailed': 'Turnleaf 無法還原閱讀筆記備份。',
+  'notesBackup.restoreFailed': 'Turnleaf 無法還原閱讀筆記與進度備份。',
   'notesBackup.fileReadFailed': '無法讀取所選備份檔案。',
   'notesBackup.error.tooLarge': '備份檔案過大，無法安全匯入。',
   'notesBackup.error.invalidJson': '備份檔案不是有效的 JSON。',
-  'notesBackup.error.notObject': '檔案中沒有 Turnleaf 閱讀筆記備份物件。',
+  'notesBackup.error.notObject': '檔案中沒有 Turnleaf 閱讀筆記與進度備份物件。',
   'notesBackup.error.unsupportedFormat': '不支援此備份格式。請選擇 Turnleaf 閱讀筆記 JSON 備份。',
   'notesBackup.error.missingBooks': '備份檔案缺少書籍清單。',
   'notesBackup.error.tooManyBooks': '備份檔案包含的書籍過多。',
@@ -851,4 +851,22 @@ export const zhHant: PartialMessages = {
   'settings.coverCacheStorage': '封面快取',
   'settings.totalStorage': '本機儲存空間用量',
   'settings.kilobytes': '{value} KB',
+  'notesBackup.summaryHeadingBooksOnlyOne': '已還原 {count} 本書',
+  'notesBackup.summaryHeadingBooksOnlyOther': '已還原 {count} 本書',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '已還原 {books} 本書及 {positions} 個閱讀位置',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '已還原 {books} 本書及 {positions} 個閱讀位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '已還原 {books} 本書及 {positions} 個閱讀位置',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '已還原 {books} 本書及 {positions} 個閱讀位置',
+  'notesBackup.summarySkippedOne': '已略過 {count} 筆記錄',
+  'notesBackup.summarySkippedOther': '已略過 {count} 筆記錄',
+  'notesBackup.summaryNoteCountOne': '{count} 則筆記',
+  'notesBackup.summaryNoteCountOther': '{count} 則筆記',
+  'notesBackup.summaryMoreBooks': '另有 {count} 本',
+  'reader.bookmarks.searchLabel': '搜尋書籤',
+  'reader.bookmarks.searchPlaceholder': '搜尋書籤、摘錄或章節',
+  'reader.bookmarks.noMatches': '沒有符合篩選條件的書籤。',
 };

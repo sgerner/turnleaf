@@ -3,6 +3,9 @@
 ## Unreleased
 
 - ci(release): gate APK signing with android-release environment
+- feat(backup): add unified v4 backup with composite catalog matching
+- feat(reader): enrich bookmark metadata and add Marks sheet filters
+- fix: pin alert dialog headers and modalize backup confirmations
 - fix: sync dual-format EPUBs and resolve conflict chapter titles
 - feat: classify storage-full errors and surface persisted book sizes
 - feat(i18n): add zh-Hant locale, iOS locale parity, and typed reader errors

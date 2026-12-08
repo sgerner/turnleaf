@@ -325,11 +325,11 @@ export function focusViewEntry(node: HTMLElement): void {
   });
 }
 
-export function focusFirstElement(container: HTMLElement | null): void {
+export function focusFirstElement(container: HTMLElement | null, options?: FocusOptions): void {
   if (!container) return;
   const candidates = container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
   const first = findFirstFocusableElement(candidates)?.element;
-  (first ?? container).focus();
+  (first ?? container).focus(options);
 }
 
 function canFocusModalTarget(
@@ -343,16 +343,17 @@ function canFocusModalTarget(
 export function focusModal(
   getContainer: () => HTMLElement | null,
   resolveTarget?: (container: HTMLElement) => HTMLElement | null | undefined,
+  options?: FocusOptions,
 ): void {
   void tick().then(() => {
     const container = getContainer();
     if (!container || isHiddenOrInert(container)) return;
     const target = resolveTarget?.(container);
     if (canFocusModalTarget(container, target)) {
-      target.focus();
+      target.focus(options);
       return;
     }
-    focusFirstElement(container);
+    focusFirstElement(container, options);
   });
 }
 

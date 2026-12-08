@@ -103,6 +103,7 @@
     getBookNoteMetadata,
     getBooks,
     getReadingState,
+    getReadingStatesForServer,
     getPreferences,
     getPreferencesByPrefix,
     getSeriesSyncState,
@@ -126,6 +127,7 @@
     ServerCasMismatchError,
     setPreference,
     type BookRecord,
+    type RestoredBackupBookSummary,
     type SeriesFingerprint,
     type ServerConfig,
     type SyncStatus,
@@ -626,6 +628,15 @@
         snapshotStartedAt: string;
         opener: HTMLElement | null;
         step?: 'initial' | 'confirm-reset' | undefined;
+        error?: string | undefined;
+      }
+    | {
+        id: number;
+        kind: 'notes-backup-mismatch';
+        backup: ReadingNotesBackup;
+        session: NotesBackupSettingsSession;
+        fromPaste: boolean;
+        opener: HTMLElement | null;
         error?: string | undefined;
       };
 
@@ -1287,21 +1298,26 @@
   let notesBackupMessage = $state('');
   let notesBackupError = $state('');
   let notesBackupFallback = $state('');
+  type NotesBackupRestoreSummary = {
+    matchedBookCount: number;
+    stagedBookCount: number;
+    skippedBookCount: number;
+    restoredPositionCount: number;
+    restoredBooks: RestoredBackupBookSummary[];
+  };
+  let lastRestoreSummary = $state<NotesBackupRestoreSummary | null>(null);
   let pasteRestoreText = $state('');
   let showPasteRestore = $state(false);
   let notesBackupFileInput = $state<HTMLInputElement | null>(null);
+  let restoreFileBackupButton = $state<HTMLButtonElement | null>(null);
+  let pasteRestoreToggleButton = $state<HTMLButtonElement | null>(null);
+  let pasteRestoreButton = $state<HTMLButtonElement | null>(null);
   type NotesBackupSettingsSession = {
     sequence: number;
     serverId: string;
     baseUrl: string;
     credentialRef: string;
   };
-  type PendingNotesBackupConfirm = {
-    backup: ReadingNotesBackup;
-    session: NotesBackupSettingsSession;
-    fromPaste: boolean;
-  };
-  let pendingNotesBackupConfirm = $state<PendingNotesBackupConfirm | null>(null);
   let checkingForUpdates = $state(false);
   let updateCheckState = $state<UpdateCheckState>(null);
   let updateCheckSequence = 0;
@@ -1424,7 +1440,8 @@
       markingDone ||
       removingBook ||
       deletingServer ||
-      (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads'),
+      (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads') ||
+      (notesBackupBusy && libraryConfirm?.kind === 'notes-backup-mismatch'),
   );
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
@@ -2425,7 +2442,15 @@
   });
 
   $effect(() => {
-    if (!reading && !libraryConfirm && pendingGateConfirm && !gateConfirmDismissed) {
+    if (
+      !reading &&
+      !settingsVisible &&
+      !actionMenuBook &&
+      !conflict &&
+      !libraryConfirm &&
+      pendingGateConfirm &&
+      !gateConfirmDismissed
+    ) {
       const queued = pendingGateConfirm;
       untrack(() => {
         if (isCurrentConnection(queued.generation, queued.serverId, queued.credentialRef)) {
@@ -5567,9 +5592,15 @@
           };
           pendingGateConfirm = confirmPayload;
           gateConfirmDismissed = false;
-          if (!reading && !libraryConfirm) {
+          if (!reading && !settingsVisible && !actionMenuBook && !conflict && !libraryConfirm) {
             libraryConfirm = confirmPayload;
-          } else if (libraryConfirm?.kind === 'gate-continuity') {
+          } else if (
+            !reading &&
+            !settingsVisible &&
+            !actionMenuBook &&
+            !conflict &&
+            libraryConfirm?.kind === 'gate-continuity'
+          ) {
             libraryConfirm = confirmPayload;
           }
           return false;
@@ -7397,8 +7428,19 @@
       return;
     }
     const cancelled = libraryConfirm;
-    libraryConfirm = null;
     if (!cancelled) return;
+    if (
+      (cancelled.kind === 'settings-continuity' || cancelled.kind === 'gate-continuity') &&
+      cancelled.step === 'confirm-reset'
+    ) {
+      libraryConfirm = {
+        ...cancelled,
+        step: 'initial',
+        error: undefined,
+      };
+      return;
+    }
+    libraryConfirm = null;
     if (cancelled.kind === 'gate-continuity') {
       if (isCurrentConnection(cancelled.generation, cancelled.serverId, cancelled.credentialRef)) {
         pendingGateConfirm = {
@@ -9967,7 +10009,8 @@
     if (
       libraryConfirm?.kind === 'delete-server' ||
       libraryConfirm?.kind === 'remove-all-downloads' ||
-      libraryConfirm?.kind === 'settings-continuity'
+      libraryConfirm?.kind === 'settings-continuity' ||
+      libraryConfirm?.kind === 'notes-backup-mismatch'
     ) {
       const wasSettingsContinuity = libraryConfirm.kind === 'settings-continuity';
       if (libraryConfirm.kind === 'settings-continuity' && libraryConfirm.source === 'address') {
@@ -9986,7 +10029,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
     pasteRestoreText = '';
     showPasteRestore = false;
     editingServerAddress = false;
@@ -11046,11 +11089,19 @@
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const { candidateReadingNoteBookIds, collectLibraryReadingNotes } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const preferences = await getPreferencesByPrefix(
-      readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-    );
+    const [preferences, readingStates] = await Promise.all([
+      getPreferencesByPrefix(
+        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
+      ),
+      getReadingStatesForServer(session.serverId).catch(() => new SvelteMap<string, never>()),
+    ]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const candidateIds = candidateReadingNoteBookIds(preferences, session.serverId);
+    const candidateIds = new SvelteSet<string>(
+      candidateReadingNoteBookIds(preferences, session.serverId),
+    );
+    for (const bookId of readingStates.keys()) {
+      candidateIds.add(bookId);
+    }
     if (candidateIds.size === 0) return [];
     const hydratedById = new SvelteMap<string, BookNoteMetadata>();
     if (!localAccessBlocked) {
@@ -11070,7 +11121,12 @@
         hydratedById.set(book.id, book);
       }
     }
-    return collectLibraryReadingNotes(preferences, [...hydratedById.values()], session.serverId);
+    return collectLibraryReadingNotes(
+      preferences,
+      [...hydratedById.values()],
+      session.serverId,
+      readingStates,
+    );
   }
 
   async function hydrateDeleteServerConfirmSavedNotes(
@@ -11078,27 +11134,36 @@
     session: NotesBackupSettingsSession,
   ): Promise<void> {
     try {
-      const preferences = await getPreferencesByPrefix(
-        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-      );
+      const [preferences, readingStates] = await Promise.all([
+        getPreferencesByPrefix(
+          readingNotePreferencePrefixesForServer(
+            session.serverId,
+            READING_NOTE_PREFERENCE_PREFIXES,
+          ),
+        ),
+        getReadingStatesForServer(session.serverId).catch(() => new SvelteMap()),
+      ]);
       if (
         destroyed ||
         libraryConfirm?.id !== confirmId ||
         libraryConfirm.kind !== 'delete-server' ||
-        preferences.size === 0
+        (preferences.size === 0 && readingStates.size === 0)
       ) {
         return;
       }
-      const { bookIdsWithSavedNotes } = await preloadNotesBackup();
-      if (
-        destroyed ||
-        libraryConfirm?.id !== confirmId ||
-        libraryConfirm.kind !== 'delete-server'
-      ) {
-        return;
+      let hasSavedNotes = readingStates.size > 0;
+      if (!hasSavedNotes) {
+        const { bookIdsWithSavedNotes } = await preloadNotesBackup();
+        if (
+          destroyed ||
+          libraryConfirm?.id !== confirmId ||
+          libraryConfirm.kind !== 'delete-server'
+        ) {
+          return;
+        }
+        const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
+        hasSavedNotes = savedBookIds.size > 0;
       }
-      const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
-      const hasSavedNotes = savedBookIds.size > 0;
       if (hasSavedNotes) {
         libraryConfirm = {
           ...libraryConfirm,
@@ -11197,7 +11262,10 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const [
         { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
@@ -11270,7 +11338,10 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const [
         { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
@@ -11279,11 +11350,14 @@
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (items.length === 0) {
+      const markdownItems = items.filter(
+        (item) => item.bookmarks.length > 0 || item.annotations.length > 0,
+      );
+      if (markdownItems.length === 0) {
         notesBackupMessage = t('notesBackup.emptyLibrary');
         return;
       }
-      const content = libraryReadingNotesMarkdown(items, {
+      const content = libraryReadingNotesMarkdown(markdownItems, {
         locale: getResolvedLocale(),
         heading: t('notesBackup.markdownHeading'),
         bookmarksHeading: t('reader.bookmarks.title'),
@@ -11324,6 +11398,67 @@
     const field = document.querySelector<HTMLTextAreaElement>('#turnleaf-notes-backup-output');
     field?.focus();
     field?.select();
+  }
+
+  const MAX_RESTORE_SUMMARY_ITEMS = 10;
+
+  function formatRestoreSummaryHeading(bookCount: number, positionCount: number): string {
+    if (positionCount <= 0) {
+      return bookCount === 1
+        ? t('notesBackup.summaryHeadingBooksOnlyOne', { count: bookCount })
+        : t('notesBackup.summaryHeadingBooksOnlyOther', { count: bookCount });
+    }
+    if (bookCount === 1) {
+      return positionCount === 1
+        ? t('notesBackup.summaryHeadingWithPositionsOneBookOnePos', {
+            books: bookCount,
+            positions: positionCount,
+          })
+        : t('notesBackup.summaryHeadingWithPositionsOneBookOtherPos', {
+            books: bookCount,
+            positions: positionCount,
+          });
+    }
+    return positionCount === 1
+      ? t('notesBackup.summaryHeadingWithPositionsOtherBookOnePos', {
+          books: bookCount,
+          positions: positionCount,
+        })
+      : t('notesBackup.summaryHeadingWithPositionsOtherBookOtherPos', {
+          books: bookCount,
+          positions: positionCount,
+        });
+  }
+
+  function formatRestoreSummaryBookTitle(book: RestoredBackupBookSummary): string {
+    if (book.series && (!book.fileName || book.title !== book.fileName)) {
+      return `${book.series} · ${book.title}`;
+    }
+    return book.title;
+  }
+
+  function formatRestoreSummaryBookSubtitle(book: RestoredBackupBookSummary): string {
+    const parts: string[] = [];
+    if (book.series && book.fileName && book.title === book.fileName) {
+      parts.push(book.series);
+    }
+    if (book.author) {
+      parts.push(book.author);
+    }
+    if (book.noteCount > 0) {
+      parts.push(
+        book.noteCount === 1
+          ? t('notesBackup.summaryNoteCountOne', { count: 1 })
+          : t('notesBackup.summaryNoteCountOther', { count: book.noteCount }),
+      );
+    }
+    if (book.restoredPosition && book.chapterLabel) {
+      parts.push(book.chapterLabel);
+    }
+    if (book.restoredPosition && typeof book.readingPercentage === 'number') {
+      parts.push(`${Math.round(book.readingPercentage * 100)}%`);
+    }
+    return parts.join(' · ');
   }
 
   function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
@@ -11369,13 +11504,18 @@
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
-    const { matchedBookCount, stagedBookCount, skippedBookCount } =
-      await restoreReadingNotesBackupForCatalog(
-        backup,
-        session.serverId,
-        () => isCurrentNotesBackupSettingsSession(session),
-        { stageUnmatchedBooks: options.stageUnmatchedBooks },
-      );
+    const {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount = 0,
+      restoredBooks = [],
+    } = await restoreReadingNotesBackupForCatalog(
+      backup,
+      session.serverId,
+      () => isCurrentNotesBackupSettingsSession(session),
+      { stageUnmatchedBooks: options.stageUnmatchedBooks, includeSummary: true },
+    );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
     if (restoredBookCount === 0) {
@@ -11390,50 +11530,76 @@
       if (!refreshed) return;
     }
     notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
+    lastRestoreSummary = {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount,
+      restoredBooks,
+    };
     pasteRestoreText = '';
     showPasteRestore = false;
   }
 
-  function cancelPendingNotesBackupRestore(): void {
-    if (notesBackupBusy) return;
-    pendingNotesBackupConfirm = null;
-  }
-
-  async function confirmPendingNotesBackupRestore(): Promise<void> {
-    if (notesBackupBusy || !pendingNotesBackupConfirm) return;
-    const pending = pendingNotesBackupConfirm;
-    if (!isCurrentNotesBackupSettingsSession(pending.session)) {
-      pendingNotesBackupConfirm = null;
-      return;
+  async function confirmPendingNotesBackupRestore(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'notes-backup-mismatch' }>,
+  ): Promise<boolean> {
+    if (notesBackupBusy) return false;
+    const activeConfirm =
+      libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'notes-backup-mismatch'
+        ? libraryConfirm
+        : initiatingConfirm;
+    if (!isCurrentNotesBackupSettingsSession(activeConfirm.session)) {
+      if (libraryConfirm?.id === activeConfirm.id) {
+        libraryConfirm = null;
+      }
+      return false;
     }
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
     try {
-      await applyNotesBackupRestore(pending.backup, pending.session, {
+      await applyNotesBackupRestore(activeConfirm.backup, activeConfirm.session, {
         stageUnmatchedBooks: false,
       });
     } catch (cause) {
-      if (isCurrentNotesBackupSettingsSession(pending.session)) {
+      if (isCurrentNotesBackupSettingsSession(activeConfirm.session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
       }
     } finally {
       notesBackupBusy = false;
+      if (libraryConfirm?.id === activeConfirm.id) {
+        libraryConfirm = null;
+      }
+      if (settingsVisible) {
+        restoreModalFocus(
+          activeConfirm.opener,
+          () =>
+            (activeConfirm.fromPaste ? pasteRestoreToggleButton : restoreFileBackupButton) ??
+            settingsDialog,
+        );
+      }
     }
+    return true;
   }
 
   async function restoreNotesFromRawJson(
     raw: string,
     session = captureNotesBackupSettingsSession(),
     fromPaste = false,
+    opener: HTMLElement | null = activeElement(),
   ): Promise<void> {
     if (notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const restoreOpener = opener ?? activeElement();
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const { isCompatibleReadingNotesBackupServer, parseReadingNotesBackup } =
         await preloadNotesBackup();
@@ -11452,7 +11618,14 @@
       );
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       if (!compatible) {
-        pendingNotesBackupConfirm = { backup, session, fromPaste };
+        libraryConfirm = {
+          id: ++libraryConfirmSequence,
+          kind: 'notes-backup-mismatch',
+          backup,
+          session,
+          fromPaste,
+          opener: restoreOpener,
+        };
         return;
       }
       await applyNotesBackupRestore(backup, session, { stageUnmatchedBooks: true });
@@ -11469,12 +11642,13 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     const session = captureNotesBackupSettingsSession();
+    const opener = restoreFileBackupButton ?? activeElement();
     input.value = '';
     if (!file) return;
     try {
       const raw = await file.text();
       if (!isCurrentNotesBackupSettingsSession(session)) return;
-      await restoreNotesFromRawJson(raw, session);
+      await restoreNotesFromRawJson(raw, session, false, opener);
     } catch {
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = t('notesBackup.fileReadFailed');
@@ -11849,12 +12023,10 @@
       libraryConfirm = null;
     }
     onServerIdentityVerified?.();
-    if (!settingsVisible) {
-      restoreModalFocus(
-        activeConfirm.opener,
-        () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
-      );
-    }
+    restoreModalFocus(
+      activeConfirm.opener,
+      () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
+    );
 
     if (
       destroyed ||
@@ -12003,12 +12175,10 @@
     await resetStateForRotatedServer(previousServerId, snapshot.trackedPaths);
     onServerChange(rotatedServer, activeConfirm.apiKey);
     onServerIdentityVerified?.();
-    if (!settingsVisible) {
-      restoreModalFocus(
-        activeConfirm.opener,
-        () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
-      );
-    }
+    restoreModalFocus(
+      activeConfirm.opener,
+      () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
+    );
 
     await applyFetchedCatalog({
       refreshGeneration: nextGeneration,
@@ -13127,7 +13297,7 @@
           data-banner="continuity-gate"
           role="alert"
         >
-          <p class="min-w-[14rem] flex-1 break-words">
+          <p class="min-w-[min(100%,14rem)] flex-1 break-words [overflow-wrap:anywhere]">
             {t('continuity.gateDismissed.banner')}
           </p>
           <button
@@ -14452,6 +14622,7 @@
           tabindex="-1"
         />
         <button
+          bind:this={restoreFileBackupButton}
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
@@ -14460,6 +14631,7 @@
           {t('notesBackup.restoreJsonBackup')}
         </button>
         <button
+          bind:this={pasteRestoreToggleButton}
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
@@ -14492,58 +14664,82 @@
               aria-describedby="settings-notes-paste-hint"></textarea>
           </div>
           <button
+            bind:this={pasteRestoreButton}
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="button"
             disabled={notesBackupBusy || !pasteRestoreText.trim()}
-            onclick={() =>
+            onclick={(event) =>
               void restoreNotesFromRawJson(
                 pasteRestoreText,
                 captureNotesBackupSettingsSession(),
                 true,
+                (event.currentTarget as HTMLElement | null) ??
+                  pasteRestoreButton ??
+                  activeElement(),
               )}
           >
             {t('notesBackup.restorePastedJson')}
           </button>
         {/if}
       </div>
-      {#if pendingNotesBackupConfirm}
-        <div
-          class="card preset-tonal-warning mt-3 grid gap-3 p-3"
-          role="region"
-          aria-labelledby="notes-backup-mismatch-title"
-        >
-          <div class="grid gap-1" role="alert">
-            <p id="notes-backup-mismatch-title" class="text-sm font-semibold">
-              {t('notesBackup.confirmMismatchTitle')}
-            </p>
-            <p class="text-sm">
-              {t('notesBackup.confirmMismatchBody')}
-            </p>
-          </div>
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-              type="button"
-              disabled={notesBackupBusy}
-              onclick={() => void confirmPendingNotesBackupRestore()}
-            >
-              {t('notesBackup.confirmMismatchAction')}
-            </button>
-            <button
-              class="btn btn-multiline min-h-11 preset-tonal-surface"
-              type="button"
-              disabled={notesBackupBusy}
-              onclick={cancelPendingNotesBackupRestore}
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-        </div>
-      {/if}
       {#if notesBackupMessage}
         <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
           {notesBackupMessage}
         </p>
+      {/if}
+      {#if lastRestoreSummary}
+        {@const totalRestored =
+          lastRestoreSummary.matchedBookCount + lastRestoreSummary.stagedBookCount}
+        {@const visibleRestored = lastRestoreSummary.restoredBooks.slice(
+          0,
+          MAX_RESTORE_SUMMARY_ITEMS,
+        )}
+        {@const remainingRestoredCount =
+          lastRestoreSummary.restoredBooks.length - visibleRestored.length}
+        <article
+          class="card preset-tonal-surface border-surface-300-700 mt-3 border p-3.5"
+          aria-labelledby="restore-summary-title"
+          data-purpose="restore-summary-card"
+        >
+          <h4 id="restore-summary-title" class="text-sm font-medium tabular-nums">
+            {formatRestoreSummaryHeading(totalRestored, lastRestoreSummary.restoredPositionCount)}
+          </h4>
+          {#if lastRestoreSummary.skippedBookCount > 0}
+            <p class="mt-0.5 text-xs text-surface-700-300 tabular-nums">
+              {lastRestoreSummary.skippedBookCount === 1
+                ? t('notesBackup.summarySkippedOne', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })
+                : t('notesBackup.summarySkippedOther', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })}
+            </p>
+          {/if}
+          {#if visibleRestored.length > 0}
+            <ul class="divide-surface-300-700 mt-2.5 divide-y tabular-nums">
+              {#each visibleRestored as book (book.bookId)}
+                {@const subtitle = formatRestoreSummaryBookSubtitle(book)}
+                <li class="py-2 first:pt-0 last:pb-0">
+                  <p class="break-words text-sm font-medium leading-snug [overflow-wrap:anywhere]">
+                    {formatRestoreSummaryBookTitle(book)}
+                  </p>
+                  {#if subtitle}
+                    <p
+                      class="mt-0.5 break-words text-xs leading-snug text-surface-700-300 [overflow-wrap:anywhere]"
+                    >
+                      {subtitle}
+                    </p>
+                  {/if}
+                </li>
+              {/each}
+              {#if remainingRestoredCount > 0}
+                <li class="pt-2 text-xs text-surface-700-300">
+                  {t('notesBackup.summaryMoreBooks', { count: remainingRestoredCount })}
+                </li>
+              {/if}
+            </ul>
+          {/if}
+        </article>
       {/if}
       {#if notesBackupError}
         <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>
@@ -14843,6 +15039,26 @@
         />
       </ConfirmDialog>
     {/if}
+  {:else if libraryConfirm.kind === 'notes-backup-mismatch'}
+    {@const activeConfirm = libraryConfirm}
+    <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
+      title={t('notesBackup.confirmMismatchTitle')}
+      description={t('notesBackup.confirmMismatchBody')}
+      tone="primary"
+      confirmLabel={t('notesBackup.confirmMismatchAction')}
+      busy={notesBackupBusy}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
+      fallbackFocus={() =>
+        (activeConfirm.fromPaste
+          ? (pasteRestoreButton ?? pasteRestoreToggleButton)
+          : restoreFileBackupButton) ?? settingsDialog}
+      onCancel={cancelLibraryConfirm}
+      onConfirm={() => confirmPendingNotesBackupRestore(activeConfirm)}
+    />
   {:else}
     {@const activeConfirm = libraryConfirm}
     <ConfirmDialog

@@ -62,9 +62,11 @@
     addAnnotation,
     annotationChapters,
     annotationsMarkdown,
+    bookmarkChapters,
     bookmarksMarkdown,
     exceedsAnnotationExcerptLimit,
     filterAnnotations,
+    filterBookmarks,
     formatAnnotationPercentage,
     markdownExportFileStem,
     parseAnnotations,
@@ -79,7 +81,10 @@
   import {
     MAX_BOOKMARKS,
     hasCustomBookmarkLabel,
+    locationLabel,
     mergeReaderPreferenceValue,
+    normalizeBookmarkChapter,
+    normalizeBookmarkExcerpt,
     parseBookmarks,
     parseLocationHistory,
     parseReturnStack,
@@ -107,13 +112,14 @@
     focusModal,
     focusViewEntry,
     isFocusableElement,
+    observeScrollableRegion,
     restoreFocus,
     restoreModalFocus,
     trapModalKeydown,
     type FocusableTarget,
   } from '../a11y/modal-focus';
   import { distinctBookSeries } from '../a11y/book-labels';
-  import { scrollElementByPage } from '../a11y/stage-scroll';
+  import { forwardDialogScrollKey, scrollElementByPage } from '../a11y/stage-scroll';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     ItemHeightCache,
@@ -295,8 +301,10 @@
   let searchListElement = $state<HTMLOListElement | null>(null);
   let jumpPanel = $state<HTMLElement | null>(null);
   let syncConfirmationPanel = $state<HTMLElement | null>(null);
+  let syncConfirmationBody = $state<HTMLDivElement | null>(null);
   let readerConfirmPanel = $state<HTMLElement | null>(null);
   let errorPanel = $state<HTMLElement | null>(null);
+  let errorPanelBody = $state<HTMLDivElement | null>(null);
   let activeIllustration = $state<ReaderIllustration | null>(null);
   let imageViewerDialog = $state<HTMLElement | null>(null);
   let settingsOpener: HTMLElement | null = null;
@@ -376,6 +384,9 @@
   let annotationSearchQuery = $state('');
   let annotationChapterFilter = $state('');
   let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
+  let bookmarkSortOrder = $state<AnnotationSortOrder>('reading');
+  let bookmarkSearchQuery = $state('');
+  let bookmarkChapterFilter = $state('');
   const annotationDrafts = new SvelteMap<string, string>();
   let bookmarksScrollTop = $state(0);
   let bookmarksViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
@@ -414,6 +425,38 @@
     if (!destroyed) handleSearchHeightsChanged(changes);
   });
   const observeSearchCard = (node: HTMLElement, id: string) => searchSizeTracker.observe(node, id);
+
+  const bookmarkChapterOptions = $derived(bookmarkChapters(bookmarks));
+  const activeBookmarkChapterFilter = $derived(
+    bookmarkChapterFilter && bookmarkChapterOptions.includes(bookmarkChapterFilter)
+      ? bookmarkChapterFilter
+      : '',
+  );
+  const bookmarkFiltersActive = $derived(
+    Boolean(bookmarkSearchQuery.trim()) || Boolean(activeBookmarkChapterFilter),
+  );
+  const filteredBookmarks = $derived(
+    filterBookmarks(bookmarks, {
+      query: bookmarkSearchQuery,
+      chapter: activeBookmarkChapterFilter,
+      sortOrder: bookmarkSortOrder,
+    }),
+  );
+
+  function resetBookmarksListScroll(): void {
+    focusedBookmarkIndex = -1;
+    bookmarksScrollTop = 0;
+    if (bookmarksScrollContainer) bookmarksScrollContainer.scrollTop = 0;
+  }
+
+  function clearBookmarkFilters(restoreSearchFocus = false): void {
+    bookmarkSearchQuery = '';
+    bookmarkChapterFilter = '';
+    resetBookmarksListScroll();
+    if (restoreSearchFocus) {
+      focusReaderTarget(() => bookmarksPanel, 'bookmark-search');
+    }
+  }
 
   const annotationChapterOptions = $derived(annotationChapters(annotations));
   const activeAnnotationChapterFilter = $derived(
@@ -1110,6 +1153,26 @@
         annotations = backfilled.annotations;
         queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
       }
+      const backfilledBookmarks = backfillLegacyLocations(
+        bookmarks,
+        nextSession,
+        nextToc,
+        nextSpineHrefs,
+      );
+      if (backfilledBookmarks.changed) {
+        bookmarks = backfilledBookmarks.locations;
+        queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+      }
+      const backfilledHistory = backfillLegacyLocations(
+        locationHistory,
+        nextSession,
+        nextToc,
+        nextSpineHrefs,
+      );
+      if (backfilledHistory.changed) {
+        locationHistory = backfilledHistory.locations;
+        queuePreference(preferenceKeys.history, serializeLocations(locationHistory));
+      }
       updateDocumentTitle();
       syncInteractiveReaderFocus();
     }
@@ -1315,6 +1378,8 @@
     void bookmarkExportMessage;
     void bookmarkExportFallback;
     void bookmarks.length;
+    void filteredBookmarks.length;
+    void bookmarkFiltersActive;
     const scrollContainer = bookmarksScrollContainer;
     const listElement = bookmarksListElement;
     void tick().then(() => syncBookmarksVirtualMetrics(true));
@@ -1372,7 +1437,14 @@
     } finally {
       retryingReader = false;
       if (!destroyed && error) {
-        void tick().then(() => focusFirstElement(errorPanel));
+        focusModal(
+          () => errorPanel,
+          (panel) => {
+            if (errorPanelBody) errorPanelBody.scrollTop = 0;
+            return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+          },
+          { preventScroll: true },
+        );
       }
     }
   }
@@ -1527,7 +1599,7 @@
     if (!panel) return;
 
     if (panel === bookmarksPanel) {
-      const bookmarkIndex = bookmarks.findIndex((entry) => entry.id === id);
+      const bookmarkIndex = filteredBookmarks.findIndex((entry) => entry.id === id);
       if (bookmarkIndex >= 0) {
         await scrollBookmarkIndexIntoView(bookmarkIndex);
       }
@@ -1762,7 +1834,14 @@
     errorOpener = opener;
     errorRestoreReturnControl = restoreReturnControl;
     error = message;
-    focusModal(() => errorPanel);
+    focusModal(
+      () => errorPanel,
+      (panel) => {
+        if (errorPanelBody) errorPanelBody.scrollTop = 0;
+        return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+      },
+      { preventScroll: true },
+    );
   }
 
   function dismissError(): void {
@@ -2280,7 +2359,16 @@
     syncConfirmationOpener = opener;
     closeOpenSubpanels();
     pendingSyncLocation = progress;
-    if (!error) focusModal(() => syncConfirmationPanel);
+    if (!error) {
+      focusModal(
+        () => syncConfirmationPanel,
+        (panel) => {
+          if (syncConfirmationBody) syncConfirmationBody.scrollTop = 0;
+          return panel.querySelector<HTMLButtonElement>('button:not([disabled])');
+        },
+        { preventScroll: true },
+      );
+    }
   }
 
   function closeSyncConfirmation(restore = true): void {
@@ -2391,7 +2479,7 @@
   const bookmarkVirtualLayout = $derived.by(() => {
     void bookmarkHeightsVersion;
     return computeVariableHeightLayout(
-      bookmarks,
+      filteredBookmarks,
       bookmarkHeightCache,
       bookmarkEstimatedHeight,
       bookmarksListGapPx,
@@ -2414,11 +2502,11 @@
     );
   });
   const renderedBookmarkIndices = $derived(
-    getRenderedPanelIndices(bookmarks.length, bookmarkVirtualWindow),
+    getRenderedPanelIndices(filteredBookmarks.length, bookmarkVirtualWindow),
   );
   const bookmarkSegments = $derived(
     buildVirtualListSegments(
-      bookmarks,
+      filteredBookmarks,
       bookmarkVirtualLayout,
       renderedBookmarkIndices,
       bookmarksListGapPx,
@@ -2700,7 +2788,7 @@
     const card = target.closest<HTMLElement>('[data-bookmark-index]');
     if (card) {
       const index = Number(card.dataset.bookmarkIndex);
-      if (Number.isInteger(index) && index >= 0 && index < bookmarks.length) {
+      if (Number.isInteger(index) && index >= 0 && index < filteredBookmarks.length) {
         focusedBookmarkIndex = index;
         syncBookmarksVirtualMetrics(false);
         const measured = measureControlBoundsInContainer(bookmarksScrollContainer, target);
@@ -2783,7 +2871,7 @@
     if (bookmarksVisible && bookmarksScrollContainer) {
       syncBookmarksVirtualMetrics(false);
       const anchored = anchorPanelScrollTop({
-        items: bookmarks,
+        items: filteredBookmarks,
         changes,
         heightCache: bookmarkHeightCache,
         estimatedHeightPx: bookmarkEstimatedHeight,
@@ -2983,7 +3071,8 @@
     index: number,
     align: PanelScrollAlignment = 'nearest',
   ): Promise<void> {
-    if (destroyed || !bookmarksScrollContainer || index < 0 || index >= bookmarks.length) return;
+    if (destroyed || !bookmarksScrollContainer || index < 0 || index >= filteredBookmarks.length)
+      return;
     syncBookmarksVirtualMetrics(false);
     const nextScrollTop = targetScrollTopForPanelItem(
       bookmarkVirtualLayout,
@@ -3240,7 +3329,7 @@
       !bookmarksPanel ||
       !bookmarksScrollContainer ||
       !bookmarksListElement ||
-      bookmarks.length === 0 ||
+      filteredBookmarks.length === 0 ||
       hasTopLevelAlert()
     ) {
       return;
@@ -3250,14 +3339,14 @@
     const card = (event.target as Element | null)?.closest<HTMLElement>('[data-bookmark-index]');
     if (card && bookmarksListElement.contains(card)) {
       const index = Number(card.dataset.bookmarkIndex);
-      if (!Number.isInteger(index) || index < 0 || index >= bookmarks.length) return;
+      if (!Number.isInteger(index) || index < 0 || index >= filteredBookmarks.length) return;
       const focusables = getCardFocusableElements(card);
       if (focusables.length === 0) return;
       const boundaryControl = event.shiftKey ? focusables[0] : focusables[focusables.length - 1];
       if (active !== boundaryControl) return;
 
       const nextIndex = index + (event.shiftKey ? -1 : 1);
-      if (nextIndex < 0 || nextIndex >= bookmarks.length) return;
+      if (nextIndex < 0 || nextIndex >= filteredBookmarks.length) return;
       if (bookmarksListElement.querySelector(`[data-bookmark-index="${nextIndex}"]`)) return;
 
       event.preventDefault();
@@ -3285,16 +3374,18 @@
     if (event.shiftKey) {
       if (active === dialogFocusables[0] && afterList.length === 0) {
         event.preventDefault();
-        await focusBookmarkCardBoundaryControl(bookmarks.length - 1, 'last');
+        await focusBookmarkCardBoundaryControl(filteredBookmarks.length - 1, 'last');
         return;
       }
       if (
         afterList.length > 0 &&
         active === afterList[0] &&
-        !bookmarksListElement.querySelector(`[data-bookmark-index="${bookmarks.length - 1}"]`)
+        !bookmarksListElement.querySelector(
+          `[data-bookmark-index="${filteredBookmarks.length - 1}"]`,
+        )
       ) {
         event.preventDefault();
-        await focusBookmarkCardBoundaryControl(bookmarks.length - 1, 'last');
+        await focusBookmarkCardBoundaryControl(filteredBookmarks.length - 1, 'last');
       }
       return;
     }
@@ -4196,12 +4287,44 @@
     else flushPendingAppearance();
   }
 
-  function readerLocation(next: ReaderLocation): CurrentReaderLocation {
+  function resolvePureChapterLabel(next: ReaderLocation): string | undefined {
+    const direct = normalizeBookmarkChapter(next.chapterLabel);
+    if (direct) return direct;
+    const resolvedTocRow = resolveActiveTocIndex(tocIndex, {
+      href: next.href,
+      spineIndex: next.spineIndex,
+      passedAnchors: next.passedAnchors,
+      spineHrefs,
+    });
+    const rowLabel = normalizeBookmarkChapter(tocIndex.items[resolvedTocRow]?.label);
+    if (rowLabel) return rowLabel;
+    return normalizeBookmarkChapter(
+      sectionLabelForHref(tocIndex.labels, next.href, next.spineIndex, spineHrefs, () => ''),
+    );
+  }
+
+  function captureCurrentBookmarkExcerpt(): string | undefined {
+    const passages =
+      session && typeof session.getVisiblePassages === 'function'
+        ? session.getVisiblePassages()
+        : [];
+    for (const passage of passages) {
+      const normalized = normalizeBookmarkExcerpt(passage.text);
+      if (normalized) return normalized;
+    }
+    return undefined;
+  }
+
+  function readerLocation(next: ReaderLocation, excerpt?: string): CurrentReaderLocation {
+    const chapter = resolvePureChapterLabel(next);
+    const normalizedExcerpt = normalizeBookmarkExcerpt(excerpt);
     return {
       cfi: next.cfi,
       ...(next.endCfi !== undefined ? { endCfi: next.endCfi } : {}),
       href: next.href,
       percentage: next.percentage,
+      ...(chapter ? { chapter } : {}),
+      ...(normalizedExcerpt ? { excerpt: normalizedExcerpt } : {}),
     };
   }
 
@@ -4245,8 +4368,30 @@
         currentAnnotationsJson,
       );
 
-      if (mergedBookmarks !== undefined) bookmarks = parseBookmarks(mergedBookmarks);
-      if (mergedHistory !== undefined) locationHistory = parseLocationHistory(mergedHistory);
+      let backfilledSyncedBookmarks = false;
+      if (mergedBookmarks !== undefined) {
+        let nextBookmarks = parseBookmarks(mergedBookmarks);
+        if (session && sessionReady) {
+          const backfilled = backfillLegacyLocations(nextBookmarks, session, toc);
+          if (backfilled.changed) {
+            nextBookmarks = backfilled.locations;
+            backfilledSyncedBookmarks = true;
+          }
+        }
+        bookmarks = nextBookmarks;
+      }
+      let backfilledSyncedHistory = false;
+      if (mergedHistory !== undefined) {
+        let nextHistory = parseLocationHistory(mergedHistory);
+        if (session && sessionReady) {
+          const backfilled = backfillLegacyLocations(nextHistory, session, toc);
+          if (backfilled.changed) {
+            nextHistory = backfilled.locations;
+            backfilledSyncedHistory = true;
+          }
+        }
+        locationHistory = nextHistory;
+      }
       let backfilledSyncedAnnotations = false;
       if (mergedAnnotations !== undefined) {
         let nextAnnotations = parseAnnotations(mergedAnnotations);
@@ -4271,11 +4416,23 @@
         syncActiveExcursionFromStack(returnStack, location?.spineIndex ?? 0);
       }
 
-      if (mergedBookmarks !== undefined && mergedBookmarks !== storedBookmarks) {
-        queuePreference(targetKeys.bookmarks, mergedBookmarks);
+      if (
+        mergedBookmarks !== undefined &&
+        (mergedBookmarks !== storedBookmarks || backfilledSyncedBookmarks)
+      ) {
+        queuePreference(
+          targetKeys.bookmarks,
+          backfilledSyncedBookmarks ? serializeLocations(bookmarks) : mergedBookmarks,
+        );
       }
-      if (mergedHistory !== undefined && mergedHistory !== storedHistory) {
-        queuePreference(targetKeys.history, mergedHistory);
+      if (
+        mergedHistory !== undefined &&
+        (mergedHistory !== storedHistory || backfilledSyncedHistory)
+      ) {
+        queuePreference(
+          targetKeys.history,
+          backfilledSyncedHistory ? serializeLocations(locationHistory) : mergedHistory,
+        );
       }
       if (
         mergedAnnotations !== undefined &&
@@ -4535,7 +4692,8 @@
 
   function toggleCurrentBookmark(): void {
     if (!location) return;
-    const current = readerLocation(location);
+    const excerpt = pageBookmarked ? undefined : captureCurrentBookmarkExcerpt();
+    const current = readerLocation(location, excerpt);
     const currentPageLabel = t('reader.bookmarks.currentPage');
     const customBookmark =
       visibleBookmarks.find((bookmark) => hasCustomBookmarkLabel(bookmark, currentPageLabel)) ??
@@ -4583,19 +4741,29 @@
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     clearBookmarkEditState();
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
-    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
+    const stillVisible = filteredBookmarks.some((entry) => entry.id === bookmark.id);
+    if (stillVisible) {
+      focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
+    } else {
+      focusModal(() => bookmarksPanel);
+    }
   }
 
   function cancelBookmarkEdit(bookmark: StoredReaderLocation): void {
     clearBookmarkEditState();
-    focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
+    const stillVisible = filteredBookmarks.some((entry) => entry.id === bookmark.id);
+    if (stillVisible) {
+      focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
+    } else {
+      focusModal(() => bookmarksPanel);
+    }
   }
 
   function cancelActiveBookmarkEdit(): void {
     const activeId = editingBookmarkId;
     if (!activeId) return;
     clearBookmarkEditState();
-    if (bookmarks.some((entry) => entry.id === activeId)) {
+    if (filteredBookmarks.some((entry) => entry.id === activeId)) {
       focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', activeId);
     } else {
       focusModal(() => bookmarksPanel);
@@ -4619,7 +4787,7 @@
     source: 'list' | 'current',
     opener: HTMLElement | null,
   ): void {
-    const index = bookmarks.findIndex((entry) => entry.id === bookmark.id);
+    const visibleIndex = filteredBookmarks.findIndex((entry) => entry.id === bookmark.id);
     bookmarks = removeBookmark(bookmarks, bookmark.id);
     if (editingBookmarkId && !bookmarks.some((entry) => entry.id === editingBookmarkId)) {
       editingBookmarkId = null;
@@ -4645,12 +4813,67 @@
       }
       return;
     }
-    const next = bookmarks[Math.min(Math.max(index, 0), bookmarks.length - 1)];
+    const next =
+      visibleIndex >= 0
+        ? filteredBookmarks[Math.min(visibleIndex, filteredBookmarks.length - 1)]
+        : filteredBookmarks[0];
     focusReaderTarget(
       () => bookmarksPanel,
       next ? 'bookmark-location' : 'bookmark-current',
       next?.id,
     );
+  }
+
+  function backfillLegacyLocations(
+    entries: readonly StoredReaderLocation[],
+    reader: ReaderSession,
+    nextToc: readonly TocItem[],
+    nextSpineHrefs: readonly string[] = spineHrefs,
+  ): { locations: StoredReaderLocation[]; changed: boolean } {
+    if (entries.length === 0) return { locations: [], changed: false };
+    const indexed = indexToc(nextToc, nextSpineHrefs);
+    const currentPageLabel = t('reader.bookmarks.currentPage');
+    let changed = false;
+
+    const updated = entries.map((entry) => {
+      if (normalizeBookmarkChapter(entry.chapter)) return entry;
+      const resolved =
+        typeof reader.resolveAnnotationLocation === 'function'
+          ? reader.resolveAnnotationLocation(entry.cfi, entry.href)
+          : null;
+      const href = entry.href.trim() || resolved?.href || '';
+      let chapter = '';
+      if (resolved) {
+        chapter = sectionLabelForHref(
+          indexed.labels,
+          href || resolved.href,
+          resolved.spineIndex,
+          nextSpineHrefs,
+          () => '',
+        ).trim();
+      }
+      if (!chapter && href) {
+        chapter = (
+          indexed.labels.get(href) ??
+          indexed.labels.get(canonicalSectionHref(href)) ??
+          ''
+        ).trim();
+      }
+      const normalizedChapter = normalizeBookmarkChapter(chapter);
+      if (!normalizedChapter) return entry;
+
+      changed = true;
+      const nextLabel = hasCustomBookmarkLabel(entry, currentPageLabel)
+        ? entry.label
+        : locationLabel(entry.percentage, entry.href, currentPageLabel, normalizedChapter);
+      return {
+        ...entry,
+        chapter: normalizedChapter,
+        label: nextLabel,
+      };
+    });
+
+    return { locations: changed ? updated : [...entries], changed };
   }
 
   function backfillLegacyAnnotations(
@@ -5008,6 +5231,8 @@
   }
 
   function resolveBookmarkChapterForExport(bookmark: StoredReaderLocation): string | undefined {
+    const storedChapter = normalizeBookmarkChapter(bookmark.chapter);
+    if (storedChapter) return storedChapter;
     const resolved =
       session && typeof session.resolveAnnotationLocation === 'function'
         ? session.resolveAnnotationLocation(bookmark.cfi, bookmark.href)
@@ -5029,6 +5254,22 @@
       if (direct.trim()) return direct.trim();
     }
     return undefined;
+  }
+
+  function formatBookmarkPercentage(percentage: number): string {
+    return `${Math.round(Math.max(0, Math.min(1, percentage)) * 100)}%`;
+  }
+
+  function bookmarkCardHeading(bookmark: StoredReaderLocation): string {
+    const chapter = normalizeBookmarkChapter(bookmark.chapter);
+    if (chapter) return chapter;
+    return bookmark.label;
+  }
+
+  function recentLocationDisplayLabel(entry: StoredReaderLocation): string {
+    const chapter = normalizeBookmarkChapter(entry.chapter);
+    if (chapter) return `${chapter} · ${formatBookmarkPercentage(entry.percentage)}`;
+    return entry.label;
   }
 
   async function deliverMarkdownExport(
@@ -5149,14 +5390,14 @@
   }
 
   async function exportBookmarks(copy = false): Promise<void> {
-    if (!bookmarks.length || exporting) return;
+    if (!filteredBookmarks.length || exporting) return;
     bookmarkExportMessage = '';
     bookmarkExportFallback = '';
     exporting = true;
     const panelGeneration = bookmarksPanelGeneration;
     const targetBookId = bookId;
     const cleanExportTitle = title.replace(/\s+/g, ' ').trim() || 'Book';
-    const markdown = bookmarksMarkdown(title, bookmarks, {
+    const markdown = bookmarksMarkdown(title, filteredBookmarks, {
       locale: getResolvedLocale(),
       heading: t('reader.bookmarks.markdownHeading', { title: cleanExportTitle }),
       author: resolvedBookAuthor,
@@ -5167,6 +5408,7 @@
       seriesLine: resolvedBookSeries
         ? t('reader.annotations.markdownSeries', { series: resolvedBookSeries })
         : undefined,
+      sortOrder: bookmarkSortOrder,
       bookmarksHeading: t('reader.bookmarks.listTitle'),
       resolveBookmarkChapter: resolveBookmarkChapterForExport,
     });
@@ -6717,7 +6959,7 @@
     let virtualScrollHeight = 0;
     if (candidate === tocScrollContainer && tocVirtualized) {
       virtualScrollHeight = tocListOffsetTop + tocVirtualLayout.totalHeight;
-    } else if (candidate === bookmarksScrollContainer && bookmarks.length > 0) {
+    } else if (candidate === bookmarksScrollContainer && filteredBookmarks.length > 0) {
       virtualScrollHeight = bookmarksListOffsetTop + bookmarkVirtualLayout.totalHeight;
     } else if (candidate === annotationsScrollContainer && filteredAnnotations.length > 0) {
       virtualScrollHeight = annotationsListOffsetTop + annotationVirtualLayout.totalHeight;
@@ -6929,11 +7171,11 @@
         if (
           modal.panel === bookmarksPanel &&
           event.shiftKey &&
-          bookmarks.length > 0 &&
+          filteredBookmarks.length > 0 &&
           locationHistory.length === 0
         ) {
           event.preventDefault();
-          void focusBookmarkCardBoundaryControl(bookmarks.length - 1, 'last');
+          void focusBookmarkCardBoundaryControl(filteredBookmarks.length - 1, 'last');
           return;
         }
         if (modal.panel === annotationsPanel && event.shiftKey && filteredAnnotations.length > 0) {
@@ -8644,17 +8886,25 @@
                   class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                   type="button"
                   onclick={() => void exportBookmarks()}
-                  disabled={bookmarks.length === 0 || exporting}
+                  disabled={filteredBookmarks.length === 0 || exporting}
                 >
-                  {t('reader.annotations.exportMarkdown')}
+                  {bookmarkFiltersActive
+                    ? t('reader.annotations.exportFilteredMarkdown', {
+                        count: filteredBookmarks.length,
+                      })
+                    : t('reader.annotations.exportMarkdown')}
                 </button>
                 <button
                   class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                   type="button"
                   onclick={() => void exportBookmarks(true)}
-                  disabled={bookmarks.length === 0 || exporting}
+                  disabled={filteredBookmarks.length === 0 || exporting}
                 >
-                  {t('reader.annotations.copyMarkdown')}
+                  {bookmarkFiltersActive
+                    ? t('reader.annotations.copyFilteredMarkdown', {
+                        count: filteredBookmarks.length,
+                      })
+                    : t('reader.annotations.copyMarkdown')}
                 </button>
               </div>
               <p class="break-words text-sm" role="status">{bookmarkExportMessage}</p>
@@ -8668,102 +8918,206 @@
               {#if bookmarks.length === 0}
                 <p class="mt-2 text-sm">{t('reader.bookmarks.empty')}</p>
               {:else}
-                <ul
-                  bind:this={bookmarksListElement}
-                  class="mt-2 grid min-w-0 grid-cols-1 list-none gap-2 p-0"
-                  onfocusout={handleBookmarksFocusOut}
-                >
-                  {#each bookmarkSegments as segment (segment.key)}
-                    {#if segment.kind === 'spacer'}
-                      <li
-                        aria-hidden="true"
-                        data-virtual-spacer="bookmarks"
-                        style:height={`${segment.height}px`}
-                      ></li>
-                    {:else}
-                      {@const bookmark = segment.item}
-                      {@const index = segment.index}
-                      <li
-                        use:observeBookmarkCard={bookmark.id}
-                        class="min-w-0 rounded-lg preset-tonal-surface preset-outlined-surface-300-700 p-2"
-                        aria-setsize={bookmarks.length}
-                        aria-posinset={index + 1}
-                        data-bookmark-index={index}
+                <div class="mt-3 grid min-w-0 gap-2">
+                  <label class="sr-only" for="reader-bookmarks-search">
+                    {t('reader.bookmarks.searchLabel')}
+                  </label>
+                  <input
+                    id="reader-bookmarks-search"
+                    class="input min-h-11 w-full"
+                    type="search"
+                    data-reader-focus="bookmark-search"
+                    bind:value={bookmarkSearchQuery}
+                    oninput={resetBookmarksListScroll}
+                    placeholder={t('reader.bookmarks.searchPlaceholder')}
+                    autocomplete="off"
+                  />
+                  <div class="reader-bookmarks-filters">
+                    <label class="label">
+                      <span class="label-text text-xs">{t('reader.annotations.sortLabel')}</span>
+                      <select
+                        class="select min-h-11"
+                        aria-label={t('reader.annotations.sortLabel')}
+                        value={bookmarkSortOrder}
+                        onchange={(event) => {
+                          bookmarkSortOrder = event.currentTarget.value as AnnotationSortOrder;
+                          resetBookmarksListScroll();
+                        }}
                       >
-                        {#if editingBookmarkId === bookmark.id}
-                          <form
-                            class="responsive-input-row"
-                            onsubmit={(event) => {
-                              event.preventDefault();
-                              saveBookmarkName(bookmark);
-                            }}
-                          >
-                            <input
-                              class="input min-w-[min(100%,8rem)] flex-1"
-                              aria-label={t('reader.bookmarks.nameAriaLabel')}
-                              data-reader-focus="bookmark-editor"
-                              data-reader-focus-id={bookmark.id}
-                              bind:value={bookmarkDraft}
-                            />
-                            <div class="flex flex-wrap gap-2">
-                              <button
-                                class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
-                                type="submit"
-                              >
-                                {t('common.save')}
-                              </button>
-                              <button
-                                class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                                type="button"
-                                onclick={() => cancelBookmarkEdit(bookmark)}
-                              >
-                                {t('common.cancel')}
-                              </button>
-                            </div>
-                          </form>
-                        {:else}
-                          <div class="flex flex-wrap items-center gap-2">
-                            <button
-                              class="btn btn-multiline preset-tonal-surface min-w-[min(100%,8rem)] flex-1 justify-start whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left text-sm font-medium"
-                              type="button"
-                              data-reader-focus="bookmark-location"
-                              data-reader-focus-id={bookmark.id}
-                              onclick={() => void returnToLocation(bookmark)}
+                        <option value="reading">{t('reader.annotations.sortReadingOrder')}</option>
+                        <option value="newest">{t('reader.annotations.sortNewest')}</option>
+                      </select>
+                    </label>
+                    <label class="label">
+                      <span class="label-text text-xs">
+                        {t('reader.annotations.chapterFilterLabel')}
+                      </span>
+                      <select
+                        class="select min-h-11"
+                        aria-label={t('reader.annotations.chapterFilterLabel')}
+                        value={activeBookmarkChapterFilter}
+                        onchange={(event) => {
+                          bookmarkChapterFilter = event.currentTarget.value;
+                          resetBookmarksListScroll();
+                        }}
+                      >
+                        <option value="">{t('reader.annotations.allChapters')}</option>
+                        {#each bookmarkChapterOptions as chapterOption (chapterOption)}
+                          <option value={chapterOption}>{chapterOption}</option>
+                        {/each}
+                      </select>
+                    </label>
+                  </div>
+                  {#if bookmarkFiltersActive}
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <p class="break-words text-xs" role="status">
+                        {t('reader.annotations.filteredCount', {
+                          visible: filteredBookmarks.length,
+                          total: bookmarks.length,
+                        })}
+                      </p>
+                      <button
+                        class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                        type="button"
+                        onclick={() => clearBookmarkFilters(true)}
+                      >
+                        {t('reader.annotations.clearFilters')}
+                      </button>
+                    </div>
+                  {/if}
+                </div>
+                {#if filteredBookmarks.length === 0}
+                  <p class="mt-3 text-sm">{t('reader.bookmarks.noMatches')}</p>
+                {:else}
+                  <ul
+                    bind:this={bookmarksListElement}
+                    class="mt-3 grid min-w-0 grid-cols-1 list-none gap-2.5 p-0"
+                    onfocusout={handleBookmarksFocusOut}
+                  >
+                    {#each bookmarkSegments as segment (segment.key)}
+                      {#if segment.kind === 'spacer'}
+                        <li
+                          aria-hidden="true"
+                          data-virtual-spacer="bookmarks"
+                          style:height={`${segment.height}px`}
+                        ></li>
+                      {:else}
+                        {@const bookmark = segment.item}
+                        {@const index = segment.index}
+                        {@const isCurrentPageBookmark = visibleBookmarks.some(
+                          (entry) => entry.id === bookmark.id,
+                        )}
+                        {@const isCustomName = hasCustomBookmarkLabel(
+                          bookmark,
+                          t('reader.bookmarks.currentPage'),
+                        )}
+                        <li
+                          use:observeBookmarkCard={bookmark.id}
+                          class="min-w-0 rounded-lg preset-tonal-surface p-2.5 {isCurrentPageBookmark
+                            ? 'active-mode'
+                            : 'preset-outlined-surface-300-700'}"
+                          aria-setsize={filteredBookmarks.length}
+                          aria-posinset={index + 1}
+                          data-bookmark-index={index}
+                        >
+                          {#if editingBookmarkId === bookmark.id}
+                            <form
+                              class="responsive-input-row"
+                              onsubmit={(event) => {
+                                event.preventDefault();
+                                saveBookmarkName(bookmark);
+                              }}
                             >
-                              {bookmark.label}
-                            </button>
-                            <div class="ml-auto flex shrink-0 items-center gap-2">
-                              <button
-                                class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
-                                type="button"
-                                aria-label={t('reader.bookmarks.renameAriaLabel', {
-                                  label: bookmark.label,
-                                })}
-                                data-reader-focus="bookmark-rename"
+                              <input
+                                class="input min-w-[min(100%,8rem)] flex-1"
+                                aria-label={t('reader.bookmarks.nameAriaLabel')}
+                                data-reader-focus="bookmark-editor"
                                 data-reader-focus-id={bookmark.id}
-                                onclick={() => startBookmarkEdit(bookmark)}
-                              >
-                                <span aria-hidden="true">✎</span>
-                              </button>
+                                bind:value={bookmarkDraft}
+                              />
+                              <div class="flex flex-wrap gap-2">
+                                <button
+                                  class="btn btn-sm btn-multiline preset-tonal-surface active-mode"
+                                  type="submit"
+                                >
+                                  {t('common.save')}
+                                </button>
+                                <button
+                                  class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
+                                  type="button"
+                                  onclick={() => cancelBookmarkEdit(bookmark)}
+                                >
+                                  {t('common.cancel')}
+                                </button>
+                              </div>
+                            </form>
+                          {:else}
+                            <div class="flex items-start gap-2">
                               <button
-                                class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
+                                class="btn btn-multiline preset-tonal-surface min-w-0 flex-1 flex-col items-stretch justify-start gap-1 whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left"
                                 type="button"
-                                aria-label={t('reader.bookmarks.deleteAriaLabel', {
-                                  label: bookmark.label,
-                                })}
-                                data-reader-focus="bookmark-delete"
+                                data-reader-focus="bookmark-location"
                                 data-reader-focus-id={bookmark.id}
-                                onclick={() => deleteBookmark(bookmark)}
+                                onclick={() => void returnToLocation(bookmark)}
                               >
-                                <span aria-hidden="true">×</span>
+                                <span
+                                  class="flex w-full items-baseline justify-between gap-2 text-sm font-semibold"
+                                >
+                                  <span class="min-w-0 break-words">
+                                    {bookmarkCardHeading(bookmark)}
+                                  </span>
+                                  <span
+                                    class="shrink-0 text-xs font-medium tabular-nums opacity-80"
+                                  >
+                                    {formatBookmarkPercentage(bookmark.percentage)}
+                                  </span>
+                                </span>
+                                {#if isCustomName && bookmark.chapter}
+                                  <span class="block w-full break-words text-sm font-bold">
+                                    {bookmark.label}
+                                  </span>
+                                {/if}
+                                {#if bookmark.excerpt}
+                                  <span
+                                    class="line-clamp-2 w-full break-words text-sm font-normal italic opacity-85"
+                                  >
+                                    “{bookmark.excerpt}”
+                                  </span>
+                                {/if}
                               </button>
+                              <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+                                <button
+                                  class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
+                                  type="button"
+                                  aria-label={t('reader.bookmarks.renameAriaLabel', {
+                                    label: bookmark.label,
+                                  })}
+                                  data-reader-focus="bookmark-rename"
+                                  data-reader-focus-id={bookmark.id}
+                                  onclick={() => startBookmarkEdit(bookmark)}
+                                >
+                                  <span aria-hidden="true">✎</span>
+                                </button>
+                                <button
+                                  class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 h-11 w-11 shrink-0 p-0"
+                                  type="button"
+                                  aria-label={t('reader.bookmarks.deleteAriaLabel', {
+                                    label: bookmark.label,
+                                  })}
+                                  data-reader-focus="bookmark-delete"
+                                  data-reader-focus-id={bookmark.id}
+                                  onclick={() => deleteBookmark(bookmark)}
+                                >
+                                  <span aria-hidden="true">×</span>
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        {/if}
-                      </li>
-                    {/if}
-                  {/each}
-                </ul>
+                          {/if}
+                        </li>
+                      {/if}
+                    {/each}
+                  </ul>
+                {/if}
               {/if}
             </section>
 
@@ -8777,15 +9131,15 @@
               {#if locationHistory.length === 0}
                 <p class="mt-2 text-sm">{t('reader.bookmarks.recentEmpty')}</p>
               {:else}
-                <ul class="mt-2 grid min-w-0 grid-cols-1 list-none gap-1 p-0">
+                <ul class="mt-2 grid min-w-0 grid-cols-1 list-none gap-1.5 p-0">
                   {#each locationHistory as entry (entry.id + entry.savedAt)}
                     <li class="min-w-0">
                       <button
-                        class="btn btn-multiline preset-tonal-surface min-w-0 w-full justify-start whitespace-normal text-left text-sm"
+                        class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full justify-start whitespace-normal text-left text-sm tabular-nums"
                         type="button"
                         onclick={() => void returnToLocation(entry)}
                       >
-                        {entry.label}
+                        {recentLocationDisplayLabel(entry)}
                       </button>
                     </li>
                   {/each}
@@ -9454,43 +9808,60 @@
     >
       <div
         bind:this={syncConfirmationPanel}
-        class="card preset-filled-surface-50-950 preset-outlined-surface-300-700 max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 shadow-xl"
+        class="reader-alert-card card preset-filled-surface-50-950 preset-outlined-surface-300-700 flex max-h-full min-w-0 w-full max-w-sm flex-col overflow-hidden shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-sync-confirm-title"
         aria-describedby="reader-sync-confirm-description"
         tabindex="-1"
-        onkeydown={(event) =>
-          trapModalKeydown(event, syncConfirmationPanel!, () => closeSyncConfirmation())}
+        onkeydown={(event) => {
+          trapModalKeydown(event, syncConfirmationPanel!, () => closeSyncConfirmation());
+          forwardDialogScrollKey(event, syncConfirmationBody);
+        }}
         transition:fly={{ y: 12, duration: 150 }}
       >
-        <h2 id="reader-sync-confirm-title" class="break-words font-serif text-xl">
-          {t('reader.sync.confirmTitle')}
-        </h2>
-        <p
-          id="reader-sync-confirm-description"
-          class="mt-3 break-words text-sm text-surface-700-300"
+        <div class="reader-alert-header shrink-0">
+          <h2
+            id="reader-sync-confirm-title"
+            class="min-w-0 font-serif text-xl [overflow-wrap:anywhere]"
+          >
+            {t('reader.sync.confirmTitle')}
+          </h2>
+        </div>
+        <div
+          bind:this={syncConfirmationBody}
+          class="reader-alert-body relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          use:observeScrollableRegion={{ labelledBy: 'reader-sync-confirm-title' }}
         >
-          {t('reader.sync.confirmDescription')}
-        </p>
-        <div class="mt-5 flex flex-wrap justify-end gap-2">
-          <button
-            class="btn btn-multiline min-h-11 preset-tonal-surface"
-            type="button"
-            onclick={() => {
-              if (returnStack.length > 0) stayAtCurrentLocation();
-              closeSyncConfirmation();
-            }}
+          <div class="reader-alert-content min-w-0">
+            <p
+              id="reader-sync-confirm-description"
+              class="min-w-0 text-sm text-surface-700-300 [overflow-wrap:anywhere]"
+            >
+              {t('reader.sync.confirmDescription')}
+            </p>
+          </div>
+          <div
+            class="reader-alert-footer preset-filled-surface-50-950 flex flex-wrap justify-end gap-2"
           >
-            {t('reader.sync.stayHere')}
-          </button>
-          <button
-            class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-            type="button"
-            onclick={() => void confirmSyncLocation()}
-          >
-            {t('reader.sync.goToLatest')}
-          </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-tonal-surface"
+              type="button"
+              onclick={() => {
+                if (returnStack.length > 0) stayAtCurrentLocation();
+                closeSyncConfirmation();
+              }}
+            >
+              {t('reader.sync.stayHere')}
+            </button>
+            <button
+              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              type="button"
+              onclick={() => void confirmSyncLocation()}
+            >
+              {t('reader.sync.goToLatest')}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -9564,55 +9935,68 @@
     >
       <div
         bind:this={errorPanel}
-        class="card preset-tonal-error max-h-[calc(100dvh-2rem)] min-w-0 w-full max-w-sm overflow-auto p-5 text-center shadow-xl"
+        class="reader-alert-card card preset-tonal-error flex max-h-full min-w-0 w-full max-w-sm flex-col overflow-hidden text-center shadow-xl"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="reader-error-title"
         aria-describedby="reader-error-description"
         tabindex="-1"
-        onkeydown={(event) => trapModalKeydown(event, errorPanel!, handleErrorDialogClose)}
+        onkeydown={(event) => {
+          trapModalKeydown(event, errorPanel!, handleErrorDialogClose);
+          forwardDialogScrollKey(event, errorPanelBody);
+        }}
         transition:fly={{ y: 12, duration: 150 }}
       >
-        <h2 id="reader-error-title" class="break-words font-serif text-xl">
-          {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
-        </h2>
-        <p
-          id="reader-error-description"
-          class="mt-3 break-words text-sm"
-          aria-live="polite"
-          aria-atomic="true"
+        <div class="reader-alert-header shrink-0">
+          <h2 id="reader-error-title" class="min-w-0 font-serif text-xl [overflow-wrap:anywhere]">
+            {startupOpenFailed ? t('reader.error.unableToOpen') : t('reader.error.readerProblem')}
+          </h2>
+        </div>
+        <div
+          bind:this={errorPanelBody}
+          class="reader-alert-body relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+          use:observeScrollableRegion={{ labelledBy: 'reader-error-title' }}
         >
-          {error}
-        </p>
-        <div class="mt-5 flex flex-wrap justify-center gap-3">
-          {#if canDismissError()}
-            <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-              type="button"
-              onclick={dismissError}
+          <div class="reader-alert-content min-w-0">
+            <p
+              id="reader-error-description"
+              class="min-w-0 text-sm [overflow-wrap:anywhere]"
+              aria-live="polite"
+              aria-atomic="true"
             >
-              {t('common.dismiss')}
-            </button>
-          {/if}
-          {#if startupOpenFailed && onRetryDownload}
+              {error}
+            </p>
+          </div>
+          <div class="reader-alert-footer preset-tonal-error flex flex-wrap justify-center gap-3">
+            {#if canDismissError()}
+              <button
+                class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+                type="button"
+                onclick={dismissError}
+              >
+                {t('common.dismiss')}
+              </button>
+            {/if}
+            {#if startupOpenFailed && onRetryDownload}
+              <button
+                class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+                type="button"
+                disabled={retryingReader}
+                onclick={() => void retryReaderOpen()}
+              >
+                {retryingReader
+                  ? t('reader.error.retryingDownload')
+                  : t('reader.error.retryDownload')}
+              </button>
+            {/if}
             <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
+              class="btn btn-multiline min-h-11 preset-filled-error-500"
               type="button"
-              disabled={retryingReader}
-              onclick={() => void retryReaderOpen()}
+              onclick={requestBack}
             >
-              {retryingReader
-                ? t('reader.error.retryingDownload')
-                : t('reader.error.retryDownload')}
+              {t('common.back')}
             </button>
-          {/if}
-          <button
-            class="btn btn-multiline min-h-11 preset-filled-error-500"
-            type="button"
-            onclick={requestBack}
-          >
-            {t('common.back')}
-          </button>
+          </div>
         </div>
       </div>
     </div>
@@ -10273,8 +10657,114 @@
   }
 
   .reader-alert-backdrop {
-    padding: max(1rem, var(--reader-inset-top)) var(--reader-safe-right) var(--reader-safe-bottom)
-      var(--reader-safe-left);
+    grid-template-rows: minmax(0, 1fr);
+    padding: max(16px, var(--reader-inset-top)) max(16px, var(--reader-inset-right))
+      max(16px, var(--reader-inset-bottom)) max(16px, var(--reader-inset-left));
+  }
+
+  .reader-alert-card {
+    max-height: 88vh;
+    max-height: 88dvh;
+  }
+
+  .reader-alert-header {
+    padding: 20px 20px 12px;
+  }
+
+  .reader-alert-body {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-block: 8px;
+    border-bottom-left-radius: inherit;
+    border-bottom-right-radius: inherit;
+  }
+
+  .reader-alert-content {
+    padding: 0 20px 12px;
+  }
+
+  .reader-alert-footer {
+    position: sticky;
+    bottom: 0;
+    padding: 12px 20px 20px;
+  }
+
+  .reader-alert-body:global([data-scroll-fade-bottom='true']) .reader-alert-footer {
+    box-shadow: 0 -10px 10px -8px var(--scrollable-region-fade-color);
+  }
+
+  @media (max-width: 25rem) {
+    .reader-alert-backdrop {
+      padding-inline-start: max(12px, var(--reader-inset-left));
+      padding-inline-end: max(12px, var(--reader-inset-right));
+    }
+
+    .reader-alert-header {
+      padding: 16px 16px 10px;
+    }
+
+    .reader-alert-content {
+      padding: 0 16px 10px;
+    }
+
+    .reader-alert-footer {
+      position: static;
+      padding: 10px 16px 16px;
+      box-shadow: none;
+    }
+  }
+
+  @media (max-height: 30rem) {
+    .reader-alert-backdrop {
+      padding: max(6px, var(--reader-inset-top)) max(12px, var(--reader-inset-right))
+        max(6px, var(--reader-inset-bottom)) max(12px, var(--reader-inset-left));
+    }
+
+    .reader-alert-card {
+      max-height: 100%;
+    }
+
+    .reader-alert-header {
+      padding: 8px 16px;
+    }
+
+    .reader-alert-header :global(h2) {
+      font-size: 1.25rem;
+      line-height: 1.25;
+    }
+
+    .reader-alert-content {
+      padding: 0 16px 8px;
+    }
+
+    .reader-alert-footer {
+      padding: 8px 16px 12px;
+    }
+  }
+
+  @media (max-height: 24rem) {
+    .reader-alert-backdrop {
+      padding: max(4px, var(--reader-inset-top)) max(8px, var(--reader-inset-right))
+        max(4px, var(--reader-inset-bottom)) max(8px, var(--reader-inset-left));
+    }
+
+    .reader-alert-card {
+      max-height: 100%;
+    }
+
+    .reader-alert-header {
+      padding: 6px 12px;
+    }
+
+    .reader-alert-content {
+      padding: 0 12px 8px;
+    }
+
+    .reader-alert-footer {
+      position: static;
+      padding: 8px 12px 12px;
+      box-shadow: none;
+    }
   }
 
   .reader-progress {
@@ -10335,19 +10825,24 @@
     font-weight: 600;
   }
 
-  .reader-annotations-filters {
+  .reader-annotations-filters,
+  .reader-bookmarks-filters {
     display: grid;
     gap: 0.5rem;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
   }
 
-  #reader-annotations :global(.label) {
+  #reader-annotations :global(.label),
+  #reader-bookmarks :global(.label) {
     min-width: 0;
   }
 
   #reader-annotations :global(.select),
   #reader-annotations :global(.input),
-  #reader-annotations :global(.textarea) {
+  #reader-annotations :global(.textarea),
+  #reader-bookmarks :global(.select),
+  #reader-bookmarks :global(.input),
+  #reader-bookmarks :global(.textarea) {
     width: 100%;
     min-width: 0;
     max-width: 100%;

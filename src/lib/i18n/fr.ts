@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const fr: PartialMessages = {
-  'settings.notesBackupTitle': 'Sauvegarde des notes de lecture',
+  'settings.notesBackupTitle': 'Sauvegarde des notes et de la progression',
   'settings.notesBackupDescription':
-    'Enregistrez les signets, surlignages et notes dans une sauvegarde JSON ou un fichier Markdown, ou copiez le JSON dans le presse-papiers. La restauration fusionne les modifications récentes et conserve les éléments enregistrés.',
+    'Enregistrez les signets, surlignages, notes et positions de lecture locales dans une sauvegarde JSON, ou exportez les notes en Markdown.',
   'notesBackup.exportJsonBackup': 'Exporter la sauvegarde JSON',
   'notesBackup.exportMarkdown': 'Exporter en Markdown',
   'notesBackup.exportBackupFirst': 'Exporter la sauvegarde d’abord',
@@ -37,6 +37,21 @@ export const fr: PartialMessages = {
     'Signets et notes restaurés pour {count} livre ({skipped} non synchronisés ignorés).',
   'notesBackup.restoredWithSkippedOther':
     'Signets et notes restaurés pour {count} livres ({skipped} non synchronisés ignorés).',
+  'notesBackup.summaryHeadingBooksOnlyOne': '{count} livre restauré',
+  'notesBackup.summaryHeadingBooksOnlyOther': '{count} livres restaurés',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '{books} livre et {positions} position de lecture restaurés',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '{books} livre et {positions} positions de lecture restaurés',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '{books} livres et {positions} position de lecture restaurés',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '{books} livres et {positions} positions de lecture restaurés',
+  'notesBackup.summarySkippedOne': '{count} entrée ignorée',
+  'notesBackup.summarySkippedOther': '{count} entrées ignorées',
+  'notesBackup.summaryNoteCountOne': '{count} note',
+  'notesBackup.summaryNoteCountOther': '{count} notes',
+  'notesBackup.summaryMoreBooks': '+{count} de plus',
   'notesBackup.confirmMismatchTitle': 'Restaurer une sauvegarde d’un autre serveur ou compte ?',
   'notesBackup.confirmMismatchBody':
     'Cette sauvegarde a été exportée depuis un autre compte ou une autre adresse de serveur Kavita. Les livres correspondants de votre bibliothèque actuelle peuvent tout de même être restaurés.',
@@ -788,6 +803,9 @@ export const fr: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Vos pages récentes apparaîtront ici.',
   'reader.bookmarks.currentPage': 'page actuelle',
   'reader.bookmarks.markdownHeading': 'Marque-pages pour {title}',
+  'reader.bookmarks.searchLabel': 'Rechercher des marque-pages',
+  'reader.bookmarks.searchPlaceholder': 'Rechercher des marque-pages, extraits ou chapitres',
+  'reader.bookmarks.noMatches': 'Aucun marque-page ne correspond à vos filtres.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Surlignages et notes',

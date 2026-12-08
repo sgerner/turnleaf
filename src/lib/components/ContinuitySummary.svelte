@@ -55,26 +55,43 @@
   });
 </script>
 
-<dl data-continuity-summary class="mt-1 grid gap-1.5 rounded-xl preset-tonal-surface p-3 text-xs">
-  <div class="grid gap-0.5">
-    <dt class="text-surface-600-400">{t('continuity.detail.server')}</dt>
-    <dd class="break-url font-medium text-surface-950-50">{baseUrl}</dd>
+<dl
+  data-continuity-summary
+  class="mt-1 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 rounded-xl preset-tonal-surface p-3 text-xs [overflow-wrap:anywhere]"
+>
+  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
+    <dt class="min-w-0 text-surface-600-400 [overflow-wrap:anywhere]">
+      {t('continuity.detail.server')}
+    </dt>
+    <dd class="break-url min-w-0 font-medium text-surface-950-50 [overflow-wrap:anywhere]">
+      {baseUrl}
+    </dd>
   </div>
-  <div class="grid gap-0.5">
-    <dt class="text-surface-600-400">{t('continuity.detail.account')}</dt>
-    <dd class="break-words font-medium text-surface-950-50">
+  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
+    <dt class="min-w-0 text-surface-600-400 [overflow-wrap:anywhere]">
+      {t('continuity.detail.account')}
+    </dt>
+    <dd class="min-w-0 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]">
       {accountUsername?.trim() || t('continuity.detail.accountUnverified')}
     </dd>
   </div>
   {#if formattedLibraries}
-    <div class="grid gap-0.5">
-      <dt class="text-surface-600-400">{t('continuity.detail.libraries')}</dt>
-      <dd class="break-words font-medium text-surface-950-50">{formattedLibraries}</dd>
+    <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
+      <dt class="min-w-0 text-surface-600-400 [overflow-wrap:anywhere]">
+        {t('continuity.detail.libraries')}
+      </dt>
+      <dd class="min-w-0 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]">
+        {formattedLibraries}
+      </dd>
     </div>
   {/if}
-  <div class="grid gap-0.5">
-    <dt class="text-surface-600-400">{t('continuity.detail.localData')}</dt>
-    <dd class="break-words font-medium tabular-nums text-surface-950-50">
+  <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5">
+    <dt class="min-w-0 text-surface-600-400 [overflow-wrap:anywhere]">
+      {t('continuity.detail.localData')}
+    </dt>
+    <dd
+      class="min-w-0 break-words font-medium tabular-nums text-surface-950-50 [overflow-wrap:anywhere]"
+    >
       {formattedLocalCounts}
     </dd>
   </div>

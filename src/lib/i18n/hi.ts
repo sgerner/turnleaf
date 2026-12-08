@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const hi: PartialMessages = {
-  'settings.notesBackupTitle': 'पठन नोट्स का बैकअप',
+  'settings.notesBackupTitle': 'पठन नोट्स और प्रगति का बैकअप',
   'settings.notesBackupDescription':
-    'बुकमार्क, हाइलाइट और नोट्स को JSON बैकअप या Markdown फ़ाइल में सहेजें, या JSON क्लिपबोर्ड पर कॉपी करें। पुनर्स्थापना नए बदलावों को मिलाती है और सहेजी गई प्रविष्टियाँ बनाए रखती है।',
+    'बुकमार्क, हाइलाइट, नोट्स और स्थानीय पठन स्थितियों को JSON बैकअप में सहेजें, या नोट्स को Markdown के रूप में निर्यात करें।',
   'notesBackup.exportJsonBackup': 'JSON बैकअप निर्यात करें',
   'notesBackup.exportMarkdown': 'Markdown निर्यात करें',
   'notesBackup.exportBackupFirst': 'पहले बैकअप निर्यात करें',
@@ -34,6 +34,21 @@ export const hi: PartialMessages = {
     '{count} पुस्तक के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
   'notesBackup.restoredWithSkippedOther':
     '{count} पुस्तकों के बुकमार्क और नोट्स पुनर्स्थापित किए गए ({skipped} असिंक की गईं छोड़ी गईं)।',
+  'notesBackup.summaryHeadingBooksOnlyOne': '{count} पुस्तक पुनर्स्थापित की गई',
+  'notesBackup.summaryHeadingBooksOnlyOther': '{count} पुस्तकें पुनर्स्थापित की गईं',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '{books} पुस्तक और {positions} पठन स्थिति पुनर्स्थापित की गई',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '{books} पुस्तक और {positions} पठन स्थितियाँ पुनर्स्थापित की गईं',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '{books} पुस्तकें और {positions} पठन स्थिति पुनर्स्थापित की गईं',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '{books} पुस्तकें और {positions} पठन स्थितियाँ पुनर्स्थापित की गईं',
+  'notesBackup.summarySkippedOne': '{count} प्रविष्टि छोड़ी गई',
+  'notesBackup.summarySkippedOther': '{count} प्रविष्टियाँ छोड़ी गईं',
+  'notesBackup.summaryNoteCountOne': '{count} नोट',
+  'notesBackup.summaryNoteCountOther': '{count} नोट्स',
+  'notesBackup.summaryMoreBooks': '+{count} और',
   'notesBackup.confirmMismatchTitle': 'किसी दूसरे सर्वर या खाते का बैकअप पुनर्स्थापित करें?',
   'notesBackup.confirmMismatchBody':
     'यह बैकअप किसी दूसरे Kavita खाते या सर्वर पते से निर्यात किया गया था। आपकी वर्तमान लाइब्रेरी में मेल खाने वाली पुस्तकें फिर भी पुनर्स्थापित की जा सकती हैं।',
@@ -740,6 +755,9 @@ export const hi: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'हाल के पृष्ठ परिवर्तन यहां दिखाई देंगे।',
   'reader.bookmarks.currentPage': 'वर्तमान पृष्ठ',
   'reader.bookmarks.markdownHeading': '{title} के बुकमार्क',
+  'reader.bookmarks.searchLabel': 'बुकमार्क खोजें',
+  'reader.bookmarks.searchPlaceholder': 'बुकमार्क, अंश या अध्याय खोजें',
+  'reader.bookmarks.noMatches': 'आपके फ़िल्टर से कोई बुकमार्क मेल नहीं खाता।',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'हाइलाइट और नोट्स',

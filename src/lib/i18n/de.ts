@@ -1,9 +1,9 @@
 import type { PartialMessages } from './en';
 
 export const de: PartialMessages = {
-  'settings.notesBackupTitle': 'Sicherung für Lesenotizen',
+  'settings.notesBackupTitle': 'Sicherung für Lesenotizen & Fortschritt',
   'settings.notesBackupDescription':
-    'Speichere Lesezeichen, Markierungen und Notizen als JSON-Sicherung oder Markdown-Datei oder kopiere JSON in die Zwischenablage. Beim Wiederherstellen werden neuere Bearbeitungen übernommen und gespeicherte Einträge beibehalten.',
+    'Speichere Lesezeichen, Markierungen, Notizen und lokale Lesepositionen als JSON-Sicherung oder exportiere Notizen als Markdown.',
   'notesBackup.exportJsonBackup': 'JSON-Sicherung exportieren',
   'notesBackup.exportMarkdown': 'Markdown exportieren',
   'notesBackup.exportBackupFirst': 'Zuerst Sicherung exportieren',
@@ -36,6 +36,21 @@ export const de: PartialMessages = {
     'Lesezeichen und Notizen für {count} Buch wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
   'notesBackup.restoredWithSkippedOther':
     'Lesezeichen und Notizen für {count} Bücher wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.summaryHeadingBooksOnlyOne': '{count} Buch wiederhergestellt',
+  'notesBackup.summaryHeadingBooksOnlyOther': '{count} Bücher wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
+    '{books} Buch und {positions} Leseposition wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOneBookOtherPos':
+    '{books} Buch und {positions} Lesepositionen wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOnePos':
+    '{books} Bücher und {positions} Leseposition wiederhergestellt',
+  'notesBackup.summaryHeadingWithPositionsOtherBookOtherPos':
+    '{books} Bücher und {positions} Lesepositionen wiederhergestellt',
+  'notesBackup.summarySkippedOne': '{count} Eintrag übersprungen',
+  'notesBackup.summarySkippedOther': '{count} Einträge übersprungen',
+  'notesBackup.summaryNoteCountOne': '{count} Notiz',
+  'notesBackup.summaryNoteCountOther': '{count} Notizen',
+  'notesBackup.summaryMoreBooks': '+{count} weitere',
   'notesBackup.confirmMismatchTitle':
     'Sicherung von einem anderen Server oder Konto wiederherstellen?',
   'notesBackup.confirmMismatchBody':
@@ -793,6 +808,9 @@ export const de: PartialMessages = {
   'reader.bookmarks.recentEmpty': 'Kürzlich gelesene Seiten erscheinen hier.',
   'reader.bookmarks.currentPage': 'aktuelle Seite',
   'reader.bookmarks.markdownHeading': 'Lesezeichen zu {title}',
+  'reader.bookmarks.searchLabel': 'Lesezeichen durchsuchen',
+  'reader.bookmarks.searchPlaceholder': 'Lesezeichen, Auszüge oder Kapitel durchsuchen',
+  'reader.bookmarks.noMatches': 'Keine Lesezeichen entsprechen deinen Filtern.',
 
   // Reader highlights & notes panel
   'reader.annotations.title': 'Markierungen und Notizen',
