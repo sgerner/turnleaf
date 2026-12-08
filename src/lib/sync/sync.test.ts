@@ -1081,3 +1081,137 @@ it('fences rekeyUnconfirmedUploads behind SyncStorageEpoch and supports cycle-sa
   );
   expect(unconfirmedUploads.getUnconfirmedUpload('primary', 'primary:1:10:503')).toBeUndefined();
 });
+
+it('persists conflict holds in sync_queue before deleting unconfirmed uploads and keeps uploads paused across restart and page turns', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+
+  const remoteAhead = {
+    libraryId: heldBook.libraryId,
+    seriesId: heldBook.seriesId,
+    volumeId: heldBook.volumeId,
+    chapterId: heldBook.chapterId,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const client = {
+    getProgress: vi.fn().mockResolvedValue(remoteAhead),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  const events: string[] = [];
+  const realMarkHold = database.markSyncConflictHold;
+  const realDeleteUnconfirmed = unconfirmedUploads.deleteUnconfirmedUpload;
+  vi.spyOn(database, 'markSyncConflictHold').mockImplementation(async (...args) => {
+    events.push('markSyncConflictHold');
+    return realMarkHold(...args);
+  });
+  vi.spyOn(unconfirmedUploads, 'deleteUnconfirmedUpload').mockImplementation(async (...args) => {
+    events.push('deleteUnconfirmedUpload');
+    return realDeleteUnconfirmed(...args);
+  });
+
+  // Seed an unconfirmed upload intent to verify ordering
+  const pendingItem = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: pendingItem.revision,
+    updatedAt: pendingItem.updatedAt,
+    payload: pendingItem.payload,
+  });
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(events).toEqual(['markSyncConflictHold', 'deleteUnconfirmedUpload']);
+
+  // Turn pages while held and simulate a full app restart (vi.resetModules)
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/45)', '//body/p[45]', 0.45, 45);
+  vi.resetModules();
+  const restartedSync = await import('./sync');
+  const restartedDb = await import('../database/database');
+
+  client.getProgress.mockClear();
+  client.saveProgress.mockClear();
+
+  await expect(
+    restartedSync.flushProgress(client as never, heldBook.serverId),
+  ).resolves.toBeUndefined();
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(client.getProgress).not.toHaveBeenCalled();
+
+  const status = await restartedDb.getSyncStatus(heldBook.serverId);
+  expect(status.conflictCount).toBe(1);
+  expect(status.conflicts[0]?.bookId).toBe(heldBook.id);
+});
+
+it('leaves unconfirmed-uploads intact if persisting sync_queue conflict hold fails', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const pendingItem = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: pendingItem.revision,
+    updatedAt: pendingItem.updatedAt,
+    payload: pendingItem.payload,
+  });
+
+  const remoteAhead = {
+    libraryId: heldBook.libraryId,
+    seriesId: heldBook.seriesId,
+    volumeId: heldBook.volumeId,
+    chapterId: heldBook.chapterId,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const client = {
+    getProgress: vi.fn().mockResolvedValue(remoteAhead),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  vi.spyOn(database, 'markSyncConflictHold').mockRejectedValueOnce(
+    new Error('SQLITE_BUSY: database is locked'),
+  );
+
+  await expect(flushProgress(client as never, heldBook.serverId)).rejects.toThrow(
+    '1 reading progress item failed to sync.',
+  );
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  // unconfirmed-uploads record must remain intact so next flush repeats reconciliation
+  expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeDefined();
+
+  // Next flush succeeds in persisting the hold and only then deletes unconfirmed-uploads
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(1);
+});
