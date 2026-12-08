@@ -292,6 +292,17 @@ export function togglePageBookmark(
 ): StoredReaderLocation[] {
   const visible = new Set(findBookmarksInRange(bookmarks, current).map((bookmark) => bookmark.id));
   if (visible.size) return bookmarks.filter((bookmark) => !visible.has(bookmark.id));
-  const { cfi, href, percentage } = current;
-  return toggleBookmark(bookmarks, { cfi, href, percentage }, savedAt, currentPageLabel);
+  const { cfi, href, percentage, chapter, excerpt } = current;
+  return toggleBookmark(
+    bookmarks,
+    {
+      cfi,
+      href,
+      percentage,
+      ...(chapter !== undefined ? { chapter } : {}),
+      ...(excerpt !== undefined ? { excerpt } : {}),
+    },
+    savedAt,
+    currentPageLabel,
+  );
 }

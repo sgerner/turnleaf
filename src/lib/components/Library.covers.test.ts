@@ -183,6 +183,7 @@ vi.mock('../downloads/native-download', async (importOriginal) => {
     cleanupInterruptedEpubDownloads: vi.fn(async () => {}),
     deleteDownloadedEpub: vi.fn(async () => {}),
     downloadEpub: vi.fn(async () => ({ relativePath: 'books/book-1.epub', size: 1024 })),
+    getCoverCacheStorageBytes: vi.fn(async () => 0),
     listDownloadedEpubs: vi.fn(async () => null),
     verifyDownloadedEpub: vi.fn(async (path: string) => ({
       relativePath: path,

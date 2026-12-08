@@ -2246,7 +2246,6 @@ public class AppPrivateTransferPluginTest {
             assertTrue(closeEnospcOps.openFiles.isEmpty());
             assertFalse(closePartial.exists());
         }
-
         // 4. Simulated ENOSPC during cache export spool staging deletes partial spool and surfaces STORAGE_FULL.
         File cacheDir = temporaryFolder.newFolder("cache-enospc");
         StorageFailPosixOps spoolEnospcOps = new StorageFailPosixOps(

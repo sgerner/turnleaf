@@ -1386,10 +1386,10 @@ export const continueReadingNextVolume = (
     (button) => (button.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(`Open ${completedTitle},`)})
   );
   if (completedCardVisible) return false;
-  return Array.from(document.querySelectorAll('main button')).some((button) => {
-    const heading = button.querySelector('h2')?.textContent?.trim();
+  return Array.from(document.querySelectorAll('main [data-continue-reading]')).some((button) => {
+    const titleText = button.querySelector('[data-continue-title]')?.textContent?.trim();
     const text = button.textContent ?? '';
-    return heading === ${JSON.stringify(expectedNextTitle)} && text.includes('Next volume');
+    return titleText === ${JSON.stringify(expectedNextTitle)} && text.includes('Next volume');
   });
 })()`;
 

@@ -8,17 +8,20 @@ import {
   isAndroidReleaseWorkflowPath,
 } from './check-android-release-workflow.mjs';
 import {
+  ANDROID_RELEASE_ENVIRONMENT_NAME,
   BLOCK_SCALAR_NODE_TYPES,
   INLINE_SCALAR_NODE_TYPES,
   auditDuplicateMappingKeys,
   auditJobTimeoutMinutes,
   buildAliasContext,
   collectMappingEntries,
+  findAndroidSigningSecretRefs,
   getEntryLine,
   getNodeLine,
   isMappingNode,
   isMultilineScalar,
   isSequenceNode,
+  readJobEnvironmentName,
   unwrapNode,
 } from './workflow-yaml-ast.mjs';
 
@@ -1985,6 +1988,19 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
     for (const topEntry of topEntries) {
       if (topEntry.keyName === 'permissions') {
         auditPermissionsEntry(topEntry, aliasCtx, { isRoot: true });
+      } else if (topEntry.keyName === 'env' && !isActionManifest) {
+        const rawEnvNode = topEntry.valueWrapper?.children?.[0] ?? null;
+        for (const secretRef of findAndroidSigningSecretRefs(
+          rawEnvNode,
+          aliasCtx,
+          getEntryLine(topEntry),
+        )) {
+          violations.push({
+            filePath,
+            line: secretRef.line,
+            reason: `workflow-level env must not reference Android release signing secret "${secretRef.secretName}"; restrict signing secrets to build-release-apk in android-release.yml`,
+          });
+        }
       } else if (topEntry.keyName === 'concurrency' && !isActionManifest) {
         auditConcurrencyEntry(topEntry, aliasCtx, {
           isRoot: true,
@@ -2099,6 +2115,34 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
 
           auditJobTimeoutMinutes(jobEntry, jobFields, aliasCtx, filePath, violations, { jobLine });
 
+          const isAllowedSigningJob = isReleaseWorkflow && jobEntry.keyName === 'build-release-apk';
+          if (!isAllowedSigningJob) {
+            const jobEnvInfo = readJobEnvironmentName(
+              jobFields.find((candidate) => candidate.keyName === 'environment'),
+              aliasCtx,
+              jobLine,
+            );
+            if (jobEnvInfo.name === ANDROID_RELEASE_ENVIRONMENT_NAME) {
+              violations.push({
+                filePath,
+                line: jobEnvInfo.line,
+                reason: `job "${jobEntry.keyName}" must not target environment "${ANDROID_RELEASE_ENVIRONMENT_NAME}"; restrict the ${ANDROID_RELEASE_ENVIRONMENT_NAME} environment to build-release-apk in android-release.yml`,
+              });
+            }
+
+            for (const secretRef of findAndroidSigningSecretRefs(
+              rawJobNode,
+              aliasCtx,
+              jobOriginLine,
+            )) {
+              violations.push({
+                filePath,
+                line: secretRef.line,
+                reason: `job "${jobEntry.keyName}" must not reference Android release signing secret "${secretRef.secretName}"; restrict signing secrets to build-release-apk in android-release.yml`,
+              });
+            }
+          }
+
           for (const jobField of jobFields) {
             if (jobField.keyName === 'uses') {
               auditUsesEntry(jobField, aliasCtx, 'reusable-workflow');
@@ -2123,6 +2167,14 @@ export function auditWorkflowContent(content, filePath = '<workflow>', options =
         const runsFields = collectMappingEntries(unwrappedRuns.node, aliasCtx, runsOriginLine);
 
         auditDockerActionRuns(runsFields, aliasCtx, runsLine);
+
+        for (const secretRef of findAndroidSigningSecretRefs(rawRunsNode, aliasCtx, runsLine)) {
+          violations.push({
+            filePath,
+            line: secretRef.line,
+            reason: `action manifest must not reference Android release signing secret "${secretRef.secretName}"; restrict signing secrets to build-release-apk in android-release.yml`,
+          });
+        }
 
         for (const runsField of runsFields) {
           if (runsField.keyName === 'steps') {

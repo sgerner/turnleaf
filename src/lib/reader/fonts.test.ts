@@ -89,6 +89,19 @@ describe('reader bundled fonts', () => {
     expect(getReaderFontStack('accessible')).toContain("'Atkinson Hyperlegible'");
     expect(getReaderFontStack('dyslexic')).toContain("'OpenDyslexic'");
     expect(getReaderFontStack('publisher')).toBeNull();
+
+    const tcBook = getReaderFontStack('book', 'zh-Hant');
+    expect(tcBook).toContain("'Songti TC'");
+    expect(tcBook).toContain("'Noto Serif CJK TC'");
+    expect(tcBook!.indexOf("'Songti TC'")).toBeLessThan(tcBook!.indexOf("'Songti SC'"));
+
+    for (const preset of ['sans', 'accessible', 'dyslexic'] as const) {
+      const stack = getReaderFontStack(preset, 'zh-Hant');
+      expect(stack).toContain("'PingFang TC'");
+      expect(stack).toContain("'Noto Sans CJK TC'");
+      expect(stack!.indexOf("'PingFang TC'")).toBeLessThan(stack!.indexOf("'PingFang SC'"));
+    }
+    expect(getReaderFontStack('publisher', 'zh-Hant')).toBeNull();
   });
 
   it('loads only the requested family on demand and caches blob URLs across calls', async () => {

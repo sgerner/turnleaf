@@ -104,6 +104,7 @@
     getBookNoteMetadata,
     getBooks,
     getReadingState,
+    getReadingStatesForServer,
     getPreferences,
     getPreferencesByPrefix,
     getSeriesSyncState,
@@ -127,6 +128,7 @@
     ServerCasMismatchError,
     setPreference,
     type BookRecord,
+    type RestoredBackupBookSummary,
     type SeriesFingerprint,
     type ServerConfig,
     type SyncStatus,
@@ -154,12 +156,14 @@
     deleteDownloadedEpubs,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
+    getCoverCacheStorageBytes,
     listDownloadedEpubs,
     resolveCoverCacheKey,
     verifyDownloadedEpub,
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
+  import { formatBookFileSize } from '../library/book-size';
   import type { EpubDownloadSession } from '../downloads/download-session';
   import {
     READING_NOTE_PREFERENCE_PREFIXES,
@@ -326,6 +330,7 @@
   } from '../themes/themes';
   import {
     bookActionsLabel,
+    continueReadingLabel,
     distinctBookSeries,
     downloadProgressLabel,
     downloadProgressValueText,
@@ -625,6 +630,15 @@
         opener: HTMLElement | null;
         step?: 'initial' | 'confirm-reset' | undefined;
         error?: string | undefined;
+      }
+    | {
+        id: number;
+        kind: 'notes-backup-mismatch';
+        backup: ReadingNotesBackup;
+        session: NotesBackupSettingsSession;
+        fromPaste: boolean;
+        opener: HTMLElement | null;
+        error?: string | undefined;
       };
 
   let libraryConfirm = $state<LibraryConfirmation | null>(null);
@@ -885,8 +899,14 @@
   const shelfOptions = $derived.by(() => {
     const options: Array<{ key: string; label: string; count?: number }> = [
       { key: 'all', label: t('library.shelfAll') },
-      { key: 'want-to-read', label: t('library.shelfWantToRead') },
     ];
+    if (shelfCatalog.wantToReadBookCount > 0) {
+      options.push({
+        key: 'want-to-read',
+        label: t('library.shelfWantToRead'),
+        count: shelfCatalog.wantToReadBookCount,
+      });
+    }
     const knownLibraryIds = new Set(effectiveShelves.libraries.map((library) => library.id));
     for (const library of effectiveShelves.libraries) {
       const count = shelfCatalog.bookCountByLibraryId.get(library.id) ?? 0;
@@ -1037,17 +1057,17 @@
   );
   const activeChips = $derived.by(() => {
     const chips: Array<{
-      id: string;
+      id: 'shelf' | 'sort' | 'author' | 'series';
       label: string;
       removeLabel: string;
-      onRemove: () => void;
+      onRemove: (chipIndex: number) => void;
     }> = [];
     if (!filtersVisible && activeShelf !== 'all') {
       chips.push({
         id: 'shelf',
         label: t('library.chipShelf', { shelf: activeShelfLabel }),
         removeLabel: t('library.removeShelfFilter', { shelf: activeShelfLabel }),
-        onRemove: () => selectShelf('all'),
+        onRemove: (chipIndex) => dismissFilterChip('shelf', chipIndex),
       });
     }
     if (!filtersVisible && sortOrder !== defaultSort) {
@@ -1056,7 +1076,7 @@
         id: 'sort',
         label: t('library.chipSort', { sort: label }),
         removeLabel: t('library.removeSortFilter', { sort: label }),
-        onRemove: () => setSortOrder(defaultSort),
+        onRemove: (chipIndex) => dismissFilterChip('sort', chipIndex),
       });
     }
     if (authorFilter) {
@@ -1064,7 +1084,7 @@
         id: 'author',
         label: t('library.chipAuthor', { author: authorFilter }),
         removeLabel: t('library.clearAuthorChipAriaLabel', { author: authorFilter }),
-        onRemove: () => dismissFilterChip('author'),
+        onRemove: (chipIndex) => dismissFilterChip('author', chipIndex),
       });
     }
     if (seriesFilter) {
@@ -1072,7 +1092,7 @@
         id: 'series',
         label: t('library.chipSeries', { series: seriesFilter }),
         removeLabel: t('library.clearSeriesChipAriaLabel', { series: seriesFilter }),
-        onRemove: () => dismissFilterChip('series'),
+        onRemove: (chipIndex) => dismissFilterChip('series', chipIndex),
       });
     }
     return chips;
@@ -1121,12 +1141,15 @@
     percentage: number | null;
     remoteAdoption?: InitialRemoteAdoption | null;
     suppressCloseSync?: boolean;
+    launchSource?: 'continue-banner' | 'catalog' | undefined;
   } | null>(null);
   let conflict = $state<{
     book: BookRecord;
     url: string;
     local: StoredReadingState;
     remote: KavitaProgress;
+    launchSource?: 'continue-banner' | 'catalog' | undefined;
+    remoteChapterLabel?: string | null;
   } | null>(null);
   let conflictRemoteUpdatedAt = $derived(
     conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
@@ -1167,6 +1190,11 @@
       : localEpubFiles !== null
         ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
         : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
+  );
+  let coverCacheStorageBytes = $state(0);
+  let coverCacheStorageSequence = 0;
+  let totalStorageBytes = $derived(
+    localAccessBlocked ? 0 : downloadedStorageBytes + coverCacheStorageBytes,
   );
   let removableDownloadCount = $derived.by(() => {
     if (localAccessBlocked) return 0;
@@ -1271,21 +1299,26 @@
   let notesBackupMessage = $state('');
   let notesBackupError = $state('');
   let notesBackupFallback = $state('');
+  type NotesBackupRestoreSummary = {
+    matchedBookCount: number;
+    stagedBookCount: number;
+    skippedBookCount: number;
+    restoredPositionCount: number;
+    restoredBooks: RestoredBackupBookSummary[];
+  };
+  let lastRestoreSummary = $state<NotesBackupRestoreSummary | null>(null);
   let pasteRestoreText = $state('');
   let showPasteRestore = $state(false);
   let notesBackupFileInput = $state<HTMLInputElement | null>(null);
+  let restoreFileBackupButton = $state<HTMLButtonElement | null>(null);
+  let pasteRestoreToggleButton = $state<HTMLButtonElement | null>(null);
+  let pasteRestoreButton = $state<HTMLButtonElement | null>(null);
   type NotesBackupSettingsSession = {
     sequence: number;
     serverId: string;
     baseUrl: string;
     credentialRef: string;
   };
-  type PendingNotesBackupConfirm = {
-    backup: ReadingNotesBackup;
-    session: NotesBackupSettingsSession;
-    fromPaste: boolean;
-  };
-  let pendingNotesBackupConfirm = $state<PendingNotesBackupConfirm | null>(null);
   let checkingForUpdates = $state(false);
   let updateCheckState = $state<UpdateCheckState>(null);
   let updateCheckSequence = 0;
@@ -1408,7 +1441,8 @@
       markingDone ||
       removingBook ||
       deletingServer ||
-      (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads'),
+      (cleanupInProgress && libraryConfirm?.kind === 'remove-all-downloads') ||
+      (notesBackupBusy && libraryConfirm?.kind === 'notes-backup-mismatch'),
   );
   let credentialCleanupComplete = false;
   let actionMenuBook = $state<BookRecord | null>(null);
@@ -1448,7 +1482,7 @@
   });
   let conflictDialog = $state<HTMLElement | null>(null);
   let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
-  let pendingChipDismissFocus = false;
+  let pendingChipDismissFocusIndex: number | null = null;
   let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
   let actionMenuOpener: HTMLElement | null = null;
@@ -1616,6 +1650,8 @@
         return t('library.sortRecent');
       case 'added':
         return t('library.sortAdded');
+      case 'size':
+        return t('library.sortSize');
       case 'sequence':
         return t('library.sortSequence');
       case 'title':
@@ -1634,7 +1670,13 @@
   function parseSortOrder(value: string | null, shelf = 'all'): LibrarySortOrder {
     const isList = shelf.startsWith('reading-list:');
     if (value === 'sequence' && isList) return 'sequence';
-    if (value === 'author' || value === 'recent' || value === 'added' || value === 'title') {
+    if (
+      value === 'author' ||
+      value === 'recent' ||
+      value === 'added' ||
+      value === 'size' ||
+      value === 'title'
+    ) {
       return value;
     }
     return isList ? 'sequence' : 'title';
@@ -1677,7 +1719,6 @@
       shelvesLoaded &&
       !localAccessBlocked &&
       activeShelf !== 'all' &&
-      activeShelf !== 'want-to-read' &&
       !shelfOptions.some((option) => option.key === activeShelf)
     ) {
       activeShelf = 'all';
@@ -1692,13 +1733,28 @@
     }
   }
 
-  function dismissFilterChip(kind: 'series' | 'author'): void {
-    pendingChipDismissFocus = true;
-    if (kind === 'series') {
+  function dismissFilterChip(kind: 'shelf' | 'sort' | 'author' | 'series', chipIndex = 0): void {
+    pendingChipDismissFocusIndex = chipIndex;
+    if (kind === 'shelf') {
+      selectShelf('all');
+    } else if (kind === 'sort') {
+      setSortOrder(defaultSort);
+    } else if (kind === 'series') {
       selectSeriesFilter('');
     } else {
       selectAuthorFilter('');
     }
+  }
+
+  function handleFilterPanelKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    openCombobox = null;
+    filtersVisible = false;
+    libraryMain
+      ?.querySelector<HTMLButtonElement>('button[aria-controls="library-filter-panel"]')
+      ?.focus({ preventScroll: true });
   }
 
   function pivotFromMenuBySeries(series: string): void {
@@ -2277,7 +2333,7 @@
   async function continueTabbing(
     event: KeyboardEvent,
     index: number,
-    control: 'open' | 'actions',
+    control: 'open' | 'transfer' | 'actions',
   ): Promise<void> {
     if (event.key !== 'Tab' || event.defaultPrevented || !virtualGrid) return;
     const backwards = event.shiftKey;
@@ -2291,7 +2347,24 @@
           offline ||
           serverTransferBlocked ||
           currentBook?.remoteAvailable === false));
-    const crossesCard = backwards ? control === 'open' || openDisabled : control === 'actions';
+    const hasTransferControl = Boolean(
+      currentBook &&
+      ((currentBook.id === downloadingBookId && !downloadCommitting && downloadCardCancellable) ||
+        (downloadFailureBook?.id === currentBook.id &&
+          !failedDownloadCleanupPath &&
+          !downloadNeedsRefresh &&
+          !(
+            Boolean(downloadingBookId) ||
+            offline ||
+            serverTransferBlocked ||
+            currentBook.remoteAvailable === false
+          ))),
+    );
+    const crossesCard = backwards
+      ? control === 'open' ||
+        (control === 'transfer' && openDisabled) ||
+        (control === 'actions' && openDisabled && !hasTransferControl)
+      : control === 'actions';
     if (!crossesCard) return;
     const nextIsVisible =
       nextIndex >= virtualWindow.startIndex && nextIndex < virtualWindow.endIndex;
@@ -2302,13 +2375,15 @@
     const target = backwards
       ? nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]')
       : nextBook?.querySelector<HTMLButtonElement>(
-          '[data-book-open]:not(:disabled), [data-book-actions]',
+          '[data-book-open]:not(:disabled), [data-download-cancel]:not(:disabled), [data-download-retry]:not(:disabled), [data-book-actions]',
         );
     target?.focus();
   }
 
   $effect.pre(() => {
     void visibleBooks;
+    void activeShelf;
+    void sortOrder;
     void authorFilter;
     void seriesFilter;
     untrack(() => {
@@ -2321,11 +2396,13 @@
 
   $effect(() => {
     const currentBooks = visibleBooks;
+    void activeShelf;
+    void sortOrder;
     void authorFilter;
     void seriesFilter;
     untrack(() => {
-      const shouldRestoreChipDismiss = pendingChipDismissFocus;
-      pendingChipDismissFocus = false;
+      const restoreChipIndex = pendingChipDismissFocusIndex;
+      pendingChipDismissFocusIndex = null;
       const hadCardFocus = cardFocusedBeforeResultsUpdate;
       cardFocusedBeforeResultsUpdate = false;
 
@@ -2343,8 +2420,8 @@
           !currentActive ||
           !libraryMain?.contains(currentActive) ||
           currentActive.matches('[data-view-focus]');
-        if (shouldRestoreChipDismiss || (hadCardFocus && focusLostOutsideLibrary)) {
-          focusRemainingChipOrResults();
+        if (restoreChipIndex !== null || (hadCardFocus && focusLostOutsideLibrary)) {
+          focusRemainingChipOrResults(restoreChipIndex ?? 0);
         }
       }
     });
@@ -2366,7 +2443,15 @@
   });
 
   $effect(() => {
-    if (!reading && !libraryConfirm && pendingGateConfirm && !gateConfirmDismissed) {
+    if (
+      !reading &&
+      !settingsVisible &&
+      !actionMenuBook &&
+      !conflict &&
+      !libraryConfirm &&
+      pendingGateConfirm &&
+      !gateConfirmDismissed
+    ) {
       const queued = pendingGateConfirm;
       untrack(() => {
         if (isCurrentConnection(queued.generation, queued.serverId, queued.credentialRef)) {
@@ -5508,9 +5593,15 @@
           };
           pendingGateConfirm = confirmPayload;
           gateConfirmDismissed = false;
-          if (!reading && !libraryConfirm) {
+          if (!reading && !settingsVisible && !actionMenuBook && !conflict && !libraryConfirm) {
             libraryConfirm = confirmPayload;
-          } else if (libraryConfirm?.kind === 'gate-continuity') {
+          } else if (
+            !reading &&
+            !settingsVisible &&
+            !actionMenuBook &&
+            !conflict &&
+            libraryConfirm?.kind === 'gate-continuity'
+          ) {
             libraryConfirm = confirmPayload;
           }
           return false;
@@ -7189,15 +7280,19 @@
 
       if (error instanceof EpubTransferError) {
         status = error.status;
-        detail = error.invalidUrl
-          ? 'download-invalid-url'
-          : error.connectionFailed
-            ? 'download-connection'
-            : 'download-transfer';
+        detail = error.storageFull
+          ? 'download-storage'
+          : error.invalidUrl
+            ? 'download-invalid-url'
+            : error.connectionFailed
+              ? 'download-connection'
+              : 'download-transfer';
         if (disconnectRevision === downloadDisconnectRevision && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
-        if (error.invalidUrl) {
+        if (error.storageFull) {
+          message = t('library.msg.downloadStorageFull');
+        } else if (error.invalidUrl) {
           message = t('library.msg.downloadInvalidUrl');
         } else if (status === 401) {
           message = t('library.msg.downloadAuthRejected');
@@ -7334,8 +7429,19 @@
       return;
     }
     const cancelled = libraryConfirm;
-    libraryConfirm = null;
     if (!cancelled) return;
+    if (
+      (cancelled.kind === 'settings-continuity' || cancelled.kind === 'gate-continuity') &&
+      cancelled.step === 'confirm-reset'
+    ) {
+      libraryConfirm = {
+        ...cancelled,
+        step: 'initial',
+        error: undefined,
+      };
+      return;
+    }
+    libraryConfirm = null;
     if (cancelled.kind === 'gate-continuity') {
       if (isCurrentConnection(cancelled.generation, cancelled.serverId, cancelled.credentialRef)) {
         pendingGateConfirm = {
@@ -7427,12 +7533,28 @@
 
   function markDoneDescription(book: BookRecord): string {
     const currentPercent = Math.round(progressOf(book));
+    const localOnly = book.syncProgress === false;
     if (currentPercent > 0 && currentPercent < 100) {
+      if (localOnly) {
+        return t(
+          hideCompleted
+            ? 'library.confirm.markDoneLocalReplaceProgressHideOn'
+            : 'library.confirm.markDoneLocalReplaceProgressHideOff',
+          { percent: currentPercent },
+        );
+      }
       return t(
         hideCompleted
           ? 'library.confirm.markDoneReplaceProgressHideOn'
           : 'library.confirm.markDoneReplaceProgressHideOff',
         { percent: currentPercent },
+      );
+    }
+    if (localOnly) {
+      return t(
+        hideCompleted
+          ? 'library.confirm.markDoneLocalOverwriteProgressHideOn'
+          : 'library.confirm.markDoneLocalOverwriteProgressHideOff',
       );
     }
     return t(
@@ -7839,7 +7961,11 @@
 
   async function open(
     book: BookRecord,
-    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
+    options: {
+      preferFurthest?: boolean;
+      handoff?: FocusHandoff;
+      launchSource?: 'continue-banner' | 'catalog';
+    } = {},
   ): Promise<void> {
     const previousWork = openWork;
     const currentWork = openBookCore(book, options);
@@ -7858,13 +7984,22 @@
 
   async function openBookCore(
     book: BookRecord,
-    options: { preferFurthest?: boolean; handoff?: FocusHandoff } = {},
+    options: {
+      preferFurthest?: boolean;
+      handoff?: FocusHandoff;
+      launchSource?: 'continue-banner' | 'catalog';
+    } = {},
   ): Promise<void> {
     const hasDialogHandoff = Boolean(options.handoff);
     const initialActive = activeElement();
     const handoff =
       options.handoff ??
       beginFocusHandoff(initialActive && initialActive !== document.body ? initialActive : null);
+    const launchSource: 'continue-banner' | 'catalog' =
+      options.launchSource === 'continue-banner' ||
+      Boolean((options.handoff?.opener ?? initialActive)?.closest?.('[data-continue-reading]'))
+        ? 'continue-banner'
+        : 'catalog';
     let handedOffToConflict = false;
     let delegatedHandoff = false;
     let openController: AbortController | null = null;
@@ -8167,6 +8302,7 @@
         reading = {
           ...buildRemoteReading(resolvedBook, file.webViewUrl, remote),
           remoteAdoption,
+          launchSource,
         };
         return;
       }
@@ -8182,7 +8318,10 @@
           if (isOpenCancelled() || reading || conflict || deletingServer) return;
         }
         readingSessionSeq += 1;
-        reading = buildLocalReading(resolvedBook, file.webViewUrl, local);
+        reading = {
+          ...buildLocalReading(resolvedBook, file.webViewUrl, local),
+          launchSource,
+        };
         if (activeOpenController === controller) {
           activeOpenController = null;
           openingBookId = null;
@@ -8203,9 +8342,25 @@
         return;
       }
       if (openProgress === 'conflict' && local && remote) {
+        const remoteChapterLabel = await resolveConflictRemoteChapterLabel(
+          resolvedBook,
+          file,
+          remote,
+        );
+        if (isOpenCancelled() || reading || conflict || deletingServer) return;
         const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
         handedOffToConflict = true;
-        openConflict({ book: resolvedBook, url: file.webViewUrl, local, remote }, nextOpener);
+        openConflict(
+          {
+            book: resolvedBook,
+            url: file.webViewUrl,
+            local,
+            remote,
+            remoteChapterLabel,
+            launchSource,
+          },
+          nextOpener,
+        );
         return;
       }
       readingSessionSeq += 1;
@@ -8223,6 +8378,7 @@
             : !local
               ? pageRatio(resolvedBook, resolvedBook.pagesRead)
               : null,
+        launchSource,
       };
     } catch {
       if (
@@ -8434,7 +8590,46 @@
     return t('conflict.percentOnly', { percent });
   }
 
-  function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
+  function resolveConflictRemoteSpineIndex(
+    book: BookRecord,
+    remote: KavitaProgress,
+  ): number | null {
+    if (hasOutdatedLocalCopy(book)) return null;
+    const scopedRemoteXPath =
+      book.pages > 0
+        ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
+        : (remote.bookScrollId ?? null);
+    const parsed = scopedRemoteXPath ? parseKavitaXPath(scopedRemoteXPath) : null;
+    if (parsed) {
+      return Math.max(0, parsed.spineIndex);
+    }
+    if (!Number.isFinite(remote.pageNum) || remote.pageNum < 0) return null;
+    return Math.trunc(remote.pageNum);
+  }
+
+  async function resolveConflictRemoteChapterLabel(
+    book: BookRecord,
+    file: DownloadedBookFile,
+    remote: KavitaProgress,
+  ): Promise<string | null> {
+    const spineIndex = resolveConflictRemoteSpineIndex(book, remote);
+    if (spineIndex === null) {
+      return null;
+    }
+    try {
+      const { resolveDownloadedEpubChapterLabel } = await import('../downloads/epub-toc');
+      return await resolveDownloadedEpubChapterLabel(file, spineIndex);
+    } catch {
+      return null;
+    }
+  }
+
+  function formatConflictRemotePosition(
+    book: BookRecord,
+    remote: KavitaProgress,
+    remoteChapterLabel?: string | null,
+  ): string {
+    const chapter = remoteChapterLabel?.trim() || '';
     const scopedRemoteXPath =
       !hasOutdatedLocalCopy(book) && book.pages > 0
         ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
@@ -8446,6 +8641,9 @@
     if (book.pages > 0) {
       const ratio = pageRatio(book, remote.pageNum) ?? 0;
       const percent = Math.round(ratio * 100);
+      if (chapter) {
+        return t('conflict.percentWithChapter', { percent, chapter });
+      }
       const section = Math.min(book.pages, rawSection);
       return t('conflict.percentSectionOf', {
         percent,
@@ -8453,6 +8651,7 @@
         total: book.pages,
       });
     }
+    if (chapter) return chapter;
     return t('conflict.section', { section: rawSection });
   }
 
@@ -9156,6 +9355,7 @@
     const closingServerId = activeServer.id;
     const closingCredentialRef = activeServer.credentialRef;
     const closingBook = reading.book;
+    const closingFromContinueBanner = reading.launchSource === 'continue-banner';
     const skipCloseSync =
       !readerModuleReady || Boolean(reading.remoteAdoption || reading.suppressCloseSync);
     const previousClose = pendingReaderClose;
@@ -9230,6 +9430,16 @@
     }
     if (!bookId || reading || resolvingOpenProgress || !libraryMain) return;
 
+    if (closingFromContinueBanner) {
+      const continueControl =
+        libraryMain.querySelector<HTMLElement>('[data-continue-reading]:not(:disabled)') ??
+        libraryMain.querySelector<HTMLElement>('[data-continue-book-actions]');
+      if (continueControl) {
+        continueControl.focus({ preventScroll: true });
+        return;
+      }
+    }
+
     const index = visibleBooks.findIndex((book) => book.id === bookId);
     if (index >= 0 && virtualGrid) {
       const card = await scrollToBook(index);
@@ -9298,7 +9508,10 @@
     };
   }
 
-  function restoreOverlayFocusAfterTick(handoff: FocusHandoff): void {
+  function restoreOverlayFocusAfterTick(
+    handoff: FocusHandoff,
+    fallbackBookId: string | null = null,
+  ): void {
     void tick().then(() => {
       try {
         if (!canRestoreLibraryOverlayFocus() || !handoff.ownsFocus()) return;
@@ -9308,7 +9521,16 @@
           (!libraryMain.contains(document.activeElement) ||
             document.activeElement?.matches('[data-view-focus]'))
         ) {
-          libraryResultsFallback()?.focus();
+          const fallbackCardActions = fallbackBookId
+            ? libraryMain.querySelector<HTMLButtonElement>(
+                `article[data-book-id="${CSS.escape(fallbackBookId)}"] [data-book-actions]`,
+              )
+            : null;
+          if (fallbackCardActions) {
+            fallbackCardActions.focus({ preventScroll: true });
+          } else {
+            libraryResultsFallback()?.focus();
+          }
         }
       } finally {
         handoff.dispose();
@@ -9454,6 +9676,7 @@
   function closeMenu(force = false): void {
     if ((actionMenuBusy || libraryConfirmBusy) && !force) return;
     if (!actionMenuBook && !actionMenuOpener) return;
+    const closedBookId = actionMenuBook?.id ?? null;
     const handoff = dismissMenuForHandoff();
     if (pendingMenuCloseFilterFocus) {
       void tick().then(() => {
@@ -9465,16 +9688,17 @@
         }
       });
     } else {
-      restoreOverlayFocusAfterTick(handoff);
+      restoreOverlayFocusAfterTick(handoff, closedBookId);
     }
   }
 
-  function focusRemainingChipOrResults(): void {
+  function focusRemainingChipOrResults(preferredIndex = 0): void {
     if (reading || actionMenuBook || conflict || settingsVisible || libraryConfirm || !libraryMain)
       return;
-    const remainingChip = libraryMain.querySelector<HTMLElement>('[data-filter-chip]');
-    if (remainingChip) {
-      remainingChip.focus({ preventScroll: true });
+    const remainingChips = [...libraryMain.querySelectorAll<HTMLElement>('[data-filter-chip]')];
+    if (remainingChips.length > 0) {
+      const targetIndex = Math.min(Math.max(0, preferredIndex), remainingChips.length - 1);
+      remainingChips[targetIndex]?.focus({ preventScroll: true });
       return;
     }
     libraryMain.querySelector<HTMLElement>('#library-results')?.focus({ preventScroll: true });
@@ -9570,7 +9794,10 @@
       return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
     }).catch(() => false);
     readingSessionSeq += 1;
-    reading = buildLocalReading(current.book, current.url, current.local);
+    reading = {
+      ...buildLocalReading(current.book, current.url, current.local),
+      launchSource: current.launchSource,
+    };
     dismissConflict({ restoreFocus: false });
     void baselineUpdate.then(() => {
       if (
@@ -9717,6 +9944,7 @@
         ...buildRemoteReading(current.book, current.url, current.remote),
         remoteAdoption,
         suppressCloseSync: true,
+        launchSource: current.launchSource,
       };
       dismissConflict({ restoreFocus: false });
     } catch {
@@ -9729,11 +9957,45 @@
     }
   }
 
+  async function refreshCoverCacheStorageBytes(): Promise<void> {
+    const requestId = ++coverCacheStorageSequence;
+    const serverId = activeServer.id;
+    const generation = connectionGeneration;
+    if (localAccessBlocked) {
+      coverCacheStorageBytes = 0;
+      return;
+    }
+    try {
+      const bytes = await getCoverCacheStorageBytes(serverId);
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId ||
+        localAccessBlocked
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+    } catch {
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = 0;
+    }
+  }
+
   function openSettings(): void {
     settingsSequence += 1;
     const active = activeElement();
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
+    void refreshCoverCacheStorageBytes();
     focusModal(() => settingsDialog);
   }
 
@@ -9748,7 +10010,8 @@
     if (
       libraryConfirm?.kind === 'delete-server' ||
       libraryConfirm?.kind === 'remove-all-downloads' ||
-      libraryConfirm?.kind === 'settings-continuity'
+      libraryConfirm?.kind === 'settings-continuity' ||
+      libraryConfirm?.kind === 'notes-backup-mismatch'
     ) {
       const wasSettingsContinuity = libraryConfirm.kind === 'settings-continuity';
       if (libraryConfirm.kind === 'settings-continuity' && libraryConfirm.source === 'address') {
@@ -9767,7 +10030,7 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
     pasteRestoreText = '';
     showPasteRestore = false;
     editingServerAddress = false;
@@ -10827,11 +11090,19 @@
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const { candidateReadingNoteBookIds, collectLibraryReadingNotes } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const preferences = await getPreferencesByPrefix(
-      readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-    );
+    const [preferences, readingStates] = await Promise.all([
+      getPreferencesByPrefix(
+        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
+      ),
+      getReadingStatesForServer(session.serverId).catch(() => new SvelteMap<string, never>()),
+    ]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const candidateIds = candidateReadingNoteBookIds(preferences, session.serverId);
+    const candidateIds = new SvelteSet<string>(
+      candidateReadingNoteBookIds(preferences, session.serverId),
+    );
+    for (const bookId of readingStates.keys()) {
+      candidateIds.add(bookId);
+    }
     if (candidateIds.size === 0) return [];
     const hydratedById = new SvelteMap<string, BookNoteMetadata>();
     if (!localAccessBlocked) {
@@ -10851,7 +11122,12 @@
         hydratedById.set(book.id, book);
       }
     }
-    return collectLibraryReadingNotes(preferences, [...hydratedById.values()], session.serverId);
+    return collectLibraryReadingNotes(
+      preferences,
+      [...hydratedById.values()],
+      session.serverId,
+      readingStates,
+    );
   }
 
   async function hydrateDeleteServerConfirmSavedNotes(
@@ -10859,27 +11135,36 @@
     session: NotesBackupSettingsSession,
   ): Promise<void> {
     try {
-      const preferences = await getPreferencesByPrefix(
-        readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
-      );
+      const [preferences, readingStates] = await Promise.all([
+        getPreferencesByPrefix(
+          readingNotePreferencePrefixesForServer(
+            session.serverId,
+            READING_NOTE_PREFERENCE_PREFIXES,
+          ),
+        ),
+        getReadingStatesForServer(session.serverId).catch(() => new SvelteMap()),
+      ]);
       if (
         destroyed ||
         libraryConfirm?.id !== confirmId ||
         libraryConfirm.kind !== 'delete-server' ||
-        preferences.size === 0
+        (preferences.size === 0 && readingStates.size === 0)
       ) {
         return;
       }
-      const { bookIdsWithSavedNotes } = await preloadNotesBackup();
-      if (
-        destroyed ||
-        libraryConfirm?.id !== confirmId ||
-        libraryConfirm.kind !== 'delete-server'
-      ) {
-        return;
+      let hasSavedNotes = readingStates.size > 0;
+      if (!hasSavedNotes) {
+        const { bookIdsWithSavedNotes } = await preloadNotesBackup();
+        if (
+          destroyed ||
+          libraryConfirm?.id !== confirmId ||
+          libraryConfirm.kind !== 'delete-server'
+        ) {
+          return;
+        }
+        const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
+        hasSavedNotes = savedBookIds.size > 0;
       }
-      const savedBookIds = bookIdsWithSavedNotes(preferences, session.serverId);
-      const hasSavedNotes = savedBookIds.size > 0;
       if (hasSavedNotes) {
         libraryConfirm = {
           ...libraryConfirm,
@@ -10978,7 +11263,10 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const [
         { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
@@ -11051,7 +11339,10 @@
     notesBackupMessage = '';
     notesBackupError = '';
     notesBackupFallback = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const [
         { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
@@ -11060,11 +11351,14 @@
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       const items = await loadLibraryNotesBackupItems(session);
       if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-      if (items.length === 0) {
+      const markdownItems = items.filter(
+        (item) => item.bookmarks.length > 0 || item.annotations.length > 0,
+      );
+      if (markdownItems.length === 0) {
         notesBackupMessage = t('notesBackup.emptyLibrary');
         return;
       }
-      const content = libraryReadingNotesMarkdown(items, {
+      const content = libraryReadingNotesMarkdown(markdownItems, {
         locale: getResolvedLocale(),
         heading: t('notesBackup.markdownHeading'),
         bookmarksHeading: t('reader.bookmarks.title'),
@@ -11105,6 +11399,67 @@
     const field = document.querySelector<HTMLTextAreaElement>('#turnleaf-notes-backup-output');
     field?.focus();
     field?.select();
+  }
+
+  const MAX_RESTORE_SUMMARY_ITEMS = 10;
+
+  function formatRestoreSummaryHeading(bookCount: number, positionCount: number): string {
+    if (positionCount <= 0) {
+      return bookCount === 1
+        ? t('notesBackup.summaryHeadingBooksOnlyOne', { count: bookCount })
+        : t('notesBackup.summaryHeadingBooksOnlyOther', { count: bookCount });
+    }
+    if (bookCount === 1) {
+      return positionCount === 1
+        ? t('notesBackup.summaryHeadingWithPositionsOneBookOnePos', {
+            books: bookCount,
+            positions: positionCount,
+          })
+        : t('notesBackup.summaryHeadingWithPositionsOneBookOtherPos', {
+            books: bookCount,
+            positions: positionCount,
+          });
+    }
+    return positionCount === 1
+      ? t('notesBackup.summaryHeadingWithPositionsOtherBookOnePos', {
+          books: bookCount,
+          positions: positionCount,
+        })
+      : t('notesBackup.summaryHeadingWithPositionsOtherBookOtherPos', {
+          books: bookCount,
+          positions: positionCount,
+        });
+  }
+
+  function formatRestoreSummaryBookTitle(book: RestoredBackupBookSummary): string {
+    if (book.series && (!book.fileName || book.title !== book.fileName)) {
+      return `${book.series} · ${book.title}`;
+    }
+    return book.title;
+  }
+
+  function formatRestoreSummaryBookSubtitle(book: RestoredBackupBookSummary): string {
+    const parts: string[] = [];
+    if (book.series && book.fileName && book.title === book.fileName) {
+      parts.push(book.series);
+    }
+    if (book.author) {
+      parts.push(book.author);
+    }
+    if (book.noteCount > 0) {
+      parts.push(
+        book.noteCount === 1
+          ? t('notesBackup.summaryNoteCountOne', { count: 1 })
+          : t('notesBackup.summaryNoteCountOther', { count: book.noteCount }),
+      );
+    }
+    if (book.restoredPosition && book.chapterLabel) {
+      parts.push(book.chapterLabel);
+    }
+    if (book.restoredPosition && typeof book.readingPercentage === 'number') {
+      parts.push(`${Math.round(book.readingPercentage * 100)}%`);
+    }
+    return parts.join(' · ');
   }
 
   function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
@@ -11150,16 +11505,22 @@
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
-    const { matchedBookCount, stagedBookCount, skippedBookCount } =
-      await restoreReadingNotesBackupForCatalog(
-        backup,
-        session.serverId,
-        () => isCurrentNotesBackupSettingsSession(session),
-        {
-          stageUnmatchedBooks: options.stageUnmatchedBooks,
-          ...(options.allowLocalCoordinateFallback ? { allowLocalCoordinateFallback: true } : {}),
-        },
-      );
+    const {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount = 0,
+      restoredBooks = [],
+    } = await restoreReadingNotesBackupForCatalog(
+      backup,
+      session.serverId,
+      () => isCurrentNotesBackupSettingsSession(session),
+      {
+        stageUnmatchedBooks: options.stageUnmatchedBooks,
+        includeSummary: true,
+        ...(options.allowLocalCoordinateFallback ? { allowLocalCoordinateFallback: true } : {}),
+      },
+    );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
     if (restoredBookCount === 0) {
@@ -11174,57 +11535,83 @@
       if (!refreshed) return;
     }
     notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
+    lastRestoreSummary = {
+      matchedBookCount,
+      stagedBookCount,
+      skippedBookCount,
+      restoredPositionCount,
+      restoredBooks,
+    };
     pasteRestoreText = '';
     showPasteRestore = false;
   }
 
-  function cancelPendingNotesBackupRestore(): void {
-    if (notesBackupBusy) return;
-    pendingNotesBackupConfirm = null;
-  }
-
-  async function confirmPendingNotesBackupRestore(): Promise<void> {
-    if (notesBackupBusy || !pendingNotesBackupConfirm) return;
-    const pending = pendingNotesBackupConfirm;
-    if (!isCurrentNotesBackupSettingsSession(pending.session)) {
-      pendingNotesBackupConfirm = null;
-      return;
+  async function confirmPendingNotesBackupRestore(
+    initiatingConfirm: Extract<LibraryConfirmation, { kind: 'notes-backup-mismatch' }>,
+  ): Promise<boolean> {
+    if (notesBackupBusy) return false;
+    const activeConfirm =
+      libraryConfirm?.id === initiatingConfirm.id && libraryConfirm.kind === 'notes-backup-mismatch'
+        ? libraryConfirm
+        : initiatingConfirm;
+    if (!isCurrentNotesBackupSettingsSession(activeConfirm.session)) {
+      if (libraryConfirm?.id === activeConfirm.id) {
+        libraryConfirm = null;
+      }
+      return false;
     }
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
     try {
       const { isStartupRecoveryReadingNotesBackup } = await preloadNotesBackup();
-      if (!isCurrentNotesBackupSettingsSession(pending.session)) return;
+      if (!isCurrentNotesBackupSettingsSession(activeConfirm.session)) return false;
       const allowLocalCoordinateFallback = await isStartupRecoveryReadingNotesBackup(
-        pending.backup,
+        activeConfirm.backup,
       );
-      if (!isCurrentNotesBackupSettingsSession(pending.session)) return;
-      await applyNotesBackupRestore(pending.backup, pending.session, {
+      if (!isCurrentNotesBackupSettingsSession(activeConfirm.session)) return false;
+      await applyNotesBackupRestore(activeConfirm.backup, activeConfirm.session, {
         stageUnmatchedBooks: false,
         allowLocalCoordinateFallback,
       });
     } catch (cause) {
-      if (isCurrentNotesBackupSettingsSession(pending.session)) {
+      if (isCurrentNotesBackupSettingsSession(activeConfirm.session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
       }
     } finally {
       notesBackupBusy = false;
+      if (libraryConfirm?.id === activeConfirm.id) {
+        libraryConfirm = null;
+      }
+      if (settingsVisible) {
+        restoreModalFocus(
+          activeConfirm.opener,
+          () =>
+            (activeConfirm.fromPaste ? pasteRestoreToggleButton : restoreFileBackupButton) ??
+            settingsDialog,
+        );
+      }
     }
+    return true;
   }
 
   async function restoreNotesFromRawJson(
     raw: string,
     session = captureNotesBackupSettingsSession(),
     fromPaste = false,
+    opener: HTMLElement | null = activeElement(),
   ): Promise<void> {
     if (notesBackupBusy) return;
     if (!isCurrentNotesBackupSettingsSession(session)) return;
+    const restoreOpener = opener ?? activeElement();
     notesBackupBusy = true;
     notesBackupMessage = '';
     notesBackupError = '';
-    pendingNotesBackupConfirm = null;
+    lastRestoreSummary = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const { isCompatibleReadingNotesBackupServer, parseReadingNotesBackup } =
         await preloadNotesBackup();
@@ -11243,7 +11630,14 @@
       );
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       if (!compatible) {
-        pendingNotesBackupConfirm = { backup, session, fromPaste };
+        libraryConfirm = {
+          id: ++libraryConfirmSequence,
+          kind: 'notes-backup-mismatch',
+          backup,
+          session,
+          fromPaste,
+          opener: restoreOpener,
+        };
         return;
       }
       await applyNotesBackupRestore(backup, session, { stageUnmatchedBooks: true });
@@ -11271,14 +11665,17 @@
 
   async function pickAndroidNotesBackupFile(): Promise<void> {
     const session = captureNotesBackupSettingsSession();
+    const opener = restoreFileBackupButton ?? activeElement();
     notesBackupMessage = '';
     notesBackupError = '';
-    pendingNotesBackupConfirm = null;
+    if (libraryConfirm?.kind === 'notes-backup-mismatch') {
+      libraryConfirm = null;
+    }
     try {
       const picked = await AppPrivateTransfer.importJsonDocument!();
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       if (!picked.imported || typeof picked.content !== 'string') return;
-      await restoreNotesFromRawJson(picked.content, session);
+      await restoreNotesFromRawJson(picked.content, session, false, opener);
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(session)) {
         const messageText = cause instanceof Error ? cause.message : '';
@@ -11293,12 +11690,13 @@
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     const session = captureNotesBackupSettingsSession();
+    const opener = restoreFileBackupButton ?? activeElement();
     input.value = '';
     if (!file) return;
     try {
       const raw = await file.text();
       if (!isCurrentNotesBackupSettingsSession(session)) return;
-      await restoreNotesFromRawJson(raw, session);
+      await restoreNotesFromRawJson(raw, session, false, opener);
     } catch {
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = t('notesBackup.fileReadFailed');
@@ -11313,6 +11711,8 @@
     if (destroyed) return;
     await clearCoverCache();
     if (destroyed) return;
+    coverCacheStorageSequence += 1;
+    coverCacheStorageBytes = 0;
     clearCovers();
     coverReloadRequest += 1;
     message = t('library.msg.coverCacheCleared');
@@ -11671,12 +12071,10 @@
       libraryConfirm = null;
     }
     onServerIdentityVerified?.();
-    if (!settingsVisible) {
-      restoreModalFocus(
-        activeConfirm.opener,
-        () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
-      );
-    }
+    restoreModalFocus(
+      activeConfirm.opener,
+      () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
+    );
 
     if (
       destroyed ||
@@ -11825,12 +12223,10 @@
     await resetStateForRotatedServer(previousServerId, snapshot.trackedPaths);
     onServerChange(rotatedServer, activeConfirm.apiKey);
     onServerIdentityVerified?.();
-    if (!settingsVisible) {
-      restoreModalFocus(
-        activeConfirm.opener,
-        () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
-      );
-    }
+    restoreModalFocus(
+      activeConfirm.opener,
+      () => libraryMain?.querySelector<HTMLElement>('#library-results') ?? settingsTriggerButton,
+    );
 
     await applyFetchedCatalog({
       refreshGeneration: nextGeneration,
@@ -12091,6 +12487,7 @@
         localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={activeReaderCallbacks?.onRelocated ?? (() => {})}
         onSyncLatest={activeReaderCallbacks?.onSyncLatest}
+        syncProgress={reading.book.syncProgress !== false}
         onRetryDownload={activeReaderCallbacks?.onRetryDownload}
         onMountChange={onReaderOpenChange}
         registerBackHandler={effectiveRegisterBackHandler}
@@ -12173,7 +12570,7 @@
       {/if}
     {/snippet}
 
-    {#snippet cardButtons(book: BookRecord, bookIndex: number, includeProgressInLabel: boolean)}
+    {#snippet cardOpenButton(book: BookRecord, bookIndex: number, includeProgressInLabel: boolean)}
       {@const openLabel = openBookLabel(book, {
         includeProgress: includeProgressInLabel,
         downloadingBookId,
@@ -12195,11 +12592,20 @@
       >
         <span class="sr-only">{openLabel}</span>
       </button>
-      <div class="absolute right-3 top-3 z-10 flex items-center gap-2">
-        {#if downloadingBookId === book.id}
-          {#if !downloadCommitting}
+    {/snippet}
+
+    {#snippet cardTransferControls(book: BookRecord, bookIndex: number, barClass: string)}
+      {@const showDownloadControls = downloadingBookId === book.id && !downloadCommitting}
+      {@const showRetryControl =
+        downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
+      {#if showDownloadControls || showRetryControl}
+        <div
+          class="pointer-events-none flex flex-wrap items-center gap-2 {barClass}"
+          data-card-transfer-bar
+        >
+          {#if showDownloadControls}
             <span
-              class="badge preset-tonal-surface h-11 min-w-11 px-2 text-xs tabular-nums"
+              class="badge preset-tonal-surface pointer-events-auto h-11 min-w-11 px-2 text-xs tabular-nums shadow-md"
               data-download-progress-text
               aria-hidden="true"
             >
@@ -12207,10 +12613,11 @@
             </span>
             {#if downloadCardCancellable}
               <button
-                class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
+                class="btn btn-sm preset-tonal-surface pointer-events-auto h-11 w-11 !p-0 shadow-md"
                 type="button"
                 data-download-cancel
                 onclick={() => cancelActiveDownload(book.title)}
+                onkeydown={(event) => void continueTabbing(event, bookIndex, 'transfer')}
                 aria-label={t('bookLabels.cancelDownloadFor', { title: book.title })}
                 title={t('common.cancel')}
               >
@@ -12223,28 +12630,34 @@
               </button>
             {/if}
           {/if}
-        {/if}
-        {#if downloadFailureBook?.id === book.id && !failedDownloadCleanupPath && !downloadNeedsRefresh}
-          <button
-            class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0 shadow-md"
-            type="button"
-            data-download-retry
-            onclick={() => void download(book)}
-            disabled={Boolean(downloadingBookId) ||
-              offline ||
-              serverTransferBlocked ||
-              book.remoteAvailable === false}
-            aria-label={t('library.retryDownload')}
-            title={t('library.retryDownload')}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
-              <path
-                fill="currentColor"
-                d="M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 4H4.26A8 8 0 1 0 12 4Z"
-              />
-            </svg>
-          </button>
-        {/if}
+          {#if showRetryControl}
+            <button
+              class="btn btn-sm preset-tonal-surface pointer-events-auto h-11 w-11 !p-0 shadow-md"
+              type="button"
+              data-download-retry
+              onclick={() => void download(book)}
+              onkeydown={(event) => void continueTabbing(event, bookIndex, 'transfer')}
+              disabled={Boolean(downloadingBookId) ||
+                offline ||
+                serverTransferBlocked ||
+                book.remoteAvailable === false}
+              aria-label={t('library.retryDownload')}
+              title={t('library.retryDownload')}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+                <path
+                  fill="currentColor"
+                  d="M12 4V1L8 5l4 4V6a6 6 0 1 1-5.65 4H4.26A8 8 0 1 0 12 4Z"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    {/snippet}
+
+    {#snippet cardActionsButton(book: BookRecord, bookIndex: number)}
+      <div class="absolute right-3 top-3 z-20 flex items-center">
         <button
           class="btn btn-sm preset-tonal-tertiary h-11 w-11 !p-0 shadow-md"
           type="button"
@@ -12564,77 +12977,108 @@
               : continueSelection.source === 'next-volume' && continueUnread
                 ? 'library.continueReadingNextVolume'
                 : 'library.continueReading'}
-        <button
-          class="card preset-tonal-surface mt-4 flex min-h-11 w-full flex-wrap items-center gap-4 p-3 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:mt-6 sm:gap-5 sm:p-4"
-          type="button"
-          data-continue-reading
-          disabled={continueOpenDisabled}
-          onclick={() => {
-            if (!continueOpenDisabled) void open(continueBook);
-          }}
+        {@const continueAriaLabel = continueReadingLabel(continueBook, {
+          eyebrow: t(continueEyebrowKey),
+          unavailableOffline: continueUnavailableOffline,
+          downloadToResume: !continueUnavailableOffline && !continueBook.downloadPath,
+          downloadingBookId,
+          downloadPercent,
+        })}
+        <div
+          class="card preset-tonal-surface mt-4 flex items-start gap-2 p-2 sm:mt-6 sm:gap-3 sm:p-3"
+          data-continue-reading-banner
           transition:fade
         >
-          {#if continueCover}
-            <img
-              class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
-              src={continueCover}
-              loading="lazy"
-              decoding="async"
-              alt=""
-            />
-          {:else}
-            <div
-              class="h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
-              aria-hidden="true"
-            ></div>
-          {/if}
-          <div class="min-w-[min(100%,10rem)] flex-1">
-            <p
-              class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
-            >
-              <span>{t(continueEyebrowKey)}</span>
-              {#if continueUnavailableOffline}
-                <span
-                  class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
-                >
-                  {t('library.unavailableOfflineSuffix')}
-                </span>
-              {:else if !continueBook.downloadPath}
-                <span>{t('library.downloadToResumeSuffix')}</span>
-              {/if}
-            </p>
-            <h2
-              class="mt-0.5 line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
-            >
-              {continueBook.title}
-            </h2>
-            <p class="mt-0.5 truncate text-sm text-surface-700-300">
-              {continueBook.author ?? t('library.unknownAuthor')}
-            </p>
-            {#if continueSeries}
-              <p class="mt-0.5 truncate text-xs text-surface-700-300">{continueSeries}</p>
-            {/if}
-            <div class="mt-2 flex items-center gap-2">
-              <div
-                class="progress-track h-2 flex-1 overflow-hidden rounded-full"
+          <button
+            class="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-4 rounded-lg p-1 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5"
+            type="button"
+            data-continue-reading
+            aria-label={continueAriaLabel}
+            disabled={continueOpenDisabled}
+            onclick={() => {
+              if (!continueOpenDisabled) {
+                void open(continueBook, { launchSource: 'continue-banner' });
+              }
+            }}
+          >
+            {#if continueCover}
+              <img
+                class="h-24 w-16 shrink-0 rounded-lg object-cover shadow-md sm:h-28 sm:w-20"
+                src={continueCover}
+                loading="lazy"
+                decoding="async"
+                alt=""
+              />
+            {:else}
+              <span
+                class="block h-24 w-16 shrink-0 rounded-lg shadow-md preset-filled-surface-200-800 sm:h-28 sm:w-20"
                 aria-hidden="true"
+              ></span>
+            {/if}
+            <span class="block min-w-[min(100%,10rem)] flex-1">
+              <span
+                class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs uppercase tracking-wider text-surface-700-300"
               >
-                <div
-                  class="progress-fill h-full"
-                  style:width={`${progressOf(continueBook)}%`}
-                ></div>
-              </div>
-              <span class="text-xs tabular-nums text-surface-700-300">
-                {Math.round(progressOf(continueBook))}%
-                <span class="sr-only">
-                  {continueBook.remoteAvailable === false
-                    ? t('library.completeRemovedFromServer')
-                    : t('library.complete')}
+                <span>{t(continueEyebrowKey)}</span>
+                {#if continueUnavailableOffline}
+                  <span
+                    class="rounded px-1.5 py-0.5 font-semibold preset-tonal-warning text-[0.7rem]"
+                  >
+                    {t('library.unavailableOfflineSuffix')}
+                  </span>
+                {:else if !continueBook.downloadPath}
+                  <span>{t('library.downloadToResumeSuffix')}</span>
+                {/if}
+              </span>
+              <span
+                data-continue-title
+                class="mt-0.5 block line-clamp-2 break-words font-serif text-xl leading-tight text-surface-950-50"
+              >
+                {continueBook.title}
+              </span>
+              <span data-continue-author class="mt-0.5 block truncate text-sm text-surface-700-300">
+                {continueBook.author ?? t('library.unknownAuthor')}
+              </span>
+              {#if continueSeries}
+                <span
+                  data-continue-series
+                  class="mt-0.5 block truncate text-xs text-surface-700-300"
+                >
+                  {continueSeries}
+                </span>
+              {/if}
+              <span class="mt-2 flex items-center gap-2">
+                <span
+                  class="progress-track block h-2 flex-1 overflow-hidden rounded-full"
+                  aria-hidden="true"
+                >
+                  <span
+                    class="progress-fill block h-full"
+                    style:width={`${progressOf(continueBook)}%`}
+                  ></span>
+                </span>
+                <span class="text-xs tabular-nums text-surface-700-300">
+                  {Math.round(progressOf(continueBook))}%
                 </span>
               </span>
-            </div>
-          </div>
-        </button>
+            </span>
+          </button>
+          <button
+            class="btn btn-sm preset-tonal-tertiary h-11 w-11 shrink-0 !p-0 shadow-md"
+            type="button"
+            data-continue-book-actions
+            onclick={() => openMenu(continueBook)}
+            aria-label={bookActionsLabel(continueBook, { downloadingBookId, downloadPercent })}
+            title={t('library.moreActions')}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+              <path
+                fill="currentColor"
+                d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"
+              />
+            </svg>
+          </button>
+        </div>
       {/if}
 
       {#if activeChips.length > 0}
@@ -12644,18 +13088,14 @@
           data-active-filter-chips
           aria-label={t('library.activeFiltersAriaLabel')}
         >
-          {#each activeChips as chip (chip.id)}
+          {#each activeChips as chip, chipIndex (chip.id)}
             <button
               class="btn btn-sm preset-tonal-primary min-h-11 h-auto max-w-full gap-1.5 !whitespace-normal break-words px-3 py-2 text-left text-xs sm:text-sm"
               type="button"
-              data-filter-chip={chip.id === 'author' || chip.id === 'series' ? chip.id : undefined}
+              data-filter-chip={chip.id}
               aria-label={chip.removeLabel}
               title={chip.removeLabel}
-              onclick={(event) => {
-                const hadFocus = document.activeElement === event.currentTarget;
-                chip.onRemove();
-                if (chip.id !== 'author' && chip.id !== 'series') focusResultsAfterClear(hadFocus);
-              }}
+              onclick={() => chip.onRemove(chipIndex)}
             >
               <span class="min-w-0 flex-1 break-words">{chip.label}</span>
               <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
@@ -12669,11 +13109,13 @@
         </div>
       {/if}
       {#if filtersVisible}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
           id="library-filter-panel"
           class="preset-tonal-surface mt-3 rounded-xl p-4"
           role="region"
           aria-labelledby="library-filter-panel-title"
+          onkeydown={handleFilterPanelKeydown}
           transition:fly={{ y: -8, duration: 160 }}
         >
           <div class="flex items-center justify-between gap-3">
@@ -12700,6 +13142,7 @@
                 <option value="author">{t('library.sortAuthor')}</option>
                 <option value="recent">{t('library.sortRecent')}</option>
                 <option value="added">{t('library.sortAdded')}</option>
+                <option value="size">{t('library.sortSize')}</option>
               </select>
             </label>
             <FilterCombobox
@@ -12907,7 +13350,7 @@
           data-banner="continuity-gate"
           role="alert"
         >
-          <p class="min-w-[14rem] flex-1 break-words">
+          <p class="min-w-[min(100%,14rem)] flex-1 break-words [overflow-wrap:anywhere]">
             {t('continuity.gateDismissed.banner')}
           </p>
           <button
@@ -13132,6 +13575,7 @@
               {@const bookIndex = rowStart + bookOffset}
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
+              {@const bookSize = formatBookFileSize(book, getResolvedLocale())}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
@@ -13144,8 +13588,9 @@
               >
                 {#if viewMode === 'list'}
                   <div class="library-list-card group relative">
+                    {@render cardOpenButton(book, bookIndex, false)}
                     <div
-                      class="library-list-card-inner preset-tonal-surface relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="library-list-card-inner preset-tonal-surface pointer-events-none relative flex min-h-24 items-center gap-4 rounded-lg p-3 pr-16 text-left shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       <div class="relative h-20 w-14 shrink-0 overflow-hidden rounded-md">
                         {#if bookCover}
@@ -13168,8 +13613,20 @@
                         <p class="mt-1 truncate text-sm text-surface-700-300">
                           {book.author ?? t('library.unknownAuthor')}
                         </p>
-                        {#if bookSeries}
+                        {#if bookSeries && bookSize}
+                          <p class="mt-1 truncate text-xs text-surface-700-300">
+                            {bookSeries} ·
+                            <span class="tabular-nums" data-book-size>{bookSize}</span>
+                          </p>
+                        {:else if bookSeries}
                           <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                        {:else if bookSize}
+                          <p
+                            class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                            data-book-size
+                          >
+                            {bookSize}
+                          </p>
                         {/if}
                         {#if book.remoteAvailable === false}
                           <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13192,14 +13649,16 @@
                           book,
                           'mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-300-700',
                         )}
+                        {@render cardTransferControls(book, bookIndex, 'relative z-20 mt-2')}
                       </div>
                     </div>
-                    {@render cardButtons(book, bookIndex, false)}
+                    {@render cardActionsButton(book, bookIndex)}
                   </div>
                 {:else}
                   <div class="group relative">
+                    {@render cardOpenButton(book, bookIndex, true)}
                     <div
-                      class="preset-tonal-surface relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
+                      class="preset-tonal-surface pointer-events-none relative aspect-[2/3] overflow-hidden rounded-lg shadow-md transition-shadow duration-300 group-hover:shadow-xl"
                     >
                       {#if bookCover}
                         <img
@@ -13229,13 +13688,18 @@
                           </svg>
                         </span>
                       {/if}
+                      {@render cardTransferControls(
+                        book,
+                        bookIndex,
+                        'absolute inset-x-2 bottom-3 z-20 justify-end',
+                      )}
                       {@render readingProgressBar(
                         book,
                         'pointer-events-none absolute inset-x-0 bottom-0 z-10 h-2',
                       )}
                     </div>
-                    {@render cardButtons(book, bookIndex, true)}
-                    <div class="mt-3">
+                    {@render cardActionsButton(book, bookIndex)}
+                    <div class="pointer-events-none mt-3">
                       <h2
                         class="line-clamp-2 font-serif text-base leading-snug text-surface-950-50"
                       >
@@ -13244,8 +13708,19 @@
                       <p class="mt-1 truncate text-sm text-surface-700-300">
                         {book.author ?? t('library.unknownAuthor')}
                       </p>
-                      {#if bookSeries}
+                      {#if bookSeries && bookSize}
+                        <p class="mt-1 truncate text-xs text-surface-700-300">
+                          {bookSeries} · <span class="tabular-nums" data-book-size>{bookSize}</span>
+                        </p>
+                      {:else if bookSeries}
                         <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                      {:else if bookSize}
+                        <p
+                          class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                          data-book-size
+                        >
+                          {bookSize}
+                        </p>
                       {/if}
                       {#if book.remoteAvailable === false}
                         <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13274,6 +13749,7 @@
   {@const book = actionMenuBook}
   {@const actionMenuSeries = distinctBookSeries(book)}
   {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
+  {@const actionMenuFileSize = formatBookFileSize(book, getResolvedLocale())}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -13303,8 +13779,20 @@
           <p class="mt-0.5 truncate text-sm text-surface-700-300">
             {book.author ?? t('library.unknownAuthor')}
           </p>
-          {#if actionMenuSeries}
+          {#if actionMenuSeries && actionMenuFileSize}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">
+              {actionMenuSeries} ·
+              <span class="tabular-nums" data-book-actions-size>{actionMenuFileSize}</span>
+            </p>
+          {:else if actionMenuSeries}
             <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+          {:else if actionMenuFileSize}
+            <p
+              class="mt-0.5 truncate text-xs tabular-nums text-surface-700-300"
+              data-book-actions-size
+            >
+              {actionMenuFileSize}
+            </p>
           {/if}
         </div>
         <button
@@ -13614,7 +14102,11 @@
       <div>
         <dt class="font-medium">{t('conflict.kavita')}</dt>
         <dd class="break-words">
-          {formatConflictRemotePosition(conflict.book, conflict.remote)}
+          {formatConflictRemotePosition(
+            conflict.book,
+            conflict.remote,
+            conflict.remoteChapterLabel,
+          )}
           {#if conflictRemoteUpdatedAt}
             · {new Date(conflictRemoteUpdatedAt).toLocaleString(getResolvedLocale())}
           {/if}
@@ -14107,12 +14599,32 @@
           {t('settings.removeAllDownloads')}
         </button>
       </div>
-      <dl class="mt-4 text-sm">
+      <dl class="mt-4 space-y-2 text-sm">
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
           <dd class="tabular-nums">
             {t('settings.megabytes', {
               value: downloadedMegabytesFormatter.format(downloadedStorageBytes / 1_048_576),
+            })}
+          </dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.coverCacheStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(
+                (localAccessBlocked ? 0 : coverCacheStorageBytes) / 1_048_576,
+              ),
+            })}
+          </dd>
+        </div>
+        <div
+          class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-surface-300-700/60 pt-2 font-medium"
+        >
+          <dt class="text-surface-900-100">{t('settings.totalStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(totalStorageBytes / 1_048_576),
             })}
           </dd>
         </div>
@@ -14163,6 +14675,7 @@
           tabindex="-1"
         />
         <button
+          bind:this={restoreFileBackupButton}
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
@@ -14171,6 +14684,7 @@
           {t('notesBackup.restoreJsonBackup')}
         </button>
         <button
+          bind:this={pasteRestoreToggleButton}
           class="btn btn-multiline min-h-11 preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
@@ -14203,58 +14717,82 @@
               aria-describedby="settings-notes-paste-hint"></textarea>
           </div>
           <button
+            bind:this={pasteRestoreButton}
             class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
             type="button"
             disabled={notesBackupBusy || !pasteRestoreText.trim()}
-            onclick={() =>
+            onclick={(event) =>
               void restoreNotesFromRawJson(
                 pasteRestoreText,
                 captureNotesBackupSettingsSession(),
                 true,
+                (event.currentTarget as HTMLElement | null) ??
+                  pasteRestoreButton ??
+                  activeElement(),
               )}
           >
             {t('notesBackup.restorePastedJson')}
           </button>
         {/if}
       </div>
-      {#if pendingNotesBackupConfirm}
-        <div
-          class="card preset-tonal-warning mt-3 grid gap-3 p-3"
-          role="region"
-          aria-labelledby="notes-backup-mismatch-title"
-        >
-          <div class="grid gap-1" role="alert">
-            <p id="notes-backup-mismatch-title" class="text-sm font-semibold">
-              {t('notesBackup.confirmMismatchTitle')}
-            </p>
-            <p class="text-sm">
-              {t('notesBackup.confirmMismatchBody')}
-            </p>
-          </div>
-          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <button
-              class="btn btn-multiline min-h-11 preset-filled-primary-700-300"
-              type="button"
-              disabled={notesBackupBusy}
-              onclick={() => void confirmPendingNotesBackupRestore()}
-            >
-              {t('notesBackup.confirmMismatchAction')}
-            </button>
-            <button
-              class="btn btn-multiline min-h-11 preset-tonal-surface"
-              type="button"
-              disabled={notesBackupBusy}
-              onclick={cancelPendingNotesBackupRestore}
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-        </div>
-      {/if}
       {#if notesBackupMessage}
         <p class="mt-2 break-words text-sm text-surface-700-300" role="status">
           {notesBackupMessage}
         </p>
+      {/if}
+      {#if lastRestoreSummary}
+        {@const totalRestored =
+          lastRestoreSummary.matchedBookCount + lastRestoreSummary.stagedBookCount}
+        {@const visibleRestored = lastRestoreSummary.restoredBooks.slice(
+          0,
+          MAX_RESTORE_SUMMARY_ITEMS,
+        )}
+        {@const remainingRestoredCount =
+          lastRestoreSummary.restoredBooks.length - visibleRestored.length}
+        <article
+          class="card preset-tonal-surface border-surface-300-700 mt-3 border p-3.5"
+          aria-labelledby="restore-summary-title"
+          data-purpose="restore-summary-card"
+        >
+          <h4 id="restore-summary-title" class="text-sm font-medium tabular-nums">
+            {formatRestoreSummaryHeading(totalRestored, lastRestoreSummary.restoredPositionCount)}
+          </h4>
+          {#if lastRestoreSummary.skippedBookCount > 0}
+            <p class="mt-0.5 text-xs text-surface-700-300 tabular-nums">
+              {lastRestoreSummary.skippedBookCount === 1
+                ? t('notesBackup.summarySkippedOne', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })
+                : t('notesBackup.summarySkippedOther', {
+                    count: lastRestoreSummary.skippedBookCount,
+                  })}
+            </p>
+          {/if}
+          {#if visibleRestored.length > 0}
+            <ul class="divide-surface-300-700 mt-2.5 divide-y tabular-nums">
+              {#each visibleRestored as book (book.bookId)}
+                {@const subtitle = formatRestoreSummaryBookSubtitle(book)}
+                <li class="py-2 first:pt-0 last:pb-0">
+                  <p class="break-words text-sm font-medium leading-snug [overflow-wrap:anywhere]">
+                    {formatRestoreSummaryBookTitle(book)}
+                  </p>
+                  {#if subtitle}
+                    <p
+                      class="mt-0.5 break-words text-xs leading-snug text-surface-700-300 [overflow-wrap:anywhere]"
+                    >
+                      {subtitle}
+                    </p>
+                  {/if}
+                </li>
+              {/each}
+              {#if remainingRestoredCount > 0}
+                <li class="pt-2 text-xs text-surface-700-300">
+                  {t('notesBackup.summaryMoreBooks', { count: remainingRestoredCount })}
+                </li>
+              {/if}
+            </ul>
+          {/if}
+        </article>
       {/if}
       {#if notesBackupError}
         <p class="mt-2 break-words text-sm text-error-700-300" role="alert">{notesBackupError}</p>
@@ -14554,6 +15092,26 @@
         />
       </ConfirmDialog>
     {/if}
+  {:else if libraryConfirm.kind === 'notes-backup-mismatch'}
+    {@const activeConfirm = libraryConfirm}
+    <ConfirmDialog
+      bind:this={libraryConfirmRef}
+      bind:dialogElement={libraryConfirmDialog}
+      bind:submitting={confirmSubmitting}
+      title={t('notesBackup.confirmMismatchTitle')}
+      description={t('notesBackup.confirmMismatchBody')}
+      tone="primary"
+      confirmLabel={t('notesBackup.confirmMismatchAction')}
+      busy={notesBackupBusy}
+      errorMessage={activeConfirm.error}
+      opener={activeConfirm.opener}
+      fallbackFocus={() =>
+        (activeConfirm.fromPaste
+          ? (pasteRestoreButton ?? pasteRestoreToggleButton)
+          : restoreFileBackupButton) ?? settingsDialog}
+      onCancel={cancelLibraryConfirm}
+      onConfirm={() => confirmPendingNotesBackupRestore(activeConfirm)}
+    />
   {:else}
     {@const activeConfirm = libraryConfirm}
     <ConfirmDialog

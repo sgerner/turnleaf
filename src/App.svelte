@@ -386,6 +386,8 @@
   let releaseBannerManual = $state(false);
   let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
+  const resetConfirmActive = $derived(Boolean(resetConfirmState && ConfirmDialogComponent));
+  const appOverlayActive = $derived(stageOverlayActive || resetConfirmActive);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let mounted = true;
@@ -716,17 +718,31 @@
   }
 
   async function probeRecoverableStartupNotes(generation: number): Promise<void> {
-    if (
-      !('getPreferencesByPrefix' in database) ||
-      typeof database.getPreferencesByPrefix !== 'function'
-    ) {
+    const canReadPreferences =
+      'getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function';
+    const canReadReadingStates =
+      'getReadingStatesForServer' in database &&
+      typeof database.getReadingStatesForServer === 'function';
+    if (!canReadPreferences && !canReadReadingStates) {
       return;
     }
     try {
-      const notePreferences = await database.getPreferencesByPrefix(
-        READING_NOTE_PREFERENCE_PREFIXES,
-      );
-      if (destroyed || !mounted || generation !== loadGeneration || notePreferences.size === 0) {
+      const [notePreferences, readingStates] = await Promise.all([
+        canReadPreferences
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+          : Promise.resolve(null),
+        canReadReadingStates
+          ? database.getReadingStatesForServer().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      const prefSize = notePreferences?.size ?? 0;
+      const stateSize = readingStates?.size ?? 0;
+      if (
+        destroyed ||
+        !mounted ||
+        generation !== loadGeneration ||
+        (prefSize === 0 && stateSize === 0)
+      ) {
         return;
       }
       const [{ collectLibraryReadingNotes }] = await Promise.all([
@@ -734,7 +750,12 @@
         preloadConfirmDialog(),
       ]);
       if (destroyed || !mounted || generation !== loadGeneration) return;
-      const items = collectLibraryReadingNotes(notePreferences, []);
+      const items = collectLibraryReadingNotes(
+        notePreferences ?? {},
+        [],
+        undefined,
+        readingStates ?? undefined,
+      );
       recoverableStartupNotes = items.length > 0 ? items : null;
     } catch {
       // Leave recoverableStartupNotes null when preferences cannot be read.
@@ -760,7 +781,10 @@
         { exportTextDocument },
       ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
       const saved = await getServer().catch(() => null);
-      const [notePreferences, bindingPreferences, savedBooks] = await Promise.all([
+      const canReadReadingStates =
+        'getReadingStatesForServer' in database &&
+        typeof database.getReadingStatesForServer === 'function';
+      const [notePreferences, bindingPreferences, savedBooks, readingStates] = await Promise.all([
         'getPreferencesByPrefix' in database &&
         typeof database.getPreferencesByPrefix === 'function'
           ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
@@ -769,12 +793,29 @@
         saved
           ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
           : Promise.resolve([]),
+        canReadReadingStates
+          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
+          : Promise.resolve(null),
       ]);
-      let items = notePreferences
-        ? collectLibraryReadingNotes(notePreferences, savedBooks, saved?.id)
-        : (recoverableStartupNotes ?? []);
-      if (items.length === 0 && notePreferences) {
-        items = collectLibraryReadingNotes(notePreferences, savedBooks);
+      let items =
+        notePreferences || readingStates
+          ? collectLibraryReadingNotes(
+              notePreferences ?? {},
+              savedBooks,
+              saved?.id,
+              readingStates ?? undefined,
+            )
+          : (recoverableStartupNotes ?? []);
+      if (items.length === 0 && (notePreferences || canReadReadingStates)) {
+        const allReadingStates = canReadReadingStates
+          ? await database.getReadingStatesForServer().catch(() => null)
+          : null;
+        items = collectLibraryReadingNotes(
+          notePreferences ?? {},
+          savedBooks,
+          undefined,
+          allReadingStates ?? undefined,
+        );
       }
       if (items.length === 0) {
         if (resetConfirmState) {
@@ -1090,7 +1131,7 @@
 
 <svelte:window
   onkeydown={(event) => {
-    if (!stageOverlayActive) forwardStageScrollKey(event, appStage);
+    if (!appOverlayActive) forwardStageScrollKey(event, appStage);
   }}
 />
 
@@ -1116,7 +1157,7 @@
       .filter((part): part is string => Boolean(part))
       .join(' · ')}
     {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
-    <div class="release-banner" inert={stageOverlayActive} transition:fade>
+    <div class="release-banner" inert={appOverlayActive} transition:fade>
       <div
         class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
       >
@@ -1178,7 +1219,7 @@
     </div>
   {/if}
 
-  <div class="app-stage" bind:this={appStage}>
+  <div class="app-stage" bind:this={appStage} inert={resetConfirmActive}>
     {#if booting}
       <main
         class="grid min-h-full place-items-center"
@@ -1302,6 +1343,7 @@
         <section
           data-setup-toolbar
           aria-label={t('app.setupToolbarAriaLabel')}
+          inert={stageOverlayActive}
           class="mx-auto w-full max-w-5xl shrink-0 px-4 pt-[max(0.75rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))] sm:px-8"
         >
           <div
@@ -1462,6 +1504,7 @@
           {#if editingSavedCredential}
             <button
               type="button"
+              inert={stageOverlayActive}
               class="btn btn-sm min-h-11 self-start {uiTheme === 'eink'
                 ? 'preset-tonal-surface'
                 : 'preset-tonal-primary'}"
@@ -1483,6 +1526,7 @@
               previousStaleCredentialRefs={staleCredentialRefs}
               previousCleanupJournal={pendingCleanupJournal}
               {registerBackHandler}
+              onOverlayActiveChange={(active) => (stageOverlayActive = active)}
               onConnected={(
                 connected,
                 key,
