@@ -47,7 +47,7 @@ The single contributor command is:
 npm run verify
 ```
 
-It runs workflow action SHA pin verification (`npm run workflow:check`), read-only static iOS and Android Capacitor manifest validation (`npm run cap:check`), the production dependency audit, formatting check, lint, type check, unit tests, and web build. Run `npm run format` only when you intend to rewrite formatting.
+It runs workflow action SHA pin verification (`npm run workflow:check`), read-only static iOS and Android Capacitor manifest validation (`npm run cap:check`), the production dependency audit, formatting check, lint, type check, unit tests, web build, and the library benchmark smoke check (`npm run benchmark:library -- --mode smoke`). Run `npm run benchmark:library` for a single-run full baseline (or pass `-- --watch` for watch mode), and run `npm run format` only when you intend to rewrite formatting.
 
 ## Android validation
 

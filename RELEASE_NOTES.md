@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chore(bench): enforce single-run library benchmark in verify
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment
