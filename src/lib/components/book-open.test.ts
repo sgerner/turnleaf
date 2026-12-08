@@ -13,7 +13,7 @@ import {
   type ServerConfig,
   type StoredReadingState,
 } from '../database/database';
-import type { DownloadedBookFile } from '../downloads/native-download';
+import type { DownloadedBookFile, EpubDownloadOptions } from '../downloads/native-download';
 import type { KavitaProgress } from '../kavita/types';
 import { prepareBookOpen, type OpenProgressCheckResult } from './book-open';
 
@@ -52,7 +52,7 @@ const {
           bookId: string,
           path: string,
           size: number,
-          baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+          baseline?: DatabaseModule.MarkDownloadedBaseline,
         ) => Promise<void>)
       | null,
   },
@@ -110,7 +110,7 @@ vi.mock('../database/database', async (importOriginal) => {
       bookId: string,
       path: string,
       size: number,
-      baseline?: { downloadedBytes?: number | null; downloadedPages?: number | null },
+      baseline?: DatabaseModule.MarkDownloadedBaseline,
     ) => {
       if (markDownloadedOverride.fn) {
         return markDownloadedOverride.fn(bookId, path, size, baseline);
@@ -127,6 +127,7 @@ vi.mock('../database/database', async (importOriginal) => {
 });
 
 let commitDownloadBeforeMockResult = false;
+let capturedDownloadOptions: EpubDownloadOptions | undefined;
 
 vi.mock('../downloads/native-download', () => ({
   EPUB_DOWNLOAD_ENDPOINT: '/api/Download/chapter',
@@ -155,8 +156,9 @@ vi.mock('../downloads/native-download', () => ({
     serverOrigin?: string,
     beforeTransfer?: (signal?: AbortSignal) => Promise<boolean> | boolean,
     _signal?: AbortSignal,
-    options?: { onIrreversibleCommit?: () => void },
+    options?: EpubDownloadOptions,
   ) => {
+    capturedDownloadOptions = options;
     if (commitDownloadBeforeMockResult) {
       commitDownloadBeforeMockResult = false;
       options?.onIrreversibleCommit?.();
@@ -376,6 +378,7 @@ beforeEach(async () => {
   openedBookUrls.length = 0;
   markDownloadedOverride.fn = null;
   getBookByIdOverride.fn = null;
+  capturedDownloadOptions = undefined;
   downloadEpubMock.mockReset();
   downloadEpubMock.mockResolvedValue(downloadedFileFixture);
   verifyDownloadedEpubMock.mockReset();
@@ -2920,6 +2923,652 @@ describe('Library first-open download reuse, banner visibility, and probe lifecy
       cfi: '',
       xpath: null,
       percentage: 0.88,
+    });
+  });
+
+  it('saves unambiguous sibling EPUBs during downloadBookFileCore so prepareBookOpen opens them offline with zero extra HTTP requests, and cleans up siblings on cancellation', async () => {
+    const vol1: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:500:701',
+      chapterId: 500,
+      fileId: 701,
+      fileName: 'Volume-01.epub',
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Omnibus Vol. 1',
+      fileSize: 12_000,
+      remoteFileSize: 12_000,
+    };
+    const vol2: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:500:702',
+      chapterId: 500,
+      fileId: 702,
+      fileName: 'Volume-02.epub',
+      chapterEpubIndex: 1,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Omnibus Vol. 2',
+      fileSize: 14_000,
+      remoteFileSize: 14_000,
+    };
+    const ambigA: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:500:703',
+      chapterId: 500,
+      fileId: 703,
+      fileName: 'Bonus.epub',
+      chapterEpubIndex: 2,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Omnibus Bonus A',
+      fileSize: 8_000,
+      remoteFileSize: 8_000,
+    };
+    const ambigB: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:500:704',
+      chapterId: 500,
+      fileId: 704,
+      fileName: 'Bonus.epub',
+      chapterEpubIndex: 3,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Omnibus Bonus B',
+      fileSize: 8_000,
+      remoteFileSize: 8_000,
+    };
+    await reconcileBooks(server.id, [vol1, vol2, ambigA, ambigB]);
+
+    let httpRequestCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      httpRequestCount += 1;
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(vol1)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: vol1.volumeId,
+              chapters: [
+                {
+                  id: 500,
+                  volumeId: vol1.volumeId,
+                  title: 'Omnibus',
+                  titleName: 'Omnibus',
+                  pages: 20,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [
+                    { id: 701, filePath: '/library/Volume-01.epub', format: 3, bytes: 12_000 },
+                    { id: 702, filePath: '/library/Volume-02.epub', format: 3, bytes: 14_000 },
+                    { id: 703, filePath: '/library/disc1/Bonus.epub', format: 3, bytes: 8_000 },
+                    { id: 704, filePath: '/library/disc2/Bonus.epub', format: 3, bytes: 8_000 },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    downloadEpubMock.mockImplementationOnce(async (_url, _key, primaryFileId) => {
+      const siblingTarget = capturedDownloadOptions?.siblingTargets?.[0];
+      expect(capturedDownloadOptions?.siblingTargets).toHaveLength(1);
+      expect(siblingTarget?.key).toBe(vol2.id);
+      expect(siblingTarget?.bookId).toMatch(/^server-1-1-500\.file-702\.dl-[a-z0-9-]+$/i);
+      const primaryPath = `books/${primaryFileId}.epub`;
+      const siblingPath = `books/${siblingTarget!.bookId}.epub`;
+      return {
+        relativePath: primaryPath,
+        nativeUri: `file:///${primaryPath}`,
+        webViewUrl: `https://localhost/_capacitor_file_/${primaryPath}`,
+        size: 12_000,
+        transferredSize: 12_000,
+        spineCount: 10,
+        siblings: [
+          {
+            key: vol2.id,
+            relativePath: siblingPath,
+            nativeUri: `file:///${siblingPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${siblingPath}`,
+            size: 14_000,
+            transferredSize: 14_000,
+            spineCount: 12,
+          },
+        ],
+      };
+    });
+
+    const { target, instance } = await mountLibrary();
+    await waitForCondition(() => target.querySelectorAll('[data-book-open]').length === 4);
+
+    // 1. Open Vol. 1 online -> downloads once, extracts and persists unambiguous sibling Vol. 2, skips ambiguous Bonus A/B
+    const findOpenButton = (title: string) =>
+      [...target.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find((btn) =>
+        btn.getAttribute('aria-label')?.includes(title),
+      );
+    findOpenButton(vol1.title)!.click();
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    expect(downloadEpubMock).toHaveBeenCalledTimes(1);
+
+    const storedAfterDownload = await getBooks(server.id);
+    const savedVol1 = storedAfterDownload.find((b) => b.id === vol1.id);
+    const savedVol2 = storedAfterDownload.find((b) => b.id === vol2.id);
+    const savedAmbigA = storedAfterDownload.find((b) => b.id === ambigA.id);
+    const savedAmbigB = storedAfterDownload.find((b) => b.id === ambigB.id);
+    expect(savedVol1?.downloadPath).toMatch(
+      /^books\/server-1-1-500\.file-701\.dl-[a-z0-9-]+\.epub$/i,
+    );
+    expect(savedVol2?.downloadPath).toMatch(
+      /^books\/server-1-1-500\.file-702\.dl-[a-z0-9-]+\.epub$/i,
+    );
+    expect(savedVol2?.downloadStatus).toBe('available');
+    expect(savedVol2?.downloadOutdated).toBe(false);
+    expect(savedVol2?.downloadedPages).toBe(12);
+    expect(savedAmbigA?.downloadPath).toBeNull();
+    expect(savedAmbigB?.downloadPath).toBeNull();
+
+    // Unmount and remount completely offline to verify persisted sibling opens offline with zero network calls
+    await unmount(instance);
+    mountedInstances.pop();
+
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    downloadEpubMock.mockClear();
+    verifyDownloadedEpubMock.mockClear();
+    openSessionMock.mockClear();
+    httpRequestCount = 0;
+
+    const { target: offlineTarget, instance: offlineInstance } = await mountLibrary();
+    await waitForCondition(() => offlineTarget.querySelectorAll('[data-book-open]').length === 4);
+    const findOfflineOpenButton = (title: string) =>
+      [...offlineTarget.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find((btn) =>
+        btn.getAttribute('aria-label')?.includes(title),
+      );
+
+    // 2. Open sibling Vol. 2 while offline -> prepareBookOpen verifies saved file locally with ZERO HTTP requests or transfers
+    findOfflineOpenButton(vol2.title)!.click();
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    expect(downloadEpubMock).not.toHaveBeenCalled();
+    expect(httpRequestCount).toBe(0);
+    expect(verifyDownloadedEpubMock).toHaveBeenCalledWith(savedVol2!.downloadPath);
+
+    await unmount(offlineInstance);
+    mountedInstances.pop();
+
+    // 3. Unmounting / cancelling mid-persistence deletes both primary and sibling files so zero orphans remain
+    networkConnected = true;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    const cancelVol1: BookRecord = {
+      ...vol1,
+      id: 'server-1:1:600:801',
+      chapterId: 600,
+      fileId: 801,
+      title: 'Cancel Chapter Vol. 1',
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    const cancelVol2: BookRecord = {
+      ...vol2,
+      id: 'server-1:1:600:802',
+      chapterId: 600,
+      fileId: 802,
+      title: 'Cancel Chapter Vol. 2',
+      downloadPath: null,
+      downloadStatus: 'none',
+    };
+    await reconcileBooks(server.id, [cancelVol1, cancelVol2]);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(cancelVol1)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: cancelVol1.volumeId,
+              chapters: [
+                {
+                  id: 600,
+                  volumeId: cancelVol1.volumeId,
+                  title: 'Cancel Chapter',
+                  titleName: 'Cancel Chapter',
+                  pages: 20,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [
+                    { id: 801, filePath: '/library/Volume-01.epub', format: 3, bytes: 12_000 },
+                    { id: 802, filePath: '/library/Volume-02.epub', format: 3, bytes: 14_000 },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+    deleteDownloadedEpubMock.mockClear();
+
+    let cancelledPrimaryPath = '';
+    let cancelledSiblingPath = '';
+    commitDownloadBeforeMockResult = true;
+    downloadEpubMock.mockImplementationOnce(async (_url, _key, primaryFileId) => {
+      const sib = capturedDownloadOptions?.siblingTargets?.[0];
+      cancelledPrimaryPath = `books/${primaryFileId}.epub`;
+      cancelledSiblingPath = `books/${sib!.bookId}.epub`;
+      return {
+        relativePath: cancelledPrimaryPath,
+        nativeUri: `file:///${cancelledPrimaryPath}`,
+        webViewUrl: `https://localhost/_capacitor_file_/${cancelledPrimaryPath}`,
+        size: 12_000,
+        transferredSize: 12_000,
+        siblings: [
+          {
+            key: cancelVol2.id,
+            relativePath: cancelledSiblingPath,
+            nativeUri: `file:///${cancelledSiblingPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${cancelledSiblingPath}`,
+            size: 14_000,
+            transferredSize: 14_000,
+          },
+        ],
+      };
+    });
+
+    const { target: targetCancel, instance: instanceCancel } = await mountLibrary();
+    await waitForCondition(() =>
+      [...targetCancel.querySelectorAll<HTMLButtonElement>('[data-book-open]')].some((btn) =>
+        btn.getAttribute('aria-label')?.includes(cancelVol1.title),
+      ),
+    );
+
+    const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
+    markDownloadedOverride.fn = async (bookId, path, size, baseline) => {
+      await DatabaseActual.markDownloaded(bookId, path, size, baseline);
+      if (bookId === cancelVol1.id) {
+        await unmount(instanceCancel);
+        mountedInstances.pop();
+      }
+    };
+
+    const openCancelBtn = [
+      ...targetCancel.querySelectorAll<HTMLButtonElement>('[data-book-open]'),
+    ].find((btn) => btn.getAttribute('aria-label')?.includes(cancelVol1.title));
+    openCancelBtn!.click();
+
+    await waitForCondition(
+      () =>
+        deleteDownloadedEpubMock.mock.calls.some(([p]) => p === cancelledPrimaryPath) &&
+        deleteDownloadedEpubMock.mock.calls.some(([p]) => p === cancelledSiblingPath),
+    );
+    expect(deleteDownloadedEpubMock).toHaveBeenCalledWith(cancelledPrimaryPath);
+    expect(deleteDownloadedEpubMock).toHaveBeenCalledWith(cancelledSiblingPath);
+  });
+
+  it('defers deleting an outdated sibling cached EPUB until batch commit and restores the cached copy on cancellation or later failure', async () => {
+    const oldCachedSiblingPath = 'books/server-1-1-700.file-902.dl-oldcached.epub';
+    const vol1: BookRecord = {
+      ...undownloadedBook,
+      id: 'server-1:1:700:901',
+      chapterId: 700,
+      fileId: 901,
+      fileName: 'Volume-01.epub',
+      chapterEpubIndex: 0,
+      multiFileChapter: true,
+      syncProgress: false,
+      title: 'Cached Rollback Vol. 1',
+      pages: 10,
+      fileSize: 12_000,
+      remoteFileSize: 12_000,
+    };
+    const vol2CachedOutdated: BookRecord = {
+      ...vol1,
+      id: 'server-1:1:700:902',
+      fileId: 902,
+      fileName: 'Volume-02.epub',
+      chapterEpubIndex: 1,
+      title: 'Cached Rollback Vol. 2',
+      pages: 12,
+      fileSize: 10_000,
+      remoteFileSize: 14_000,
+      downloadedBytes: 10_000,
+      downloadedPages: 9,
+      downloadOutdated: true,
+      downloadPath: oldCachedSiblingPath,
+      downloadStatus: 'available',
+      hasLocalData: true,
+    };
+    const vol3Undownloaded: BookRecord = {
+      ...vol1,
+      id: 'server-1:1:700:903',
+      fileId: 903,
+      fileName: 'Volume-03.epub',
+      chapterEpubIndex: 2,
+      title: 'Cached Rollback Vol. 3',
+      pages: 15,
+      fileSize: 16_000,
+      remoteFileSize: 16_000,
+    };
+    await reconcileBooks(server.id, [vol1, vol2CachedOutdated]);
+    // Re-apply outdated cached download metadata on vol2 after initial catalog insert
+    const DatabaseActual = await vi.importActual<typeof DatabaseModule>('../database/database');
+    await DatabaseActual.markDownloaded(vol2CachedOutdated.id, oldCachedSiblingPath, 10_000, {
+      downloadedBytes: 10_000,
+      downloadedPages: 9,
+    });
+    await reconcileBooks(server.id, [
+      vol1,
+      { ...vol2CachedOutdated, fileSize: 14_000, remoteFileSize: 14_000, pages: 12 },
+      vol3Undownloaded,
+    ]);
+
+    const preCheck = (await getBooks(server.id)).find((b) => b.id === vol2CachedOutdated.id);
+    expect(preCheck).toMatchObject({
+      downloadPath: oldCachedSiblingPath,
+      downloadStatus: 'available',
+      fileSize: 10_000,
+      remoteFileSize: 14_000,
+      downloadedBytes: 10_000,
+      downloadedPages: 9,
+      pages: 12,
+      downloadOutdated: true,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+      );
+      if (url.pathname === '/api/Series/v2') {
+        return jsonResponse([seriesListItem(vol1)]);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse({
+          volumes: [
+            {
+              id: vol1.volumeId,
+              chapters: [
+                {
+                  id: 700,
+                  volumeId: vol1.volumeId,
+                  title: 'Cached Rollback',
+                  titleName: 'Cached Rollback',
+                  pages: 37,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [
+                    { id: 901, filePath: '/library/Volume-01.epub', format: 3, bytes: 12_000 },
+                    { id: 902, filePath: '/library/Volume-02.epub', format: 3, bytes: 14_000 },
+                    { id: 903, filePath: '/library/Volume-03.epub', format: 3, bytes: 16_000 },
+                  ],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    // 1. Cancellation AFTER outdated Vol. 2 has already called markDownloaded with its replacement file
+    //    (right before Vol. 3 is persisted): oldCachedSiblingPath is NEVER deleted and Vol. 2 rolls back
+    //    to oldCachedSiblingPath in storage.
+    deleteDownloadedEpubMock.mockClear();
+    let attempt1PrimaryPath = '';
+    let attempt1Vol2NewPath = '';
+    let attempt1Vol3NewPath = '';
+    commitDownloadBeforeMockResult = true;
+    downloadEpubMock.mockImplementationOnce(async (_url, _key, primaryFileId) => {
+      const sibVol2 = capturedDownloadOptions?.siblingTargets?.find(
+        (t) => t.key === vol2CachedOutdated.id,
+      );
+      const sibVol3 = capturedDownloadOptions?.siblingTargets?.find(
+        (t) => t.key === vol3Undownloaded.id,
+      );
+      expect(sibVol2).toBeDefined();
+      expect(sibVol3).toBeDefined();
+      attempt1PrimaryPath = `books/${primaryFileId}.epub`;
+      attempt1Vol2NewPath = `books/${sibVol2!.bookId}.epub`;
+      attempt1Vol3NewPath = `books/${sibVol3!.bookId}.epub`;
+      return {
+        relativePath: attempt1PrimaryPath,
+        nativeUri: `file:///${attempt1PrimaryPath}`,
+        webViewUrl: `https://localhost/_capacitor_file_/${attempt1PrimaryPath}`,
+        size: 12_000,
+        transferredSize: 12_000,
+        spineCount: 10,
+        siblings: [
+          {
+            key: vol2CachedOutdated.id,
+            relativePath: attempt1Vol2NewPath,
+            nativeUri: `file:///${attempt1Vol2NewPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${attempt1Vol2NewPath}`,
+            size: 14_000,
+            transferredSize: 14_000,
+            spineCount: 12,
+          },
+          {
+            key: vol3Undownloaded.id,
+            relativePath: attempt1Vol3NewPath,
+            nativeUri: `file:///${attempt1Vol3NewPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${attempt1Vol3NewPath}`,
+            size: 16_000,
+            transferredSize: 16_000,
+            spineCount: 15,
+          },
+        ],
+      };
+    });
+
+    const { target: target1, instance: instance1 } = await mountLibrary();
+    await waitForCondition(() => target1.querySelectorAll('[data-book-open]').length === 3);
+
+    let sawVol2ReplacementBeforeCancel = false;
+    markDownloadedOverride.fn = async (bookId, path, size, baseline) => {
+      await DatabaseActual.markDownloaded(bookId, path, size, baseline);
+      if (bookId === vol2CachedOutdated.id && path === attempt1Vol2NewPath) {
+        sawVol2ReplacementBeforeCancel = true;
+        // Old cached file must NOT have been deleted when Vol. 2's markDownloaded completed!
+        expect(deleteDownloadedEpubMock).not.toHaveBeenCalledWith(oldCachedSiblingPath);
+        await unmount(instance1);
+        mountedInstances.pop();
+      }
+    };
+
+    const clickOpenByTitle = (root: HTMLElement, title: string) => {
+      const btn = [...root.querySelectorAll<HTMLButtonElement>('[data-book-open]')].find((el) =>
+        el.getAttribute('aria-label')?.includes(title),
+      );
+      btn!.click();
+    };
+    clickOpenByTitle(target1, vol1.title);
+
+    await waitForCondition(
+      () =>
+        sawVol2ReplacementBeforeCancel &&
+        deleteDownloadedEpubMock.mock.calls.some(([p]) => p === attempt1PrimaryPath) &&
+        deleteDownloadedEpubMock.mock.calls.some(([p]) => p === attempt1Vol2NewPath) &&
+        deleteDownloadedEpubMock.mock.calls.some(([p]) => p === attempt1Vol3NewPath),
+    );
+    markDownloadedOverride.fn = null;
+
+    expect(deleteDownloadedEpubMock).not.toHaveBeenCalledWith(oldCachedSiblingPath);
+    const afterCancelBooks = await getBooks(server.id);
+    expect(afterCancelBooks.find((b) => b.id === vol1.id)?.downloadPath).toBeNull();
+    expect(afterCancelBooks.find((b) => b.id === vol3Undownloaded.id)?.downloadPath).toBeNull();
+    expect(afterCancelBooks.find((b) => b.id === vol2CachedOutdated.id)).toMatchObject({
+      downloadPath: oldCachedSiblingPath,
+      downloadStatus: 'available',
+      fileSize: 10_000,
+      remoteFileSize: 14_000,
+      downloadedBytes: 10_000,
+      downloadedPages: 9,
+      pages: 12,
+      downloadOutdated: true,
+    });
+
+    // 2. Storage failure when updating Vol. 2 (including partial write before throw):
+    //    Vol. 2's replacement file is cleaned up while oldCachedSiblingPath stays intact and active.
+    deleteDownloadedEpubMock.mockClear();
+    let attempt2PrimaryPath = '';
+    let attempt2Vol2NewPath = '';
+    let attempt2Vol3NewPath = '';
+    downloadEpubMock.mockImplementationOnce(async (_url, _key, primaryFileId) => {
+      const sibVol2 = capturedDownloadOptions?.siblingTargets?.find(
+        (t) => t.key === vol2CachedOutdated.id,
+      );
+      const sibVol3 = capturedDownloadOptions?.siblingTargets?.find(
+        (t) => t.key === vol3Undownloaded.id,
+      );
+      attempt2PrimaryPath = `books/${primaryFileId}.epub`;
+      attempt2Vol2NewPath = `books/${sibVol2!.bookId}.epub`;
+      attempt2Vol3NewPath = `books/${sibVol3!.bookId}.epub`;
+      return {
+        relativePath: attempt2PrimaryPath,
+        nativeUri: `file:///${attempt2PrimaryPath}`,
+        webViewUrl: `https://localhost/_capacitor_file_/${attempt2PrimaryPath}`,
+        size: 12_000,
+        transferredSize: 12_000,
+        spineCount: 10,
+        siblings: [
+          {
+            key: vol2CachedOutdated.id,
+            relativePath: attempt2Vol2NewPath,
+            nativeUri: `file:///${attempt2Vol2NewPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${attempt2Vol2NewPath}`,
+            size: 14_000,
+            transferredSize: 14_000,
+            spineCount: 12,
+          },
+          {
+            key: vol3Undownloaded.id,
+            relativePath: attempt2Vol3NewPath,
+            nativeUri: `file:///${attempt2Vol3NewPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${attempt2Vol3NewPath}`,
+            size: 16_000,
+            transferredSize: 16_000,
+            spineCount: 15,
+          },
+        ],
+      };
+    });
+
+    markDownloadedOverride.fn = async (bookId, path, size, baseline) => {
+      if (bookId === vol2CachedOutdated.id && path === attempt2Vol2NewPath) {
+        // Simulate partial write followed by failure before returning
+        await DatabaseActual.markDownloaded(bookId, path, size, baseline);
+        throw new Error('SQLITE_FULL');
+      }
+      return DatabaseActual.markDownloaded(bookId, path, size, baseline);
+    };
+
+    const { target: target2, instance: instance2 } = await mountLibrary();
+    await waitForCondition(() => target2.querySelectorAll('[data-book-open]').length === 3);
+    openSessionMock.mockClear();
+    clickOpenByTitle(target2, vol1.title);
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    markDownloadedOverride.fn = null;
+
+    expect(deleteDownloadedEpubMock).toHaveBeenCalledWith(attempt2Vol2NewPath);
+    expect(deleteDownloadedEpubMock).not.toHaveBeenCalledWith(oldCachedSiblingPath);
+    const afterSiblingFailBooks = await getBooks(server.id);
+    expect(afterSiblingFailBooks.find((b) => b.id === vol1.id)?.downloadPath).toBe(
+      attempt2PrimaryPath,
+    );
+    expect(afterSiblingFailBooks.find((b) => b.id === vol3Undownloaded.id)?.downloadPath).toBe(
+      attempt2Vol3NewPath,
+    );
+    expect(afterSiblingFailBooks.find((b) => b.id === vol2CachedOutdated.id)).toMatchObject({
+      downloadPath: oldCachedSiblingPath,
+      downloadStatus: 'available',
+      fileSize: 10_000,
+      remoteFileSize: 14_000,
+      downloadedBytes: 10_000,
+      downloadedPages: 9,
+      downloadOutdated: true,
+    });
+
+    await unmount(instance2);
+    mountedInstances.pop();
+
+    // 3. Successful batch publication: oldCachedSiblingPath is deleted ONLY after the batch commits.
+    await DatabaseActual.removeDownload(vol1.id);
+    deleteDownloadedEpubMock.mockClear();
+    const events: string[] = [];
+    let attempt3PrimaryPath = '';
+    let attempt3Vol2NewPath = '';
+    downloadEpubMock.mockImplementationOnce(async (_url, _key, primaryFileId) => {
+      const sibVol2 = capturedDownloadOptions?.siblingTargets?.find(
+        (t) => t.key === vol2CachedOutdated.id,
+      );
+      expect(sibVol2).toBeDefined();
+      attempt3PrimaryPath = `books/${primaryFileId}.epub`;
+      attempt3Vol2NewPath = `books/${sibVol2!.bookId}.epub`;
+      return {
+        relativePath: attempt3PrimaryPath,
+        nativeUri: `file:///${attempt3PrimaryPath}`,
+        webViewUrl: `https://localhost/_capacitor_file_/${attempt3PrimaryPath}`,
+        size: 12_000,
+        transferredSize: 12_000,
+        spineCount: 10,
+        siblings: [
+          {
+            key: vol2CachedOutdated.id,
+            relativePath: attempt3Vol2NewPath,
+            nativeUri: `file:///${attempt3Vol2NewPath}`,
+            webViewUrl: `https://localhost/_capacitor_file_/${attempt3Vol2NewPath}`,
+            size: 14_000,
+            transferredSize: 14_000,
+            spineCount: 12,
+          },
+        ],
+      };
+    });
+
+    markDownloadedOverride.fn = async (bookId, path, size, baseline) => {
+      events.push(`mark:${bookId}:${path}`);
+      return DatabaseActual.markDownloaded(bookId, path, size, baseline);
+    };
+    deleteDownloadedEpubMock.mockImplementation(async (path) => {
+      events.push(`delete:${path}`);
+    });
+
+    const { target: target3 } = await mountLibrary();
+    await waitForCondition(() => target3.querySelectorAll('[data-book-open]').length === 3);
+    openSessionMock.mockClear();
+    clickOpenByTitle(target3, vol1.title);
+    await waitForCondition(() => openSessionMock.mock.calls.length === 1);
+    markDownloadedOverride.fn = null;
+    deleteDownloadedEpubMock.mockReset();
+
+    const markVol2Idx = events.indexOf(`mark:${vol2CachedOutdated.id}:${attempt3Vol2NewPath}`);
+    const deleteOldIdx = events.indexOf(`delete:${oldCachedSiblingPath}`);
+    expect(markVol2Idx).toBeGreaterThan(0);
+    expect(deleteOldIdx).toBeGreaterThan(markVol2Idx);
+
+    const committedBooks = await getBooks(server.id);
+    expect(committedBooks.find((b) => b.id === vol2CachedOutdated.id)).toMatchObject({
+      downloadPath: attempt3Vol2NewPath,
+      downloadStatus: 'available',
+      fileSize: 14_000,
+      remoteFileSize: 14_000,
+      downloadedBytes: 14_000,
+      downloadedPages: 12,
+      downloadOutdated: false,
     });
   });
 });

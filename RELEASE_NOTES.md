@@ -3,6 +3,10 @@
 ## Unreleased
 
 - fix(reader): guard scrolled stepping, manager jumps, focus, and vertical-rl layout
+- ci: align workflow Node.js runtimes and validators with .nvmrc
+- perf: index catalog matching and chunk SQLite notes restore
+- fix: spool Android exports in native cache with SAF JSON import
+- feat(downloads): stream multi-file CBZ extraction and save sibling EPUBs
 - fix(reader): enforce selected prose fonts with language-aware stacks
 - feat(reader): add paginated column preference to reading appearance
 - fix(reader): patch scroll state, seams, and vertical link bucketing
