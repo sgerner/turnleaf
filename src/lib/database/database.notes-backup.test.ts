@@ -9,6 +9,7 @@ import {
   serializeReadingNotesBackup,
 } from '../reader/notes-backup';
 import type { BookRecord } from './database';
+import { chooseOpenProgress } from '../sync/conflict';
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
@@ -785,4 +786,318 @@ it('upserts newer v4 reading_state locators without overwriting newer local rows
   expect(
     JSON.parse(promotedPrefs.get(bookmarksPreferenceKey('primary:700:7000:9201')) ?? '[]'),
   ).toHaveLength(1);
+});
+
+it('clears pre-existing browser sync_queue rows on newer v4 restore, skips stale reconnect uploads, and keeps restored position on reopen', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  vi.resetModules();
+  const database = await import('./database');
+  const { flushProgress } = await import('../sync/sync');
+
+  const serverId = 'primary';
+  await database.saveServer({
+    id: serverId,
+    baseUrl: 'https://kavita.example',
+    displayName: 'Primary Kavita',
+    credentialRef: 'server:primary',
+    kavitaVersion: '0.8.2',
+    lastConnectedAt: '2026-10-01T00:00:00.000Z',
+  });
+
+  const restoredBook: BookRecord = {
+    id: `${serverId}:71:710`,
+    serverId,
+    libraryId: 1,
+    seriesId: 71,
+    volumeId: 1,
+    chapterId: 710,
+    fileId: 7100,
+    title: 'Browser Restored Offline Book',
+    author: 'Offline Author',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: 1024,
+    remoteAvailable: true,
+    syncProgress: true,
+  };
+  const newerLocalBook: BookRecord = {
+    ...restoredBook,
+    id: `${serverId}:72:720`,
+    seriesId: 72,
+    chapterId: 720,
+    fileId: 7200,
+    title: 'Browser Newer Local Book',
+  };
+  await database.reconcileBooks(serverId, [restoredBook, newerLocalBook]);
+
+  const baselineRemote = {
+    libraryId: restoredBook.libraryId,
+    seriesId: restoredBook.seriesId,
+    volumeId: restoredBook.volumeId,
+    chapterId: restoredBook.chapterId,
+    pageNum: 40,
+    bookScrollId: '/body/p[40]',
+    lastModifiedUtc: '2026-10-01T00:00:00.000Z',
+  };
+  await database.saveRemoteProgress(restoredBook, baselineRemote, null, 'epubcfi(/6/8!/4/2)');
+
+  await database.saveLocalProgress(
+    restoredBook,
+    'epubcfi(/6/10!/4/2)',
+    '/body/p[50]',
+    0.25,
+    5,
+    'Chapter 5',
+  );
+  await database.saveLocalProgress(
+    newerLocalBook,
+    'epubcfi(/6/20!/4/2)',
+    '/body/p[90]',
+    0.85,
+    10,
+    'Chapter 10',
+  );
+  expect(await database.getPendingSync(serverId)).toHaveLength(2);
+
+  const offlineState = await database.getReadingState(restoredBook.id);
+  const newerBackupTimestamp = new Date(
+    Date.parse(offlineState!.localUpdatedAt) + 60_000,
+  ).toISOString();
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: restoredBook.id,
+          title: restoredBook.title,
+          author: restoredBook.author,
+          series: restoredBook.series,
+          readingState: {
+            cfi: 'epubcfi(/6/16!/4/2/1:0)',
+            xpath: '/body/p[80]',
+            percentage: 0.72,
+            chapterLabel: 'Chapter 8',
+            localUpdatedAt: newerBackupTimestamp,
+          },
+          bookmarks: [],
+          annotations: [],
+        },
+        {
+          bookId: newerLocalBook.id,
+          title: newerLocalBook.title,
+          author: newerLocalBook.author,
+          series: newerLocalBook.series,
+          readingState: {
+            cfi: 'epubcfi(/6/4!/4/2)',
+            xpath: '/body/p[2]',
+            percentage: 0.1,
+            chapterLabel: 'Chapter 1',
+            localUpdatedAt: '2020-01-01T00:00:00.000Z',
+          },
+          bookmarks: [],
+          annotations: [],
+        },
+      ],
+      'b'.repeat(64),
+    ),
+  );
+
+  const outcome = await database.restoreReadingNotesBackupForCatalog(backup, serverId, () => true, {
+    includeSummary: true,
+  });
+  expect(outcome.restoredPositionCount).toBe(1);
+
+  const readingSlice = JSON.parse(
+    storage.getItem(database.BROWSER_READING_STATE_STORAGE_KEY) ?? '{}',
+  ) as { syncQueue?: Record<string, unknown> };
+  expect(readingSlice.syncQueue?.[restoredBook.id]).toBeUndefined();
+  expect((await database.getPendingSync(serverId)).map((item) => item.bookId)).toEqual([
+    newerLocalBook.id,
+  ]);
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, serverId);
+  expect(saveProgress).toHaveBeenCalledTimes(1);
+  expect(saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ chapterId: newerLocalBook.chapterId }),
+    expect.any(AbortSignal),
+  );
+
+  const restoredState = await database.getReadingState(restoredBook.id);
+  expect(restoredState).toMatchObject({
+    cfi: 'epubcfi(/6/16!/4/2/1:0)',
+    xpath: '/body/p[80]',
+    percentage: 0.72,
+    pendingSync: false,
+    serverPageNum: 40,
+    serverXpath: '/body/p[40]',
+  });
+  expect(chooseOpenProgress(restoredState, baselineRemote, restoredBook.pages, true)).toBe('local');
+});
+
+it('filters orphaned browser sync_queue rows and guards confirmSync against regressing syncRevision or overwriting readingState', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const serverId = 'server';
+  const orphanClearedId = `${serverId}:1:11`;
+  const orphanMismatchId = `${serverId}:1:12`;
+  const staleUpdatedAt = '2026-10-01T00:00:00.000Z';
+  const restoredUpdatedAt = '2026-10-02T00:00:00.000Z';
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: serverId,
+        displayName: 'Home Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_server',
+        kavitaVersion: '0.8.0',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [
+        {
+          id: orphanClearedId,
+          serverId,
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 11,
+          fileId: 110,
+          title: 'Orphan Cleared Book',
+          author: null,
+          series: null,
+          seriesIndex: null,
+          pages: 200,
+          pagesRead: 0,
+          format: 'epub',
+          coverUrl: null,
+          coverCacheKey: null,
+          downloadPath: null,
+          downloadedAt: null,
+          fileSize: null,
+          lastModifiedUtc: null,
+          metadataRefreshedAt: '2026-10-01T00:00:00.000Z',
+          remoteAvailable: true,
+        },
+        {
+          id: orphanMismatchId,
+          serverId,
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 12,
+          fileId: 120,
+          title: 'Orphan Mismatch Book',
+          author: null,
+          series: null,
+          seriesIndex: null,
+          pages: 200,
+          pagesRead: 0,
+          format: 'epub',
+          coverUrl: null,
+          coverCacheKey: null,
+          downloadPath: null,
+          downloadedAt: null,
+          fileSize: null,
+          lastModifiedUtc: null,
+          metadataRefreshedAt: '2026-10-01T00:00:00.000Z',
+          remoteAvailable: true,
+        },
+      ],
+      readingState: {
+        [orphanClearedId]: {
+          cfi: 'epubcfi(/6/14!/4/2)',
+          xpath: '/body/p[70]',
+          percentage: 0.7,
+          localUpdatedAt: restoredUpdatedAt,
+          syncedLocalUpdatedAt: '2026-09-30T00:00:00.000Z',
+          localSyncedAt: '2026-09-30T00:00:00.000Z',
+          serverPageNum: 20,
+          serverXpath: '/body/p[20]',
+          serverUpdatedAt: '2026-09-30T00:00:00.000Z',
+          pendingSync: false,
+          syncRevision: 3,
+        },
+        [orphanMismatchId]: {
+          cfi: 'epubcfi(/6/18!/4/2)',
+          xpath: '/body/p[90]',
+          percentage: 0.9,
+          localUpdatedAt: restoredUpdatedAt,
+          syncedLocalUpdatedAt: null,
+          localSyncedAt: null,
+          serverPageNum: 10,
+          serverXpath: '/body/p[10]',
+          serverUpdatedAt: '2026-09-30T00:00:00.000Z',
+          pendingSync: true,
+          syncRevision: 4,
+        },
+      },
+      syncQueue: {
+        [orphanClearedId]: {
+          bookId: orphanClearedId,
+          serverId,
+          payloadJson: '{"libraryId":1,"seriesId":1,"volumeId":1,"chapterId":11,"pageNum":30}',
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          createdAt: staleUpdatedAt,
+          updatedAt: staleUpdatedAt,
+          revision: 2,
+        },
+        [orphanMismatchId]: {
+          bookId: orphanMismatchId,
+          serverId,
+          payloadJson: '{"libraryId":1,"seriesId":1,"volumeId":1,"chapterId":12,"pageNum":40}',
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          createdAt: staleUpdatedAt,
+          updatedAt: staleUpdatedAt,
+          revision: 2,
+        },
+      },
+      preferences: {},
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+  const { flushProgress } = await import('../sync/sync');
+
+  expect(await database.getPendingSync(serverId)).toEqual([]);
+  expect(
+    await database.getActivePendingSyncItem(serverId, orphanClearedId, 2, staleUpdatedAt),
+  ).toBeNull();
+  expect(
+    await database.getActivePendingSyncItem(serverId, orphanMismatchId, 2, staleUpdatedAt),
+  ).toBeNull();
+  expect(await database.getSyncStatus(serverId)).toMatchObject({
+    pendingCount: 0,
+    failedCount: 0,
+    conflictCount: 0,
+  });
+
+  const saveProgress = vi.fn().mockResolvedValue(undefined);
+  await flushProgress({ saveProgress } as never, serverId);
+  expect(saveProgress).not.toHaveBeenCalled();
+
+  const clearedBefore = await database.getReadingState(orphanClearedId);
+  const mismatchBefore = await database.getReadingState(orphanMismatchId);
+  await database.confirmSync(orphanClearedId, '2026-12-01T00:00:00.000Z', 2, staleUpdatedAt);
+  await database.confirmSync(orphanMismatchId, '2026-12-01T00:00:00.000Z', 2, staleUpdatedAt);
+
+  const savedSlice = JSON.parse(
+    storage.getItem(database.BROWSER_READING_STATE_STORAGE_KEY) ?? '{}',
+  ) as { syncQueue?: Record<string, unknown> };
+  expect(savedSlice.syncQueue).toEqual({});
+  expect(await database.getReadingState(orphanClearedId)).toEqual(clearedBefore);
+  expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });

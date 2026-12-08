@@ -16,6 +16,7 @@ import {
 } from '../reader/notes-backup';
 import { createSqliteTestAdapter } from './fixtures/sqlite-test-adapter';
 import { createTestBook, testServer } from './fixtures/test-records';
+import { chooseOpenProgress } from '../sync/conflict';
 
 const native = vi.hoisted(() => ({
   platform: 'android' as 'android' | 'ios',
@@ -30,12 +31,39 @@ const native = vi.hoisted(() => ({
   beforeQuery: null as ((statement: string) => void | Promise<void>) | null,
   beforeOpenDatabase: null as (() => void | Promise<void>) | null,
   createAdapter: null as (() => unknown) | null,
+  files: new Map<string, string>(),
 }));
 
 vi.mock('@capacitor/core', () => ({
   Capacitor: {
     getPlatform: () => native.platform,
     isNativePlatform: () => true,
+  },
+}));
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Encoding: { UTF8: 'utf8' },
+  Filesystem: {
+    mkdir: vi.fn(async () => {}),
+    readFile: vi.fn(async ({ path }: { path: string }) => {
+      const value = native.files.get(path);
+      if (value === undefined) throw new Error('File does not exist');
+      return { data: value };
+    }),
+    writeFile: vi.fn(async ({ path, data }: { path: string; data: string }) => {
+      native.files.set(path, data);
+    }),
+    rename: vi.fn(async ({ from, to }: { from: string; to: string }) => {
+      const value = native.files.get(from);
+      if (value !== undefined) {
+        native.files.set(to, value);
+        native.files.delete(from);
+      }
+    }),
+    deleteFile: vi.fn(async ({ path }: { path: string }) => {
+      native.files.delete(path);
+    }),
   },
 }));
 
@@ -1371,5 +1399,267 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     // The failed second chunk's reading_state updates must have rolled back atomically
     expect(afterRollback.get(lastBook.id)?.chapterLabel).toBe(`Chapter ${catalogBooks.length}`);
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('clears pre-existing sync_queue rows on newer v4 restore, skips stale reconnect uploads, and preserves restored local position on reopen', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+    const { flushProgress } = await import('../sync/sync');
+
+    await database.saveServer(testServer);
+    const serverId = testServer.id;
+    const restoredBook = createTestBook({
+      id: `${serverId}:71:710`,
+      serverId,
+      seriesId: 71,
+      chapterId: 710,
+      fileId: 7100,
+      title: 'Restored Offline Book',
+      author: 'Offline Author',
+      series: null,
+      pages: 200,
+    });
+    const newerLocalBook = createTestBook({
+      id: `${serverId}:72:720`,
+      serverId,
+      seriesId: 72,
+      chapterId: 720,
+      fileId: 7200,
+      title: 'Newer Local Queued Book',
+      author: 'Offline Author',
+      series: null,
+      pages: 200,
+    });
+    await database.reconcileBooks(serverId, [restoredBook, newerLocalBook]);
+
+    // Establish a synced server baseline on restoredBook before reading offline
+    const baselineRemote = {
+      libraryId: restoredBook.libraryId,
+      seriesId: restoredBook.seriesId,
+      volumeId: restoredBook.volumeId,
+      chapterId: restoredBook.chapterId,
+      pageNum: 40,
+      bookScrollId: '/body/p[40]',
+      lastModifiedUtc: '2026-10-01T00:00:00.000Z',
+    };
+    await database.saveRemoteProgress(restoredBook, baselineRemote, null, 'epubcfi(/6/8!/4/2)');
+
+    // Read both books offline, queueing sync_queue rows for both
+    await database.saveLocalProgress(
+      restoredBook,
+      'epubcfi(/6/10!/4/2)',
+      '/body/p[50]',
+      0.25,
+      5,
+      'Chapter 5',
+    );
+    await database.saveLocalProgress(
+      newerLocalBook,
+      'epubcfi(/6/20!/4/2)',
+      '/body/p[90]',
+      0.85,
+      10,
+      'Chapter 10',
+    );
+    expect(await database.getPendingSync(serverId)).toHaveLength(2);
+
+    const offlineState = await database.getReadingState(restoredBook.id);
+    const newerBackupTimestamp = new Date(
+      Date.parse(offlineState!.localUpdatedAt) + 60_000,
+    ).toISOString();
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: restoredBook.id,
+            title: restoredBook.title,
+            author: restoredBook.author,
+            series: restoredBook.series,
+            readingState: {
+              cfi: 'epubcfi(/6/16!/4/2/1:0)',
+              xpath: '/body/p[80]',
+              percentage: 0.72,
+              chapterLabel: 'Chapter 8',
+              localUpdatedAt: newerBackupTimestamp,
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: newerLocalBook.id,
+            title: newerLocalBook.title,
+            author: newerLocalBook.author,
+            series: newerLocalBook.series,
+            readingState: {
+              cfi: 'epubcfi(/6/4!/4/2)',
+              xpath: '/body/p[2]',
+              percentage: 0.1,
+              chapterLabel: 'Chapter 1',
+              localUpdatedAt: '2020-01-01T00:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'f'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(
+      backup,
+      serverId,
+      () => true,
+      { includeSummary: true },
+    );
+    expect(outcome.restoredPositionCount).toBe(1);
+
+    // Pre-existing sync_queue row for restoredBook must be deleted; newerLocalBook stays queued
+    expect(
+      native.database!.prepare('SELECT * FROM sync_queue WHERE book_id = ?').all(restoredBook.id),
+    ).toEqual([]);
+    const remainingPending = await database.getPendingSync(serverId);
+    expect(remainingPending.map((item) => item.bookId)).toEqual([newerLocalBook.id]);
+
+    // Reconnect flushProgress uploads only newerLocalBook and never uploads restoredBook
+    const saveProgress = vi.fn().mockResolvedValue(undefined);
+    await flushProgress({ saveProgress } as never, serverId);
+    expect(saveProgress).toHaveBeenCalledTimes(1);
+    expect(saveProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ chapterId: newerLocalBook.chapterId }),
+      expect.any(AbortSignal),
+    );
+
+    // Reopening restoredBook while Kavita still matches the saved baseline keeps the restored local position
+    const restoredState = await database.getReadingState(restoredBook.id);
+    expect(restoredState).toMatchObject({
+      cfi: 'epubcfi(/6/16!/4/2/1:0)',
+      xpath: '/body/p[80]',
+      percentage: 0.72,
+      pendingSync: false,
+      serverPageNum: 40,
+      serverXpath: '/body/p[40]',
+    });
+    expect(chooseOpenProgress(restoredState, baselineRemote, restoredBook.pages, true)).toBe(
+      'local',
+    );
+  });
+
+  it('excludes orphaned SQLite sync_queue rows from sync queries/status and guards confirmSync against stale confirmations', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+    const { flushProgress } = await import('../sync/sync');
+
+    await database.saveServer(testServer);
+    const serverId = testServer.id;
+    const orphanClearedBook = createTestBook({
+      id: `${serverId}:81:810`,
+      serverId,
+      seriesId: 81,
+      chapterId: 810,
+      fileId: 8100,
+      title: 'Orphan Pending Cleared',
+      author: 'Author',
+      series: null,
+      pages: 200,
+    });
+    const orphanMismatchBook = createTestBook({
+      id: `${serverId}:82:820`,
+      serverId,
+      seriesId: 82,
+      chapterId: 820,
+      fileId: 8200,
+      title: 'Orphan Revision Mismatch',
+      author: 'Author',
+      series: null,
+      pages: 200,
+    });
+    await database.reconcileBooks(serverId, [orphanClearedBook, orphanMismatchBook]);
+
+    await database.saveLocalProgress(
+      orphanClearedBook,
+      'epubcfi(/6/6!/4/2)',
+      '/body/p[10]',
+      0.2,
+      2,
+      'Chapter 2',
+    );
+    await database.saveLocalProgress(
+      orphanMismatchBook,
+      'epubcfi(/6/8!/4/2)',
+      '/body/p[20]',
+      0.3,
+      3,
+      'Chapter 3',
+    );
+
+    const clearedQueueBefore = native
+      .database!.prepare('SELECT updated_at, revision FROM sync_queue WHERE book_id = ?')
+      .get(orphanClearedBook.id) as { updated_at: string; revision: number };
+    const mismatchQueueBefore = native
+      .database!.prepare('SELECT updated_at, revision FROM sync_queue WHERE book_id = ?')
+      .get(orphanMismatchBook.id) as { updated_at: string; revision: number };
+
+    // Simulate legacy orphaned sync_queue rows left behind by an earlier build
+    native
+      .database!.prepare(
+        'UPDATE reading_state SET pending_sync = 0, sync_revision = sync_revision + 1 WHERE book_id = ?',
+      )
+      .run(orphanClearedBook.id);
+    native
+      .database!.prepare(
+        'UPDATE reading_state SET sync_revision = sync_revision + 1 WHERE book_id = ?',
+      )
+      .run(orphanMismatchBook.id);
+
+    expect(await database.getPendingSync(serverId)).toEqual([]);
+    expect(
+      await database.getActivePendingSyncItem(
+        serverId,
+        orphanClearedBook.id,
+        clearedQueueBefore.revision,
+        clearedQueueBefore.updated_at,
+      ),
+    ).toBeNull();
+    expect(
+      await database.getActivePendingSyncItem(
+        serverId,
+        orphanMismatchBook.id,
+        mismatchQueueBefore.revision,
+        mismatchQueueBefore.updated_at,
+      ),
+    ).toBeNull();
+    expect(await database.getSyncStatus(serverId)).toMatchObject({
+      pendingCount: 0,
+      failedCount: 0,
+      conflictCount: 0,
+    });
+
+    const saveProgress = vi.fn().mockResolvedValue(undefined);
+    await flushProgress({ saveProgress } as never, serverId);
+    expect(saveProgress).not.toHaveBeenCalled();
+
+    // Calling confirmSync with an outdated expectedRevision deletes the stale queue row
+    // without modifying reading_state or regressing sync_revision
+    const clearedStateBeforeConfirm = await database.getReadingState(orphanClearedBook.id);
+    const mismatchStateBeforeConfirm = await database.getReadingState(orphanMismatchBook.id);
+    await database.confirmSync(
+      orphanClearedBook.id,
+      '2026-12-01T00:00:00.000Z',
+      clearedQueueBefore.revision,
+      clearedQueueBefore.updated_at,
+    );
+    await database.confirmSync(
+      orphanMismatchBook.id,
+      '2026-12-01T00:00:00.000Z',
+      mismatchQueueBefore.revision,
+      mismatchQueueBefore.updated_at,
+    );
+
+    expect(native.database!.prepare('SELECT * FROM sync_queue').all()).toEqual([]);
+    expect(await database.getReadingState(orphanClearedBook.id)).toEqual(clearedStateBeforeConfirm);
+    expect(await database.getReadingState(orphanMismatchBook.id)).toEqual(
+      mismatchStateBeforeConfirm,
+    );
   });
 });

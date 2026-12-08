@@ -1742,12 +1742,222 @@ async function run() {
         return Boolean(btn && !btn.disabled);
       })()`);
     });
+    await web.evaluate(`(() => {
+      window.__turnleafCapturedBackupJson = null;
+      window.__turnleafOrigClipboardWriteText = navigator.clipboard?.writeText?.bind(navigator.clipboard) ?? null;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText = async (text) => {
+          window.__turnleafCapturedBackupJson = String(text ?? '');
+        };
+      }
+      return true;
+    })()`);
+    await waitFor('copy real v4 JSON backup before offline restore check', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const capturedBackupJson = await waitFor(
+      'captured v4 backup JSON from Copy JSON backup',
+      async () => {
+        const value = await web.evaluate('window.__turnleafCapturedBackupJson');
+        return typeof value === 'string' && value.length > 0 ? value : false;
+      },
+    );
+    await web.evaluate(`(() => {
+      if (navigator.clipboard && window.__turnleafOrigClipboardWriteText) {
+        navigator.clipboard.writeText = window.__turnleafOrigClipboardWriteText;
+      }
+      delete window.__turnleafOrigClipboardWriteText;
+      delete window.__turnleafCapturedBackupJson;
+      return true;
+    })()`);
+    const capturedBackup = JSON.parse(capturedBackupJson);
+    const primaryBackupBook = Array.isArray(capturedBackup?.books)
+      ? capturedBackup.books.find((entry) => entry?.title === title && entry?.readingState?.cfi)
+      : null;
+    if (
+      capturedBackup?.version !== 4 ||
+      !primaryBackupBook?.bookId ||
+      !primaryBackupBook?.readingState
+    ) {
+      throw new Error(
+        `Expected v4 backup JSON containing readingState for "${title}", received version=${capturedBackup?.version}.`,
+      );
+    }
+    await waitFor('close settings before offline backup restore check', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('settings closed before offline backup restore check', () =>
+      web.evaluate("!document.querySelector('#library-settings-title')"),
+    );
+
+    // Go offline, queue a real offline page turn in sync_queue, restore a newer v4 backup over it,
+    // and verify reconnect sync sends zero stale uploads and preserves the restored position.
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let prevBackupOfflineReqCount = -1;
+    await waitFor('disconnected state before offline backup restore check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        prevBackupOfflineReqCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const settled = currentReqCount === prevBackupOfflineReqCount;
+      prevBackupOfflineReqCount = currentReqCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    const uploadsBeforeBackupRestore = fixture.uploads.length;
+
+    await waitFor('open downloaded book offline for backup restore check', () =>
+      web.evaluate(
+        click(`[aria-label^="Open ${title}, ${seriesTitle}, downloaded for offline reading"]`),
+      ),
+    );
+    await waitFor('settled Chapter 1 before offline turn for backup restore check', () =>
+      web.evaluate(settledChapter(1)),
+    );
+    await turnUntilChapter(web, 2);
+    await waitFor('settled Chapter 2 offline turn before backup restore check', () =>
+      web.evaluate(settledChapter(2)),
+    );
+    const queuedOfflineRow = await waitFor(
+      'queued offline progress row in SQLite before backup restore',
+      async () => {
+        const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT sq.book_id, sq.updated_at, sq.revision, rs.local_updated_at FROM sync_queue sq INNER JOIN reading_state rs ON rs.book_id = sq.book_id WHERE sq.book_id = ? AND rs.pending_sync = 1',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(result?.values) ? result.values[0] : null;
+        return row?.local_updated_at ? row : false;
+      },
+    );
+    await waitFor('return to library for offline backup restore', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('open settings for offline backup restore', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('settings dialog visible for offline backup restore', () =>
+      web.evaluate("Boolean(document.querySelector('#library-settings-notes-backup-title'))"),
+    );
+    await waitFor('expand Paste JSON backup panel', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Paste JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const newerBackupTimestamp = new Date(
+      Date.parse(String(queuedOfflineRow.local_updated_at)) + 1_000,
+    ).toISOString();
+    primaryBackupBook.readingState.localUpdatedAt = newerBackupTimestamp;
+    const newerBackupJson = JSON.stringify(capturedBackup);
+    await waitFor('populate paste backup textarea and submit restore', () =>
+      web.evaluate(`(() => {
+        const textarea = document.querySelector('#settings-notes-paste-input');
+        if (!textarea) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(textarea, ${JSON.stringify(newerBackupJson)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore pasted JSON');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('backup restore summary card visible and SQLite sync_queue cleared', async () => {
+      const hasSummary = await web.evaluate(
+        'Boolean(document.querySelector(\'[data-purpose="restore-summary-card"]\'))',
+      );
+      if (!hasSummary) return false;
+      const [queueRes, stateRes] = await Promise.all([
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT book_id FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+      ]);
+      const queueRows = Array.isArray(queueRes?.values) ? queueRes.values : [];
+      const stateRow = Array.isArray(stateRes?.values) ? stateRes.values[0] : null;
+      return (
+        queueRows.length === 0 &&
+        Number(stateRow?.pending_sync) === 0 &&
+        stateRow?.local_updated_at === newerBackupTimestamp &&
+        stateRow?.cfi === primaryBackupBook.readingState.cfi
+      );
+    });
     await waitFor('close settings after backup journey', () =>
       web.evaluate(click('button[aria-label="Close settings"]')),
     );
     await waitFor('settings closed after backup journey', () =>
       web.evaluate("!document.querySelector('#library-settings-title')"),
     );
+
+    // Reconnect and verify sync flushes zero stale uploads and preserves the restored local position.
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+    await waitFor('reconnected state after backup restore', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connected === true && fixture.inFlightRequests === 0;
+    });
+    await waitFor('trigger library refresh after backup restore reconnect', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    await waitFor('library refresh settled after backup restore reconnect', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const button = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(button && !button.disabled);
+      })()`);
+    });
+    if (fixture.uploads.length !== uploadsBeforeBackupRestore) {
+      throw new Error(
+        `Expected zero stale progress uploads after restoring a newer v4 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
+      );
+    }
+    const postReconnectStateRes = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+      database: 'turnleaf',
+      statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+      values: [${JSON.stringify(primaryBackupBook.bookId)}],
+    })`);
+    const postReconnectState = Array.isArray(postReconnectStateRes?.values)
+      ? postReconnectStateRes.values[0]
+      : null;
+    if (
+      Number(postReconnectState?.pending_sync) !== 0 ||
+      postReconnectState?.local_updated_at !== newerBackupTimestamp ||
+      postReconnectState?.cfi !== primaryBackupBook.readingState.cfi
+    ) {
+      throw new Error(
+        `Expected restored reading_state to stay intact after reconnect, received ${JSON.stringify(postReconnectState)}.`,
+      );
+    }
     fixture.setSecondaryBook(true);
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
