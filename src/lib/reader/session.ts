@@ -7307,6 +7307,7 @@ export class ReaderSession {
   private installedSpineContentHook: EpubSpineContentHook | null = null;
   private installedSpineHookTask: AnySpineHookFn | null = null;
   private spineSanitizerError: Error | null = null;
+  private renditionSpineHooks: AnySpineHookFn[] = [];
   private rejectSpineSanitizerFailed: ((error: Error) => void) | null = null;
   private readonly spineSanitizerFailedPromise: Promise<never>;
   private rejectBookOpen: ((error: Error) => void) | null = null;
@@ -10710,7 +10711,15 @@ export class ReaderSession {
       resizeOnOrientationChange: typeof ResizeObserver === 'undefined',
       allowScriptedContent: false,
     };
+    const spineContentHook = (this.book as unknown as EpubBookLike).spine?.hooks?.content;
+    const spineHooksBefore = new Set<unknown>(spineContentHook?.list?.() as unknown[] | undefined);
     this.rendition = this.book.renderTo(target, renderOptions);
+    // epub.js registers rendition callbacks (for example injectIdentifier) on the shared
+    // book spine and never removes them. Track them so a destroyed rendition cannot throw
+    // from a later section load that belongs to its replacement.
+    this.renditionSpineHooks = (
+      (spineContentHook?.list?.() as AnySpineHookFn[] | undefined) ?? []
+    ).filter((hook) => !spineHooksBefore.has(hook));
     this.installViewExpansion(this.rendition);
     this.bindEpubContainer();
     this.installRenditionHooks();
@@ -10764,6 +10773,14 @@ export class ReaderSession {
       }
     }
     internal.starting?.resolve?.();
+  }
+
+  private deregisterRenditionSpineHooks(): void {
+    const contentHook = (this.book as unknown as EpubBookLike | null)?.spine?.hooks?.content;
+    for (const hook of this.renditionSpineHooks) {
+      contentHook?.deregister?.(hook);
+    }
+    this.renditionSpineHooks = [];
   }
 
   private teardownRendition(): void {
@@ -10858,6 +10875,7 @@ export class ReaderSession {
     this.resizingViews.clear();
     this.cancelPendingSelections();
     this.pendingSelectionCancels.clear();
+    this.deregisterRenditionSpineHooks();
     try {
       this.rendition?.destroy();
     } catch {
@@ -11071,6 +11089,7 @@ export class ReaderSession {
     }
     this.resizingViews.clear();
     this.pendingSelectionCancels.clear();
+    this.deregisterRenditionSpineHooks();
     try {
       this.rendition?.destroy();
     } catch {
