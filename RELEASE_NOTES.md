@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(i18n): add zh-Hant locale, iOS locale parity, and typed reader errors
+- feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
 

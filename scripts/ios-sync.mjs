@@ -857,6 +857,10 @@ function parseXcBuildConfigurations(pbxprojContent) {
     const strippedBody = stripCodeComments(extracted.body);
     const nameMatch = /^\s*name\s*=\s*([^;]+);/m.exec(strippedBody);
     const configName = (nameMatch?.[1] ?? match[2] ?? match[1]).trim().replace(/^"(.*)"$/, '$1');
+    const baseConfigMatch = /^\s*baseConfigurationReference\s*=\s*([^;]+);/m.exec(strippedBody);
+    const baseConfigurationReference = baseConfigMatch
+      ? baseConfigMatch[1].trim().replace(/^"(.*)"$/, '$1')
+      : null;
 
     let buildSettingsBody = '';
     const buildSettingsMatch = /\bbuildSettings\s*=\s*\{/.exec(strippedBody);
@@ -869,6 +873,7 @@ function parseXcBuildConfigurations(pbxprojContent) {
     configs.push({
       id: match[1],
       name: configName,
+      baseConfigurationReference,
       buildSettingsBody,
     });
 
@@ -1153,6 +1158,35 @@ function validatePackageLockVersionParity({
   }
 }
 
+function parseXcconfigSettingValues(xcconfigContent, settingName) {
+  const values = [];
+  for (const rawLine of String(xcconfigContent ?? '').split(/\r?\n/)) {
+    const withoutComment = rawLine.replace(/\/\/.*$/, '').trim();
+    if (!withoutComment) {
+      continue;
+    }
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(withoutComment);
+    if (match && match[1] === settingName) {
+      values.push(match[2].trim().replace(/^"(.*)"$/, '$1'));
+    }
+  }
+  return values;
+}
+
+function extractBuildSettingValues(buildSettingsBody, settingName) {
+  const settingPattern = new RegExp(`^\\s*${settingName}\\s*=\\s*([^;]+);`, 'gm');
+  return Array.from(buildSettingsBody.matchAll(settingPattern), (match) =>
+    match[1].trim().replace(/^"(.*)"$/, '$1'),
+  );
+}
+
+function isTruthyBuildSetting(value) {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  return normalized === 'true' || normalized === 'yes' || normalized === '1';
+}
+
 export function validateIosManifests({
   packageVersion,
   capacitorIosVersion,
@@ -1166,6 +1200,9 @@ export function validateIosManifests({
   infoPlistContent,
   privacyManifestExists,
   privacyManifestContent = '',
+  debugXcconfigExists,
+  debugXcconfigContent = '',
+  expectedLocales = [],
   expectedAppId,
   iosPlugins,
   pluginResolutionErrors = [],
@@ -1173,7 +1210,6 @@ export function validateIosManifests({
   packageResolvedExists,
   packageResolvedContent,
   localPackageManifests = [],
-  expectedLocales,
 }) {
   const errors = [...pluginResolutionErrors];
   validateCapacitorLockstep({
@@ -1256,6 +1292,7 @@ export function validateIosManifests({
     }
   }
 
+  const fileReferenceSection = extractPbxprojSection(pbxprojContent, 'PBXFileReference');
   const xcBuildConfigs = parseXcBuildConfigurations(pbxprojContent);
   if (xcBuildConfigs.length !== 4) {
     errors.push(
@@ -1264,12 +1301,9 @@ export function validateIosManifests({
   }
 
   for (const warningSetting of ['SWIFT_TREAT_WARNINGS_AS_ERRORS', 'GCC_TREAT_WARNINGS_AS_ERRORS']) {
-    const settingPattern = new RegExp(`^\\s*${warningSetting}\\s*=\\s*([^;]+);`, 'gm');
     const invalidBlocks = xcBuildConfigs
       .map((config) => {
-        const values = Array.from(config.buildSettingsBody.matchAll(settingPattern), (match) =>
-          match[1].trim().replace(/^"(.*)"$/, '$1'),
-        );
+        const values = extractBuildSettingValues(config.buildSettingsBody, warningSetting);
         if (values.length === 1 && values[0] === 'YES') {
           return null;
         }
@@ -1283,6 +1317,103 @@ export function validateIosManifests({
         invalidBlocks.length > 0 ? invalidBlocks.join('; ') : 'no build configurations';
       errors.push(
         `ios/App/App.xcodeproj/project.pbxproj must set ${warningSetting} = YES across all 4 XCBuildConfiguration blocks (${detail}).`,
+      );
+    }
+  }
+
+  if (expectedAppId !== undefined) {
+    if (!debugXcconfigExists) {
+      errors.push('Missing iOS debug xcconfig at ios/debug.xcconfig.');
+    } else {
+      const capDebugValues = parseXcconfigSettingValues(debugXcconfigContent, 'CAPACITOR_DEBUG');
+      if (capDebugValues.length === 0 || capDebugValues.some((value) => value !== 'true')) {
+        errors.push('ios/debug.xcconfig must set CAPACITOR_DEBUG = true.');
+      }
+    }
+
+    const debugXcconfigRefMatch =
+      /^\s*([0-9A-Za-z]{24})\b[^\n]*=\s*\{isa = PBXFileReference;[^\n]*\bpath = "?\.\.\/debug\.xcconfig"?;/m.exec(
+        fileReferenceSection,
+      );
+    const debugXcconfigFileRefId = debugXcconfigRefMatch?.[1] ?? null;
+
+    const debugXcconfigRefIds = new Set();
+    for (const refMatch of fileReferenceSection.matchAll(
+      /^\s*([0-9A-Za-z]{24})\b[^\n]*=\s*\{isa = PBXFileReference;[^\n]*(?:\bname\s*=\s*"?debug\.xcconfig"?|\bpath\s*=\s*"?(?:[^";]*\/)?debug\.xcconfig"?)/gm,
+    )) {
+      debugXcconfigRefIds.add(refMatch[1]);
+    }
+
+    const debugConfigs = xcBuildConfigs.filter((config) => config.name === 'Debug');
+    const releaseConfigs = xcBuildConfigs.filter((config) => config.name === 'Release');
+    if (xcBuildConfigs.length === 4 && (debugConfigs.length !== 2 || releaseConfigs.length !== 2)) {
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj must define 2 Debug and 2 Release XCBuildConfiguration blocks (found ${debugConfigs.length} Debug, ${releaseConfigs.length} Release).`,
+      );
+    }
+
+    if (!debugXcconfigFileRefId) {
+      errors.push(
+        'ios/App/App.xcodeproj/project.pbxproj is missing a PBXFileReference for ../debug.xcconfig.',
+      );
+    } else {
+      const invalidDebugBlocks = debugConfigs
+        .filter((config) => config.baseConfigurationReference !== debugXcconfigFileRefId)
+        .map(
+          (config) =>
+            `${config.name} [${config.id}]=${config.baseConfigurationReference ?? 'missing'}`,
+        );
+      if (invalidDebugBlocks.length > 0) {
+        errors.push(
+          `ios/App/App.xcodeproj/project.pbxproj Debug XCBuildConfiguration blocks must attach ios/debug.xcconfig via baseConfigurationReference (${invalidDebugBlocks.join('; ')}).`,
+        );
+      }
+    }
+
+    const releaseWithDebugXcconfig = releaseConfigs
+      .filter(
+        (config) =>
+          config.baseConfigurationReference !== null &&
+          debugXcconfigRefIds.has(config.baseConfigurationReference),
+      )
+      .map((config) => `${config.name} [${config.id}]=${config.baseConfigurationReference}`);
+    if (releaseWithDebugXcconfig.length > 0) {
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not attach debug.xcconfig (${releaseWithDebugXcconfig.join('; ')}).`,
+      );
+    }
+
+    const releaseWithCapacitorDebug = releaseConfigs
+      .map((config) => {
+        const truthyValues = extractBuildSettingValues(
+          config.buildSettingsBody,
+          'CAPACITOR_DEBUG',
+        ).filter(isTruthyBuildSetting);
+        return truthyValues.length > 0
+          ? `${config.name} [${config.id}]=${truthyValues.join(', ')}`
+          : null;
+      })
+      .filter(Boolean);
+    if (releaseWithCapacitorDebug.length > 0) {
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set CAPACITOR_DEBUG = true (${releaseWithCapacitorDebug.join('; ')}).`,
+      );
+    }
+
+    const releaseWithTestability = releaseConfigs
+      .map((config) => {
+        const truthyValues = extractBuildSettingValues(
+          config.buildSettingsBody,
+          'ENABLE_TESTABILITY',
+        ).filter(isTruthyBuildSetting);
+        return truthyValues.length > 0
+          ? `${config.name} [${config.id}]=${truthyValues.join(', ')}`
+          : null;
+      })
+      .filter(Boolean);
+    if (releaseWithTestability.length > 0) {
+      errors.push(
+        `ios/App/App.xcodeproj/project.pbxproj Release XCBuildConfiguration blocks must not set ENABLE_TESTABILITY = YES (${releaseWithTestability.join('; ')}).`,
       );
     }
   }
@@ -1339,25 +1470,59 @@ export function validateIosManifests({
       ) {
         errors.push('ios/App/App/Info.plist must set CFBundlePackageType to APPL.');
       }
-    }
 
-    if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
-      if (infoPlistParsed.fieldTypes.CFBundleLocalizations !== 'array') {
+      if (
+        infoPlistParsed.fieldTypes.CFBundleDevelopmentRegion !== 'string' ||
+        infoPlistParsed.dict.CFBundleDevelopmentRegion !== 'en'
+      ) {
+        errors.push('ios/App/App/Info.plist must set CFBundleDevelopmentRegion to en.');
+      }
+
+      if (
+        infoPlistParsed.fieldTypes.CAPACITOR_DEBUG !== 'string' ||
+        infoPlistParsed.dict.CAPACITOR_DEBUG !== '$(CAPACITOR_DEBUG)'
+      ) {
+        errors.push('ios/App/App/Info.plist must set CAPACITOR_DEBUG to $(CAPACITOR_DEBUG).');
+      }
+
+      if (
+        infoPlistParsed.fieldTypes.NSAppTransportSecurity !== 'dict' ||
+        infoPlistParsed.dict.NSAppTransportSecurity?.NSAllowsArbitraryLoads !== true
+      ) {
         errors.push(
-          'ios/App/App/Info.plist must define CFBundleLocalizations as an array matching src/lib/i18n/index.svelte.ts SUPPORTED_LOCALES.',
+          'ios/App/App/Info.plist must set NSAppTransportSecurity.NSAllowsArbitraryLoads to true.',
+        );
+      }
+
+      if (
+        Object.hasOwn(infoPlistParsed.dict, 'UIFileSharingEnabled') &&
+        infoPlistParsed.dict.UIFileSharingEnabled !== false
+      ) {
+        errors.push('ios/App/App/Info.plist must not set UIFileSharingEnabled to true.');
+      }
+
+      if (
+        Object.hasOwn(infoPlistParsed.dict, 'LSSupportsOpeningDocumentsInPlace') &&
+        infoPlistParsed.dict.LSSupportsOpeningDocumentsInPlace !== false
+      ) {
+        errors.push(
+          'ios/App/App/Info.plist must not set LSSupportsOpeningDocumentsInPlace to true.',
+        );
+      }
+
+      const rawPlistLocales = infoPlistParsed.dict.CFBundleLocalizations;
+      if (
+        infoPlistParsed.fieldTypes.CFBundleLocalizations !== 'array' ||
+        !Array.isArray(rawPlistLocales) ||
+        rawPlistLocales.some((entry) => typeof entry !== 'string' || entry.trim() === '')
+      ) {
+        errors.push(
+          'ios/App/App/Info.plist must declare CFBundleLocalizations as an array of locale strings matching SUPPORTED_LOCALES.',
         );
       } else {
         const plistLocales = [];
         const seenPlistLocales = new Set();
-        let hasInvalidEntry = false;
-        for (const item of infoPlistParsed.dict.CFBundleLocalizations) {
-          if (typeof item !== 'string' || item.trim() === '') {
-            hasInvalidEntry = true;
-            errors.push(
-              'ios/App/App/Info.plist CFBundleLocalizations must contain only non-empty <string> entries.',
-            );
-            continue;
-          }
+        for (const item of rawPlistLocales) {
           const code = item.trim();
           if (seenPlistLocales.has(code)) {
             errors.push(
@@ -1367,7 +1532,7 @@ export function validateIosManifests({
           seenPlistLocales.add(code);
           plistLocales.push(code);
         }
-        if (!hasInvalidEntry) {
+        if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
           const matchesExactly =
             plistLocales.length === expectedLocales.length &&
             plistLocales.every((code, index) => code === expectedLocales[index]);
@@ -1381,7 +1546,7 @@ export function validateIosManifests({
     }
   }
 
-  if (Array.isArray(expectedLocales) && expectedLocales.length > 0) {
+  if (expectedAppId !== undefined && Array.isArray(expectedLocales) && expectedLocales.length > 0) {
     const projectSection = extractPbxprojSection(pbxprojContent, 'PBXProject');
     const knownRegionsMatch = /\bknownRegions\s*=\s*\(([^)]*)\)\s*;/.exec(
       stripCodeComments(projectSection),
@@ -1437,19 +1602,54 @@ export function validateIosManifests({
     );
     if (!privacyParsed.ok) {
       errors.push(privacyParsed.error);
-    } else if (
-      privacyParsed.fieldTypes.NSPrivacyAccessedAPITypes !== 'array' ||
-      privacyParsed.fieldTypes.NSPrivacyTracking !== 'boolean' ||
-      (expectedAppId !== undefined &&
-        privacyParsed.fieldTypes.NSPrivacyCollectedDataTypes !== 'array')
-    ) {
-      errors.push(
-        'ios/App/App/PrivacyInfo.xcprivacy is missing required Apple privacy manifest keys.',
-      );
+    } else if (expectedAppId === undefined) {
+      if (
+        privacyParsed.fieldTypes.NSPrivacyAccessedAPITypes !== 'array' ||
+        privacyParsed.fieldTypes.NSPrivacyTracking !== 'boolean'
+      ) {
+        errors.push(
+          'ios/App/App/PrivacyInfo.xcprivacy is missing required Apple privacy manifest keys.',
+        );
+      }
+    } else {
+      if (
+        privacyParsed.fieldTypes.NSPrivacyTracking !== 'boolean' ||
+        privacyParsed.dict.NSPrivacyTracking !== false
+      ) {
+        errors.push('ios/App/App/PrivacyInfo.xcprivacy must set NSPrivacyTracking to false.');
+      }
+
+      if (
+        privacyParsed.fieldTypes.NSPrivacyCollectedDataTypes !== 'array' ||
+        !Array.isArray(privacyParsed.dict.NSPrivacyCollectedDataTypes) ||
+        privacyParsed.dict.NSPrivacyCollectedDataTypes.length !== 0
+      ) {
+        errors.push(
+          'ios/App/App/PrivacyInfo.xcprivacy must declare an empty NSPrivacyCollectedDataTypes array.',
+        );
+      }
+
+      const apiTypes = privacyParsed.dict.NSPrivacyAccessedAPITypes;
+      const hasFileTimestampC6171 =
+        privacyParsed.fieldTypes.NSPrivacyAccessedAPITypes === 'array' &&
+        Array.isArray(apiTypes) &&
+        apiTypes.some(
+          (entry) =>
+            entry &&
+            typeof entry === 'object' &&
+            !Array.isArray(entry) &&
+            entry.NSPrivacyAccessedAPIType === 'NSPrivacyAccessedAPICategoryFileTimestamp' &&
+            Array.isArray(entry.NSPrivacyAccessedAPITypeReasons) &&
+            entry.NSPrivacyAccessedAPITypeReasons.includes('C617.1'),
+        );
+      if (!hasFileTimestampC6171) {
+        errors.push(
+          'ios/App/App/PrivacyInfo.xcprivacy NSPrivacyAccessedAPITypes must declare NSPrivacyAccessedAPICategoryFileTimestamp with reason C617.1.',
+        );
+      }
     }
   }
 
-  const fileReferenceSection = extractPbxprojSection(pbxprojContent, 'PBXFileReference');
   const fileRefMatch =
     /^\s*([0-9A-F]{24})\b[^\n]*=\s*\{isa = PBXFileReference;[^\n]*\bpath = "?PrivacyInfo\.xcprivacy"?;/m.exec(
       fileReferenceSection,
@@ -1594,6 +1794,30 @@ export function readIosManifestState(rootDir = projectRoot) {
   const infoPlistPath = join(rootDir, 'ios', 'App', 'App', 'Info.plist');
   const privacyManifestPath = join(rootDir, 'ios', 'App', 'App', 'PrivacyInfo.xcprivacy');
   const privacyManifestExists = existsSync(privacyManifestPath);
+  const debugXcconfigPath = join(rootDir, 'ios', 'debug.xcconfig');
+  const debugXcconfigExists = existsSync(debugXcconfigPath);
+
+  const rootI18nPath = join(rootDir, 'src', 'lib', 'i18n', 'index.svelte.ts');
+  const fallbackI18nPath = join(projectRoot, 'src', 'lib', 'i18n', 'index.svelte.ts');
+  let expectedLocales = [];
+  if (existsSync(rootI18nPath)) {
+    const parsedLocales = parseSupportedLocalesFromSource(readFileSync(rootI18nPath, 'utf8'));
+    if (!parsedLocales.ok) {
+      pluginResolutionErrors.push(parsedLocales.error);
+    } else {
+      expectedLocales = parsedLocales.locales;
+    }
+  } else if (!existsSync(join(rootDir, 'src')) && existsSync(fallbackI18nPath)) {
+    const parsedLocales = parseSupportedLocalesFromSource(readFileSync(fallbackI18nPath, 'utf8'));
+    if (!parsedLocales.ok) {
+      pluginResolutionErrors.push(parsedLocales.error);
+    } else {
+      expectedLocales = parsedLocales.locales;
+    }
+  } else {
+    pluginResolutionErrors.push('Missing web locale registry at src/lib/i18n/index.svelte.ts.');
+  }
+
   const packageResolvedPath = join(
     rootDir,
     'ios',
@@ -1610,18 +1834,6 @@ export function readIosManifestState(rootDir = projectRoot) {
     packageSwiftPath,
     packageSwiftContent,
   );
-  const rootI18nPath = join(rootDir, 'src', 'lib', 'i18n', 'index.svelte.ts');
-  let expectedLocales;
-  if (existsSync(rootI18nPath)) {
-    const parsedLocales = parseSupportedLocalesFromSource(readFileSync(rootI18nPath, 'utf8'));
-    if (!parsedLocales.ok) {
-      pluginResolutionErrors.push(parsedLocales.error);
-    } else {
-      expectedLocales = parsedLocales.locales;
-    }
-  } else if (existsSync(join(rootDir, 'src'))) {
-    pluginResolutionErrors.push('Missing web locale registry at src/lib/i18n/index.svelte.ts.');
-  }
 
   return {
     packageVersion: resolvedPlugins ? resolvedPlugins.packageVersion : packageJson.version,
@@ -1645,11 +1857,14 @@ export function readIosManifestState(rootDir = projectRoot) {
     infoPlistContent: readFileSync(infoPlistPath, 'utf8'),
     privacyManifestExists,
     privacyManifestContent: privacyManifestExists ? readFileSync(privacyManifestPath, 'utf8') : '',
+    debugXcconfigPath,
+    debugXcconfigExists,
+    debugXcconfigContent: debugXcconfigExists ? readFileSync(debugXcconfigPath, 'utf8') : '',
+    expectedLocales,
     packageResolvedPath,
     packageResolvedExists,
     packageResolvedContent: packageResolvedExists ? readFileSync(packageResolvedPath, 'utf8') : '',
     localPackageManifests,
-    expectedLocales,
   };
 }
 
