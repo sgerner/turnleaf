@@ -7576,11 +7576,23 @@
       hasSelection: selectedText !== null,
       direction: activeDirection,
       axis: activeAxis,
+      flow: appearance.flow,
       container: viewport,
     });
     if (!action) return;
     event.preventDefault();
     if (action === 'clear-selection') return;
+    if (
+      action === 'scroll-line-down' ||
+      action === 'scroll-line-up' ||
+      action === 'scroll-page-down' ||
+      action === 'scroll-page-up' ||
+      action === 'scroll-start' ||
+      action === 'scroll-end'
+    ) {
+      session?.scrollContinuous?.(action, { repeat: event.repeat });
+      return;
+    }
     if (event.repeat) return;
     void turn(action);
   }
@@ -10466,8 +10478,8 @@
     --reader-progress-height: 0.375rem;
   }
 
-  .reader-shell[data-axis='vertical'],
-  .reader-shell[data-axis='vertical'] .reader-top-reveal {
+  .reader-shell[data-axis='vertical']:not([data-flow='scrolled']),
+  .reader-shell[data-axis='vertical']:not([data-flow='scrolled']) .reader-top-reveal {
     touch-action: pan-x;
   }
 

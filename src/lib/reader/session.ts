@@ -15,6 +15,7 @@ import {
   defaultAppearance,
   type Appearance,
   type ReaderColumns,
+  type ReaderFlow,
   type ReadingMode,
 } from './appearance';
 import {
@@ -212,7 +213,16 @@ export interface ReaderInitialRestoreFallback {
   percentage: number | null;
 }
 
-export type ReaderKeyboardAction = 'next' | 'previous' | 'clear-selection' | null;
+export type ReaderContinuousScrollAction =
+  | 'scroll-line-down'
+  | 'scroll-line-up'
+  | 'scroll-page-down'
+  | 'scroll-page-up'
+  | 'scroll-start'
+  | 'scroll-end';
+
+export type ReaderKeyboardAction =
+  'next' | 'previous' | 'clear-selection' | ReaderContinuousScrollAction | null;
 export type ReaderReadingDirection = 'ltr' | 'rtl';
 export type ReaderTapZone = 'previous' | 'center' | 'next';
 
@@ -272,6 +282,7 @@ export function resolveReaderKeyboardAction(
     hasSelection?: boolean;
     direction?: ReaderDirection;
     axis?: ReaderAxis;
+    flow?: ReaderFlow;
     container?: ParentNode | null | undefined;
   } = {},
 ): ReaderKeyboardAction {
@@ -283,6 +294,19 @@ export function resolveReaderKeyboardAction(
   }
   if (event.shiftKey && event.key !== ' ') return null;
   if (hasInteractiveReaderFocus(event, options.container)) {
+    return null;
+  }
+  if (options.flow === 'scrolled') {
+    if (event.key === 'ArrowDown') return 'scroll-line-down';
+    if (event.key === 'ArrowUp') return 'scroll-line-up';
+    if (event.key === 'PageDown' || (event.key === ' ' && !event.shiftKey)) {
+      return 'scroll-page-down';
+    }
+    if (event.key === 'PageUp' || (event.key === ' ' && event.shiftKey)) {
+      return 'scroll-page-up';
+    }
+    if (event.key === 'Home') return 'scroll-start';
+    if (event.key === 'End') return 'scroll-end';
     return null;
   }
   const rtl = options.direction === 'rtl';
@@ -9057,18 +9081,52 @@ export class ReaderSession {
     scheduleTimer(160);
   }
 
-  private scrollContinuousBy(direction: 'next' | 'previous'): boolean {
+  private scrollContinuousBy(
+    action: ReaderContinuousScrollAction,
+    options: { repeat?: boolean } = {},
+  ): boolean {
     if (!this.isScrolledFlow()) return false;
     const container = this.bindEpubContainer();
     if (!container || container.clientHeight <= 0) return false;
-    const step = Math.max(120, Math.round(container.clientHeight * 0.85));
     const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
-    const currentTop = container.scrollTop;
-    const nextTop =
-      direction === 'next' ? Math.min(maxTop, currentTop + step) : Math.max(0, currentTop - step);
+    const currentTop = Math.min(maxTop, Math.max(0, container.scrollTop));
+    const fontSize = this.appearance?.fontSize ?? defaultAppearance.fontSize;
+    const lineHeight = this.appearance?.lineHeight ?? defaultAppearance.lineHeight;
+    const lineStep = Math.max(40, Math.round(fontSize * lineHeight * 1.5));
+    const pageStep = Math.max(120, Math.round(container.clientHeight * 0.85));
+    let nextTop = currentTop;
+    switch (action) {
+      case 'scroll-line-down':
+        nextTop = Math.min(maxTop, currentTop + lineStep);
+        break;
+      case 'scroll-line-up':
+        nextTop = Math.max(0, currentTop - lineStep);
+        break;
+      case 'scroll-page-down':
+        nextTop = Math.min(maxTop, currentTop + pageStep);
+        break;
+      case 'scroll-page-up':
+        nextTop = Math.max(0, currentTop - pageStep);
+        break;
+      case 'scroll-start':
+        nextTop = 0;
+        break;
+      case 'scroll-end':
+        nextTop = maxTop;
+        break;
+    }
     if (Math.abs(nextTop - currentTop) < 1) return false;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior: ScrollBehavior = options.repeat || prefersReducedMotion ? 'auto' : 'smooth';
     if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior: 'smooth' });
+      try {
+        container.scrollTo({ top: nextTop, left: container.scrollLeft, behavior });
+      } catch {
+        container.scrollTop = nextTop;
+      }
     } else {
       container.scrollTop = nextTop;
     }
@@ -9076,6 +9134,13 @@ export class ReaderSession {
     this.userScrolledSinceRelocation = true;
     this.scheduleScrolledLocationReport(container, nextTop);
     return true;
+  }
+
+  scrollContinuous(
+    action: ReaderContinuousScrollAction,
+    options: { repeat?: boolean } = {},
+  ): boolean {
+    return this.scrollContinuousBy(action, options);
   }
 
   getScrollMetrics(): { scrollTop: number; viewportHeight: number } | null {
@@ -9096,13 +9161,13 @@ export class ReaderSession {
 
   async next(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    if (this.scrollContinuousBy('next')) return;
+    if (this.scrollContinuousBy('scroll-page-down')) return;
     await this.turnByDirection('next');
   }
 
   async previous(): Promise<void> {
     if (!this.rendition) throw new Error('Reader is not open.');
-    if (this.scrollContinuousBy('previous')) return;
+    if (this.scrollContinuousBy('scroll-page-up')) return;
     await this.turnByDirection('previous');
   }
 
@@ -14681,6 +14746,15 @@ export class ReaderSession {
       this.lockedScrollLeft = queriedContainer.scrollLeft;
       this.lockedScrollTop = queriedContainer.scrollTop;
       queriedContainer.addEventListener('scroll', this.handleContainerScroll);
+    }
+    if (this.epubContainer) {
+      if (this.isScrolledFlow()) {
+        if (this.epubContainer.getAttribute('tabindex') !== '0') {
+          this.epubContainer.setAttribute('tabindex', '0');
+        }
+      } else if (this.epubContainer.hasAttribute('tabindex')) {
+        this.epubContainer.removeAttribute('tabindex');
+      }
     }
     return this.epubContainer;
   }
