@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(android): reconcile AppPrivateTransferPlugin with storage-full handling
 - fix(android): synchronize SAF picker dismissal in reading journey
 - fix: spool Android exports in native cache with SAF JSON import
 - ci(ios): hash Xcode inputs and cache CodeQL intermediates
