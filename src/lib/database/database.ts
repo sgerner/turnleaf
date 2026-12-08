@@ -17,12 +17,16 @@ import {
 } from '../reader/kavita-xpath';
 import { normalizeKavitaUtcTimestamp, sanitizeEpubFileName } from '../kavita/normalization';
 import {
-  extractNormalizedWorkIsbn,
+  buildCatalogWorkIndex,
   hasConflictingWorkChapterKeys,
   hasSameChapterWorkIdentity,
+  hasSameNormalizedWorkIdentity,
   hasSameWorkIdentity,
   normalizeWorkChapterKey,
+  normalizeWorkIdentity,
   normalizeWorkIdentityText,
+  type IndexedCatalogWorkBook,
+  type NormalizedWorkIdentity,
 } from '../kavita/work-identity';
 import {
   advanceSyncStorageEpoch,
@@ -324,16 +328,13 @@ function normalizedChapterMarker(book: Pick<LineageCandidate, 'chapterKey'>): st
   return normalizeWorkChapterKey(book.chapterKey);
 }
 
-function extractNormalizedIsbn(book: Pick<LineageCandidate, 'chapterKey'>): string | null {
-  return extractNormalizedWorkIsbn(book.chapterKey);
-}
-
-function hasConflictingChapterIdentity(a: LineageCandidate, b: LineageCandidate): boolean {
-  const isbnA = extractNormalizedIsbn(a);
-  const isbnB = extractNormalizedIsbn(b);
-  if (isbnA !== null && isbnB !== null && isbnA !== isbnB) return true;
-  const markerA = normalizedChapterMarker(a);
-  const markerB = normalizedChapterMarker(b);
+function hasConflictingNormalizedChapterIdentity(
+  a: Pick<NormalizedWorkIdentity, 'isbn' | 'chapterKey'>,
+  b: Pick<NormalizedWorkIdentity, 'isbn' | 'chapterKey'>,
+): boolean {
+  if (a.isbn !== null && b.isbn !== null && a.isbn !== b.isbn) return true;
+  const markerA = a.chapterKey;
+  const markerB = b.chapterKey;
   if (
     markerA?.startsWith('number:') &&
     markerB?.startsWith('number:') &&
@@ -349,33 +350,58 @@ function hasConflictingChapterIdentity(a: LineageCandidate, b: LineageCandidate)
   return false;
 }
 
-const LINEAGE_KEY_TIERS: ReadonlyArray<(book: LineageCandidate) => string | null> = [
-  (book) => {
-    const isbn = extractNormalizedIsbn(book);
-    return isbn ? `isbn|isbn:${isbn}` : null;
+interface PreparedLineageCandidate {
+  readonly book: LineageCandidate;
+  readonly isbn: string | null;
+  readonly chapterKey: string | null;
+  readonly semanticTitle: string;
+  readonly author: string;
+  readonly series: string;
+}
+
+function prepareLineageCandidate(
+  book: LineageCandidate,
+  preIndexed?: IndexedCatalogWorkBook<BookRecord>,
+): PreparedLineageCandidate {
+  if (preIndexed) {
+    const trimmed = book.title.trim();
+    return {
+      book,
+      isbn: preIndexed.work.isbn,
+      chapterKey: preIndexed.work.chapterKey,
+      semanticTitle: !trimmed || trimmed === `Book ${book.chapterId}` ? '' : preIndexed.work.title,
+      author: preIndexed.work.author,
+      series: preIndexed.work.series,
+    };
+  }
+  const chapterKey = normalizedChapterMarker(book);
+  const isbn = chapterKey?.startsWith('isbn:') ? chapterKey.slice('isbn:'.length) : null;
+  return {
+    book,
+    isbn,
+    chapterKey,
+    semanticTitle: semanticLineageTitle(book),
+    author: normalizeLineageText(book.author),
+    series: normalizeLineageText(book.series),
+  };
+}
+
+const LINEAGE_KEY_TIERS: ReadonlyArray<(candidate: PreparedLineageCandidate) => string | null> = [
+  (candidate) => (candidate.isbn ? `isbn|isbn:${candidate.isbn}` : null),
+  (candidate) => {
+    if (!candidate.chapterKey || candidate.chapterKey.startsWith('isbn:')) return null;
+    return `series-marker|${candidate.book.seriesId}|${candidate.chapterKey}|${candidate.semanticTitle}|${candidate.author}`;
   },
-  (book) => {
-    const marker = normalizedChapterMarker(book);
-    if (!marker || marker.startsWith('isbn:')) return null;
-    return `series-marker|${book.seriesId}|${marker}|${semanticLineageTitle(book)}|${normalizeLineageText(book.author)}`;
+  (candidate) =>
+    candidate.semanticTitle
+      ? `series-title|${candidate.book.seriesId}|${candidate.semanticTitle}|${candidate.author}`
+      : null,
+  (candidate) => {
+    if (!candidate.semanticTitle || !candidate.series) return null;
+    return `named-series|${candidate.series}|${candidate.semanticTitle}|${candidate.author}|${candidate.chapterKey ?? ''}`;
   },
-  (book) => {
-    const title = semanticLineageTitle(book);
-    return title
-      ? `series-title|${book.seriesId}|${title}|${normalizeLineageText(book.author)}`
-      : null;
-  },
-  (book) => {
-    const title = semanticLineageTitle(book);
-    const series = normalizeLineageText(book.series);
-    if (!title || !series) return null;
-    const marker = normalizedChapterMarker(book) ?? '';
-    return `named-series|${series}|${title}|${normalizeLineageText(book.author)}|${marker}`;
-  },
-  (book) => {
-    const title = semanticLineageTitle(book);
-    return title ? `work-title|${title}|${normalizeLineageText(book.author)}` : null;
-  },
+  (candidate) =>
+    candidate.semanticTitle ? `work-title|${candidate.semanticTitle}|${candidate.author}` : null,
 ];
 
 interface BookLineageMatchResult {
@@ -388,7 +414,10 @@ function matchBookLineage(
   incoming: readonly LineageCandidate[],
   preMatchedOldIds?: ReadonlySet<string>,
   preMatchedNewIds?: ReadonlySet<string>,
-  options?: { allowUnsyncedBooks?: boolean },
+  options?: {
+    allowUnsyncedBooks?: boolean;
+    preIndexedIncomingById?: ReadonlyMap<string, IndexedCatalogWorkBook<BookRecord>>;
+  },
 ): BookLineageMatchResult {
   const incomingById = new Map(incoming.map((book) => [book.id, book]));
   const matchedOld = new Set<string>(preMatchedOldIds);
@@ -412,29 +441,37 @@ function matchBookLineage(
     return { remapped, sameIdMatchedIds };
   }
 
+  const preIndexedIncomingById = options?.preIndexedIncomingById;
+  const preparedExisting = existing.map((book) => prepareLineageCandidate(book));
+  const preparedIncoming = incoming.map((book) =>
+    prepareLineageCandidate(book, preIndexedIncomingById?.get(book.id)),
+  );
+
   for (const tierKey of LINEAGE_KEY_TIERS) {
-    const oldByKey = new Map<string, LineageCandidate[]>();
-    for (const book of existing) {
-      const key = tierKey(book);
+    const oldByKey = new Map<string, PreparedLineageCandidate[]>();
+    for (const candidate of preparedExisting) {
+      const key = tierKey(candidate);
       if (!key) continue;
       const list = oldByKey.get(key);
-      if (list) list.push(book);
-      else oldByKey.set(key, [book]);
+      if (list) list.push(candidate);
+      else oldByKey.set(key, [candidate]);
     }
-    const newByKey = new Map<string, LineageCandidate[]>();
-    for (const book of incoming) {
-      const key = tierKey(book);
+    const newByKey = new Map<string, PreparedLineageCandidate[]>();
+    for (const candidate of preparedIncoming) {
+      const key = tierKey(candidate);
       if (!key) continue;
       const list = newByKey.get(key);
-      if (list) list.push(book);
-      else newByKey.set(key, [book]);
+      if (list) list.push(candidate);
+      else newByKey.set(key, [candidate]);
     }
     for (const [key, oldGroup] of oldByKey) {
       if (oldGroup.length !== 1) continue;
       const newGroup = newByKey.get(key);
       if (!newGroup || newGroup.length !== 1) continue;
-      const oldBook = oldGroup[0]!;
-      const newBook = newGroup[0]!;
+      const oldCandidate = oldGroup[0]!;
+      const newCandidate = newGroup[0]!;
+      const oldBook = oldCandidate.book;
+      const newBook = newCandidate.book;
       if (matchedOld.has(oldBook.id) || matchedNew.has(newBook.id)) continue;
       if (
         !options?.allowUnsyncedBooks &&
@@ -447,7 +484,7 @@ function matchBookLineage(
         const newFileName = normalizeLineageText(newBook.fileName);
         if (oldFileName && newFileName && oldFileName !== newFileName) continue;
       }
-      if (hasConflictingChapterIdentity(oldBook, newBook)) continue;
+      if (hasConflictingNormalizedChapterIdentity(oldCandidate, newCandidate)) continue;
       if (oldBook.id === newBook.id) {
         if (!hasSameWorkIdentity(oldBook, newBook)) continue;
         matchedOld.add(oldBook.id);
@@ -745,6 +782,8 @@ function allocateStagedBookId(oldId: string, occupiedIds: Set<string>): string {
 
 interface StagedBookCandidate extends ExistingBookIdentity, LineageCandidate {
   hasSemanticMeta: boolean;
+  work: NormalizedWorkIdentity;
+  normalizedFileName: string;
 }
 
 interface StagedNoteReconciliationPlan {
@@ -803,6 +842,16 @@ function planStagedNoteReconciliation(
     const hasSemanticMeta = Boolean(
       rawTitle && rawTitle !== stagedId && rawTitle !== `Book ${chapterId}`,
     );
+    const title = hasSemanticMeta ? rawTitle : '';
+    const author = meta?.author ?? null;
+    const series = meta?.series ?? null;
+    const work = normalizeWorkIdentity({
+      title,
+      author,
+      series,
+      chapterKey,
+    });
+    const normalizedFileName = normalizeLineageText(fileName);
     stagedCandidates.push({
       id: stagedId,
       libraryId,
@@ -810,93 +859,110 @@ function planStagedNoteReconciliation(
       chapterId,
       fileId,
       fileName,
-      title: hasSemanticMeta ? rawTitle : '',
-      author: meta?.author ?? null,
-      series: meta?.series ?? null,
+      title,
+      author,
+      series,
       chapterKey,
       hasSemanticMeta,
+      work,
+      normalizedFileName,
     });
   }
 
-  const incomingById = new Map(incomingBooks.map((book) => [book.id, book]));
+  const incomingIndex = buildCatalogWorkIndex(incomingBooks);
   const claimedStagedIds = new Set<string>();
   const claimedNewIds = new Set<string>(alreadyClaimedIncomingIds);
 
-  const matchesStagedWork = (staged: StagedBookCandidate, book: BookRecord): boolean => {
-    if (book.syncProgress === false) {
-      const stagedFileName = normalizeLineageText(staged.fileName);
-      const bookFileName = normalizeLineageText(book.fileName);
-      if (stagedFileName && bookFileName && stagedFileName !== bookFileName) {
+  const matchesStagedWork = (
+    staged: StagedBookCandidate,
+    candidate: IndexedCatalogWorkBook<BookRecord>,
+  ): boolean => {
+    if (candidate.book.syncProgress === false) {
+      if (
+        staged.normalizedFileName &&
+        candidate.normalizedFileName &&
+        staged.normalizedFileName !== candidate.normalizedFileName
+      ) {
         return false;
       }
     }
     if (!staged.hasSemanticMeta) return true;
-    return hasSameWorkIdentity(staged, book) && !hasConflictingChapterIdentity(staged, book);
+    return (
+      hasSameNormalizedWorkIdentity(staged.work, candidate.work) &&
+      !hasConflictingNormalizedChapterIdentity(staged.work, candidate.work)
+    );
   };
 
   for (const staged of stagedCandidates) {
-    const exact = incomingById.get(staged.id);
+    const exact = incomingIndex.byId.get(staged.id);
     if (exact && matchesStagedWork(staged, exact)) {
       claimedStagedIds.add(staged.id);
-      claimedNewIds.add(exact.id);
-      matchedTargetByStagedId.set(staged.id, exact.id);
+      claimedNewIds.add(exact.book.id);
+      matchedTargetByStagedId.set(staged.id, exact.book.id);
     }
   }
 
   for (const staged of stagedCandidates) {
     if (claimedStagedIds.has(staged.id)) continue;
     if (staged.fileId != null) {
-      const fileMatches = incomingBooks.filter(
-        (book) =>
-          !claimedNewIds.has(book.id) &&
-          book.fileId === staged.fileId &&
-          matchesStagedWork(staged, book),
-      );
-      if (fileMatches.length === 1) {
-        const matched = fileMatches[0]!;
-        claimedStagedIds.add(staged.id);
-        claimedNewIds.add(matched.id);
-        matchedTargetByStagedId.set(staged.id, matched.id);
-        continue;
+      const fileBucket = incomingIndex.byFileId.get(staged.fileId);
+      if (fileBucket && fileBucket.length > 0) {
+        const fileMatches = fileBucket.filter(
+          (candidate) =>
+            !claimedNewIds.has(candidate.book.id) && matchesStagedWork(staged, candidate),
+        );
+        if (fileMatches.length === 1) {
+          const matched = fileMatches[0]!.book;
+          claimedStagedIds.add(staged.id);
+          claimedNewIds.add(matched.id);
+          matchedTargetByStagedId.set(staged.id, matched.id);
+          continue;
+        }
       }
     }
 
     if (staged.seriesId > 0 && staged.chapterId > 0) {
-      const coordMatches = incomingBooks.filter(
-        (book) =>
-          !claimedNewIds.has(book.id) &&
-          book.seriesId === staged.seriesId &&
-          book.chapterId === staged.chapterId &&
-          (staged.libraryId === 0 || book.libraryId === staged.libraryId) &&
-          matchesStagedWork(staged, book),
-      );
-      const stagedFileName = normalizeLineageText(staged.fileName);
-      const narrowedCoordMatches =
-        coordMatches.length > 1 && stagedFileName
-          ? coordMatches.filter((book) => normalizeLineageText(book.fileName) === stagedFileName)
-          : coordMatches;
-      if (narrowedCoordMatches.length === 1) {
-        const matched = narrowedCoordMatches[0]!;
-        claimedStagedIds.add(staged.id);
-        claimedNewIds.add(matched.id);
-        matchedTargetByStagedId.set(staged.id, matched.id);
-        continue;
+      const coordBucket =
+        staged.libraryId === 0
+          ? incomingIndex.bySeriesChapter.get(`${staged.seriesId}:${staged.chapterId}`)
+          : incomingIndex.byLibrarySeriesChapter.get(
+              `${staged.libraryId}:${staged.seriesId}:${staged.chapterId}`,
+            );
+      if (coordBucket && coordBucket.length > 0) {
+        const coordMatches = coordBucket.filter(
+          (candidate) =>
+            !claimedNewIds.has(candidate.book.id) && matchesStagedWork(staged, candidate),
+        );
+        const narrowedCoordMatches =
+          coordMatches.length > 1 && staged.normalizedFileName
+            ? coordMatches.filter(
+                (candidate) => candidate.normalizedFileName === staged.normalizedFileName,
+              )
+            : coordMatches;
+        if (narrowedCoordMatches.length === 1) {
+          const matched = narrowedCoordMatches[0]!.book;
+          claimedStagedIds.add(staged.id);
+          claimedNewIds.add(matched.id);
+          matchedTargetByStagedId.set(staged.id, matched.id);
+          continue;
+        }
       }
     }
 
-    const stagedIsbn = extractNormalizedIsbn(staged);
-    if (stagedIsbn) {
-      const isbnMatches = incomingBooks.filter(
-        (book) =>
-          !claimedNewIds.has(book.id) &&
-          extractNormalizedIsbn(book) === stagedIsbn &&
-          matchesStagedWork(staged, book),
-      );
-      if (isbnMatches.length === 1) {
-        const matched = isbnMatches[0]!;
-        claimedStagedIds.add(staged.id);
-        claimedNewIds.add(matched.id);
-        matchedTargetByStagedId.set(staged.id, matched.id);
+    const stagedIsbn = staged.work.isbn;
+    if (stagedIsbn !== null) {
+      const isbnBucket = incomingIndex.byIsbn.get(stagedIsbn);
+      if (isbnBucket && isbnBucket.length > 0) {
+        const isbnMatches = isbnBucket.filter(
+          (candidate) =>
+            !claimedNewIds.has(candidate.book.id) && matchesStagedWork(staged, candidate),
+        );
+        if (isbnMatches.length === 1) {
+          const matched = isbnMatches[0]!.book;
+          claimedStagedIds.add(staged.id);
+          claimedNewIds.add(matched.id);
+          matchedTargetByStagedId.set(staged.id, matched.id);
+        }
       }
     }
   }
@@ -911,7 +977,7 @@ function planStagedNoteReconciliation(
         [...unchangedActiveBooks, ...incomingBooks],
         claimedStagedIds,
         claimedNewIds,
-        { allowUnsyncedBooks: true },
+        { allowUnsyncedBooks: true, preIndexedIncomingById: incomingIndex.byId },
       );
       for (const [stagedId, targetId] of lineage.remapped) {
         claimedStagedIds.add(stagedId);
@@ -923,11 +989,11 @@ function planStagedNoteReconciliation(
 
   const occupiedIds = new Set<string>([
     ...existingIds,
-    ...incomingById.keys(),
+    ...incomingIndex.byId.keys(),
     ...stagedIdsWithStudyData,
   ]);
   for (const staged of stagedCandidates) {
-    if (!claimedStagedIds.has(staged.id) && incomingById.has(staged.id)) {
+    if (!claimedStagedIds.has(staged.id) && incomingIndex.byId.has(staged.id)) {
       displacedStagedMoves.set(staged.id, allocateStagedBookId(staged.id, occupiedIds));
     }
   }

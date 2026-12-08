@@ -68,6 +68,8 @@ export function hasConflictingNormalizedWorkChapterKeys(
   return Boolean(firstKey && secondKey && firstKey !== secondKey);
 }
 
+export const hasConflictingNormalizedChapterKeys = hasConflictingNormalizedWorkChapterKeys;
+
 export function hasConflictingWorkChapterKeys(
   firstKey: string | null | undefined,
   secondKey: string | null | undefined,
@@ -146,4 +148,106 @@ export function hasSameChapterWorkIdentity(
     return false;
   }
   return hasSameWorkIdentity(first, second);
+}
+
+export interface CatalogWorkIndexBook {
+  readonly id: string;
+  readonly libraryId?: number | null | undefined;
+  readonly seriesId: number;
+  readonly chapterId: number;
+  readonly fileId?: number | null | undefined;
+  readonly fileName?: string | null | undefined;
+  readonly title: string;
+  readonly author: string | null;
+  readonly series: string | null;
+  readonly chapterKey?: string | null | undefined;
+}
+
+export interface IndexedCatalogWorkBook<TBook extends CatalogWorkIndexBook = CatalogWorkIndexBook> {
+  readonly book: TBook;
+  readonly index: number;
+  readonly work: NormalizedWorkIdentity;
+  readonly normalizedFileName: string;
+}
+
+export interface CatalogWorkIndex<TBook extends CatalogWorkIndexBook = CatalogWorkIndexBook> {
+  readonly count: number;
+  readonly byId: ReadonlyMap<string, IndexedCatalogWorkBook<TBook>>;
+  readonly byFileId: ReadonlyMap<number, readonly IndexedCatalogWorkBook<TBook>[]>;
+  readonly bySeriesChapter: ReadonlyMap<string, readonly IndexedCatalogWorkBook<TBook>[]>;
+  readonly byLibrarySeriesChapter: ReadonlyMap<string, readonly IndexedCatalogWorkBook<TBook>[]>;
+  readonly byIsbn: ReadonlyMap<string, readonly IndexedCatalogWorkBook<TBook>[]>;
+  readonly byTitle: ReadonlyMap<string, readonly IndexedCatalogWorkBook<TBook>[]>;
+  readonly byEmptyTitleSeries: ReadonlyMap<string, readonly IndexedCatalogWorkBook<TBook>[]>;
+}
+
+function pushCatalogWorkBucket<K, TBook extends CatalogWorkIndexBook>(
+  map: Map<K, IndexedCatalogWorkBook<TBook>[]>,
+  key: K,
+  item: IndexedCatalogWorkBook<TBook>,
+): void {
+  const existing = map.get(key);
+  if (existing) {
+    existing.push(item);
+  } else {
+    map.set(key, [item]);
+  }
+}
+
+export function buildCatalogWorkIndex<TBook extends CatalogWorkIndexBook>(
+  books: readonly TBook[],
+): CatalogWorkIndex<TBook> {
+  const byId = new Map<string, IndexedCatalogWorkBook<TBook>>();
+  const byFileId = new Map<number, IndexedCatalogWorkBook<TBook>[]>();
+  const bySeriesChapter = new Map<string, IndexedCatalogWorkBook<TBook>[]>();
+  const byLibrarySeriesChapter = new Map<string, IndexedCatalogWorkBook<TBook>[]>();
+  const byIsbn = new Map<string, IndexedCatalogWorkBook<TBook>[]>();
+  const byTitle = new Map<string, IndexedCatalogWorkBook<TBook>[]>();
+  const byEmptyTitleSeries = new Map<string, IndexedCatalogWorkBook<TBook>[]>();
+
+  for (let index = 0; index < books.length; index += 1) {
+    const book = books[index]!;
+    const work = normalizeWorkIdentity({
+      title: book.title,
+      author: book.author,
+      series: book.series,
+      chapterKey: book.chapterKey ?? null,
+    });
+    const normalizedFileName = normalizeWorkIdentityText(book.fileName);
+    const indexed: IndexedCatalogWorkBook<TBook> = { book, index, work, normalizedFileName };
+
+    if (!byId.has(book.id)) {
+      byId.set(book.id, indexed);
+    }
+    if (book.fileId != null) {
+      pushCatalogWorkBucket(byFileId, book.fileId, indexed);
+    }
+    pushCatalogWorkBucket(bySeriesChapter, `${book.seriesId}:${book.chapterId}`, indexed);
+    if (book.libraryId != null) {
+      pushCatalogWorkBucket(
+        byLibrarySeriesChapter,
+        `${book.libraryId}:${book.seriesId}:${book.chapterId}`,
+        indexed,
+      );
+    }
+    if (work.isbn !== null) {
+      pushCatalogWorkBucket(byIsbn, work.isbn, indexed);
+    }
+    if (work.title) {
+      pushCatalogWorkBucket(byTitle, work.title, indexed);
+    } else if (work.series) {
+      pushCatalogWorkBucket(byEmptyTitleSeries, work.series, indexed);
+    }
+  }
+
+  return {
+    count: books.length,
+    byId,
+    byFileId,
+    bySeriesChapter,
+    byLibrarySeriesChapter,
+    byIsbn,
+    byTitle,
+    byEmptyTitleSeries,
+  };
 }

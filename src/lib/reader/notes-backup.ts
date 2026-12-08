@@ -1,10 +1,12 @@
 import { t } from '../i18n/index.svelte';
 import {
-  hasConflictingNormalizedWorkChapterKeys,
-  hasSameNormalizedChapterWorkIdentity,
+  buildCatalogWorkIndex,
+  hasConflictingNormalizedChapterKeys,
   hasSameNormalizedWorkIdentity,
   normalizeWorkIdentity,
   normalizeWorkIdentityText,
+  type CatalogWorkIndex,
+  type IndexedCatalogWorkBook,
   type NormalizedWorkIdentity,
   type WorkIdentityFields,
 } from '../kavita/work-identity';
@@ -593,31 +595,8 @@ function hasPortableWorkMetadata(entry: ReadingNotesBookBackup): boolean {
   return Boolean(work.isbn || work.title);
 }
 
-function toCandidateWorkIdentity(candidate: CatalogNotesBook): WorkIdentityFields {
-  return {
-    title: candidate.title,
-    author: candidate.author,
-    series: candidate.series,
-    chapterKey: candidate.chapterKey ?? null,
-  };
-}
-
-interface IndexedCatalogBook {
-  readonly book: CatalogNotesBook;
-  readonly index: number;
-  readonly work: NormalizedWorkIdentity;
-  readonly normalizedFileName: string;
-}
-
-interface CatalogLookupIndex {
-  readonly count: number;
-  readonly byId: ReadonlyMap<string, IndexedCatalogBook>;
-  readonly byFileId: ReadonlyMap<number, readonly IndexedCatalogBook[]>;
-  readonly bySeriesChapter: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
-  readonly byIsbn: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
-  readonly byTitle: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
-  readonly byEmptyTitleSeries: ReadonlyMap<string, readonly IndexedCatalogBook[]>;
-}
+type IndexedCatalogNotesBook = IndexedCatalogWorkBook<CatalogNotesBook>;
+type CatalogNotesIndex = CatalogWorkIndex<CatalogNotesBook>;
 
 interface PreparedBackupEntry {
   readonly entry: ReadingNotesBookBackup;
@@ -632,62 +611,12 @@ interface PreparedBackupEntry {
   readonly hasPortableMetadata: boolean;
 }
 
-function pushBucket<K>(map: Map<K, IndexedCatalogBook[]>, key: K, item: IndexedCatalogBook): void {
-  const existing = map.get(key);
-  if (existing) {
-    existing.push(item);
-  } else {
-    map.set(key, [item]);
-  }
-}
-
 function compositeBackupWorkKey(
   work: NormalizedWorkIdentity,
   normalizedFileName: string,
 ): string | null {
   if (!work.title && !normalizedFileName) return null;
   return `${work.title}\0${work.series}\0${work.author}\0${work.chapterKey ?? ''}\0${normalizedFileName}`;
-}
-
-function buildCatalogLookupIndex(catalogBooks: readonly CatalogNotesBook[]): CatalogLookupIndex {
-  const byId = new Map<string, IndexedCatalogBook>();
-  const byFileId = new Map<number, IndexedCatalogBook[]>();
-  const bySeriesChapter = new Map<string, IndexedCatalogBook[]>();
-  const byIsbn = new Map<string, IndexedCatalogBook[]>();
-  const byTitle = new Map<string, IndexedCatalogBook[]>();
-  const byEmptyTitleSeries = new Map<string, IndexedCatalogBook[]>();
-
-  for (let index = 0; index < catalogBooks.length; index += 1) {
-    const book = catalogBooks[index]!;
-    const work = normalizeWorkIdentity(toCandidateWorkIdentity(book));
-    const normalizedFileName = normalizeWorkIdentityText(book.fileName);
-    const indexed: IndexedCatalogBook = { book, index, work, normalizedFileName };
-    if (!byId.has(book.id)) {
-      byId.set(book.id, indexed);
-    }
-    if (book.fileId != null) {
-      pushBucket(byFileId, book.fileId, indexed);
-    }
-    pushBucket(bySeriesChapter, `${book.seriesId}:${book.chapterId}`, indexed);
-    if (work.isbn !== null) {
-      pushBucket(byIsbn, work.isbn, indexed);
-    }
-    if (work.title) {
-      pushBucket(byTitle, work.title, indexed);
-    } else if (work.series) {
-      pushBucket(byEmptyTitleSeries, work.series, indexed);
-    }
-  }
-
-  return {
-    count: catalogBooks.length,
-    byId,
-    byFileId,
-    bySeriesChapter,
-    byIsbn,
-    byTitle,
-    byEmptyTitleSeries,
-  };
 }
 
 function prepareBackupEntry(entry: ReadingNotesBookBackup): PreparedBackupEntry {
@@ -710,12 +639,10 @@ function prepareBackupEntry(entry: ReadingNotesBookBackup): PreparedBackupEntry 
 
 function matchesIndexedCatalogWork(
   prepared: PreparedBackupEntry,
-  candidate: IndexedCatalogBook,
+  candidate: IndexedCatalogNotesBook,
   allowMetadataFreeFallback: boolean,
 ): boolean {
-  if (
-    hasConflictingNormalizedWorkChapterKeys(prepared.work.chapterKey, candidate.work.chapterKey)
-  ) {
+  if (hasConflictingNormalizedChapterKeys(prepared.work.chapterKey, candidate.work.chapterKey)) {
     return false;
   }
   if (!prepared.hasPortableMetadata) {
@@ -725,12 +652,12 @@ function matchesIndexedCatalogWork(
 }
 
 function mergeCatalogCandidateBuckets(
-  first: readonly IndexedCatalogBook[] | undefined,
-  second: readonly IndexedCatalogBook[] | undefined,
-): readonly IndexedCatalogBook[] {
+  first: readonly IndexedCatalogNotesBook[] | undefined,
+  second: readonly IndexedCatalogNotesBook[] | undefined,
+): readonly IndexedCatalogNotesBook[] {
   if (!first || first.length === 0) return second ?? [];
   if (!second || second.length === 0) return first;
-  const merged: IndexedCatalogBook[] = [];
+  const merged: IndexedCatalogNotesBook[] = [];
   let i = 0;
   let j = 0;
   while (i < first.length && j < second.length) {
@@ -762,7 +689,7 @@ function mergeCatalogCandidateBuckets(
 function findCoordinateCatalogBook(
   prepared: PreparedBackupEntry,
   serverId: string,
-  catalogIndex: CatalogLookupIndex,
+  catalogIndex: CatalogNotesIndex,
   allowMetadataFreeFallback = true,
   allowLocalCoordinateFallback = false,
 ): CatalogNotesBook | null {
@@ -806,30 +733,20 @@ function findCoordinateCatalogBook(
 
   // 3. Same library/series/chapter via hasSameChapterWorkIdentity or seriesId + chapterId.
   if (seriesId !== null && chapterId !== null) {
-    const seriesChapterBucket = catalogIndex.bySeriesChapter.get(`${seriesId}:${chapterId}`);
-    if (seriesChapterBucket && seriesChapterBucket.length > 0) {
-      if (libraryId !== null && prepared.hasPortableMetadata) {
-        const chapterIdentityMatches = seriesChapterBucket.filter(
-          (candidate) =>
-            candidate.book.libraryId != null &&
-            hasSameNormalizedChapterWorkIdentity(
-              {
-                libraryId,
-                seriesId,
-                chapterId,
-                work: prepared.work,
-              },
-              {
-                libraryId: candidate.book.libraryId,
-                seriesId: candidate.book.seriesId,
-                chapterId: candidate.book.chapterId,
-                work: candidate.work,
-              },
-            ),
+    if (libraryId !== null && prepared.hasPortableMetadata) {
+      const librarySeriesChapterBucket = catalogIndex.byLibrarySeriesChapter.get(
+        `${libraryId}:${seriesId}:${chapterId}`,
+      );
+      if (librarySeriesChapterBucket && librarySeriesChapterBucket.length > 0) {
+        const chapterIdentityMatches = librarySeriesChapterBucket.filter((candidate) =>
+          hasSameNormalizedWorkIdentity(prepared.work, candidate.work),
         );
         if (chapterIdentityMatches.length === 1) return chapterIdentityMatches[0]!.book;
       }
+    }
 
+    const seriesChapterBucket = catalogIndex.bySeriesChapter.get(`${seriesId}:${chapterId}`);
+    if (seriesChapterBucket && seriesChapterBucket.length > 0) {
       const seriesChapterMatches = seriesChapterBucket.filter((candidate) =>
         matchesIndexedCatalogWork(prepared, candidate, sameOrRotatedNamespace),
       );
@@ -842,7 +759,7 @@ function findCoordinateCatalogBook(
 
 function findPortableWorkCatalogBook(
   prepared: PreparedBackupEntry,
-  catalogIndex: CatalogLookupIndex,
+  catalogIndex: CatalogNotesIndex,
   unmatchedWorkKeyCounts: ReadonlyMap<string, number>,
   claimedWorkTargetIds: ReadonlySet<string>,
 ): CatalogNotesBook | null {
@@ -861,10 +778,10 @@ function findPortableWorkCatalogBook(
   const candidates = mergeCatalogCandidateBuckets(isbnCandidates, secondaryCandidates);
   if (candidates.length === 0) return null;
 
-  const workMatches: IndexedCatalogBook[] = [];
+  const workMatches: IndexedCatalogNotesBook[] = [];
   for (const candidate of candidates) {
     if (claimedWorkTargetIds.has(candidate.book.id)) continue;
-    if (hasConflictingNormalizedWorkChapterKeys(work.chapterKey, candidate.work.chapterKey)) {
+    if (hasConflictingNormalizedChapterKeys(work.chapterKey, candidate.work.chapterKey)) {
       continue;
     }
     if (hasSameNormalizedWorkIdentity(work, candidate.work)) {
@@ -911,7 +828,7 @@ export function remapReadingNotesBackupForCatalog(
   const scopedCatalogBooks = catalogBooks.filter(
     (candidate) => !candidate.id.includes(':') || candidate.id.startsWith(bookIdPrefix),
   );
-  const catalogIndex = buildCatalogLookupIndex(scopedCatalogBooks);
+  const catalogIndex = buildCatalogWorkIndex(scopedCatalogBooks);
   const catalogIds = new Set(scopedCatalogBooks.map((candidate) => candidate.id));
   const occupiedIds = new Set(catalogIds);
 
