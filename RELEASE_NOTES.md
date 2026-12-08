@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- ci(ios): hash Xcode inputs and cache CodeQL intermediates
+- chore(ci): harden release baseline, tag sync, and allowlists
 - feat(ios): validate static iOS manifests and declare CFBundleLocalizations
 
 ## 0.9.0
