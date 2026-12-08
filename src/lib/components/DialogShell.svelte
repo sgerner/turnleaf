@@ -175,7 +175,7 @@
   }
 
   .dialog-body :global(.btn.justify-start) {
-    text-align: left;
+    text-align: start;
   }
 
   .dialog-body :global(.btn > svg) {

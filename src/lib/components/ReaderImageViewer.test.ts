@@ -1374,6 +1374,7 @@ describe('ReaderImageViewer', () => {
     // Overflowing caption sets tabindex="0", role="region", and localized aria-label across all 8 locales
     captionScrollH = 520;
     window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     await tick();
     flushSync();
 
@@ -1464,6 +1465,26 @@ describe('ReaderImageViewer', () => {
     expect(caption.scrollTop).toBe(maxScrollTop);
 
     expect(dispatchCaptionKey('Home').defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(0);
+
+    // Focusing a toolbar button still routes PageDown/PageUp to the overflowing caption
+    zoomInBtn.focus();
+    const toolbarPageDown = new KeyboardEvent('keydown', {
+      key: 'PageDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    zoomInBtn.dispatchEvent(toolbarPageDown);
+    expect(toolbarPageDown.defaultPrevented).toBe(true);
+    expect(caption.scrollTop).toBe(105);
+
+    const toolbarPageUp = new KeyboardEvent('keydown', {
+      key: 'PageUp',
+      bubbles: true,
+      cancelable: true,
+    });
+    zoomInBtn.dispatchEvent(toolbarPageUp);
+    expect(toolbarPageUp.defaultPrevented).toBe(true);
     expect(caption.scrollTop).toBe(0);
 
     expect(parsePanTransform(img.style.transform)).toEqual(panBeforeCaptionKeys);

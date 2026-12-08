@@ -3,6 +3,8 @@
 ## Unreleased
 
 - ci(release): gate APK signing with android-release environment
+- fix: pin panel focus, dialog paging, RTL treeview, and search dock
+- perf(a11y): coalesce and gate modal scroll observers
 - feat(backup): add unified v4 backup with composite catalog matching
 - feat(reader): enrich bookmark metadata and add Marks sheet filters
 - fix: pin alert dialog headers and modalize backup confirmations
