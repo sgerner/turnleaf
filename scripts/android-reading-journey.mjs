@@ -1378,6 +1378,17 @@ export async function turnUntilBookEnd(web) {
   throw new Error(`Could not reach 100% progress after 30 page turns (at ${finalProgress}%).`);
 }
 
+export const showCompletedBooks = `(() => {
+  const group = document.querySelector('[role="group"][aria-label="Library filters"]');
+  const button = Array.from(group?.querySelectorAll('button') ?? []).find((candidate) =>
+    candidate.textContent?.includes('Hide completed'),
+  );
+  if (!button || button.disabled) return false;
+  if (button.getAttribute('aria-pressed') === 'false') return true;
+  button.click();
+  return false;
+})()`;
+
 export const continueReadingNextVolume = (
   expectedNextTitle = volumeTwoTitle,
   completedTitle = title,
@@ -2119,6 +2130,9 @@ async function run() {
           preservedOfflineDownload
         );
       },
+    );
+    await waitFor('show completed books before tapping revised remote chapter', () =>
+      web.evaluate(showCompletedBooks),
     );
     const downloadsBeforeRevised = fixture.downloads;
     await waitFor('tap revised remote chapter after manual refresh', () =>

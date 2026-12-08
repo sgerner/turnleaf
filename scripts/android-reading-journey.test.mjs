@@ -35,6 +35,7 @@ import {
   seriesTitle,
   setReaderFontSize,
   settledChapter,
+  showCompletedBooks,
   startFixture,
   stepBackToChapter,
   styledChapter,
@@ -1404,6 +1405,36 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       expect(
         frame.contentWindow.getComputedStyle(doc.querySelector('p.lead')).fontFamily,
       ).toContain('Literata Variable');
+    } finally {
+      window.close();
+    }
+  });
+
+  it('toggles the Hide completed library filter off and reports ready once unpressed', () => {
+    const dom = new JSDOM(
+      `<!doctype html><html><body>
+        <div role="group" aria-label="Library filters">
+          <button type="button" aria-pressed="false"><span>Downloaded</span><span>Downloaded Only</span></button>
+          <button type="button" aria-pressed="true"><span>Hide done</span><span>Hide completed</span></button>
+        </div>
+      </body></html>`,
+      { runScripts: 'outside-only' },
+    );
+    const { window } = dom;
+    try {
+      const hideButton = window.document.querySelectorAll('button')[1];
+      let clicks = 0;
+      hideButton.addEventListener('click', () => {
+        clicks += 1;
+        hideButton.setAttribute('aria-pressed', 'false');
+      });
+
+      expect(window.eval(showCompletedBooks)).toBe(false);
+      expect(clicks).toBe(1);
+      expect(hideButton.getAttribute('aria-pressed')).toBe('false');
+
+      expect(window.eval(showCompletedBooks)).toBe(true);
+      expect(clicks).toBe(1);
     } finally {
       window.close();
     }
