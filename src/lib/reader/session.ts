@@ -1847,14 +1847,23 @@ function inspectRawCssBlock(
   }
 }
 
-function computeStyleSheetsMetaHash(doc: Document): number {
+function computeStyleSheetsMetaHash(
+  doc: Document,
+  options?: { excludeInternalReaderStyles?: boolean },
+): number {
   let hash = 0x811c9dc5;
   const sheets = doc.styleSheets;
   if (!sheets) return hash;
-  hash = fnv1aUpdateNumber(hash, sheets.length);
+  const excludeInternal = options?.excludeInternalReaderStyles === true;
+  if (!excludeInternal) {
+    hash = fnv1aUpdateNumber(hash, sheets.length);
+  }
+  let includedCount = 0;
   for (let i = 0; i < sheets.length; i += 1) {
     const sheet = sheets[i];
     if (!sheet) continue;
+    if (excludeInternal && isInternalReaderStyleElement(sheet.ownerNode)) continue;
+    includedCount += 1;
     hash = fnv1aUpdateNumber(hash, sheet.disabled ? 1 : 0);
     hash = fnv1aUpdateString(hash, sheet.media?.mediaText ?? '');
     try {
@@ -1863,6 +1872,9 @@ function computeStyleSheetsMetaHash(doc: Document): number {
       const ownerTextLen = (sheet.ownerNode as Element | null)?.textContent?.length ?? -1;
       hash = fnv1aUpdateNumber(hash, ownerTextLen);
     }
+  }
+  if (excludeInternal) {
+    hash = fnv1aUpdateNumber(hash, includedCount);
   }
   return hash;
 }
@@ -1993,6 +2005,93 @@ function computeHorizontalBoxBorders(element: Element, win: Window): number {
   );
 }
 
+interface ClampedContentsClipCacheEntry {
+  content: Element;
+  clipContainers: Set<Element>;
+  ancestors: Set<Element>;
+  styleSheetsMetaHash: number;
+  dirty: boolean;
+  drainMutations: () => void;
+  disconnect: () => void;
+}
+
+const clampedContentsClipCache = new WeakMap<Document, ClampedContentsClipCacheEntry>();
+
+function invalidateClampedContentsClipCache(doc: Document | null | undefined): void {
+  if (!doc) return;
+  const existing = clampedContentsClipCache.get(doc);
+  if (!existing) return;
+  clampedContentsClipCache.delete(doc);
+  existing.dirty = true;
+  existing.disconnect();
+}
+
+function hasRelevantClipCacheMutation(
+  records: MutationRecord[],
+  contentRoot: Element,
+  doc: Document,
+): boolean {
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i];
+    if (!record) continue;
+    if (record.type === 'attributes') {
+      const target = record.target;
+      if (isInternalReaderStyleElement(target)) continue;
+      if (
+        record.attributeName === 'style' &&
+        (target === contentRoot || target === doc.documentElement)
+      ) {
+        continue;
+      }
+      return true;
+    }
+    if (record.type === 'childList') {
+      const target = record.target;
+      if (
+        target === contentRoot ||
+        (typeof contentRoot.contains === 'function' && contentRoot.contains(target))
+      ) {
+        return true;
+      }
+      if (isInternalReaderStyleElement(target)) continue;
+      if (isAuthorStyleOrLinkElement(target)) return true;
+      for (let j = 0; j < record.addedNodes.length; j += 1) {
+        const added = record.addedNodes[j];
+        if (added && nodeContainsAuthorStyleOrLink(added)) return true;
+      }
+      for (let j = 0; j < record.removedNodes.length; j += 1) {
+        const removed = record.removedNodes[j];
+        if (removed && nodeContainsAuthorStyleOrLink(removed)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scanClampedContentsClipContainers(
+  content: Element,
+  win: Window,
+): { clipContainers: Set<Element>; ancestors: Set<Element> } {
+  const clipContainers = new Set<Element>();
+  for (const element of content.querySelectorAll('*')) {
+    const overflowX = win.getComputedStyle(element).overflowX;
+    if (HORIZONTAL_CLIP_OVERFLOWS.has(overflowX)) {
+      clipContainers.add(element);
+    }
+  }
+  const ancestors = new Set<Element>([content]);
+  for (const clip of clipContainers) {
+    for (
+      let parent = clip.parentElement;
+      parent && parent !== content;
+      parent = parent.parentElement
+    ) {
+      ancestors.add(parent);
+    }
+  }
+  return { clipContainers, ancestors };
+}
+
 export function measureClampedContentsTextWidth(contents: {
   document?: Document | null;
   content?: HTMLElement | null;
@@ -2004,12 +2103,96 @@ export function measureClampedContentsTextWidth(contents: {
   const win = contents.window ?? doc.defaultView ?? window;
   const borderWidth = computeHorizontalBoxBorders(content, win);
 
-  const clipContainers = new Set<Element>();
-  for (const element of content.querySelectorAll('*')) {
-    const overflowX = win.getComputedStyle(element).overflowX;
-    if (HORIZONTAL_CLIP_OVERFLOWS.has(overflowX)) {
-      clipContainers.add(element);
+  const isDetachedFrame = Boolean(win.frameElement && !win.frameElement.isConnected);
+  const canCache = typeof MutationObserver === 'function' && !isDetachedFrame;
+  let clipContainers: Set<Element> | null = null;
+  let ancestors: Set<Element> | null = null;
+
+  if (!canCache) {
+    invalidateClampedContentsClipCache(doc);
+  } else {
+    const cached = clampedContentsClipCache.get(doc);
+    const currentStyleHash = computeStyleSheetsMetaHash(doc, {
+      excludeInternalReaderStyles: true,
+    });
+    if (cached) {
+      cached.drainMutations();
+      if (
+        !cached.dirty &&
+        cached.content === content &&
+        cached.styleSheetsMetaHash === currentStyleHash
+      ) {
+        clipContainers = cached.clipContainers;
+        ancestors = cached.ancestors;
+      } else {
+        invalidateClampedContentsClipCache(doc);
+      }
     }
+
+    if (!clipContainers || !ancestors) {
+      const scanned = scanClampedContentsClipContainers(content, win);
+      clipContainers = scanned.clipContainers;
+      ancestors = scanned.ancestors;
+
+      const observeTarget = doc.documentElement ?? content;
+      let disconnected = false;
+      const entry: ClampedContentsClipCacheEntry = {
+        content,
+        clipContainers,
+        ancestors,
+        styleSheetsMetaHash: currentStyleHash,
+        dirty: false,
+        drainMutations: () => {},
+        disconnect: () => {},
+      };
+      const handleRecords = (records: MutationRecord[]) => {
+        if (entry.dirty || !hasRelevantClipCacheMutation(records, content, doc)) return;
+        entry.dirty = true;
+        if (clampedContentsClipCache.get(doc) === entry) {
+          clampedContentsClipCache.delete(doc);
+        }
+        entry.disconnect();
+      };
+      const observer = new MutationObserver(handleRecords);
+      const handlePageHide = () => {
+        if (clampedContentsClipCache.get(doc) === entry) {
+          clampedContentsClipCache.delete(doc);
+        }
+        entry.dirty = true;
+        entry.disconnect();
+      };
+      entry.drainMutations = () => {
+        if (disconnected || entry.dirty) return;
+        const pending = observer.takeRecords();
+        if (pending.length > 0) {
+          handleRecords(pending);
+        }
+      };
+      entry.disconnect = () => {
+        if (disconnected) return;
+        disconnected = true;
+        observer.disconnect();
+        if (typeof win.removeEventListener === 'function') {
+          win.removeEventListener('pagehide', handlePageHide);
+        }
+      };
+      observer.observe(observeTarget, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'media', 'disabled'],
+      });
+      if (typeof win.addEventListener === 'function') {
+        win.addEventListener('pagehide', handlePageHide, { once: true });
+      }
+      clampedContentsClipCache.set(doc, entry);
+    }
+  }
+
+  if (!clipContainers || !ancestors) {
+    const scanned = scanClampedContentsClipContainers(content, win);
+    clipContainers = scanned.clipContainers;
+    ancestors = scanned.ancestors;
   }
 
   let rawWidth: number;
@@ -2018,17 +2201,6 @@ export function measureClampedContentsTextWidth(contents: {
     range.selectNodeContents(content);
     rawWidth = range.getBoundingClientRect().width;
   } else {
-    const ancestors = new Set<Element>([content]);
-    for (const clip of clipContainers) {
-      for (
-        let parent = clip.parentElement;
-        parent && parent !== content;
-        parent = parent.parentElement
-      ) {
-        ancestors.add(parent);
-      }
-    }
-
     let minLeft = Number.POSITIVE_INFINITY;
     let maxRight = Number.NEGATIVE_INFINITY;
     const includeRect = (rect: DOMRect | DOMRectReadOnly) => {
@@ -7472,6 +7644,7 @@ export class ReaderSession {
   private readonly excludedPublisherFontObservers = new Map<Document, MutationObserver>();
   private readonly excludedPublisherFontDocs = new Set<Document>();
   private readonly pendingExcludedFontLinks = new WeakSet<Element>();
+  private readonly lastSyncedPublisherStyles = new WeakMap<Document, boolean>();
   private internalLightSurfaceWriteDepth = 0;
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
@@ -11469,6 +11642,7 @@ export class ReaderSession {
         this.hardeningContents.delete(contents);
       }
       this.invalidateTextNodeCache(contents.document);
+      invalidateClampedContentsClipCache(contents.document);
       if (!this.isContentsAlive(contents)) return;
       this.wrapContentsColumns(contents);
       this.syncRenderedViewWritingMode(contents);
@@ -12459,6 +12633,8 @@ export class ReaderSession {
   }
 
   private syncPublisherStyles(document: Document, enabled: boolean): void {
+    let toggled = this.lastSyncedPublisherStyles.get(document) !== enabled;
+    this.lastSyncedPublisherStyles.set(document, enabled);
     this.runInternalLightSurfaceWrite(document, () => {
       document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
         const isAuthorStyle =
@@ -12466,17 +12642,25 @@ export class ReaderSession {
             ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
             : isStylesheetLink(node);
         if (!isAuthorStyle) return;
-        (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
+        const styleEl = node as HTMLStyleElement | HTMLLinkElement;
+        if (styleEl.disabled !== !enabled) {
+          styleEl.disabled = !enabled;
+          toggled = true;
+        }
         if (!enabled) {
           if (!this.authorStyleMedia.has(node)) {
             this.authorStyleMedia.set(node, node.getAttribute('media'));
           }
-          node.setAttribute('media', 'not all');
+          if (node.getAttribute('media') !== 'not all') {
+            node.setAttribute('media', 'not all');
+            toggled = true;
+          }
         } else if (this.authorStyleMedia.has(node)) {
           const previousMedia = this.authorStyleMedia.get(node) ?? null;
           if (previousMedia === null) node.removeAttribute('media');
           else node.setAttribute('media', previousMedia);
           this.authorStyleMedia.delete(node);
+          toggled = true;
         }
       });
 
@@ -12486,17 +12670,22 @@ export class ReaderSession {
           if (inlineStyle !== null) {
             this.authorInlineStyles.set(element, inlineStyle);
             element.removeAttribute('style');
+            toggled = true;
           }
         } else if (!element.hasAttribute('style')) {
           const savedStyle = this.authorInlineStyles.get(element);
           if (savedStyle !== undefined) {
             element.setAttribute('style', savedStyle);
             this.authorInlineStyles.delete(element);
+            toggled = true;
           }
         }
       });
     });
 
+    if (toggled) {
+      invalidateClampedContentsClipCache(document);
+    }
     this.excludedPublisherFontCssCache.delete(document);
     const cached = this.sectionTextNodeCache.get(document);
     if (cached) {
@@ -14246,6 +14435,10 @@ export class ReaderSession {
   private cleanupContents(contents: Contents): void {
     this.unloadedContents.add(contents);
     this.invalidateTextNodeCache(contents.document);
+    invalidateClampedContentsClipCache(contents.document);
+    if (contents.document) {
+      this.lastSyncedPublisherStyles.delete(contents.document);
+    }
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     this.restoreLightPublisherSurfaces(contents.document);
@@ -19221,6 +19414,7 @@ export class ReaderSession {
         style = document.createElementNS(head.namespaceURI, 'style');
         style.id = TURNLEAF_STYLE_ID;
         head.appendChild(style);
+        invalidateClampedContentsClipCache(document);
       }
       if (style.textContent !== css) {
         style.textContent = css;

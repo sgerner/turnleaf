@@ -2989,6 +2989,293 @@ describe('ReaderSession publisher formatting cascade', () => {
       frame.remove();
     }
   });
+
+  it('caches discovered clip containers per document and skips full-DOM rescans on repeated calls', () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      const win = frame.contentWindow!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html><body>' +
+          '<p id="p1">Short intro</p>' +
+          '<table id="t1" style="display: block; overflow-x: auto;"><tbody><tr><td id="cell-wide">Wide cell</td></tr></tbody></table>' +
+          '</body></html>',
+      );
+      doc.close();
+      const p1 = doc.getElementById('p1')!;
+      const t1 = doc.getElementById('t1')!;
+
+      vi.spyOn(t1, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 350, 120));
+      vi.spyOn(doc, 'createRange').mockImplementation(() => {
+        let startNode: Node | null = null;
+        let endNode: Node | null = null;
+        return {
+          selectNodeContents(node: Node) {
+            startNode = node.firstChild;
+            endNode = node.lastChild;
+          },
+          setStartBefore(node: Node) {
+            startNode = node;
+          },
+          setEndAfter(node: Node) {
+            endNode = node;
+          },
+          getBoundingClientRect() {
+            if (startNode === p1 && endNode === p1) {
+              return new DOMRect(20, 0, 350, 30);
+            }
+            return new DOMRect(20, 0, 980, 160);
+          },
+        } as unknown as Range;
+      });
+
+      const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+      const gcsSpy = vi.spyOn(win, 'getComputedStyle');
+      const contents = { document: doc, content: doc.body, window: win };
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(350);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+      const descendantCallsAfterFirst = gcsSpy.mock.calls.filter(([el]) => el !== doc.body).length;
+      expect(descendantCallsAfterFirst).toBeGreaterThan(0);
+
+      qsaSpy.mockClear();
+      gcsSpy.mockClear();
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(350);
+      expect(measureClampedContentsTextWidth(contents)).toBe(350);
+      expect(qsaSpy).not.toHaveBeenCalled();
+      expect(gcsSpy.mock.calls.filter(([el]) => el !== doc.body)).toHaveLength(0);
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it('invalidates the clip-container cache when a new clip container is appended or style/class changes overflow-x', () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      const win = frame.contentWindow!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html><body>' +
+          '<p id="p1">Intro</p>' +
+          '<div id="box"><span id="wide-inner">Wide</span></div>' +
+          '</body></html>',
+      );
+      doc.close();
+      const p1 = doc.getElementById('p1')!;
+      const box = doc.getElementById('box')!;
+
+      const origGetComputedStyle = win.getComputedStyle.bind(win);
+      const gcsSpy = vi.spyOn(win, 'getComputedStyle').mockImplementation((el, pseudo) => {
+        const base = origGetComputedStyle(el, pseudo);
+        if (el.classList?.contains('force-clip')) {
+          return { overflowX: 'auto' } as CSSStyleDeclaration;
+        }
+        return base;
+      });
+      vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 320, 80));
+      vi.spyOn(doc, 'createRange').mockImplementation(() => {
+        let startNode: Node | null = null;
+        let endNode: Node | null = null;
+        return {
+          selectNodeContents(node: Node) {
+            startNode = node.firstChild;
+            endNode = node.lastChild;
+          },
+          setStartBefore(node: Node) {
+            startNode = node;
+          },
+          setEndAfter(node: Node) {
+            endNode = node;
+          },
+          getBoundingClientRect() {
+            if (startNode === p1 && endNode === p1) {
+              return new DOMRect(20, 0, 320, 30);
+            }
+            if (startNode === box && endNode === box) {
+              return new DOMRect(20, 40, 940, 80);
+            }
+            return new DOMRect(20, 0, 940, 140);
+          },
+        } as unknown as Range;
+      });
+
+      const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+      const contents = { document: doc, content: doc.body, window: win };
+
+      // Initially no clip container -> full unclamped width 940
+      expect(measureClampedContentsTextWidth(contents)).toBe(940);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+
+      // Mutating style on descendant invalidates cache and clamps to box width 320
+      box.style.overflowX = 'auto';
+      expect(measureClampedContentsTextWidth(contents)).toBe(320);
+      expect(qsaSpy).toHaveBeenCalledTimes(2);
+
+      // Removing inline overflow-x invalidates and restores 940
+      box.style.overflowX = '';
+      expect(measureClampedContentsTextWidth(contents)).toBe(940);
+      expect(qsaSpy).toHaveBeenCalledTimes(3);
+
+      // Mutating class attribute invalidates cache and clamps via class rule
+      box.classList.add('force-clip');
+      expect(measureClampedContentsTextWidth(contents)).toBe(320);
+      expect(qsaSpy).toHaveBeenCalledTimes(4);
+
+      // Appending a new clip container to doc.body invalidates cache
+      const appended = doc.createElement('div');
+      appended.id = 'appended-clip';
+      appended.style.overflowX = 'scroll';
+      vi.spyOn(appended, 'getBoundingClientRect').mockReturnValue(new DOMRect(420, 0, 300, 50));
+      doc.body.appendChild(appended);
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(700);
+      expect(qsaSpy).toHaveBeenCalledTimes(5);
+      expect(gcsSpy).toHaveBeenCalled();
+    } finally {
+      frame.remove();
+    }
+  });
+
+  it('preserves the clip-container cache across internal theme CSS updates and invalidates on publisherStyles toggle or author stylesheet mutations', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    try {
+      const doc = frame.contentDocument!;
+      const win = frame.contentWindow!;
+      doc.open();
+      doc.write(
+        '<!doctype html><html><head>' +
+          '<style id="author-style">.box { overflow-x: auto; }</style>' +
+          '</head><body>' +
+          '<p id="p1">Chapter text</p>' +
+          '<div id="box" style="overflow-x: auto;">Wide box</div>' +
+          '</body></html>',
+      );
+      doc.close();
+      const p1 = doc.getElementById('p1')!;
+      const box = doc.getElementById('box')!;
+
+      vi.spyOn(box, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 40, 350, 80));
+      vi.spyOn(doc, 'createRange').mockImplementation(() => {
+        let startNode: Node | null = null;
+        let endNode: Node | null = null;
+        return {
+          selectNodeContents(node: Node) {
+            startNode = node.firstChild;
+            endNode = node.lastChild;
+          },
+          setStartBefore(node: Node) {
+            startNode = node;
+          },
+          setEndAfter(node: Node) {
+            endNode = node;
+          },
+          getBoundingClientRect() {
+            if (startNode === p1 && endNode === p1) {
+              return new DOMRect(20, 0, 350, 30);
+            }
+            return new DOMRect(20, 0, 900, 140);
+          },
+        } as unknown as Range;
+      });
+
+      const contents = Object.assign(Object.create(Contents.prototype) as Record<string, unknown>, {
+        document: doc,
+        content: doc.body,
+        window: win,
+        expand: vi.fn(),
+        destroy: vi.fn(),
+      }) as unknown as Contents;
+      mockRendition.getContents.mockReturnValue([contents]);
+
+      const session = new ReaderSession('book.epub');
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, publisherStyles: true, fontSize: 18 },
+        vi.fn(),
+        vi.fn(),
+      );
+      const prepare = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+      await prepare?.(contents);
+
+      const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+      const gcsSpy = vi.spyOn(win, 'getComputedStyle');
+
+      // First measurement after prepareContents populates cache
+      expect(contents.textWidth()).toBe(350);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+
+      qsaSpy.mockClear();
+      gcsSpy.mockClear();
+
+      // Updating fontSize only updates internal theme CSS and preserves the clip cache
+      session.applyAppearance({ ...defaultAppearance, publisherStyles: true, fontSize: 22 });
+      expect(contents.textWidth()).toBe(350);
+      expect(qsaSpy).not.toHaveBeenCalled();
+      expect(gcsSpy.mock.calls.filter(([el]) => el !== doc.body)).toHaveLength(0);
+
+      // Toggling publisherStyles off invalidates the cache and removes inline overflow-x
+      session.applyAppearance({ ...defaultAppearance, publisherStyles: false, fontSize: 22 });
+      qsaSpy.mockClear();
+      expect(contents.textWidth()).toBe(900);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+
+      // Toggling publisherStyles back on invalidates and restores clamping
+      session.applyAppearance({ ...defaultAppearance, publisherStyles: true, fontSize: 22 });
+      qsaSpy.mockClear();
+      expect(contents.textWidth()).toBe(350);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+
+      // Mutating an author stylesheet via CSSOM invalidates via stylesheet meta hash
+      qsaSpy.mockClear();
+      const authorStyle = doc.getElementById('author-style') as HTMLStyleElement;
+      authorStyle.sheet?.insertRule('p { color: red; }', 0);
+      expect(contents.textWidth()).toBe(350);
+      expect(qsaSpy).toHaveBeenCalledTimes(1);
+
+      // Destroying contents cleans up the cached observer entry
+      (contents as unknown as { destroy: () => void }).destroy();
+      session.destroy();
+    } finally {
+      mockRendition.getContents.mockReturnValue([]);
+      frame.remove();
+    }
+  });
+
+  it('falls back to a fresh uncached scan when MutationObserver is unavailable', () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    vi.stubGlobal('MutationObserver', undefined);
+    try {
+      const doc = frame.contentDocument!;
+      const win = frame.contentWindow!;
+      doc.open();
+      doc.write('<!doctype html><html><body><p id="p1">Fallback prose</p></body></html>');
+      doc.close();
+      vi.spyOn(doc, 'createRange').mockReturnValue({
+        selectNodeContents: vi.fn(),
+        getBoundingClientRect: () => new DOMRect(0, 0, 420, 40),
+      } as unknown as Range);
+
+      const qsaSpy = vi.spyOn(doc.body, 'querySelectorAll');
+      const contents = { document: doc, content: doc.body, window: win };
+
+      expect(measureClampedContentsTextWidth(contents)).toBe(420);
+      expect(measureClampedContentsTextWidth(contents)).toBe(420);
+      expect(qsaSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+      frame.remove();
+    }
+  });
 });
 
 describe('ReaderSession vertical layout and RTL vertical alignment', () => {
