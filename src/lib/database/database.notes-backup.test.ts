@@ -1055,7 +1055,6 @@ it('migrates legacy orphaned :offline and :staged browser preferences on load wi
   expect(prefs.has(annotationsPreferenceKey('primary:77:88:staged'))).toBe(false);
 });
 
-
 it('clears pre-existing browser sync_queue rows on newer v4 restore, skips stale reconnect uploads, and keeps restored position on reopen', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
