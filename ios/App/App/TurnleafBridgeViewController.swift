@@ -37,6 +37,9 @@ final class TurnleafBridgeViewController: CAPBridgeViewController {
         if bridge?.plugin(withName: "IOSNoteExport") == nil {
             bridge?.registerPluginInstance(TurnleafIOSNoteExportPlugin())
         }
+        if bridge?.plugin(withName: "AppPrivateTransfer") == nil {
+            bridge?.registerPluginInstance(AppPrivateTransferPlugin())
+        }
         contentSizeObserver = NotificationCenter.default.addObserver(
             forName: UIContentSizeCategory.didChangeNotification,
             object: nil,

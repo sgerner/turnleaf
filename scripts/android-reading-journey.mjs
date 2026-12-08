@@ -1435,6 +1435,22 @@ export async function readSqliteSeriesFingerprints(web) {
   return Array.isArray(response?.values) ? response.values : [];
 }
 
+export function isExternalPickerFocused(focusOutput, pkg) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
+  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
+  const currentFocus = currentFocusMatch ? currentFocusMatch[1] : focusOutput;
+  if (currentFocus.includes('null')) return false;
+  return !currentFocus.includes(pkg);
+}
+
+async function readFocusedWindow() {
+  try {
+    return await adb('shell', 'dumpsys window | grep -E "mCurrentFocus|mFocusedApp"');
+  } catch {
+    return '';
+  }
+}
+
 export async function assertLaunchMode(web) {
   const expectedLaunchMode = await web.evaluate(
     "typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'",
@@ -1632,11 +1648,106 @@ async function run() {
     if (fixture.downloads !== 1) throw new Error('Expected one EPUB transfer.');
     assertNoHostileRequests(fixture, 'opening Chapter 1');
 
+    // Create a bookmark in the reader and verify both readerBookmarks and readerNoteMeta persist in SQLite.
+    await waitFor('toggle bookmark in reader', async () => {
+      if (await web.evaluate(click('[aria-label="Bookmark this page"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('persisted bookmark and readerNoteMeta in SQLite', async () => {
+      const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+        database: 'turnleaf',
+        statement: "SELECT key, value FROM preferences WHERE key LIKE 'readerBookmarks:%' OR key LIKE 'readerNoteMeta:%'",
+        values: [],
+      })`);
+      const rows = Array.isArray(result?.values) ? result.values : [];
+      const hasBookmarks = rows.some(
+        (row) =>
+          typeof row.key === 'string' &&
+          row.key.startsWith('readerBookmarks:') &&
+          row.value !== '[]',
+      );
+      const hasNoteMeta = rows.some(
+        (row) =>
+          typeof row.key === 'string' &&
+          row.key.startsWith('readerNoteMeta:') &&
+          typeof row.value === 'string' &&
+          row.value.includes(title),
+      );
+      return hasBookmarks && hasNoteMeta;
+    });
+
     await waitFor('return to library for offline preemption check', async () => {
       if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
+
+    // Exercise native SAF export spool + cancel, native SAF import picker + cancel, and backup copy/restore round-trip.
+    await waitFor('open settings for backup journey', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('settings dialog visible for backup journey', () =>
+      web.evaluate("Boolean(document.querySelector('#library-settings-notes-backup-title'))"),
+    );
+    await waitFor('launch native SAF export document picker', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Export JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('native SAF export picker visible', async () =>
+      isExternalPickerFocused(await readFocusedWindow(), packageName),
+    );
+    await waitFor('return to settings after canceling SAF export without crashing', async () => {
+      if (!(await readPid(adb, packageName))) return false;
+      const focus = await readFocusedWindow();
+      if (isExternalPickerFocused(focus, packageName)) {
+        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+        await delay(500);
+        return false;
+      }
+      return web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+        return Boolean(btn && !btn.disabled);
+      })()`);
+    });
+    await waitFor('launch native SAF import document picker', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('native SAF import picker visible', async () =>
+      isExternalPickerFocused(await readFocusedWindow(), packageName),
+    );
+    await waitFor('return to settings after canceling SAF import without crashing', async () => {
+      if (!(await readPid(adb, packageName))) return false;
+      const focus = await readFocusedWindow();
+      if (isExternalPickerFocused(focus, packageName)) {
+        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
+        await delay(500);
+        return false;
+      }
+      return web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
+        return Boolean(btn && !btn.disabled);
+      })()`);
+    });
+    await waitFor('close settings after backup journey', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('settings closed after backup journey', () =>
+      web.evaluate("!document.querySelector('#library-settings-title')"),
+    );
     fixture.setSecondaryBook(true);
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),

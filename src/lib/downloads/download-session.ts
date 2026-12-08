@@ -29,6 +29,7 @@ export function beginEpubDownloadSession(options: {
   signal?: AbortSignal | undefined;
   onCommit?: () => void;
   archiveTarget?: EpubDownloadOptions['archiveTarget'];
+  siblingTargets?: EpubDownloadOptions['siblingTargets'];
 }): EpubDownloadSession {
   const runId = `${Date.now().toString(36)}-${++sessionSequence}`;
   const resolvedBookId =
@@ -71,6 +72,7 @@ export function beginEpubDownloadSession(options: {
   const downloadOptions: EpubDownloadOptions = {
     runId,
     archiveTarget: options.archiveTarget,
+    siblingTargets: options.siblingTargets,
     onIrreversibleCommit: () => {
       committed = true;
       detachAbortRace?.();
