@@ -190,6 +190,10 @@ describe('iOS sync and manifest validation', () => {
     const state = readIosManifestState();
     expect(Object.keys(state)).toEqual([
       'packageVersion',
+      'packageNodeEngines',
+      'nvmrcPath',
+      'nvmrcExists',
+      'nvmrcContent',
       'capacitorIosVersion',
       'capacitorDeclaredVersions',
       'capacitorInstalledVersions',
@@ -429,6 +433,9 @@ describe('iOS sync and manifest validation', () => {
       const diskValidation = validateIosManifests({
         ...rawDiskState,
         iosPlugins: undefined,
+        packageNodeEngines: undefined,
+        nvmrcExists: undefined,
+        nvmrcContent: undefined,
         packageLockExists: undefined,
         packageLockContent: undefined,
         packageResolvedExists: undefined,

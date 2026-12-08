@@ -38,6 +38,7 @@ npm run cap:check
 npm run android:check
 npm run android:debug
 npm run android:lint
+npm run android:test
 (cd android && ./gradlew :app:compileDebugJavaWithJavac :app:compileDebugUnitTestJavaWithJavac --no-daemon)
 ```
 
@@ -56,7 +57,7 @@ Gradle dependency locking (`LockMode.STRICT`) is enabled across:
 - `android/app/gradle.lockfile` (`:app` resolvable configurations, excluding AGP's synthetic `androidApis` configuration)
 - `android/gradle/dependency-locks/<subproject>.lockfile` (all Capacitor Android plugin subprojects resolved from `node_modules/`, redirected into tracked repository files so `node_modules/` stays clean, with variant-less `*DependenciesMetadata` configurations disambiguated to `BuildTypeAttr = 'release'`)
 
-`scripts/android-build.mjs` verifies tracked lockfile entries before invoking Gradle in every non-`lock` mode (`check`, `debug`, `lint`, and `release`), and `npm run android:check` (run in CI and before `Initialize CodeQL` in `.github/workflows/codeql.yml`) verifies wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and strict locked Gradle resolution across all non-`androidApis` resolvable configurations. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
+`scripts/android-build.mjs` verifies tracked lockfile entries before invoking Gradle in every non-`lock` mode (`check`, `debug`, `lint`, `test`, and `release`), and `npm run android:check` (run in CI and before `Initialize CodeQL` in `.github/workflows/codeql.yml`) verifies wrapper checksums, tracked lockfiles, clean `git status --porcelain -- android` state after `cap sync android`, and strict locked Gradle resolution across all non-`androidApis` resolvable configurations. Whenever Android Gradle dependencies, `android/variables.gradle`, or Capacitor Android plugins change (including Dependabot Gradle manifest PRs, since Dependabot runs without `node_modules/`), refresh and commit the lockfiles:
 
 ```bash
 npm run android:lock -- --no-daemon

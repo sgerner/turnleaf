@@ -4,6 +4,9 @@
   "version": "0.10.0",
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0 <23.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "check": "svelte-check --tsconfig ./tsconfig.app.json --fail-on-warnings && tsc -p tsconfig.node.json",
@@ -15,7 +18,7 @@
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "benchmark:library": "vitest bench src/lib/components/library-virtualization.bench.ts",
+    "benchmark:library": "vitest bench --run src/lib/components/library-virtualization.bench.ts",
     "build": "npm run check && vite build",
     "verify": "npm run workflow:check && npm run cap:check && npm run security:audit && npm run format:check && npm run lint && npm run check && npm test && vite build",
     "dev:kavita": "docker compose -f dev/docker-compose.yml up -d",
@@ -33,6 +36,7 @@
     "android:check": "node scripts/android-build.mjs check",
     "android:debug": "node scripts/android-build.mjs debug",
     "android:lint": "node scripts/android-build.mjs lint",
+    "android:test": "node scripts/android-build.mjs test",
     "android:smoke": "node scripts/android-smoke.mjs",
     "android:journey": "node scripts/android-reading-journey.mjs",
     "android:release": "node scripts/android-build.mjs release",

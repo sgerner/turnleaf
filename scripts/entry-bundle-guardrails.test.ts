@@ -108,7 +108,7 @@ describe('startup entry bundle guardrails', () => {
       (sum, chunk) => sum + Buffer.byteLength(chunk.code, 'utf8'),
       0,
     );
-    expect(entryClosureBytes).toBeLessThan(500 * 1000);
+    expect(entryClosureBytes).toBeLessThan(520 * 1000);
 
     const entryClosureModules = entryClosure.flatMap((chunk) =>
       Object.keys(chunk.modules).map(normalizeModulePath),

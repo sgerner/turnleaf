@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { capSQLiteChanges, capSQLiteSet } from '@capacitor-community/sqlite';
 import {
   acceptRemoteProgress,
+  acknowledgeConflictBaseline,
   bootstrapReadingBaseline,
   BROWSER_BOOKS_STORAGE_KEY,
   BROWSER_FINGERPRINTS_STORAGE_KEY,
@@ -22,6 +23,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncConflictHold,
   markSyncFailure,
   reconcileBooks,
   reconcileSeriesBooks,
@@ -781,6 +783,8 @@ it('reports pending and failed browser sync work for recovery UI', async () => {
   await expect(getSyncStatus('server')).resolves.toEqual({
     pendingCount: 2,
     failedCount: 1,
+    conflictCount: 0,
+    conflicts: [],
     lastError: 'Kavita rejected this auth key.',
     lastUpdatedAt: '2026-09-07T00:00:02.000Z',
   });
@@ -852,6 +856,8 @@ it('routes browser progress queues through current books and ignores orphaned ro
   await expect(getSyncStatus('server')).resolves.toEqual({
     pendingCount: 1,
     failedCount: 0,
+    conflictCount: 0,
+    conflicts: [],
     lastError: null,
     lastUpdatedAt: '2026-09-07T00:00:00.000Z',
   });
@@ -4447,4 +4453,106 @@ it('queues progress and completion uploads for dual-format single-EPUB chapters 
     percentage: 1,
     pendingSync: false,
   });
+});
+
+it('persists browser sync_queue conflict holds across progress writes, completion, and remaps, and clears on resolution', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await saveServer(testServer);
+  const heldBook = createTestBook({
+    id: 'server:55:500',
+    serverId: testServer.id,
+    libraryId: 1,
+    seriesId: 55,
+    volumeId: 55,
+    chapterId: 500,
+    title: 'Left Hand',
+    pages: 100,
+    pagesRead: 10,
+  });
+  await reconcileBooks(testServer.id, [heldBook]);
+  await saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: 1,
+      seriesId: 55,
+      volumeId: 55,
+      chapterId: 500,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+
+  const remoteConflict = {
+    libraryId: 1,
+    seriesId: 55,
+    volumeId: 55,
+    chapterId: 500,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+  };
+  const baseline = {
+    pageNum: 10,
+    xpath: '//body/p[10]',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+  };
+
+  const initialPending = (await getPendingSync(testServer.id))[0]!;
+  expect(
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteConflict,
+        baselinePageNum: baseline.pageNum,
+        baselineXpath: baseline.xpath,
+        baselineUpdatedAt: baseline.updatedAt,
+      },
+      initialPending.revision,
+      initialPending.updatedAt,
+    ),
+  ).toBe(true);
+  expect(await getSyncStatus(testServer.id)).toMatchObject({
+    pendingCount: 1,
+    failedCount: 0,
+    conflictCount: 1,
+    conflicts: [
+      expect.objectContaining({
+        bookId: heldBook.id,
+        title: heldBook.title,
+        localPercentage: 0.2,
+        pages: 100,
+        remote: remoteConflict,
+      }),
+    ],
+  });
+
+  // Turning pages and completing preserve the hold while baseline is unchanged
+  await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/40)', '//body/p[40]', 0.4, 40);
+  expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBe(true);
+  await markBookCompleted(heldBook);
+  expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBe(true);
+
+  // Remapping preserves the hold
+  const remappedBook = { ...heldBook, id: 'server:55:501', chapterId: 501 };
+  await reconcileBooks(testServer.id, [remappedBook]);
+  expect((await getPendingSync(testServer.id))[0]).toMatchObject({
+    bookId: remappedBook.id,
+    conflictHold: true,
+    conflictRemoteJson: JSON.stringify(remoteConflict),
+    conflictBaselinePageNum: baseline.pageNum,
+    conflictBaselineXpath: baseline.xpath,
+    conflictBaselineUpdatedAt: baseline.updatedAt,
+  });
+
+  // acknowledgeConflictBaseline clears the hold
+  const currentState = (await getReadingState(remappedBook.id))!;
+  await acknowledgeConflictBaseline(remappedBook, remoteConflict, currentState);
+  expect((await getSyncStatus(testServer.id)).conflictCount).toBe(0);
+  expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBeUndefined();
 });
