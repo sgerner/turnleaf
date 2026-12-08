@@ -41,6 +41,7 @@ export interface Appearance {
   readingShortcuts: boolean;
   keepAwake: boolean;
   volumeButtons: boolean;
+  invertHardwareButtons: boolean;
 }
 
 export const MIN_PAGE_MARGIN = 8;
@@ -66,6 +67,7 @@ export const defaultAppearance: Appearance = {
   readingShortcuts: true,
   keepAwake: false,
   volumeButtons: false,
+  invertHardwareButtons: false,
 };
 
 const MIN_FONT_SIZE = 14;
@@ -186,5 +188,6 @@ export function parseAppearance(value: string): Appearance {
         : defaultAppearance.readingShortcuts,
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
+    invertHardwareButtons: readOwnField(parsed, 'invertHardwareButtons') === true,
   };
 }

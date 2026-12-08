@@ -644,6 +644,139 @@ describe('Continuous scroll layout, navigation, and in-session rendition swap', 
     }
   });
 
+  it('computes final-chapter completion from scroll geometry instead of epubjs multi-page ranges and flushes dirty scroll before flow swaps', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1024, 768));
+    const container = document.createElement('div');
+    container.className = 'epub-container';
+    Object.defineProperty(container, 'clientHeight', { value: 600, configurable: true });
+    Object.defineProperty(container, 'scrollHeight', { value: 1800, configurable: true });
+    Object.defineProperty(container, 'clientWidth', { value: 588, configurable: true });
+    container.scrollTop = 0;
+
+    const ch3El = document.createElement('div');
+    Object.defineProperty(ch3El, 'offsetTop', { value: 0, configurable: true });
+    container.appendChild(ch3El);
+    host.appendChild(container);
+    document.body.appendChild(host);
+
+    let viewHeight = 1200;
+    harness.setContainer(container);
+    harness.setViews([
+      {
+        displayed: true,
+        element: ch3El,
+        section: { href: 'ch3.xhtml', index: 2 },
+        contents: { document, window, addStylesheetCss: vi.fn() },
+        width: () => 588,
+        height: () => viewHeight,
+        expand: vi.fn(),
+        pane: { render: vi.fn() },
+      },
+    ]);
+    harness.setActiveSectionIndex(2);
+    harness.setDisplayed(1, 2);
+
+    const reported: Array<{
+      cfi: string;
+      origin: string;
+      percentage: number;
+      atLinearEnd: boolean | undefined;
+    }> = [];
+    const session = new ReaderSession('book.epub');
+    try {
+      await session.open(
+        host,
+        'epubcfi(/6/6!/4/2/1:0)',
+        null,
+        null,
+        { ...defaultAppearance, flow: 'scrolled' },
+        (loc, origin) => {
+          reported.push({
+            cfi: loc.cfi,
+            origin,
+            percentage: loc.percentage,
+            atLinearEnd: loc.atLinearEnd,
+          });
+        },
+        vi.fn(),
+      );
+
+      const firstRendition = harness.renditions[0]!;
+
+      // 2-screen final chapter at scrollTop = 0 with epubjs pages [1, 2]
+      firstRendition._emit('relocated', {
+        start: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: 'epubcfi(/6/6!/4/2/1:0)',
+          displayed: { page: 1, total: 2 },
+        },
+        end: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: 'epubcfi(/6/6!/4/4/1:0)',
+          displayed: { page: 2, total: 2 },
+        },
+      } as unknown as Location);
+      expect(reported.at(-1)).toMatchObject({ atLinearEnd: false });
+      expect(reported.at(-1)!.percentage).toBeLessThan(1);
+
+      // 3-screen final chapter at scrollTop = 1px with epubjs pages [2, 3]
+      viewHeight = 1800;
+      container.scrollTop = 1;
+      firstRendition._emit('relocated', {
+        start: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: 'epubcfi(/6/6!/4/4/1:0)',
+          displayed: { page: 2, total: 3 },
+        },
+        end: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: 'epubcfi(/6/6!/4/6/1:0)',
+          displayed: { page: 3, total: 3 },
+        },
+      } as unknown as Location);
+      expect(reported.at(-1)).toMatchObject({ atLinearEnd: false });
+      expect(reported.at(-1)!.percentage).toBeLessThan(1);
+
+      // Scroll to mid-chapter and switch flow immediately without waiting for epubjs debounce
+      container.scrollTop = 600;
+      container.dispatchEvent(new Event('scroll'));
+      const scrolledCfi = 'epubcfi(/6/6!/4/6/1:0)';
+      firstRendition.currentLocation.mockReturnValue({
+        start: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: scrolledCfi,
+          displayed: { page: 2, total: 3 },
+        },
+        end: {
+          href: 'ch3.xhtml',
+          index: 2,
+          cfi: 'epubcfi(/6/6!/4/8/1:0)',
+          displayed: { page: 3, total: 3 },
+        },
+      } as unknown as Location);
+
+      session.applyAppearance({ ...defaultAppearance, flow: 'paginated' });
+      expect(reported.at(-1)).toMatchObject({
+        cfi: scrolledCfi,
+        origin: 'page',
+        atLinearEnd: false,
+      });
+
+      await vi.waitFor(() => expect(harness.renderToCalls).toHaveLength(2));
+      const secondRendition = harness.renditions[1]!;
+      await vi.waitFor(() => expect(secondRendition.display).toHaveBeenCalledWith(scrolledCfi));
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
+
   it('passes zero offset during mid-book paginated-to-scrolled swap display and restores 500px lookahead offset afterward', async () => {
     const host = document.createElement('div');
     vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));

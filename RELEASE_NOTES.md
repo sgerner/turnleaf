@@ -4,6 +4,8 @@
 
 - fix(reader): restore scrolled lookahead offset after flow swap
 - chore(bench): run library benchmark once by default
+- fix(reader): deregister destroyed rendition spine hooks on flow swap
+- fix(reader): scroll by line, page, Home, and End in continuous scroll
 - ci: align workflow Node.js runtimes and validators with .nvmrc
 - perf: index catalog matching and chunk SQLite notes restore
 - fix: spool Android exports in native cache with SAF JSON import
@@ -16,6 +18,9 @@
 - feat(reader): add paginated column preference to reading appearance
 - fix(reader): patch scroll state, seams, and vertical link bucketing
 - Persist sync conflict holds in SQLite sync_queue and surface review flow
+- refactor(reader): extract shared section match scanner helper
+- feat(reader): invert hardware buttons and clamp iOS volume
+- fix(reader): add scrolled-flow guards and synchronous state flushes
 
 ## 0.10.0
 
