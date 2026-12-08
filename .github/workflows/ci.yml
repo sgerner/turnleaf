@@ -121,6 +121,11 @@ jobs:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
         run: npm run android:lint
 
+      - name: Run Android unit tests
+        env:
+          TURNLEAF_REUSE_WEB_BUILD: 'true'
+        run: npm run android:test
+
       - name: Generate and upload Gradle dependency graph
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         uses: gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1

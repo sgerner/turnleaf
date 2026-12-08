@@ -123,7 +123,10 @@ export interface RemappedReadingNotesBackupResult {
 
 export interface RemapReadingNotesBackupOptions {
   stageUnmatchedBooks?: boolean;
+  allowLocalCoordinateFallback?: boolean;
 }
+
+export const STARTUP_RECOVERY_ORIGIN = 'https://turnleaf.local';
 
 export interface LibraryReadingNotesMarkdownOptions {
   locale?: string;
@@ -761,19 +764,24 @@ function findCoordinateCatalogBook(
   serverId: string,
   catalogIndex: CatalogLookupIndex,
   allowMetadataFreeFallback = true,
+  allowLocalCoordinateFallback = false,
 ): CatalogNotesBook | null {
   if (catalogIndex.count === 0) return null;
   const { entry, parsedCoords, seriesId, chapterId, fileId, libraryId } = prepared;
-  const sameOrRotatedNamespace =
-    allowMetadataFreeFallback &&
+  const isLocalPair =
     parsedCoords !== null &&
     (parsedCoords.namespace === serverId ||
       (isLocalTurnleafNamespace(parsedCoords.namespace) && isLocalTurnleafNamespace(serverId)));
+  const allowExactMetadataFree =
+    allowMetadataFreeFallback ||
+    (allowLocalCoordinateFallback && isLocalTurnleafNamespace(serverId));
+  const sameOrRotatedNamespace =
+    (allowMetadataFreeFallback || allowLocalCoordinateFallback) && isLocalPair;
 
   // 1. Exact bookId in the target server namespace.
   if (entry.bookId.startsWith(`${serverId}:`)) {
     const exact = catalogIndex.byId.get(entry.bookId);
-    if (exact && matchesIndexedCatalogWork(prepared, exact, allowMetadataFreeFallback)) {
+    if (exact && matchesIndexedCatalogWork(prepared, exact, allowExactMetadataFree)) {
       return exact.book;
     }
   }
@@ -898,6 +906,7 @@ export function remapReadingNotesBackupForCatalog(
   options?: RemapReadingNotesBackupOptions,
 ): RemappedReadingNotesBackupResult {
   const stageUnmatchedBooks = options?.stageUnmatchedBooks ?? true;
+  const allowLocalCoordinateFallback = options?.allowLocalCoordinateFallback ?? false;
   const bookIdPrefix = `${serverId}:`;
   const scopedCatalogBooks = catalogBooks.filter(
     (candidate) => !candidate.id.includes(':') || candidate.id.startsWith(bookIdPrefix),
@@ -915,6 +924,7 @@ export function remapReadingNotesBackupForCatalog(
       serverId,
       catalogIndex,
       stageUnmatchedBooks,
+      allowLocalCoordinateFallback,
     );
     if (matched) {
       coordinateMatched.set(prepared, matched);
@@ -1111,6 +1121,24 @@ export async function createReadingNotesServerBinding(
     serverFingerprint,
     originFingerprint,
   };
+}
+
+export async function isStartupRecoveryReadingNotesBackup(
+  backup: Pick<
+    ReadingNotesBackup,
+    'serverFingerprint' | 'accountFingerprint' | 'originFingerprint'
+  >,
+): Promise<boolean> {
+  if (backup.accountFingerprint) {
+    return false;
+  }
+  const [recoveryUrlHash, recoveryOriginHash] = await Promise.all([
+    sha256Hex(`url\0${STARTUP_RECOVERY_ORIGIN}`),
+    sha256Hex(`origin\0${STARTUP_RECOVERY_ORIGIN}`),
+  ]);
+  return (
+    backup.serverFingerprint === recoveryUrlHash || backup.originFingerprint === recoveryOriginHash
+  );
 }
 
 export async function isCompatibleReadingNotesBackupServer(

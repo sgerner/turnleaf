@@ -36,6 +36,7 @@
     "android:check": "node scripts/android-build.mjs check",
     "android:debug": "node scripts/android-build.mjs debug",
     "android:lint": "node scripts/android-build.mjs lint",
+    "android:test": "node scripts/android-build.mjs test",
     "android:smoke": "node scripts/android-smoke.mjs",
     "android:journey": "node scripts/android-reading-journey.mjs",
     "android:release": "node scripts/android-build.mjs release",

@@ -2,6 +2,7 @@ export interface ReaderPreferenceKeys {
   bookmarks: `readerBookmarks:${string}`;
   history: `readerHistory:${string}`;
   annotations: `readerAnnotations:${string}`;
+  noteMeta: `readerNoteMeta:${string}`;
 }
 
 export function readerPreferenceKeys(bookId: string): ReaderPreferenceKeys {
@@ -9,6 +10,7 @@ export function readerPreferenceKeys(bookId: string): ReaderPreferenceKeys {
     bookmarks: `readerBookmarks:${bookId}`,
     history: `readerHistory:${bookId}`,
     annotations: `readerAnnotations:${bookId}`,
+    noteMeta: `readerNoteMeta:${bookId}`,
   };
 }
 

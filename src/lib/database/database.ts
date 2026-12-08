@@ -676,7 +676,20 @@ function readerPreferenceKeys(bookId: string): string[] {
   return SERVER_SCOPED_READER_PREFERENCE_PREFIXES.map((prefix) => `${prefix}${bookId}`);
 }
 
-function serializeCatalogBookNoteMeta(book: BookRecord): string {
+function serializeCatalogBookNoteMeta(
+  book: Pick<
+    BookRecord,
+    | 'title'
+    | 'author'
+    | 'series'
+    | 'chapterKey'
+    | 'fileName'
+    | 'libraryId'
+    | 'seriesId'
+    | 'chapterId'
+    | 'fileId'
+  >,
+): string {
   return JSON.stringify({
     title: book.title,
     author: book.author,
@@ -9004,6 +9017,9 @@ function enqueuePreferenceFlushOnConnection(db: SQLiteDBConnection, generation: 
           batchValues.set(resolvedKey, entry.value);
         }
       }
+      if (hasStudyPreference) {
+        await backfillMissingNativeNoteMeta(db, batchValues);
+      }
       if (generation !== databaseResetGeneration) {
         return;
       }
@@ -9470,6 +9486,97 @@ function partitionRestoredNotesBooks(
     });
   }
   return { matchedBookCount, stagedBookCount, matchedBookIds, restoredBooks };
+}
+
+async function backfillMissingNativeNoteMeta(
+  db: Pick<SQLiteDBConnection, 'query'>,
+  batchValues: Map<string, string>,
+): Promise<void> {
+  const candidateBookIds = new Set<string>();
+  for (const [key, value] of batchValues) {
+    if (!hasNonEmptyReaderPreferenceValue(value)) continue;
+    if (key.startsWith('readerBookmarks:')) {
+      const bookId = key.slice('readerBookmarks:'.length);
+      if (bookId && !batchValues.has(`${NOTE_META_PREFERENCE_PREFIX}${bookId}`)) {
+        candidateBookIds.add(bookId);
+      }
+    } else if (key.startsWith('readerAnnotations:')) {
+      const bookId = key.slice('readerAnnotations:'.length);
+      if (bookId && !batchValues.has(`${NOTE_META_PREFERENCE_PREFIX}${bookId}`)) {
+        candidateBookIds.add(bookId);
+      }
+    }
+  }
+  if (candidateBookIds.size === 0) return;
+
+  const missingBookIds: string[] = [];
+  const existingNoteMetaByBookId = new Map<string, string>();
+  const bookIds = [...candidateBookIds];
+  for (let offset = 0; offset < bookIds.length; offset += 500) {
+    const chunk = bookIds.slice(offset, offset + 500);
+    const metaKeys = chunk.map((bookId) => `${NOTE_META_PREFERENCE_PREFIX}${bookId}`);
+    try {
+      const prefRows = await db.query(
+        `SELECT key, value FROM preferences WHERE key IN (${metaKeys.map(() => '?').join(', ')})`,
+        metaKeys,
+      );
+      for (const row of (prefRows.values ?? []) as Record<string, unknown>[]) {
+        const key = typeof row.key === 'string' ? row.key : '';
+        const value = typeof row.value === 'string' ? row.value : '';
+        if (key.startsWith(NOTE_META_PREFERENCE_PREFIX) && value) {
+          existingNoteMetaByBookId.set(key.slice(NOTE_META_PREFERENCE_PREFIX.length), value);
+        }
+      }
+    } catch {
+      return;
+    }
+    for (const bookId of chunk) {
+      if (!existingNoteMetaByBookId.has(bookId)) {
+        missingBookIds.push(bookId);
+      }
+    }
+  }
+  if (missingBookIds.length === 0) return;
+
+  for (let offset = 0; offset < missingBookIds.length; offset += 500) {
+    const chunk = missingBookIds.slice(offset, offset + 500);
+    try {
+      const result = await db.query(
+        `SELECT id, title, author, series, chapter_key, library_id, series_id, chapter_id, file_id FROM books WHERE id IN (${chunk.map(() => '?').join(', ')})`,
+        chunk,
+      );
+      for (const row of (result.values ?? []) as Record<string, unknown>[]) {
+        const id = typeof row.id === 'string' ? row.id : '';
+        const title = typeof row.title === 'string' ? row.title.trim() : '';
+        if (!id || !title) continue;
+        const incoming = serializeCatalogBookNoteMeta({
+          title,
+          author: typeof row.author === 'string' && row.author.trim() ? row.author.trim() : null,
+          series: typeof row.series === 'string' && row.series.trim() ? row.series.trim() : null,
+          chapterKey:
+            typeof row.chapter_key === 'string' && row.chapter_key.trim()
+              ? row.chapter_key.trim()
+              : null,
+          libraryId: typeof row.library_id === 'number' ? row.library_id : Number(row.library_id),
+          seriesId: typeof row.series_id === 'number' ? row.series_id : Number(row.series_id),
+          chapterId: typeof row.chapter_id === 'number' ? row.chapter_id : Number(row.chapter_id),
+          fileId:
+            row.file_id == null
+              ? null
+              : typeof row.file_id === 'number'
+                ? row.file_id
+                : Number(row.file_id),
+        });
+        const merged = mergeNoteMetaPreferenceValue(existingNoteMetaByBookId.get(id), incoming);
+        if (merged) {
+          batchValues.set(`${NOTE_META_PREFERENCE_PREFIX}${id}`, merged);
+        }
+      }
+    } catch (error) {
+      if (isMissingTableError(error, 'books')) return;
+      throw error;
+    }
+  }
 }
 
 async function filterExistingBookStudyUpdates(

@@ -105,6 +105,11 @@
     togglePageBookmark,
     type CurrentReaderLocation,
   } from '../reader/bookmark-range';
+  import {
+    mergeNoteMetaPreferenceValue,
+    NOTE_META_PREFERENCE_PREFIX,
+    optionalPortableBookFields,
+  } from '../reader/note-meta';
   import { readerPreferenceKeys } from '../reader/preferences';
   import {
     activeElement,
@@ -234,6 +239,11 @@
     author = null,
     writers = undefined,
     series = null,
+    chapterKey = null,
+    libraryId = null,
+    seriesId = null,
+    chapterId = null,
+    fileId = null,
     defaultMode = defaultAppearance.mode,
     initialCfi = null,
     initialXPath = null,
@@ -255,6 +265,11 @@
     author?: string | null | undefined;
     writers?: readonly string[] | undefined;
     series?: string | null | undefined;
+    chapterKey?: string | null | undefined;
+    libraryId?: number | null | undefined;
+    seriesId?: number | null | undefined;
+    chapterId?: number | null | undefined;
+    fileId?: number | null | undefined;
     defaultMode?: Appearance['mode'];
     initialCfi?: string | null;
     initialXPath?: string | null;
@@ -364,6 +379,7 @@
   let bookmarkMessage = $state('');
   let bookmarkLimitMessage = $state('');
   let annotations = $state<StoredAnnotation[]>([]);
+  let storedNoteMetaRaw: string | undefined = undefined;
   const platform = Capacitor.getPlatform?.();
   const androidReader = platform === 'android';
   const nativeReader = Capacitor.isNativePlatform() || androidReader || platform === 'ios';
@@ -742,6 +758,7 @@
       requestedKeys.bookmarks,
       requestedKeys.history,
       requestedKeys.annotations,
+      requestedKeys.noteMeta,
       requestedReturnStackKey,
     ]);
     if (destroyed) return;
@@ -751,6 +768,7 @@
     bookmarks = parseBookmarks(preferences.get(requestedKeys.bookmarks) ?? null);
     locationHistory = parseLocationHistory(preferences.get(requestedKeys.history) ?? null);
     annotations = parseAnnotations(preferences.get(requestedKeys.annotations) ?? null);
+    storedNoteMetaRaw = preferences.get(requestedKeys.noteMeta);
     returnStack = parseReturnStack(preferences.get(requestedReturnStackKey) ?? null);
     if (bookId !== requestedBookId) {
       await syncReaderPreferencesForBook(bookId);
@@ -1172,6 +1190,7 @@
       if (backfilled.changed) {
         annotations = backfilled.annotations;
         queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+        queueCurrentBookNoteMeta(preferenceKeys.noteMeta);
       }
       const backfilledBookmarks = backfillLegacyLocations(
         bookmarks,
@@ -4445,6 +4464,7 @@
         targetKeys.bookmarks,
         targetKeys.history,
         targetKeys.annotations,
+        targetKeys.noteMeta,
         targetReturnStackKey,
       ]);
       if (destroyed || bookId !== targetBookId) return;
@@ -4459,7 +4479,9 @@
       const storedBookmarks = stored.get(targetKeys.bookmarks);
       const storedHistory = stored.get(targetKeys.history);
       const storedAnnotations = stored.get(targetKeys.annotations);
+      const storedNoteMeta = stored.get(targetKeys.noteMeta);
       const storedReturnStack = stored.get(targetReturnStackKey);
+      storedNoteMetaRaw = storedNoteMeta;
 
       const mergedBookmarks = mergeReaderPreferenceValue(
         'readerBookmarks:',
@@ -4552,18 +4574,62 @@
           backfilledSyncedAnnotations ? serializeAnnotations(annotations) : mergedAnnotations,
         );
       }
+      if (bookmarks.length > 0 || annotations.length > 0) {
+        queueCurrentBookNoteMeta(targetKeys.noteMeta, storedNoteMeta);
+      }
     } catch {
       // Keep in-memory reader notes and bookmarks intact if preference reload fails.
     }
+  }
+
+  function buildCurrentBookNoteMetaJson(): string | undefined {
+    const trimmedTitle = title.trim();
+    if (!trimmedTitle) return undefined;
+    const normalizedAuthor =
+      author?.trim() ||
+      (writers && writers.length > 0
+        ? writers
+            .map((entry) => entry.trim())
+            .filter(Boolean)
+            .join(', ')
+        : '') ||
+      null;
+    const normalizedSeries = series?.trim() || null;
+    return JSON.stringify({
+      title: trimmedTitle,
+      author: normalizedAuthor,
+      series: normalizedSeries,
+      ...optionalPortableBookFields({
+        chapterKey,
+        libraryId,
+        seriesId,
+        chapterId,
+        fileId,
+      }),
+    });
+  }
+
+  function queueCurrentBookNoteMeta(
+    targetKey: string = preferenceKeys.noteMeta,
+    existingRaw: string | undefined = storedNoteMetaRaw,
+  ): void {
+    const incomingRaw = buildCurrentBookNoteMetaJson();
+    if (!incomingRaw) return;
+    const merged = mergeNoteMetaPreferenceValue(existingRaw, incomingRaw);
+    if (merged === undefined || merged === existingRaw) return;
+    storedNoteMetaRaw = merged;
+    queuePreference(targetKey, merged);
   }
 
   function queuePreference(key: string, value: string): void {
     const matchedPrefix = READER_PREFERENCE_PREFIXES.find((prefix) => key.startsWith(prefix));
     const targetKey = key.startsWith('readerReturnStack:')
       ? returnStackPreferenceKey(bookId)
-      : matchedPrefix
-        ? `${matchedPrefix}${bookId}`
-        : key;
+      : key.startsWith(NOTE_META_PREFERENCE_PREFIX)
+        ? `${NOTE_META_PREFERENCE_PREFIX}${bookId}`
+        : matchedPrefix
+          ? `${matchedPrefix}${bookId}`
+          : key;
     void setPreferences(new Map([[targetKey, value]])).catch(() => undefined);
   }
 
@@ -4837,6 +4903,7 @@
     bookmarkMessage = '';
     bookmarkLimitMessage = '';
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     if (controlsVisible) resumeChromeHide();
   }
 
@@ -4850,6 +4917,7 @@
     bookmarks = renameBookmark(bookmarks, bookmark.id, bookmarkDraft);
     clearBookmarkEditState();
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     const stillVisible = filteredBookmarks.some((entry) => entry.id === bookmark.id);
     if (stillVisible) {
       focusReaderTarget(() => bookmarksPanel, 'bookmark-rename', bookmark.id);
@@ -4905,6 +4973,7 @@
     blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     queuePreference(preferenceKeys.bookmarks, serializeLocations(bookmarks));
+    if (bookmarks.length > 0) queueCurrentBookNoteMeta();
     const deletedMessage = t('reader.bookmarks.deleted', { label: bookmark.label });
     if (bookmarksVisible) {
       bookmarkMessage = deletedMessage;
@@ -5117,6 +5186,7 @@
         ? t('reader.annotations.highlightAndNoteSaved')
         : t('reader.annotations.highlightSaved');
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     if (unmountedSelection) {
       if (!filteredAnnotations.some((entry) => entry.id === saved.id)) {
         clearAnnotationFilters();
@@ -5165,6 +5235,7 @@
     editingAnnotationId = null;
     annotationLimitMessage = '';
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     const stillVisible = filteredAnnotations.some((entry) => entry.id === annotation.id);
     focusReaderTarget(
       () => annotationsPanel,
@@ -5226,6 +5297,7 @@
     readerConfirm = null;
     session?.updateHighlights(annotations);
     queuePreference(preferenceKeys.annotations, serializeAnnotations(annotations));
+    if (annotations.length > 0) queueCurrentBookNoteMeta();
     const deletedMessage = annotation.note
       ? t('reader.annotations.highlightAndNoteDeleted')
       : t('reader.annotations.highlightDeleted');
