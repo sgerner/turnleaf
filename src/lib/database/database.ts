@@ -7170,6 +7170,9 @@ const localOnlyReadingStateUpsertStatement = `INSERT INTO reading_state
   local_updated_at=excluded.local_updated_at,pending_sync=0,
   sync_revision=reading_state.sync_revision+1`;
 
+const syncQueueHoldMatchesSql =
+  'sync_queue.conflict_hold=1 AND EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS sync_queue.conflict_baseline_page_num AND rs.server_xpath IS sync_queue.conflict_baseline_xpath AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at)';
+
 const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
   SELECT ?,?,?,?,COALESCE((SELECT sync_revision FROM reading_state WHERE book_id=?),1)
@@ -7177,46 +7180,11 @@ const syncQueueUpsertStatement = `INSERT INTO sync_queue
   ON CONFLICT(book_id) DO UPDATE SET payload_json=excluded.payload_json,
   attempt_count=0,last_attempt_at=NULL,last_error=NULL,last_error_key=NULL,last_error_params=NULL,
   updated_at=excluded.updated_at,revision=excluded.revision,
-  conflict_hold=CASE
-    WHEN sync_queue.conflict_hold=1 AND EXISTS (
-      SELECT 1 FROM reading_state rs
-      WHERE rs.book_id=sync_queue.book_id
-        AND rs.server_page_num IS sync_queue.conflict_baseline_page_num
-        AND rs.server_xpath IS sync_queue.conflict_baseline_xpath
-        AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at
-    ) THEN 1 ELSE 0 END,
-  conflict_remote_json=CASE
-    WHEN sync_queue.conflict_hold=1 AND EXISTS (
-      SELECT 1 FROM reading_state rs
-      WHERE rs.book_id=sync_queue.book_id
-        AND rs.server_page_num IS sync_queue.conflict_baseline_page_num
-        AND rs.server_xpath IS sync_queue.conflict_baseline_xpath
-        AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at
-    ) THEN sync_queue.conflict_remote_json ELSE NULL END,
-  conflict_baseline_page_num=CASE
-    WHEN sync_queue.conflict_hold=1 AND EXISTS (
-      SELECT 1 FROM reading_state rs
-      WHERE rs.book_id=sync_queue.book_id
-        AND rs.server_page_num IS sync_queue.conflict_baseline_page_num
-        AND rs.server_xpath IS sync_queue.conflict_baseline_xpath
-        AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at
-    ) THEN sync_queue.conflict_baseline_page_num ELSE NULL END,
-  conflict_baseline_xpath=CASE
-    WHEN sync_queue.conflict_hold=1 AND EXISTS (
-      SELECT 1 FROM reading_state rs
-      WHERE rs.book_id=sync_queue.book_id
-        AND rs.server_page_num IS sync_queue.conflict_baseline_page_num
-        AND rs.server_xpath IS sync_queue.conflict_baseline_xpath
-        AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at
-    ) THEN sync_queue.conflict_baseline_xpath ELSE NULL END,
-  conflict_baseline_updated_at=CASE
-    WHEN sync_queue.conflict_hold=1 AND EXISTS (
-      SELECT 1 FROM reading_state rs
-      WHERE rs.book_id=sync_queue.book_id
-        AND rs.server_page_num IS sync_queue.conflict_baseline_page_num
-        AND rs.server_xpath IS sync_queue.conflict_baseline_xpath
-        AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at
-    ) THEN sync_queue.conflict_baseline_updated_at ELSE NULL END`;
+  conflict_hold=CASE WHEN ${syncQueueHoldMatchesSql} THEN 1 ELSE 0 END,
+  conflict_remote_json=CASE WHEN ${syncQueueHoldMatchesSql} THEN sync_queue.conflict_remote_json ELSE NULL END,
+  conflict_baseline_page_num=CASE WHEN ${syncQueueHoldMatchesSql} THEN sync_queue.conflict_baseline_page_num ELSE NULL END,
+  conflict_baseline_xpath=CASE WHEN ${syncQueueHoldMatchesSql} THEN sync_queue.conflict_baseline_xpath ELSE NULL END,
+  conflict_baseline_updated_at=CASE WHEN ${syncQueueHoldMatchesSql} THEN sync_queue.conflict_baseline_updated_at ELSE NULL END`;
 
 function normalizeConflictBaselineXpath(xpath: string | null | undefined): string | null {
   const trimmed = typeof xpath === 'string' ? xpath.trim().replace(/\/+$/, '') : '';
