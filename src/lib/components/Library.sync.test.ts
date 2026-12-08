@@ -28,6 +28,7 @@ import {
   getSyncStatus,
   markBookCompleted,
   markDownloaded,
+  markSyncConflictHold,
   removeDownload,
   reconcileBooks,
   saveLocalProgress,
@@ -247,6 +248,8 @@ interface CapturedReaderProps {
     xpath: string | null;
     percentage: number | null;
     accept?: () => Promise<void>;
+    stay?: () => Promise<void>;
+    forceConfirm?: boolean;
   } | null>;
   initialRemoteAdoption?: {
     fallback: {
@@ -8023,5 +8026,173 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       author: 'Lois McMaster Bujold',
     });
     expect(writersOfBook(survivingBook)).toEqual(['Lois McMaster Bujold']);
+  });
+
+  it('shows conflict banner and book badge while staying online, resolves without downloading, and supports Reader manual Sync on held books', async () => {
+    const heldBook: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [heldBook]);
+    await saveRemoteProgress(
+      heldBook,
+      {
+        libraryId: heldBook.libraryId,
+        seriesId: heldBook.seriesId,
+        volumeId: heldBook.volumeId,
+        chapterId: heldBook.chapterId,
+        pageNum: 10,
+        bookScrollId: '//body/p[10]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+    const pendingItem = (await getPendingSync(server.id))[0]!;
+    const remoteAhead = {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    };
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteAhead,
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingItem.revision,
+      pendingItem.updatedAt,
+    );
+
+    let saveProgressCalls = 0;
+    let getProgressCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(80)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(80));
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        getProgressCalls += 1;
+        return jsonResponse(remoteAhead);
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        saveProgressCalls += 1;
+        return jsonResponse({});
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+
+    // Library stays online, does not show offline sync error, and does not blindly upload
+    expect(target.querySelector('[data-book-conflict-badge]')).not.toBeNull();
+    expect(target.textContent).not.toContain('Offline');
+    expect(saveProgressCalls).toBe(0);
+
+    // Clicking Review conflict opens the conflict modal WITHOUT downloading the EPUB
+    const reviewBtn = target.querySelector<HTMLButtonElement>('[data-review-conflict]')!;
+    expect(reviewBtn).not.toBeNull();
+    reviewBtn.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(target.querySelector('[role="dialog"]')));
+    expect(vi.mocked(downloadEpub)).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('Choose where to continue');
+
+    // Choosing "Continue from this device" acknowledges baseline, clears hold, and uploads
+    const keepLocalBtn = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('Continue from this device'))!;
+    expect(keepLocalBtn).toBeDefined();
+    keepLocalBtn.click();
+    flushSync();
+
+    await waitForCondition(() => saveProgressCalls >= 1);
+    await waitForCondition(() => !target.querySelector('[data-sync-conflict-banner]'));
+    expect((await getSyncStatus(server.id)).conflictCount).toBe(0);
+
+    // Re-seed a held conflict while the book is downloaded and open in Reader, then test manual Sync
+    await markDownloaded(heldBook.id, 'books/lh.epub', 1024);
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/30)', '//body/p[30]', 0.3, 30);
+    const secondPending = (await getPendingSync(server.id))[0]!;
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteAhead,
+        baselinePageNum: 20,
+        baselineXpath: '//body/p[20]',
+        baselineUpdatedAt: '2026-09-02T00:00:00.000Z',
+      },
+      secondPending.revision,
+      secondPending.updatedAt,
+    );
+
+    // Open the book via its card (conflict modal appears -> Continue from this device -> wait, we want it open with a hold)
+    // Open while hold is cleared, then apply hold while open in Reader
+    const openCardBtn = target.querySelector<HTMLButtonElement>(
+      `[data-book-id="${heldBook.id}"] [data-book-open]`,
+    )!;
+    openCardBtn.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[role="dialog"]')));
+    const keepLocalToOpen = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.includes('Continue from this device'))!;
+    keepLocalToOpen.click();
+    flushSync();
+    await waitForCondition(() => latestReaderProps?.onSyncLatest !== undefined);
+
+    // Now simulate a new conflict hold arising while the book is open
+    const stateWhileOpen = (await getReadingState(heldBook.id))!;
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/35)', '//body/p[35]', 0.35, 35);
+    const thirdPending = (await getPendingSync(server.id))[0]!;
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteAhead,
+        baselinePageNum: stateWhileOpen.serverPageNum ?? null,
+        baselineXpath: stateWhileOpen.serverXpath ?? null,
+        baselineUpdatedAt: stateWhileOpen.serverUpdatedAt ?? null,
+      },
+      thirdPending.revision,
+      thirdPending.updatedAt,
+    );
+
+    const getCallsBefore = getProgressCalls;
+    const saveCallsBefore = saveProgressCalls;
+    const synced = await latestReaderProps!.onSyncLatest!(true);
+    expect(getProgressCalls).toBe(getCallsBefore + 1);
+    expect(synced).toMatchObject({
+      xpath: expect.stringContaining('p[80]'),
+      forceConfirm: true,
+    });
+    expect(typeof synced?.accept).toBe('function');
+    expect(typeof synced?.stay).toBe('function');
+
+    // Choosing "Stay here" clears the conflict hold and uploads local progress
+    await synced!.stay!();
+    await waitForCondition(() => saveProgressCalls > saveCallsBefore);
+    expect((await getSyncStatus(server.id)).conflictCount).toBe(0);
   });
 });

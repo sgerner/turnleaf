@@ -12,7 +12,10 @@ import {
   noteMetaPreferenceKey,
   parseReadingNotesBackup,
   readingNotePreferencePrefixesForServer,
+  remapReadingNotesBackupForCatalog,
   serializeReadingNotesBackup,
+  type CatalogNotesBook,
+  type ReadingNotesBackup,
 } from './notes-backup';
 
 const bookmark = {
@@ -248,4 +251,138 @@ describe('reading notes backup prefix scoping and single-pass parsing', () => {
       series: 'Dune Chronicles',
     });
   });
+});
+
+function buildScaleFixture(
+  catalogSize: number,
+  backupSize: number,
+): {
+  catalog: CatalogNotesBook[];
+  backup: ReadingNotesBackup;
+  expectedMatched: number;
+  expectedStaged: number;
+} {
+  const serverId = 'server_1760000000000';
+  const catalog: CatalogNotesBook[] = Array.from({ length: catalogSize }, (_, index) => {
+    const idNum = index + 1;
+    return {
+      id: `${serverId}:${idNum}:${idNum * 10}:${idNum * 100}`,
+      libraryId: (index % 4) + 1,
+      seriesId: idNum,
+      chapterId: idNum * 10,
+      fileId: idNum * 100,
+      title: `Catalog Book Title ${idNum}`,
+      author: `Author ${(index % 100) + 1}`,
+      series: index % 3 === 0 ? `Series ${(index % 50) + 1}` : null,
+      chapterKey: index % 2 === 0 ? `isbn:978000${String(idNum).padStart(7, '0')}` : null,
+    };
+  });
+
+  const books: ReadingNotesBackup['books'] = [];
+  let expectedMatched = 0;
+  let expectedStaged = 0;
+
+  for (let index = 0; index < backupSize; index += 1) {
+    const targetIndex = Math.floor((index * catalogSize) / backupSize);
+    const target = catalog[targetIndex]!;
+    const mode = index % 4;
+    const entryBookmark = {
+      id: `bm-${index}`,
+      cfi: `epubcfi(/6/4!/4/${index})`,
+      href: 'chapter.xhtml',
+      percentage: 0.25,
+      label: `Bookmark ${index}`,
+      savedAt: '2026-10-01T00:00:00.000Z',
+    };
+
+    if (mode === 0) {
+      expectedMatched += 1;
+      books.push({
+        bookId: target.id,
+        title: target.title,
+        author: target.author,
+        series: target.series,
+        libraryId: target.libraryId ?? null,
+        seriesId: target.seriesId,
+        chapterId: target.chapterId,
+        fileId: target.fileId ?? null,
+        ...(target.chapterKey ? { chapterKey: target.chapterKey } : {}),
+        bookmarks: [entryBookmark],
+        annotations: [],
+      });
+    } else if (mode === 1 && target.chapterKey) {
+      expectedMatched += 1;
+      books.push({
+        bookId: `primary:${900_000 + index}:${900_000 + index}`,
+        title: `Renamed ${target.title}`,
+        author: target.author,
+        series: target.series,
+        chapterKey: target.chapterKey,
+        bookmarks: [entryBookmark],
+        annotations: [],
+      });
+    } else if (mode === 2) {
+      expectedMatched += 1;
+      books.push({
+        bookId: `primary:${800_000 + index}:${800_000 + index}`,
+        title: target.title,
+        author: target.author,
+        series: target.series,
+        bookmarks: [entryBookmark],
+        annotations: [],
+      });
+    } else {
+      expectedStaged += 1;
+      books.push({
+        bookId: `primary:${700_000 + index}:${700_000 + index}`,
+        title: `Unmatched Backup Book ${index}`,
+        author: 'Unmatched Author',
+        series: null,
+        bookmarks: [entryBookmark],
+        annotations: [],
+      });
+    }
+  }
+
+  return {
+    catalog,
+    backup: {
+      format: 'turnleaf-reading-notes',
+      version: NOTES_BACKUP_VERSION,
+      serverFingerprint: 'a'.repeat(64),
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      books,
+    },
+    expectedMatched,
+    expectedStaged,
+  };
+}
+
+describe('remapReadingNotesBackupForCatalog scale and O(B + N) normalization bounds', () => {
+  for (const [catalogSize, backupSize] of [
+    [500, 250],
+    [5_000, 1_000],
+    [10_000, 2_000],
+  ] as const) {
+    it(`remaps ${backupSize} backup entries against a ${catalogSize}-book catalog in linear normalize() count`, () => {
+      const { catalog, backup, expectedMatched, expectedStaged } = buildScaleFixture(
+        catalogSize,
+        backupSize,
+      );
+      const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+      try {
+        const startedAt = performance.now();
+        const result = remapReadingNotesBackupForCatalog(backup, 'server_1760000000000', catalog);
+        const elapsedMs = performance.now() - startedAt;
+
+        expect(result.matchedBookCount).toBe(expectedMatched);
+        expect(result.stagedBookCount).toBe(expectedStaged);
+        expect(result.skippedBookCount).toBe(0);
+        expect(normalizeSpy.mock.calls.length).toBeLessThanOrEqual(3 * (catalogSize + backupSize));
+        expect(elapsedMs).toBeLessThan(10_000);
+      } finally {
+        normalizeSpy.mockRestore();
+      }
+    }, 20_000);
+  }
 });
