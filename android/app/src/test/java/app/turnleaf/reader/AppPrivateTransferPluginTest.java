@@ -1635,6 +1635,216 @@ public class AppPrivateTransferPluginTest {
         }
     }
 
+    private static final class RecordingCallSink implements AppPrivateTransferPlugin.CallSettlementSink {
+        Map<String, Object> resolvedData;
+        String rejectedMessage;
+        String rejectedCode;
+
+        @Override
+        public void resolve(Map<String, Object> payload) {
+            this.resolvedData = new LinkedHashMap<>(payload);
+        }
+
+        @Override
+        public void reject(String message, String code) {
+            this.rejectedMessage = message;
+            this.rejectedCode = code;
+        }
+    }
+
+    @Test
+    public void settlesRestoredPluginCallsForSafImportAndExportCallbacks() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("saf-restored-call-cache");
+        AppPrivateTransferPlugin.PosixFileOps hostOps = new AppPrivateTransferPlugin.PosixFileOps() {
+            @Override
+            public boolean isSymbolicLink(String path) {
+                return false;
+            }
+
+            @Override
+            public FileDescriptor openWriteNoFollow(String path, int mode)
+                throws AppPrivateTransferPlugin.TransferException {
+                try {
+                    return new RandomAccessFile(new File(path), "rw").getFD();
+                } catch (IOException error) {
+                    throw new AppPrivateTransferPlugin.TransferException(
+                        AppPrivateTransferPlugin.TransferFailure.OPEN_TARGET_FAILED
+                    );
+                }
+            }
+
+            @Override
+            public boolean isRegularFile(FileDescriptor fd) {
+                return fd != null && fd.valid();
+            }
+
+            @Override
+            public int write(FileDescriptor fd, byte[] buffer, int offset, int byteCount)
+                throws IOException {
+                new java.io.FileOutputStream(fd).write(buffer, offset, byteCount);
+                return byteCount;
+            }
+
+            @Override
+            public void close(FileDescriptor fd) {
+                // RandomAccessFile FD is closed when GC'd; host JVM test stub.
+            }
+        };
+
+        // 1. Restored importJsonDocument success resolves { imported: true, content, fileName }.
+        AppPrivateTransferPlugin importPlugin = new AppPrivateTransferPlugin();
+        importPlugin.setPendingJsonImport(true);
+        String backupJson = "{\"format\":\"turnleaf-reading-notes\",\"version\":3,\"books\":[]}";
+        RecordingCallSink importOkCall = new RecordingCallSink();
+        importPlugin.settleImportJsonDocumentResult(
+            importOkCall,
+            Activity.RESULT_OK,
+            "content",
+            true,
+            () -> new ByteArrayInputStream(backupJson.getBytes(StandardCharsets.UTF_8)),
+            () -> " restored-backup.json ",
+            Runnable::run
+        );
+        assertFalse(importPlugin.isPendingJsonImport());
+        assertNull(importOkCall.rejectedCode);
+        assertNotNull(importOkCall.resolvedData);
+        assertEquals(Boolean.TRUE, importOkCall.resolvedData.get("imported"));
+        assertEquals(backupJson, importOkCall.resolvedData.get("content"));
+        assertEquals("restored-backup.json", importOkCall.resolvedData.get("fileName"));
+
+        // 2. Restored importJsonDocument cancellation resolves { imported: false }.
+        importPlugin.setPendingJsonImport(true);
+        RecordingCallSink importCancelCall = new RecordingCallSink();
+        importPlugin.settleImportJsonDocumentResult(
+            importCancelCall,
+            Activity.RESULT_CANCELED,
+            null,
+            true,
+            () -> new ByteArrayInputStream(new byte[0]),
+            () -> null,
+            Runnable::run
+        );
+        assertFalse(importPlugin.isPendingJsonImport());
+        assertNull(importCancelCall.rejectedCode);
+        assertNotNull(importCancelCall.resolvedData);
+        assertEquals(Boolean.FALSE, importCancelCall.resolvedData.get("imported"));
+
+        // 3. Restored importJsonDocument rejects oversized (>5 MiB) and non-content:// URIs.
+        byte[] oversized = new byte[AppPrivateTransferPlugin.MAX_IMPORT_JSON_BYTES + 1];
+        java.util.Arrays.fill(oversized, (byte) ' ');
+        RecordingCallSink importTooLargeCall = new RecordingCallSink();
+        importPlugin.settleImportJsonDocumentResult(
+            importTooLargeCall,
+            Activity.RESULT_OK,
+            "content",
+            true,
+            () -> new ByteArrayInputStream(oversized),
+            () -> "huge.json",
+            Runnable::run
+        );
+        assertNull(importTooLargeCall.resolvedData);
+        assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, importTooLargeCall.rejectedCode);
+        assertNotNull(importTooLargeCall.rejectedMessage);
+
+        RecordingCallSink importBadSchemeCall = new RecordingCallSink();
+        importPlugin.settleImportJsonDocumentResult(
+            importBadSchemeCall,
+            Activity.RESULT_OK,
+            "file",
+            true,
+            () -> new ByteArrayInputStream(backupJson.getBytes(StandardCharsets.UTF_8)),
+            () -> "local.json",
+            Runnable::run
+        );
+        assertNull(importBadSchemeCall.resolvedData);
+        assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, importBadSchemeCall.rejectedCode);
+
+        // 4. Restored exportDocument success writes spool, clears state, and resolves { exported: true, fileName }.
+        byte[] exportBytes = "{\"version\":3}".getBytes(StandardCharsets.UTF_8);
+        String token = AppPrivateTransferPlugin.stageExportSpool(cacheDir, exportBytes, hostOps);
+        AppPrivateTransferPlugin exportPlugin = new AppPrivateTransferPlugin();
+        exportPlugin.setPendingExportState(
+            token,
+            "turnleaf-notes-backup.json",
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+        );
+        Map<String, String> savedExportState = exportPlugin.exportPendingTransferState();
+        AppPrivateTransferPlugin recreatedExportPlugin = new AppPrivateTransferPlugin();
+        recreatedExportPlugin.restorePendingTransferState(savedExportState);
+
+        ByteArrayOutputStream exportOut = new ByteArrayOutputStream();
+        RecordingCallSink exportOkCall = new RecordingCallSink();
+        recreatedExportPlugin.settleDocumentExportResult(
+            exportOkCall,
+            "fallback.json",
+            Activity.RESULT_OK,
+            "content",
+            cacheDir,
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            hostOps,
+            () -> exportOut,
+            () -> "saved-backup.json",
+            Runnable::run
+        );
+        assertNull(recreatedExportPlugin.getPendingExportSpoolToken());
+        assertNull(exportOkCall.rejectedCode);
+        assertNotNull(exportOkCall.resolvedData);
+        assertEquals(Boolean.TRUE, exportOkCall.resolvedData.get("exported"));
+        assertEquals("saved-backup.json", exportOkCall.resolvedData.get("fileName"));
+        assertArrayEquals(exportBytes, exportOut.toByteArray());
+
+        // 5. Restored exportDocument cancellation resolves { exported: false } and deletes spool.
+        String cancelToken = AppPrivateTransferPlugin.stageExportSpool(cacheDir, exportBytes, hostOps);
+        File cancelSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(cacheDir, cancelToken, hostOps);
+        recreatedExportPlugin.setPendingExportState(
+            cancelToken,
+            "cancel.json",
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON
+        );
+        RecordingCallSink exportCancelCall = new RecordingCallSink();
+        recreatedExportPlugin.settleDocumentExportResult(
+            exportCancelCall,
+            "cancel.json",
+            Activity.RESULT_CANCELED,
+            null,
+            cacheDir,
+            AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
+            hostOps,
+            ByteArrayOutputStream::new,
+            () -> null,
+            Runnable::run
+        );
+        assertFalse(cancelSpool.exists());
+        assertNull(exportCancelCall.rejectedCode);
+        assertEquals(Boolean.FALSE, exportCancelCall.resolvedData.get("exported"));
+
+        // 6. Restored exportText failure rejects restored PluginCall cleanly.
+        String failToken = AppPrivateTransferPlugin.stageExportSpool(cacheDir, exportBytes, hostOps);
+        recreatedExportPlugin.setPendingExportState(
+            failToken,
+            "turnleaf-diagnostics.txt",
+            AppPrivateTransferPlugin.ExportDocumentFormat.TEXT
+        );
+        RecordingCallSink exportFailCall = new RecordingCallSink();
+        recreatedExportPlugin.settleDocumentExportResult(
+            exportFailCall,
+            "turnleaf-diagnostics.txt",
+            Activity.RESULT_OK,
+            "content",
+            cacheDir,
+            AppPrivateTransferPlugin.ExportDocumentFormat.TEXT,
+            hostOps,
+            () -> {
+                throw new IOException("Disk full");
+            },
+            () -> "turnleaf-diagnostics.txt",
+            Runnable::run
+        );
+        assertNull(exportFailCall.resolvedData);
+        assertNotNull(exportFailCall.rejectedCode);
+        assertNotNull(exportFailCall.rejectedMessage);
+    }
+
     @Test
     public void blocksAuthenticatedQueueAndDispatchWhenOfflineOrDisconnectedBeforeExecutionOrHop()
         throws Exception {

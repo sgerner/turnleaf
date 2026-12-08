@@ -142,6 +142,7 @@ export const en = {
     'Review the log before sharing. If the file did not download, select and copy it below.',
   'diagnostics.downloadUnavailable':
     'Download is unavailable here. Select all text below to copy the log manually.',
+  'diagnostics.exportFailed': 'Could not save the diagnostics log. Try downloading it again.',
   'diagnostics.cleared': 'Diagnostics cleared.',
 
   // Library header, search, filters & views
@@ -896,6 +897,7 @@ export const en = {
   'notesBackup.readFailed': 'Turnleaf could not read saved bookmarks and notes.',
   'notesBackup.restoreFailed': 'Turnleaf could not restore the reading notes backup.',
   'notesBackup.fileReadFailed': 'Could not read the selected backup file.',
+  'notesBackup.exportFailed': 'Could not save the exported file. Try exporting again.',
   'notesBackup.error.tooLarge': 'The backup file is too large to import safely.',
   'notesBackup.error.invalidJson': 'The backup file is not valid JSON.',
   'notesBackup.error.notObject': 'The backup file does not contain a Turnleaf notes backup object.',

@@ -1588,6 +1588,7 @@ async function run() {
   let web;
   let disabledNetwork = false;
   let previousCaptivePortalSettings;
+  let previousAlwaysFinishActivities;
   let journeyError;
   let cleanupError;
   let journeyPassed = false;
@@ -1825,6 +1826,11 @@ async function run() {
         return Boolean(btn && !btn.disabled);
       })()`);
     });
+    // Force MainActivity destruction while the SAF import picker is open to verify appRestoredResult recovery.
+    previousAlwaysFinishActivities = (
+      await adb('shell', 'settings', 'get', 'global', 'always_finish_activities')
+    ).trim();
+    await adb('shell', 'settings', 'put', 'global', 'always_finish_activities', '1');
     await waitFor('launch native SAF import document picker', () =>
       web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
@@ -1837,7 +1843,11 @@ async function run() {
     await waitFor('native SAF import picker visible', async () =>
       isExternalPickerFocused(await readFocusedWindow(), packageName),
     );
-    await waitFor('return to settings after canceling SAF import without crashing', async () => {
+    // Allow Android to destroy MainActivity under always_finish_activities=1 before returning from SAF.
+    await delay(500);
+    await web.close();
+    web = null;
+    await waitFor('return to recreated MainActivity after canceling SAF import', async () => {
       if (!(await readPid(adb, packageName))) return false;
       const focus = await readFocusedWindow();
       if (isExternalPickerFocused(focus, packageName)) {
@@ -1845,12 +1855,45 @@ async function run() {
         await delay(500);
         return false;
       }
-      return web.evaluate(`(() => {
-        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
-        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
-        return Boolean(btn && !btn.disabled);
-      })()`);
+      return focus.includes(packageName);
     });
+    if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
+      await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
+    } else {
+      await adb(
+        'shell',
+        'settings',
+        'put',
+        'global',
+        'always_finish_activities',
+        previousAlwaysFinishActivities,
+      );
+    }
+    previousAlwaysFinishActivities = undefined;
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
+    await waitFor('recreated library ready after SAF import cancel', () =>
+      web.evaluate(
+        'Boolean(document.querySelector(\'[aria-label="Open settings"]\') && !document.querySelector(\'[data-banner="restored-export-error"]\'))',
+      ),
+    );
+    await waitFor('reopen settings after SAF recreation to verify backup controls unlocked', () =>
+      web.evaluate(`(() => {
+        if (document.querySelector('#library-settings-notes-backup-title')) return true;
+        const openBtn = document.querySelector('[aria-label="Open settings"]');
+        if (!openBtn) return false;
+        openBtn.click();
+        return false;
+      })()`),
+    );
+    await waitFor('backup controls unlocked with no spurious error after SAF recreation', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const restoreBtn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+        const alert = section?.querySelector('p[role="alert"]')?.textContent?.trim();
+        return Boolean(restoreBtn && !restoreBtn.disabled && !alert);
+      })()`),
+    );
     await web.evaluate(`(() => {
       window.__turnleafCapturedBackupJson = null;
       window.__turnleafOrigClipboardWriteText = navigator.clipboard?.writeText?.bind(navigator.clipboard) ?? null;
@@ -2513,6 +2556,25 @@ async function run() {
     }
   } finally {
     const cleanup = [];
+    if (previousAlwaysFinishActivities !== undefined) {
+      cleanup.push([
+        'restore always_finish_activities setting',
+        async () => {
+          if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
+            await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
+          } else {
+            await adb(
+              'shell',
+              'settings',
+              'put',
+              'global',
+              'always_finish_activities',
+              previousAlwaysFinishActivities,
+            );
+          }
+        },
+      ]);
+    }
     if (previousCaptivePortalSettings) {
       cleanup.push([
         'restore captive portal settings',

@@ -59,6 +59,8 @@ export const de: PartialMessages = {
   'notesBackup.readFailed': 'Turnleaf konnte gespeicherte Lesezeichen und Notizen nicht lesen.',
   'notesBackup.restoreFailed': 'Turnleaf konnte die Lesenotizen-Sicherung nicht wiederherstellen.',
   'notesBackup.fileReadFailed': 'Die ausgewählte Sicherungsdatei konnte nicht gelesen werden.',
+  'notesBackup.exportFailed':
+    'Die exportierte Datei konnte nicht gespeichert werden. Bitte erneut exportieren.',
   'notesBackup.error.tooLarge': 'Die Sicherungsdatei ist zu groß, um sie sicher zu importieren.',
   'notesBackup.error.invalidJson': 'Die Sicherungsdatei ist kein gültiges JSON.',
   'notesBackup.error.notObject': 'Die Datei enthält kein Turnleaf-Lesenotizen-Sicherungsobjekt.',
@@ -234,6 +236,8 @@ export const de: PartialMessages = {
     'Prüfe das Protokoll vor dem Teilen. Falls die Datei nicht heruntergeladen wurde, wähle sie unten aus und kopiere sie.',
   'diagnostics.downloadUnavailable':
     'Herunterladen ist hier nicht verfügbar. Wähle unten den gesamten Text aus, um das Protokoll manuell zu kopieren.',
+  'diagnostics.exportFailed':
+    'Das Diagnoseprotokoll konnte nicht gespeichert werden. Bitte erneut herunterladen.',
   'diagnostics.cleared': 'Diagnose gelöscht.',
 
   // Library header, search, filters & views
