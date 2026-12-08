@@ -258,6 +258,7 @@ export const ja: PartialMessages = {
   'library.sortAuthor': '著者',
   'library.sortRecent': '最近読んだ順',
   'library.sortAdded': '最近追加された順',
+  'library.sortSize': 'ファイルサイズ',
   'library.sortSequence': '読書リスト順',
   'library.shelvesAriaLabel': 'ライブラリ棚',
   'library.shelfAll': 'すべての書籍',
@@ -373,6 +374,8 @@ export const ja: PartialMessages = {
     'ダウンロードされたファイルは有効な EPUB アーカイブではありません。',
   'library.msg.downloadTransferFailed': 'ファイル転送に失敗しました。',
   'library.msg.downloadSaveFailed': 'この端末に書籍を保存できませんでした。',
+  'library.msg.downloadStorageFull':
+    'この端末の空き容量が不足しているため、書籍を保存できません。空き容量を増やしてからもう一度お試しください。',
   'library.msg.downloadCleanupFailed':
     '書籍の保存およびローカルファイルの削除に失敗しました。クリーンアップを再試行してください。',
   'library.msg.downloadStatusUnconfirmed':
@@ -443,7 +446,7 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
-  'bookActions.savedOnThisDevice': 'この端末に保存済み',
+  'bookActions.savedOnThisDevice': '複数 EPUB チャプターの進捗はこの端末に保存されます。',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
   'bookActions.filterByAuthor': '著者で絞り込む: {author}',
@@ -462,6 +465,14 @@ export const ja: PartialMessages = {
     '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneOverwriteProgressHideOff':
     '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
   'library.confirm.removePermanentTitle': '「{title}」を完全に削除しますか？',
   'library.confirm.removePermanentBody':
     'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',
@@ -562,7 +573,10 @@ export const ja: PartialMessages = {
   'settings.clearCoverCache': '表紙キャッシュを消去',
   'settings.removeAllDownloads': 'ダウンロード済みの書籍をすべて削除',
   'settings.downloadedStorage': 'ダウンロード使用量',
+  'settings.coverCacheStorage': '表紙キャッシュ',
+  'settings.totalStorage': 'ローカルストレージ合計',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'アプリのアップデート',
   'settings.updatesDescription':
     'インストール済みバージョン: {version}。GitHub Releases で新しい署名済み Android APK を確認します。',
@@ -638,6 +652,7 @@ export const ja: PartialMessages = {
   'reader.toolbar.searchTitle': 'この本を検索',
   'reader.toolbar.search': '検索',
   'reader.toolbar.syncTitle': '最新の読書位置を同期',
+  'reader.toolbar.syncLocalOnlyTitle': '複数 EPUB チャプターの進捗はこの端末に保存されます',
   'reader.toolbar.sync': '同期',
   'reader.showReadingDetails': '読書詳細を表示',
   'reader.hideReadingDetails': '読書詳細を隠す',

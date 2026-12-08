@@ -386,7 +386,7 @@ export const zhHant: PartialMessages = {
   'bookActions.downloadAndOpen': '下載並開啟',
   'bookActions.updateDownload': '更新下載',
   'bookActions.downloadForOffline': '下載以離線閱讀',
-  'bookActions.savedOnThisDevice': '儲存在本裝置',
+  'bookActions.savedOnThisDevice': '包含多個 EPUB 的章節進度僅儲存在此裝置。',
   'bookActions.syncFurthestRead': '同步至最遠閱讀進度',
   'bookActions.filterBySeries': '依系列篩選：{series}',
   'bookActions.filterByAuthor': '依作者篩選：{author}',
@@ -837,4 +837,18 @@ export const zhHant: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} 個下載項目',
   'continuity.detail.pendingSyncOne': '{count} 項待同步更新',
   'continuity.detail.pendingSyncOther': '{count} 項待同步更新',
+  'reader.toolbar.syncLocalOnlyTitle': '包含多個 EPUB 的章節進度僅儲存在此裝置',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    '這會在此裝置上將已儲存的閱讀位置（已完成 {percent}%）改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。由於已開啟隱藏已讀完的書籍，此書將從目前的書庫檢視中隱藏。',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    '這會在此裝置上將已儲存的閱讀位置（已完成 {percent}%）改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。此書仍會顯示在書庫中。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    '這會在此裝置上將任何已儲存的閱讀位置改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。由於已開啟隱藏已讀完的書籍，此書將從目前的書庫檢視中隱藏。',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    '這會在此裝置上將任何已儲存的閱讀位置改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。此書仍會顯示在書庫中。',
+  'library.sortSize': '檔案大小',
+  'library.msg.downloadStorageFull': '此裝置的儲存空間不足，無法儲存這本書。請釋放空間後再試一次。',
+  'settings.coverCacheStorage': '封面快取',
+  'settings.totalStorage': '本機儲存空間用量',
+  'settings.kilobytes': '{value} KB',
 };

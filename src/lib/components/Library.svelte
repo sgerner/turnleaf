@@ -153,12 +153,14 @@
     deleteDownloadedEpubs,
     EPUB_DOWNLOAD_ENDPOINT,
     EpubTransferError,
+    getCoverCacheStorageBytes,
     listDownloadedEpubs,
     resolveCoverCacheKey,
     verifyDownloadedEpub,
     type DownloadedBookFile,
     type LocalBookFile,
   } from '../downloads/native-download';
+  import { formatBookFileSize } from '../library/book-size';
   import type { EpubDownloadSession } from '../downloads/download-session';
   import {
     READING_NOTE_PREFERENCE_PREFIXES,
@@ -1135,6 +1137,7 @@
     local: StoredReadingState;
     remote: KavitaProgress;
     launchSource?: 'continue-banner' | 'catalog' | undefined;
+    remoteChapterLabel?: string | null;
   } | null>(null);
   let conflictRemoteUpdatedAt = $derived(
     conflict ? normalizeKavitaUtcTimestamp(conflict.remote.lastModifiedUtc) : null,
@@ -1175,6 +1178,11 @@
       : localEpubFiles !== null
         ? localEpubFiles.reduce((sum, file) => sum + file.size, 0)
         : books.reduce((sum, book) => sum + (book.downloadPath ? (book.fileSize ?? 0) : 0), 0),
+  );
+  let coverCacheStorageBytes = $state(0);
+  let coverCacheStorageSequence = 0;
+  let totalStorageBytes = $derived(
+    localAccessBlocked ? 0 : downloadedStorageBytes + coverCacheStorageBytes,
   );
   let removableDownloadCount = $derived.by(() => {
     if (localAccessBlocked) return 0;
@@ -1624,6 +1632,8 @@
         return t('library.sortRecent');
       case 'added':
         return t('library.sortAdded');
+      case 'size':
+        return t('library.sortSize');
       case 'sequence':
         return t('library.sortSequence');
       case 'title':
@@ -1642,7 +1652,13 @@
   function parseSortOrder(value: string | null, shelf = 'all'): LibrarySortOrder {
     const isList = shelf.startsWith('reading-list:');
     if (value === 'sequence' && isList) return 'sequence';
-    if (value === 'author' || value === 'recent' || value === 'added' || value === 'title') {
+    if (
+      value === 'author' ||
+      value === 'recent' ||
+      value === 'added' ||
+      value === 'size' ||
+      value === 'title'
+    ) {
       return value;
     }
     return isList ? 'sequence' : 'title';
@@ -7232,15 +7248,19 @@
 
       if (error instanceof EpubTransferError) {
         status = error.status;
-        detail = error.invalidUrl
-          ? 'download-invalid-url'
-          : error.connectionFailed
-            ? 'download-connection'
-            : 'download-transfer';
+        detail = error.storageFull
+          ? 'download-storage'
+          : error.invalidUrl
+            ? 'download-invalid-url'
+            : error.connectionFailed
+              ? 'download-connection'
+              : 'download-transfer';
         if (disconnectRevision === downloadDisconnectRevision && isKavitaNetworkFailure(error)) {
           markKavitaUnreachable();
         }
-        if (error.invalidUrl) {
+        if (error.storageFull) {
+          message = t('library.msg.downloadStorageFull');
+        } else if (error.invalidUrl) {
           message = t('library.msg.downloadInvalidUrl');
         } else if (status === 401) {
           message = t('library.msg.downloadAuthRejected');
@@ -7470,12 +7490,28 @@
 
   function markDoneDescription(book: BookRecord): string {
     const currentPercent = Math.round(progressOf(book));
+    const localOnly = book.syncProgress === false;
     if (currentPercent > 0 && currentPercent < 100) {
+      if (localOnly) {
+        return t(
+          hideCompleted
+            ? 'library.confirm.markDoneLocalReplaceProgressHideOn'
+            : 'library.confirm.markDoneLocalReplaceProgressHideOff',
+          { percent: currentPercent },
+        );
+      }
       return t(
         hideCompleted
           ? 'library.confirm.markDoneReplaceProgressHideOn'
           : 'library.confirm.markDoneReplaceProgressHideOff',
         { percent: currentPercent },
+      );
+    }
+    if (localOnly) {
+      return t(
+        hideCompleted
+          ? 'library.confirm.markDoneLocalOverwriteProgressHideOn'
+          : 'library.confirm.markDoneLocalOverwriteProgressHideOff',
       );
     }
     return t(
@@ -8263,10 +8299,23 @@
         return;
       }
       if (openProgress === 'conflict' && local && remote) {
+        const remoteChapterLabel = await resolveConflictRemoteChapterLabel(
+          resolvedBook,
+          file,
+          remote,
+        );
+        if (isOpenCancelled() || reading || conflict || deletingServer) return;
         const nextOpener = handoff.ownsFocus() ? handoff.opener : activeElement();
         handedOffToConflict = true;
         openConflict(
-          { book: resolvedBook, url: file.webViewUrl, local, remote, launchSource },
+          {
+            book: resolvedBook,
+            url: file.webViewUrl,
+            local,
+            remote,
+            remoteChapterLabel,
+            launchSource,
+          },
           nextOpener,
         );
         return;
@@ -8498,7 +8547,46 @@
     return t('conflict.percentOnly', { percent });
   }
 
-  function formatConflictRemotePosition(book: BookRecord, remote: KavitaProgress): string {
+  function resolveConflictRemoteSpineIndex(
+    book: BookRecord,
+    remote: KavitaProgress,
+  ): number | null {
+    if (hasOutdatedLocalCopy(book)) return null;
+    const scopedRemoteXPath =
+      book.pages > 0
+        ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
+        : (remote.bookScrollId ?? null);
+    const parsed = scopedRemoteXPath ? parseKavitaXPath(scopedRemoteXPath) : null;
+    if (parsed) {
+      return Math.max(0, parsed.spineIndex);
+    }
+    if (!Number.isFinite(remote.pageNum) || remote.pageNum < 0) return null;
+    return Math.trunc(remote.pageNum);
+  }
+
+  async function resolveConflictRemoteChapterLabel(
+    book: BookRecord,
+    file: DownloadedBookFile,
+    remote: KavitaProgress,
+  ): Promise<string | null> {
+    const spineIndex = resolveConflictRemoteSpineIndex(book, remote);
+    if (spineIndex === null) {
+      return null;
+    }
+    try {
+      const { resolveDownloadedEpubChapterLabel } = await import('../downloads/epub-toc');
+      return await resolveDownloadedEpubChapterLabel(file, spineIndex);
+    } catch {
+      return null;
+    }
+  }
+
+  function formatConflictRemotePosition(
+    book: BookRecord,
+    remote: KavitaProgress,
+    remoteChapterLabel?: string | null,
+  ): string {
+    const chapter = remoteChapterLabel?.trim() || '';
     const scopedRemoteXPath =
       !hasOutdatedLocalCopy(book) && book.pages > 0
         ? scopeKavitaXPath(remote.bookScrollId, remote.pageNum, book.pages)
@@ -8510,6 +8598,9 @@
     if (book.pages > 0) {
       const ratio = pageRatio(book, remote.pageNum) ?? 0;
       const percent = Math.round(ratio * 100);
+      if (chapter) {
+        return t('conflict.percentWithChapter', { percent, chapter });
+      }
       const section = Math.min(book.pages, rawSection);
       return t('conflict.percentSectionOf', {
         percent,
@@ -8517,6 +8608,7 @@
         total: book.pages,
       });
     }
+    if (chapter) return chapter;
     return t('conflict.section', { section: rawSection });
   }
 
@@ -9822,11 +9914,45 @@
     }
   }
 
+  async function refreshCoverCacheStorageBytes(): Promise<void> {
+    const requestId = ++coverCacheStorageSequence;
+    const serverId = activeServer.id;
+    const generation = connectionGeneration;
+    if (localAccessBlocked) {
+      coverCacheStorageBytes = 0;
+      return;
+    }
+    try {
+      const bytes = await getCoverCacheStorageBytes(serverId);
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId ||
+        localAccessBlocked
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+    } catch {
+      if (
+        destroyed ||
+        requestId !== coverCacheStorageSequence ||
+        generation !== connectionGeneration ||
+        activeServer.id !== serverId
+      ) {
+        return;
+      }
+      coverCacheStorageBytes = 0;
+    }
+  }
+
   function openSettings(): void {
     settingsSequence += 1;
     const active = activeElement();
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
+    void refreshCoverCacheStorageBytes();
     focusModal(() => settingsDialog);
   }
 
@@ -11363,6 +11489,8 @@
     if (destroyed) return;
     await clearCoverCache();
     if (destroyed) return;
+    coverCacheStorageSequence += 1;
+    coverCacheStorageBytes = 0;
     clearCovers();
     coverReloadRequest += 1;
     message = t('library.msg.coverCacheCleared');
@@ -12136,6 +12264,7 @@
         localProgressErrorMessage={localProgressWriteErrorMessage}
         onRelocated={activeReaderCallbacks?.onRelocated ?? (() => {})}
         onSyncLatest={activeReaderCallbacks?.onSyncLatest}
+        syncProgress={reading.book.syncProgress !== false}
         onRetryDownload={activeReaderCallbacks?.onRetryDownload}
         onMountChange={onReaderOpenChange}
         registerBackHandler={effectiveRegisterBackHandler}
@@ -12790,6 +12919,7 @@
                 <option value="author">{t('library.sortAuthor')}</option>
                 <option value="recent">{t('library.sortRecent')}</option>
                 <option value="added">{t('library.sortAdded')}</option>
+                <option value="size">{t('library.sortSize')}</option>
               </select>
             </label>
             <FilterCombobox
@@ -13222,6 +13352,7 @@
               {@const bookIndex = rowStart + bookOffset}
               {@const bookCover = covers.get(bookCoverKey(book) ?? '')}
               {@const bookSeries = distinctBookSeries(book)}
+              {@const bookSize = formatBookFileSize(book, getResolvedLocale())}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
@@ -13259,8 +13390,20 @@
                         <p class="mt-1 truncate text-sm text-surface-700-300">
                           {book.author ?? t('library.unknownAuthor')}
                         </p>
-                        {#if bookSeries}
+                        {#if bookSeries && bookSize}
+                          <p class="mt-1 truncate text-xs text-surface-700-300">
+                            {bookSeries} ·
+                            <span class="tabular-nums" data-book-size>{bookSize}</span>
+                          </p>
+                        {:else if bookSeries}
                           <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                        {:else if bookSize}
+                          <p
+                            class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                            data-book-size
+                          >
+                            {bookSize}
+                          </p>
                         {/if}
                         {#if book.remoteAvailable === false}
                           <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13342,8 +13485,19 @@
                       <p class="mt-1 truncate text-sm text-surface-700-300">
                         {book.author ?? t('library.unknownAuthor')}
                       </p>
-                      {#if bookSeries}
+                      {#if bookSeries && bookSize}
+                        <p class="mt-1 truncate text-xs text-surface-700-300">
+                          {bookSeries} · <span class="tabular-nums" data-book-size>{bookSize}</span>
+                        </p>
+                      {:else if bookSeries}
                         <p class="mt-1 truncate text-xs text-surface-700-300">{bookSeries}</p>
+                      {:else if bookSize}
+                        <p
+                          class="mt-1 truncate text-xs tabular-nums text-surface-700-300"
+                          data-book-size
+                        >
+                          {bookSize}
+                        </p>
                       {/if}
                       {#if book.remoteAvailable === false}
                         <p class="mt-1 truncate text-xs text-warning-700-300">
@@ -13372,6 +13526,7 @@
   {@const book = actionMenuBook}
   {@const actionMenuSeries = distinctBookSeries(book)}
   {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
+  {@const actionMenuFileSize = formatBookFileSize(book, getResolvedLocale())}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -13401,8 +13556,20 @@
           <p class="mt-0.5 truncate text-sm text-surface-700-300">
             {book.author ?? t('library.unknownAuthor')}
           </p>
-          {#if actionMenuSeries}
+          {#if actionMenuSeries && actionMenuFileSize}
+            <p class="mt-0.5 truncate text-xs text-surface-700-300">
+              {actionMenuSeries} ·
+              <span class="tabular-nums" data-book-actions-size>{actionMenuFileSize}</span>
+            </p>
+          {:else if actionMenuSeries}
             <p class="mt-0.5 truncate text-xs text-surface-700-300">{actionMenuSeries}</p>
+          {:else if actionMenuFileSize}
+            <p
+              class="mt-0.5 truncate text-xs tabular-nums text-surface-700-300"
+              data-book-actions-size
+            >
+              {actionMenuFileSize}
+            </p>
           {/if}
         </div>
         <button
@@ -13712,7 +13879,11 @@
       <div>
         <dt class="font-medium">{t('conflict.kavita')}</dt>
         <dd class="break-words">
-          {formatConflictRemotePosition(conflict.book, conflict.remote)}
+          {formatConflictRemotePosition(
+            conflict.book,
+            conflict.remote,
+            conflict.remoteChapterLabel,
+          )}
           {#if conflictRemoteUpdatedAt}
             · {new Date(conflictRemoteUpdatedAt).toLocaleString(getResolvedLocale())}
           {/if}
@@ -14205,12 +14376,32 @@
           {t('settings.removeAllDownloads')}
         </button>
       </div>
-      <dl class="mt-4 text-sm">
+      <dl class="mt-4 space-y-2 text-sm">
         <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <dt class="text-surface-700-300">{t('settings.downloadedStorage')}</dt>
           <dd class="tabular-nums">
             {t('settings.megabytes', {
               value: downloadedMegabytesFormatter.format(downloadedStorageBytes / 1_048_576),
+            })}
+          </dd>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <dt class="text-surface-700-300">{t('settings.coverCacheStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(
+                (localAccessBlocked ? 0 : coverCacheStorageBytes) / 1_048_576,
+              ),
+            })}
+          </dd>
+        </div>
+        <div
+          class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-surface-300-700/60 pt-2 font-medium"
+        >
+          <dt class="text-surface-900-100">{t('settings.totalStorage')}</dt>
+          <dd class="tabular-nums">
+            {t('settings.megabytes', {
+              value: downloadedMegabytesFormatter.format(totalStorageBytes / 1_048_576),
             })}
           </dd>
         </div>

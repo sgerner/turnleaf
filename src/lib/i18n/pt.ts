@@ -263,6 +263,7 @@ export const pt: PartialMessages = {
   'library.sortAuthor': 'Autor',
   'library.sortRecent': 'Lidos recentemente',
   'library.sortAdded': 'Adicionados recentemente',
+  'library.sortSize': 'Tamanho do arquivo',
   'library.sortSequence': 'Ordem da lista de leitura',
   'library.shelvesAriaLabel': 'Estantes da biblioteca',
   'library.shelfAll': 'Todos os livros',
@@ -378,6 +379,8 @@ export const pt: PartialMessages = {
   'library.msg.downloadValidationFailed': 'O arquivo baixado não é um arquivo EPUB válido.',
   'library.msg.downloadTransferFailed': 'A transferência do arquivo falhou.',
   'library.msg.downloadSaveFailed': 'O Turnleaf não conseguiu salvar o livro neste dispositivo.',
+  'library.msg.downloadStorageFull':
+    'Não há espaço de armazenamento suficiente neste dispositivo para salvar este livro. Libere espaço e tente novamente.',
   'library.msg.downloadCleanupFailed':
     'O Turnleaf não conseguiu salvar o livro nem remover o arquivo local. Tente a limpeza novamente.',
   'library.msg.downloadStatusUnconfirmed':
@@ -447,7 +450,8 @@ export const pt: PartialMessages = {
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
-  'bookActions.savedOnThisDevice': 'Salvo neste dispositivo',
+  'bookActions.savedOnThisDevice':
+    'O progresso de capítulos com vários EPUBs é salvo neste dispositivo.',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.filterBySeries': 'Filtrar por série: {series}',
   'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
@@ -466,6 +470,14 @@ export const pt: PartialMessages = {
     'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
   'library.confirm.removePermanentTitle': 'Remover “{title}” permanentemente?',
   'library.confirm.removePermanentBody':
     'O Kavita não disponibiliza mais este livro, então o Turnleaf não pode baixar este EPUB novamente. Remover a única cópia local remove este livro permanentemente da sua biblioteca.',
@@ -567,7 +579,10 @@ export const pt: PartialMessages = {
   'settings.clearCoverCache': 'Limpar cache de capas',
   'settings.removeAllDownloads': 'Remover todos os livros baixados',
   'settings.downloadedStorage': 'Espaço de downloads',
+  'settings.coverCacheStorage': 'Cache de capas',
+  'settings.totalStorage': 'Armazenamento local total',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'Atualizações do aplicativo',
   'settings.updatesDescription':
     'Versão instalada: {version}. Verifique o GitHub Releases para procurar um APK Android assinado mais recente.',
@@ -644,6 +659,8 @@ export const pt: PartialMessages = {
   'reader.toolbar.searchTitle': 'Pesquisar neste livro',
   'reader.toolbar.search': 'Pesquisar',
   'reader.toolbar.syncTitle': 'Sincronizar última posição de leitura',
+  'reader.toolbar.syncLocalOnlyTitle':
+    'O progresso de capítulos com vários EPUBs é salvo neste dispositivo',
   'reader.toolbar.sync': 'Sincronizar',
   'reader.showReadingDetails': 'Mostrar detalhes de leitura',
   'reader.hideReadingDetails': 'Ocultar detalhes de leitura',

@@ -479,10 +479,11 @@ describe('Library filter preference persistence', () => {
     expect(duplicateCard).not.toBeNull();
     expect([...distinctCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
       'Ada Lovelace',
-      'Computing',
+      'Computing · 2 KB',
     ]);
     expect([...duplicateCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
       'Ada Lovelace',
+      '2 KB',
     ]);
 
     // Book actions modal shows distinct series for downloadedInProgress and suppresses duplicate on duplicateSeriesBook
@@ -492,7 +493,7 @@ describe('Library filter preference persistence', () => {
     let dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).not.toBeNull();
     expect([...dialog.querySelectorAll('p')].map((p) => p.textContent?.trim())).toContain(
-      'Computing',
+      'Computing · 2 KB',
     );
     flushSync(() => {
       dialog.querySelector<HTMLButtonElement>('[aria-label="Close book actions"]')!.click();
@@ -520,10 +521,11 @@ describe('Library filter preference persistence', () => {
     const listDuplicateCard = target.querySelector<HTMLElement>('[data-book-id="server:4:4"]')!;
     expect([...listDistinctCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
       'Ada Lovelace',
-      'Computing',
+      'Computing · 2 KB',
     ]);
     expect([...listDuplicateCard.querySelectorAll('p')].map((p) => p.textContent?.trim())).toEqual([
       'Ada Lovelace',
+      '2 KB',
     ]);
 
     // Series filter still matches both books sharing book.series === 'Computing'

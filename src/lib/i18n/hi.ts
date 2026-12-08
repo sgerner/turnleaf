@@ -247,6 +247,7 @@ export const hi: PartialMessages = {
   'library.sortAuthor': 'लेखक',
   'library.sortRecent': 'हाल ही में पढ़ी गई',
   'library.sortAdded': 'हाल ही में जोड़ी गई',
+  'library.sortSize': 'फ़ाइल आकार',
   'library.sortSequence': 'पठन सूची क्रम',
   'library.shelvesAriaLabel': 'लाइब्रेरी शेल्फ़',
   'library.shelfAll': 'सभी पुस्तकें',
@@ -354,6 +355,8 @@ export const hi: PartialMessages = {
   'library.msg.downloadValidationFailed': 'डाउनलोड की गई फ़ाइल एक मान्य EPUB संग्रह नहीं है।',
   'library.msg.downloadTransferFailed': 'फ़ाइल स्थानांतरण विफल रहा।',
   'library.msg.downloadSaveFailed': 'Turnleaf इस डिवाइस पर पुस्तक सहेज नहीं सका।',
+  'library.msg.downloadStorageFull':
+    'इस पुस्तक को सहेजने के लिए डिवाइस में पर्याप्त स्टोरेज नहीं है। जगह खाली करें और पुनः प्रयास करें।',
   'library.msg.downloadCleanupFailed':
     'Turnleaf पुस्तक सहेज नहीं सका और न ही स्थानीय फ़ाइल हटा सका। सफाई पुनः प्रयास करें।',
   'library.msg.downloadStatusUnconfirmed':
@@ -416,7 +419,7 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
-  'bookActions.savedOnThisDevice': 'इस डिवाइस पर सहेजा गया',
+  'bookActions.savedOnThisDevice': 'मल्टी-EPUB अध्यायों की प्रगति केवल इस डिवाइस पर सहेजी जाती है।',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
   'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
@@ -435,6 +438,14 @@ export const hi: PartialMessages = {
     'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneOverwriteProgressHideOff':
     'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.markDoneLocalReplaceProgressHideOn':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneLocalReplaceProgressHideOff':
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+  'library.confirm.markDoneLocalOverwriteProgressHideOn':
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+  'library.confirm.markDoneLocalOverwriteProgressHideOff':
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.removePermanentTitle': 'क्या “{title}” को स्थायी रूप से हटाएं?',
   'library.confirm.removePermanentBody':
     'Kavita अब यह पुस्तक उपलब्ध नहीं कराता, इसलिए Turnleaf इस EPUB को दोबारा डाउनलोड नहीं कर सकता। एकमात्र स्थानीय प्रति हटाने से यह पुस्तक आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
@@ -530,7 +541,10 @@ export const hi: PartialMessages = {
   'settings.clearCoverCache': 'कवर कैश साफ करें',
   'settings.removeAllDownloads': 'सभी डाउनलोड की गई पुस्तकें हटाएं',
   'settings.downloadedStorage': 'डाउनलोड स्टोरेज',
+  'settings.coverCacheStorage': 'कवर कैश',
+  'settings.totalStorage': 'कुल स्थानीय स्टोरेज',
   'settings.megabytes': '{value} MB',
+  'settings.kilobytes': '{value} KB',
   'settings.updatesTitle': 'ऐप अपडेट',
   'settings.updatesDescription':
     'इंस्टॉल किया गया संस्करण: {version}। नए साइन किए गए Android APK के लिए GitHub Releases जांचें।',
@@ -606,6 +620,7 @@ export const hi: PartialMessages = {
   'reader.toolbar.searchTitle': 'इस पुस्तक में खोजें',
   'reader.toolbar.search': 'खोजें',
   'reader.toolbar.syncTitle': 'नवीनतम पठन स्थिति सिंक करें',
+  'reader.toolbar.syncLocalOnlyTitle': 'मल्टी-EPUB अध्यायों की प्रगति इस डिवाइस पर सहेजी जाती है',
   'reader.toolbar.sync': 'सिंक',
   'reader.showReadingDetails': 'पठन विवरण दिखाएं',
   'reader.hideReadingDetails': 'पठन विवरण छिपाएं',

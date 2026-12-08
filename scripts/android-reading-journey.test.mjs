@@ -774,7 +774,7 @@ describe('Android reading journey fixture', () => {
       pagesRead: 1,
     };
     expect(openBookLabel(downloadedMidVolumeOne)).toBe(
-      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete`,
+      `Open ${title}, ${seriesTitle}, downloaded for offline reading, 50% complete, 21 KB`,
     );
 
     const startPage = {
@@ -878,7 +878,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB, Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,
@@ -985,7 +985,7 @@ describe('Android reading journey fixture', () => {
           pagesRead: 1,
         }),
       ).toBe(
-        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete',
+        'Open Turnleaf CI EPUB (Revised), Turnleaf CI EPUB Series, downloaded for offline reading, 50% complete, 21 KB',
       );
       await reconcileBooksInTransaction(
         adapter,

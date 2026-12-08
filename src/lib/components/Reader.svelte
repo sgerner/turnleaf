@@ -233,6 +233,7 @@
     onRelocated,
     localProgressErrorMessage = '',
     onSyncLatest,
+    syncProgress = true,
     onRetryDownload,
     onMountChange,
     registerBackHandler,
@@ -253,6 +254,7 @@
     onRelocated: (location: ReaderLocation) => void;
     localProgressErrorMessage?: string;
     onSyncLatest?: ((manual: boolean) => Promise<SyncedLocation | null>) | undefined;
+    syncProgress?: boolean | undefined;
     onRetryDownload?: (() => Promise<void>) | undefined;
     onMountChange?: ((mounted: boolean) => void) | undefined;
     registerBackHandler?: (handler: () => boolean) => () => void;
@@ -7607,9 +7609,13 @@
                 type="button"
                 data-reader-focus="sync-latest"
                 onclick={() => syncLatestLocation()}
-                aria-label={t('reader.toolbar.syncTitle')}
-                title={t('reader.toolbar.syncTitle')}
-                disabled={syncingLatest || !onSyncLatest}
+                aria-label={syncProgress
+                  ? t('reader.toolbar.syncTitle')
+                  : t('reader.toolbar.syncLocalOnlyTitle')}
+                title={syncProgress
+                  ? t('reader.toolbar.syncTitle')
+                  : t('reader.toolbar.syncLocalOnlyTitle')}
+                disabled={syncingLatest || !onSyncLatest || !syncProgress}
               >
                 <svg
                   aria-hidden="true"

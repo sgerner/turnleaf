@@ -66,6 +66,7 @@ public class AppPrivateTransferPlugin extends Plugin {
     static final String CODE_CONNECTION_ERROR = "OS-PLUG-FLTR-0008";
     static final String CODE_HTTP_ERROR = "OS-PLUG-FLTR-0010";
     static final String CODE_GENERIC_ERROR = "OS-PLUG-FLTR-0011";
+    static final String CODE_STORAGE_FULL = "OS-PLUG-FLTR-0012";
 
     static final int DEFAULT_TIMEOUT_MS = 60_000;
     static final long PROGRESS_INTERVAL_MS = 100L;
@@ -125,6 +126,9 @@ public class AppPrivateTransferPlugin extends Plugin {
                     mode
                 );
             } catch (ErrnoException error) {
+                if (isStorageFullErrno(error.errno)) {
+                    throw new TransferException(TransferFailure.STORAGE_FULL);
+                }
                 throw new TransferException(TransferFailure.OPEN_TARGET_FAILED);
             }
         }
@@ -152,6 +156,9 @@ public class AppPrivateTransferPlugin extends Plugin {
                     ) {
                         continue;
                     }
+                    if (isStorageFullErrno(error.errno)) {
+                        throw new StorageFullIOException("POSIX write failed: storage full.", error);
+                    }
                     throw new IOException("POSIX write failed.", error);
                 }
             }
@@ -164,6 +171,12 @@ public class AppPrivateTransferPlugin extends Plugin {
                     Os.close(fd);
                 } catch (ErrnoException error) {
                     if (error.errno != OsConstants.EINTR) {
+                        if (isStorageFullErrno(error.errno)) {
+                            throw new StorageFullIOException(
+                                "POSIX close failed: storage full.",
+                                error
+                            );
+                        }
                         throw new IOException("POSIX close failed.", error);
                     }
                 }
@@ -350,6 +363,7 @@ public class AppPrivateTransferPlugin extends Plugin {
         ),
         CONNECT_FAILED(CODE_CONNECTION_ERROR, "Failed to connect to server."),
         STREAM_READ_FAILED(CODE_CONNECTION_ERROR, "Failed to read download stream."),
+        STORAGE_FULL(CODE_STORAGE_FULL, "Insufficient storage space on device."),
         HTTP_STATUS(CODE_HTTP_ERROR, "HTTP request failed."),
         CONTEXT_UNAVAILABLE(CODE_GENERIC_ERROR, "Application context is unavailable."),
         TRANSFER_CANCELLED(CODE_GENERIC_ERROR, "The file transfer was cancelled."),
@@ -409,6 +423,61 @@ public class AppPrivateTransferPlugin extends Plugin {
             this.code = code;
             this.userMessage = userMessage;
         }
+    }
+
+    static final class StorageFullIOException extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        StorageFullIOException(String message) {
+            super(message);
+        }
+
+        StorageFullIOException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    static boolean isStorageFullErrno(int errno) {
+        if (errno <= 0) {
+            return false;
+        }
+        try {
+            return errno == OsConstants.ENOSPC || errno == OsConstants.EDQUOT;
+        } catch (RuntimeException ignored) {
+            // Host JVM unit tests run against stubbed android.system.OsConstants.
+            return false;
+        }
+    }
+
+    static boolean isStorageFullError(Throwable error) {
+        Throwable cursor = error;
+        int depth = 0;
+        while (cursor != null && depth < 8) {
+            if (cursor instanceof StorageFullIOException) {
+                return true;
+            }
+            if (cursor instanceof ErrnoException) {
+                ErrnoException errnoError = (ErrnoException) cursor;
+                if (isStorageFullErrno(errnoError.errno)) {
+                    return true;
+                }
+            }
+            String message = cursor.getMessage();
+            if (message != null) {
+                String lower = message.toLowerCase(Locale.ROOT);
+                if (
+                    lower.contains("enospc") ||
+                    lower.contains("edquot") ||
+                    lower.contains("no space left on device") ||
+                    lower.contains("disk quota exceeded")
+                ) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+            depth += 1;
+        }
+        return false;
     }
 
     static final class TransferException extends Exception {
@@ -2161,6 +2230,9 @@ public class AppPrivateTransferPlugin extends Plugin {
             succeeded = true;
         } catch (IOException error) {
             assertNotCancelled(cancellationCheck);
+            if (isStorageFullError(error)) {
+                throw new TransferException(TransferFailure.STORAGE_FULL);
+            }
             throw new TransferException(TransferFailure.STREAM_READ_FAILED);
         } finally {
             if (!succeeded) {

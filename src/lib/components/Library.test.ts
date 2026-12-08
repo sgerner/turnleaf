@@ -1996,5 +1996,269 @@ describe('Library reading progress helpers and reconciliation flows', () => {
         lastReadAt: '2026-04-20T08:00:00.000Z',
       });
     });
+
+    it('resolves TOC chapter title for Kavita in the conflict dialog and falls back to Section X of Y when unavailable', async () => {
+      const encoder = new TextEncoder();
+      const crc32 = (bytes: Uint8Array): number => {
+        let crc = 0xffffffff;
+        for (let i = 0; i < bytes.length; i += 1) {
+          crc ^= bytes[i]!;
+          for (let bit = 0; bit < 8; bit += 1) {
+            crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+          }
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+      const buildZip = (entries: Array<{ name: string; content: string }>): string => {
+        const localParts: Uint8Array[] = [];
+        const centralParts: Uint8Array[] = [];
+        let offset = 0;
+        for (const entry of entries) {
+          const nameBytes = encoder.encode(entry.name);
+          const dataBytes = encoder.encode(entry.content);
+          const crc = crc32(dataBytes);
+          const local = new Uint8Array(30 + nameBytes.length + dataBytes.length);
+          const lv = new DataView(local.buffer);
+          lv.setUint32(0, 0x04034b50, true);
+          lv.setUint16(4, 20, true);
+          lv.setUint16(6, 0x0800, true);
+          lv.setUint32(14, crc, true);
+          lv.setUint32(18, dataBytes.length, true);
+          lv.setUint32(22, dataBytes.length, true);
+          lv.setUint16(26, nameBytes.length, true);
+          local.set(nameBytes, 30);
+          local.set(dataBytes, 30 + nameBytes.length);
+          localParts.push(local);
+
+          const central = new Uint8Array(46 + nameBytes.length);
+          const cv = new DataView(central.buffer);
+          cv.setUint32(0, 0x02014b50, true);
+          cv.setUint16(4, 20, true);
+          cv.setUint16(6, 20, true);
+          cv.setUint16(8, 0x0800, true);
+          cv.setUint32(16, crc, true);
+          cv.setUint32(20, dataBytes.length, true);
+          cv.setUint32(24, dataBytes.length, true);
+          cv.setUint16(28, nameBytes.length, true);
+          cv.setUint32(42, offset, true);
+          central.set(nameBytes, 46);
+          centralParts.push(central);
+          offset += local.length;
+        }
+        const centralSize = centralParts.reduce((sum, p) => sum + p.length, 0);
+        const eocd = new Uint8Array(22);
+        const ev = new DataView(eocd.buffer);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(8, entries.length, true);
+        ev.setUint16(10, entries.length, true);
+        ev.setUint32(12, centralSize, true);
+        ev.setUint32(16, offset, true);
+        const archive = new Uint8Array(offset + centralSize + eocd.length);
+        let cursor = 0;
+        for (const part of [...localParts, ...centralParts, eocd]) {
+          archive.set(part, cursor);
+          cursor += part.length;
+        }
+        let binary = '';
+        for (let i = 0; i < archive.length; i += 1) binary += String.fromCharCode(archive[i]!);
+        return `data:application/epub+zip;base64,${btoa(binary)}`;
+      };
+
+      const epubDataUrl = buildZip([
+        { name: 'mimetype', content: 'application/epub+zip' },
+        {
+          name: 'META-INF/container.xml',
+          content:
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+        },
+        {
+          name: 'OEBPS/content.opf',
+          content:
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata/><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="c0" href="ch0.xhtml" media-type="application/xhtml+xml"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="c3" href="ch3.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c0"/><itemref idref="c1"/><itemref idref="c2"/><itemref idref="c3"/></spine></package>',
+        },
+        {
+          name: 'OEBPS/nav.xhtml',
+          content:
+            '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><nav epub:type="toc"><ol><li><a href="ch1.xhtml">Chapter 1: Departure</a></li><li><a href="ch2.xhtml">Chapter 2: The Crossing</a></li></ol></nav></body></html>',
+        },
+      ]);
+
+      currentBooks = [makeBook({ pages: 4, pagesRead: 1 })];
+      verifyDownloadedEpubMock.mockResolvedValue({
+        relativePath: 'books/book-1.epub',
+        nativeUri: 'file:///books/book-1.epub',
+        webViewUrl: epubDataUrl,
+        size: 1024,
+      });
+      getReadingStateMock.mockResolvedValue(
+        makeLocalState({
+          cfi: 'epubcfi(/6/4!/4/2)',
+          xpath: '//body/DocFragment[2]/body/p[1]',
+          percentage: 0.25,
+          chapterLabel: 'Chapter 1: Departure',
+          pendingSync: true,
+          syncRevision: 1,
+        }),
+      );
+      getProgressMock.mockResolvedValue(
+        makeRemoteProgress({
+          pageNum: 2,
+          bookScrollId: '//body/DocFragment[3]/body/p[4]',
+          lastModifiedUtc: '2026-04-15T12:00:00.000Z',
+        }),
+      );
+
+      await mountLibrary();
+
+      target.querySelector<HTMLButtonElement>('[data-book-open]')?.click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('#sync-conflict-title')).not.toBeNull();
+      });
+      flushSync();
+
+      const conflictText =
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]')
+          ?.textContent ?? '';
+      expect(conflictText).toContain('25% (Chapter 1: Departure)');
+      expect(conflictText).toContain('50% (Chapter 2: The Crossing)');
+
+      // Close conflict and verify fallback to Section X of Y when remote spine has no TOC heading (index 0)
+      target
+        .querySelector<HTMLButtonElement>(
+          '[role="dialog"][aria-labelledby="sync-conflict-title"] button[aria-label="Close"]',
+        )
+        ?.click();
+      flushSync();
+      await vi.waitFor(() => {
+        expect(target.querySelector('#sync-conflict-title')).toBeNull();
+      });
+
+      getProgressMock.mockResolvedValue(
+        makeRemoteProgress({
+          pageNum: 0,
+          bookScrollId: '//body/DocFragment[1]/body/p[1]',
+          lastModifiedUtc: '2026-04-15T12:05:00.000Z',
+        }),
+      );
+      target.querySelector<HTMLButtonElement>('[data-book-open]')?.click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('#sync-conflict-title')).not.toBeNull();
+      });
+      flushSync();
+
+      const fallbackText =
+        target.querySelector('[role="dialog"][aria-labelledby="sync-conflict-title"]')
+          ?.textContent ?? '';
+      expect(fallbackText).toContain('0% (Section 1 of 4)');
+    });
+
+    it('enables remote progress probe and Reader Sync for dual-format EPUBs and shows local-only copy for multi-EPUB chapters', async () => {
+      const dualFormatBook = makeBook({
+        id: 'dual-book',
+        title: 'Dual Format Book',
+        pages: 12,
+        pagesRead: 3,
+        multiFileChapter: true,
+        syncProgress: true,
+      });
+      const multiEpubBook = makeBook({
+        id: 'multi-epub-book',
+        title: 'Multi EPUB Volume',
+        pages: 10,
+        pagesRead: 4,
+        multiFileChapter: true,
+        syncProgress: false,
+      });
+      currentBooks = [dualFormatBook, multiEpubBook];
+      getReadingStateMock.mockResolvedValue(null);
+      getProgressMock.mockResolvedValue(makeRemoteProgress({ pageNum: 3, bookScrollId: null }));
+
+      await mountLibrary();
+
+      // 1. Dual-format EPUB probes remote progress and enables Sync button in Reader
+      const openDual = target.querySelector<HTMLButtonElement>(
+        '[data-book-id="dual-book"] [data-book-open]',
+      );
+      expect(openDual).not.toBeNull();
+      openDual!.click();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(getProgressMock).toHaveBeenCalled();
+
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+        ?.click();
+      flushSync();
+      const dualSyncButton = target.querySelector<HTMLButtonElement>(
+        'button[data-reader-focus="sync-latest"]',
+      );
+      expect(dualSyncButton).not.toBeNull();
+      expect(dualSyncButton!.disabled).toBe(false);
+      expect(dualSyncButton!.getAttribute('aria-label')).toBe('Sync latest reading position');
+      await closeReaderView();
+
+      // 2. Multi-EPUB Book Actions states local-only storage and Mark as read does not claim Kavita sync
+      const actionsMulti = target.querySelector<HTMLButtonElement>(
+        '[data-book-id="multi-epub-book"] [data-book-actions]',
+      );
+      expect(actionsMulti).not.toBeNull();
+      actionsMulti!.click();
+      flushSync();
+      const actionDialog = target.querySelector('[role="dialog"]');
+      expect(actionDialog?.textContent).toContain(
+        'Progress for multi-EPUB chapters is saved on this device.',
+      );
+      expect(actionDialog?.textContent).not.toContain('Sync furthest read');
+
+      const markAsReadBtn = [...actionDialog!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Mark as read',
+      );
+      expect(markAsReadBtn).toBeDefined();
+      markAsReadBtn!.click();
+      flushSync();
+
+      const confirmDialog = target.querySelector('[role="alertdialog"]');
+      expect(confirmDialog?.textContent).toContain('on this device only');
+      expect(confirmDialog?.textContent).toContain(
+        'Progress for multi-EPUB chapters is not synced to Kavita.',
+      );
+      expect(confirmDialog?.textContent).not.toContain('syncs 100% to Kavita');
+
+      // Dismiss confirmation and Book Actions, then open multi-EPUB in Reader
+      const cancelBtn = [...confirmDialog!.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Cancel',
+      );
+      cancelBtn!.click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('button[aria-label="Close book actions"]')?.click();
+      flushSync();
+
+      getProgressMock.mockClear();
+      const openMulti = target.querySelector<HTMLButtonElement>(
+        '[data-book-id="multi-epub-book"] [data-book-open]',
+      );
+      openMulti!.click();
+      await vi.waitFor(() => {
+        expect(openSessionMock).toHaveBeenCalledTimes(2);
+      });
+      expect(getProgressMock).not.toHaveBeenCalled();
+
+      target
+        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')
+        ?.click();
+      flushSync();
+      const multiSyncButton = target.querySelector<HTMLButtonElement>(
+        'button[data-reader-focus="sync-latest"]',
+      );
+      expect(multiSyncButton).not.toBeNull();
+      expect(multiSyncButton!.disabled).toBe(true);
+      expect(multiSyncButton!.getAttribute('aria-label')).toBe(
+        'Progress for multi-EPUB chapters is saved on this device',
+      );
+      expect(multiSyncButton!.getAttribute('title')).toBe(
+        'Progress for multi-EPUB chapters is saved on this device',
+      );
+    });
   });
 });
