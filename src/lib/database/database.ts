@@ -10065,6 +10065,158 @@ async function filterExistingBookStudyUpdates(
   return studyUpdates;
 }
 
+function collectBrowserPreferencesByPrefix(
+  preferences: Readonly<Record<string, unknown>>,
+  prefixes: readonly string[],
+): Map<string, string> {
+  const existing = new Map<string, string>();
+  for (const [key, value] of Object.entries(preferences)) {
+    if (typeof value === 'string' && prefixes.some((prefix) => key.startsWith(prefix))) {
+      existing.set(key, value);
+    }
+  }
+  return existing;
+}
+
+type NativeNotesBackupPrepareResult<TResult, TContext> =
+  { kind: 'earlyReturn'; result: TResult } | { kind: 'ready'; context: TContext };
+
+interface NativeNotesBackupPlan<TResult> {
+  updates: Map<string, string>;
+  extraTasks?: capTask[];
+  result: TResult;
+  afterCommit?: () => void;
+}
+
+interface NativeNotesBackupRestoreHooks<TResult, TContext> {
+  abortedResult: TResult;
+  serverPrefixes: readonly string[];
+  shouldCommit: () => boolean;
+  prepareContext?: (
+    db: SQLiteDBConnection,
+    isEpochActive: () => boolean,
+  ) =>
+    | Promise<NativeNotesBackupPrepareResult<TResult, TContext>>
+    | NativeNotesBackupPrepareResult<TResult, TContext>;
+  buildPlan: (
+    db: SQLiteDBConnection,
+    existing: Map<string, string>,
+    context: TContext,
+    isEpochActive: () => boolean,
+  ) => Promise<NativeNotesBackupPlan<TResult> | null> | NativeNotesBackupPlan<TResult> | null;
+  buildStudyTasks: (
+    db: SQLiteDBConnection,
+    updates: ReadonlyMap<string, string>,
+    previousStoredValues: ReadonlyMap<string, string>,
+    now: string,
+    context: TContext,
+  ) => Promise<capTask[]> | capTask[];
+}
+
+async function restoreReadingNotesBackupNative<TResult, TContext = undefined>(
+  hooks: NativeNotesBackupRestoreHooks<TResult, TContext>,
+): Promise<TResult> {
+  const {
+    abortedResult,
+    serverPrefixes,
+    shouldCommit,
+    prepareContext,
+    buildPlan,
+    buildStudyTasks,
+  } = hooks;
+
+  return withNativeWrite(abortedResult, async (db, targetEpoch) => {
+    const isEpochActive = () =>
+      shouldCommit() &&
+      !resetting &&
+      !retiredConnections.has(db) &&
+      databaseResetGeneration === targetEpoch &&
+      connection === db &&
+      connectionGeneration === targetEpoch;
+    if (!isEpochActive()) return abortedResult;
+
+    let context = undefined as TContext;
+    if (prepareContext) {
+      const prepared = await prepareContext(db, isEpochActive);
+      if (!isEpochActive()) return abortedResult;
+      if (prepared.kind === 'earlyReturn') return prepared.result;
+      context = prepared.context;
+    }
+
+    const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
+    if (!isEpochActive()) return abortedResult;
+
+    const previousStoredValues = new Map(existing);
+    const pendingSnapshot = new Map<string, number>();
+    for (const [key, entry] of pendingNativePreferences) {
+      if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
+      const matched = matchAnyReaderBookPreferenceKey(key);
+      const storedValue = existing.get(key);
+      existing.set(
+        key,
+        matched && storedValue !== undefined
+          ? (mergeAnyReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
+          : entry.value,
+      );
+      pendingSnapshot.set(key, entry.revision);
+    }
+
+    const plan = await buildPlan(db, existing, context, isEpochActive);
+    if (!plan || !isEpochActive()) return abortedResult;
+    const { updates, extraTasks = [], result, afterCommit } = plan;
+    if (updates.size === 0 && extraTasks.length === 0) {
+      afterCommit?.();
+      return result;
+    }
+
+    const now = new Date().toISOString();
+    const preferenceTasks: capTask[] = [];
+    const updateEntries = [...updates];
+    for (let offset = 0; offset < updateEntries.length; offset += 200) {
+      const chunk = updateEntries.slice(offset, offset + 200);
+      preferenceTasks.push({
+        statement: `INSERT INTO preferences (key,value,updated_at)
+          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+        values: chunk.map(([key, value]) => [key, value, now]).flat(),
+      });
+    }
+
+    const studyStorageEnabled =
+      ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
+    if (!isEpochActive()) return abortedResult;
+    const studyTasks =
+      studyStorageEnabled && updates.size > 0
+        ? await buildStudyTasks(db, updates, previousStoredValues, now, context)
+        : [];
+    if (!isEpochActive()) return abortedResult;
+
+    if (
+      !(await runChunkedNativeStatementSet(
+        db,
+        [...preferenceTasks, ...studyTasks, ...extraTasks],
+        isEpochActive,
+      ))
+    ) {
+      return abortedResult;
+    }
+
+    for (const [key, updatedValue] of updates) {
+      const snapshotRevision = pendingSnapshot.get(key);
+      const currentPending = pendingNativePreferences.get(key);
+      if (
+        snapshotRevision !== undefined &&
+        currentPending &&
+        currentPending.revision === snapshotRevision
+      ) {
+        currentPending.value = updatedValue;
+      }
+    }
+    afterCommit?.();
+    return result;
+  });
+}
+
 export async function restoreReadingNotesBackup(
   backup: ReadingNotesBackup,
   serverId: string,
@@ -10082,12 +10234,7 @@ export async function restoreReadingNotesBackup(
     updateBrowserReadingStateSlice((state) => {
       if (!shouldCommit()) return false;
       activeSession = true;
-      const existing = new Map<string, string>();
-      for (const [key, value] of Object.entries(state.preferences)) {
-        if (typeof value === 'string' && serverPrefixes.some((prefix) => key.startsWith(prefix))) {
-          existing.set(key, value);
-        }
-      }
+      const existing = collectBrowserPreferencesByPrefix(state.preferences, serverPrefixes);
       const result = buildRestorePreferencesUpdate(serverBackup, existing);
       restoredBookCount = result.restoredBookCount;
       if (result.updates.size === 0) return false;
@@ -10096,78 +10243,20 @@ export async function restoreReadingNotesBackup(
     return activeSession ? restoredBookCount : 0;
   }
 
-  return withNativeWrite(0, async (db, targetEpoch) => {
-    const isEpochActive = () =>
-      shouldCommit() &&
-      !resetting &&
-      !retiredConnections.has(db) &&
-      databaseResetGeneration === targetEpoch &&
-      connection === db &&
-      connectionGeneration === targetEpoch;
-    if (!isEpochActive()) return 0;
-
-    const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
-    if (!isEpochActive()) return 0;
-
-    const previousStoredValues = new Map(existing);
-    const pendingSnapshot = new Map<string, number>();
-    for (const [key, entry] of pendingNativePreferences) {
-      if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-      const matched = matchAnyReaderBookPreferenceKey(key);
-      const storedValue = existing.get(key);
-      existing.set(
-        key,
-        matched && storedValue !== undefined
-          ? (mergeAnyReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
-          : entry.value,
-      );
-      pendingSnapshot.set(key, entry.revision);
-    }
-
-    const { updates, restoredBookCount } = buildRestorePreferencesUpdate(serverBackup, existing);
-    if (!isEpochActive()) return 0;
-    if (updates.size === 0) return restoredBookCount;
-    const now = new Date().toISOString();
-    const preferenceTasks: capTask[] = [];
-    const updateEntries = [...updates];
-    for (let offset = 0; offset < updateEntries.length; offset += 200) {
-      const chunk = updateEntries.slice(offset, offset + 200);
-      preferenceTasks.push({
-        statement: `INSERT INTO preferences (key,value,updated_at)
-          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
-          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-        values: chunk.map(([key, value]) => [key, value, now]).flat(),
-      });
-    }
-    const studyStorageEnabled =
-      ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
-    if (!isEpochActive()) return 0;
-    const studyUpdates = studyStorageEnabled
-      ? await filterExistingBookStudyUpdates(db, updates)
-      : new Map<string, string>();
-    if (!isEpochActive()) return 0;
-    const studyTasks =
-      studyUpdates.size > 0
+  return restoreReadingNotesBackupNative<number>({
+    abortedResult: 0,
+    serverPrefixes,
+    shouldCommit,
+    buildPlan: (_db, existing) => {
+      const { updates, restoredBookCount } = buildRestorePreferencesUpdate(serverBackup, existing);
+      return { updates, result: restoredBookCount };
+    },
+    buildStudyTasks: async (db, updates, previousStoredValues, now) => {
+      const studyUpdates = await filterExistingBookStudyUpdates(db, updates);
+      return studyUpdates.size > 0
         ? buildReaderStudyPreferenceTasks(studyUpdates, previousStoredValues, now)
         : [];
-    if (
-      !(await runChunkedNativeStatementSet(db, [...preferenceTasks, ...studyTasks], isEpochActive))
-    ) {
-      return 0;
-    }
-
-    for (const [key, updatedValue] of updates) {
-      const snapshotRevision = pendingSnapshot.get(key);
-      const currentPending = pendingNativePreferences.get(key);
-      if (
-        snapshotRevision !== undefined &&
-        currentPending &&
-        currentPending.revision === snapshotRevision
-      ) {
-        currentPending.value = updatedValue;
-      }
-    }
-    return restoredBookCount;
+    },
   });
 }
 
@@ -10225,12 +10314,7 @@ export async function restoreReadingNotesBackupForCatalog(
       activeSession = true;
       outcome = formatOutcome(0, 0, remapped.skippedBookCount);
       if (remapped.backup.books.length === 0) return false;
-      const existing = new Map<string, string>();
-      for (const [key, value] of Object.entries(state.preferences)) {
-        if (typeof value === 'string' && serverPrefixes.some((prefix) => key.startsWith(prefix))) {
-          existing.set(key, value);
-        }
-      }
+      const existing = collectBrowserPreferencesByPrefix(state.preferences, serverPrefixes);
       const result = buildRestorePreferencesUpdate(remapped.backup, existing);
       const readingStateUpdates: Array<{
         bookId: string;
@@ -10308,201 +10392,154 @@ export async function restoreReadingNotesBackupForCatalog(
     return outcome;
   }
 
-  return withNativeWrite(emptyResult, async (db, targetEpoch) => {
-    const isEpochActive = () =>
-      shouldCommit() &&
-      !resetting &&
-      !retiredConnections.has(db) &&
-      databaseResetGeneration === targetEpoch &&
-      connection === db &&
-      connectionGeneration === targetEpoch;
-    if (!isEpochActive()) return emptyResult;
-
-    let remapped: ReturnType<typeof remapReadingNotesBackupForCatalog>;
-    let activeBookIds: Set<string>;
-    if (providedCatalogBooks) {
-      const providedCatalogIds = new Set(
-        providedCatalogBooks
-          .filter((book) => !book.id.includes(':') || book.id.startsWith(bookIdPrefix))
-          .map((book) => book.id),
-      );
-      remapped = remapReadingNotesBackupForCatalog(backup, serverId, providedCatalogBooks, options);
-      if (remapped.backup.books.length === 0) {
-        return formatOutcome(0, 0, remapped.skippedBookCount);
-      }
-      const candidateMatchedIds = remapped.backup.books
-        .map((book) => book.bookId)
-        .filter((id) => providedCatalogIds.has(id));
-      activeBookIds = new Set<string>();
-      for (const chunk of chunkValues(candidateMatchedIds, SQLITE_PARAMETER_CHUNK_SIZE - 1)) {
-        const confirmedRows = await db.query(
-          `SELECT id FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
-          [serverId, ...chunk],
+  return restoreReadingNotesBackupNative<
+    RestoreReadingNotesBackupResult,
+    {
+      activeBookIds: Set<string>;
+      remapped: ReturnType<typeof remapReadingNotesBackupForCatalog>;
+    }
+  >({
+    abortedResult: emptyResult,
+    serverPrefixes,
+    shouldCommit,
+    prepareContext: async (db, isEpochActive) => {
+      let remapped: ReturnType<typeof remapReadingNotesBackupForCatalog>;
+      let activeBookIds: Set<string>;
+      if (providedCatalogBooks) {
+        const providedCatalogIds = new Set(
+          providedCatalogBooks
+            .filter((book) => !book.id.includes(':') || book.id.startsWith(bookIdPrefix))
+            .map((book) => book.id),
         );
-        if (!isEpochActive()) return emptyResult;
-        for (const row of (confirmedRows.values ?? []) as Record<string, unknown>[]) {
-          activeBookIds.add(String(row.id));
+        remapped = remapReadingNotesBackupForCatalog(
+          backup,
+          serverId,
+          providedCatalogBooks,
+          options,
+        );
+        if (remapped.backup.books.length === 0) {
+          return {
+            kind: 'earlyReturn',
+            result: formatOutcome(0, 0, remapped.skippedBookCount),
+          };
+        }
+        const candidateMatchedIds = remapped.backup.books
+          .map((book) => book.bookId)
+          .filter((id) => providedCatalogIds.has(id));
+        activeBookIds = new Set<string>();
+        for (const chunk of chunkValues(candidateMatchedIds, SQLITE_PARAMETER_CHUNK_SIZE - 1)) {
+          const confirmedRows = await db.query(
+            `SELECT id FROM books WHERE server_id = ? AND id IN (${placeholders(chunk.length)})`,
+            [serverId, ...chunk],
+          );
+          if (!isEpochActive()) return { kind: 'earlyReturn', result: emptyResult };
+          for (const row of (confirmedRows.values ?? []) as Record<string, unknown>[]) {
+            activeBookIds.add(String(row.id));
+          }
+        }
+      } else {
+        const bookRowsResult = await db.query(
+          `SELECT id, library_id, series_id, chapter_id, file_id, file_name, title, author, series, chapter_key
+           FROM books WHERE server_id = ?`,
+          [serverId],
+        );
+        if (!isEpochActive()) return { kind: 'earlyReturn', result: emptyResult };
+        const activeBooks: CatalogNotesBook[] = (bookRowsResult.values ?? []).map((row) => ({
+          id: String(row.id),
+          libraryId: row.library_id == null ? null : Number(row.library_id),
+          seriesId: Number(row.series_id),
+          chapterId: Number(row.chapter_id),
+          fileId: row.file_id == null ? null : Number(row.file_id),
+          fileName: sanitizeEpubFileName(row.file_name),
+          title: String(row.title ?? ''),
+          author: row.author == null ? null : String(row.author),
+          series: row.series == null ? null : String(row.series),
+          chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
+        }));
+        activeBookIds = new Set(activeBooks.map((book) => book.id));
+        remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
+        if (remapped.backup.books.length === 0) {
+          return {
+            kind: 'earlyReturn',
+            result: formatOutcome(0, 0, remapped.skippedBookCount),
+          };
         }
       }
-    } else {
-      const bookRowsResult = await db.query(
-        `SELECT id, library_id, series_id, chapter_id, file_id, file_name, title, author, series, chapter_key
-         FROM books WHERE server_id = ?`,
-        [serverId],
-      );
-      if (!isEpochActive()) return emptyResult;
-      const activeBooks: CatalogNotesBook[] = (bookRowsResult.values ?? []).map((row) => ({
-        id: String(row.id),
-        libraryId: row.library_id == null ? null : Number(row.library_id),
-        seriesId: Number(row.series_id),
-        chapterId: Number(row.chapter_id),
-        fileId: row.file_id == null ? null : Number(row.file_id),
-        fileName: sanitizeEpubFileName(row.file_name),
-        title: String(row.title ?? ''),
-        author: row.author == null ? null : String(row.author),
-        series: row.series == null ? null : String(row.series),
-        chapterKey: row.chapter_key == null ? null : String(row.chapter_key),
-      }));
-      activeBookIds = new Set(activeBooks.map((book) => book.id));
-      remapped = remapReadingNotesBackupForCatalog(backup, serverId, activeBooks, options);
-      if (remapped.backup.books.length === 0) {
-        return formatOutcome(0, 0, remapped.skippedBookCount);
-      }
-    }
+      return { kind: 'ready', context: { activeBookIds, remapped } };
+    },
+    buildPlan: async (db, existing, { activeBookIds, remapped }, isEpochActive) => {
+      const { updates } = buildRestorePreferencesUpdate(remapped.backup, existing);
 
-    const existing = await queryPreferencesByPrefixOnConnection(db, serverPrefixes, false);
-    if (!isEpochActive()) return emptyResult;
-
-    const previousStoredValues = new Map(existing);
-    const pendingSnapshot = new Map<string, number>();
-    for (const [key, entry] of pendingNativePreferences) {
-      if (!serverPrefixes.some((prefix) => key.startsWith(prefix))) continue;
-      const matched = matchAnyReaderBookPreferenceKey(key);
-      const storedValue = existing.get(key);
-      existing.set(
-        key,
-        matched && storedValue !== undefined
-          ? (mergeAnyReaderPreferenceValue(matched.prefix, storedValue, entry.value) ?? entry.value)
-          : entry.value,
-      );
-      pendingSnapshot.set(key, entry.revision);
-    }
-
-    const { updates } = buildRestorePreferencesUpdate(remapped.backup, existing);
-
-    const readingStateCandidateIds = remapped.backup.books
-      .filter((book) => activeBookIds.has(book.bookId) && book.readingState !== undefined)
-      .map((book) => book.bookId);
-    const existingReadingUpdatedAt = new Map<string, string>();
-    for (const chunk of chunkValues(readingStateCandidateIds)) {
-      const stateResult = await db.query(
-        `SELECT book_id, local_updated_at FROM reading_state WHERE book_id IN (${placeholders(chunk.length)})`,
-        chunk,
-      );
-      for (const row of (stateResult.values ?? []) as Record<string, unknown>[]) {
-        const bookId = typeof row.book_id === 'string' ? row.book_id : '';
-        const localUpdatedAt = typeof row.local_updated_at === 'string' ? row.local_updated_at : '';
-        if (bookId && localUpdatedAt) {
-          existingReadingUpdatedAt.set(bookId, localUpdatedAt);
+      const readingStateCandidateIds = remapped.backup.books
+        .filter((book) => activeBookIds.has(book.bookId) && book.readingState !== undefined)
+        .map((book) => book.bookId);
+      const existingReadingUpdatedAt = new Map<string, string>();
+      for (const chunk of chunkValues(readingStateCandidateIds)) {
+        const stateResult = await db.query(
+          `SELECT book_id, local_updated_at FROM reading_state WHERE book_id IN (${placeholders(chunk.length)})`,
+          chunk,
+        );
+        for (const row of (stateResult.values ?? []) as Record<string, unknown>[]) {
+          const bookId = typeof row.book_id === 'string' ? row.book_id : '';
+          const localUpdatedAt =
+            typeof row.local_updated_at === 'string' ? row.local_updated_at : '';
+          if (bookId && localUpdatedAt) {
+            existingReadingUpdatedAt.set(bookId, localUpdatedAt);
+          }
         }
       }
-    }
-    if (!isEpochActive()) return emptyResult;
+      if (!isEpochActive()) return null;
 
-    const readingStateTasks: capTask[] = [];
-    const restoredPositionBookIds = new Set<string>();
-    for (const book of remapped.backup.books) {
-      if (!activeBookIds.has(book.bookId) || !book.readingState) continue;
-      const currentUpdatedAt = existingReadingUpdatedAt.get(book.bookId);
-      if (
-        !currentUpdatedAt ||
-        isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentUpdatedAt)
-      ) {
-        readingStateTasks.push(
-          createReadingStateTask(
-            book.bookId,
-            book.readingState.cfi,
-            book.readingState.xpath,
-            book.readingState.percentage,
-            normalizeChapterLabel(book.readingState.chapterLabel),
-            book.readingState.localUpdatedAt,
-            false,
-          ),
-        );
-        restoredPositionBookIds.add(book.bookId);
+      const readingStateTasks: capTask[] = [];
+      const restoredPositionBookIds = new Set<string>();
+      for (const book of remapped.backup.books) {
+        if (!activeBookIds.has(book.bookId) || !book.readingState) continue;
+        const currentUpdatedAt = existingReadingUpdatedAt.get(book.bookId);
+        if (
+          !currentUpdatedAt ||
+          isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentUpdatedAt)
+        ) {
+          readingStateTasks.push(
+            createReadingStateTask(
+              book.bookId,
+              book.readingState.cfi,
+              book.readingState.xpath,
+              book.readingState.percentage,
+              normalizeChapterLabel(book.readingState.chapterLabel),
+              book.readingState.localUpdatedAt,
+              false,
+            ),
+          );
+          restoredPositionBookIds.add(book.bookId);
+        }
       }
-    }
 
-    const counts = partitionRestoredNotesBooks(
-      remapped.backup,
-      existing,
-      activeBookIds,
-      hasSavedNotesInPreferences,
-      restoredPositionBookIds,
-    );
-    if (!isEpochActive()) return emptyResult;
-    if (updates.size === 0 && readingStateTasks.length === 0) {
-      if (counts.matchedBookIds.length > 0) {
-        options?.onMatchedBookIds?.(counts.matchedBookIds);
-      }
-      return formatOutcome(
-        counts.matchedBookCount,
-        counts.stagedBookCount,
-        remapped.skippedBookCount,
-        restoredPositionBookIds.size,
-        counts.restoredBooks,
+      const counts = partitionRestoredNotesBooks(
+        remapped.backup,
+        existing,
+        activeBookIds,
+        hasSavedNotesInPreferences,
+        restoredPositionBookIds,
       );
-    }
-    const now = new Date().toISOString();
-    const preferenceTasks: capTask[] = [];
-    const updateEntries = [...updates];
-    for (let offset = 0; offset < updateEntries.length; offset += 200) {
-      const chunk = updateEntries.slice(offset, offset + 200);
-      preferenceTasks.push({
-        statement: `INSERT INTO preferences (key,value,updated_at)
-          VALUES ${chunk.map(() => '(?,?,?)').join(', ')}
-          ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-        values: chunk.map(([key, value]) => [key, value, now]).flat(),
-      });
-    }
-    const studyStorageEnabled =
-      ((await db.getVersion()).version ?? 0) >= STUDY_STORAGE_MIGRATION_VERSION;
-    if (!isEpochActive()) return emptyResult;
-    const studyTasks =
-      studyStorageEnabled && updates.size > 0
-        ? buildReaderStudyPreferenceTasks(updates, previousStoredValues, now, activeBookIds)
-        : [];
-    if (
-      !(await runChunkedNativeStatementSet(
-        db,
-        [...preferenceTasks, ...studyTasks, ...readingStateTasks],
-        isEpochActive,
-      ))
-    ) {
-      return emptyResult;
-    }
-
-    for (const [key, updatedValue] of updates) {
-      const snapshotRevision = pendingSnapshot.get(key);
-      const currentPending = pendingNativePreferences.get(key);
-      if (
-        snapshotRevision !== undefined &&
-        currentPending &&
-        currentPending.revision === snapshotRevision
-      ) {
-        currentPending.value = updatedValue;
-      }
-    }
-    if (counts.matchedBookIds.length > 0) {
-      options?.onMatchedBookIds?.(counts.matchedBookIds);
-    }
-    return formatOutcome(
-      counts.matchedBookCount,
-      counts.stagedBookCount,
-      remapped.skippedBookCount,
-      restoredPositionBookIds.size,
-      counts.restoredBooks,
-    );
+      return {
+        updates,
+        extraTasks: readingStateTasks,
+        result: formatOutcome(
+          counts.matchedBookCount,
+          counts.stagedBookCount,
+          remapped.skippedBookCount,
+          restoredPositionBookIds.size,
+          counts.restoredBooks,
+        ),
+        afterCommit: () => {
+          if (counts.matchedBookIds.length > 0) {
+            options?.onMatchedBookIds?.(counts.matchedBookIds);
+          }
+        },
+      };
+    },
+    buildStudyTasks: (_db, updates, previousStoredValues, now, { activeBookIds }) =>
+      buildReaderStudyPreferenceTasks(updates, previousStoredValues, now, activeBookIds),
   });
 }
 
