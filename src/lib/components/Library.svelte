@@ -109,6 +109,7 @@
     getPreferencesByPrefix,
     getSeriesSyncState,
     getServer,
+    getStagedReadingNotes,
     getSyncStatus,
     restoreReadingNotesBackupForCatalog,
     acceptRemoteProgress,
@@ -11684,11 +11685,12 @@
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const { candidateReadingNoteBookIds, collectLibraryReadingNotes } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
-    const [preferences, readingStates] = await Promise.all([
+    const [preferences, readingStates, stagedNotes] = await Promise.all([
       getPreferencesByPrefix(
         readingNotePreferencePrefixesForServer(session.serverId, READING_NOTE_PREFERENCE_PREFIXES),
       ),
       getReadingStatesForServer(session.serverId).catch(() => new SvelteMap<string, never>()),
+      getStagedReadingNotes(session.serverId).catch(() => []),
     ]);
     if (!isCurrentNotesBackupSettingsSession(session)) return null;
     const candidateIds = new SvelteSet<string>(
@@ -11697,7 +11699,7 @@
     for (const bookId of readingStates.keys()) {
       candidateIds.add(bookId);
     }
-    if (candidateIds.size === 0) return [];
+    if (candidateIds.size === 0 && stagedNotes.length === 0) return [];
     const hydratedById = new SvelteMap<string, BookNoteMetadata>();
     if (!localAccessBlocked) {
       for (const source of [seededBooks, books]) {
@@ -11721,6 +11723,7 @@
       [...hydratedById.values()],
       session.serverId,
       readingStates,
+      stagedNotes,
     );
   }
 
@@ -11729,7 +11732,7 @@
     session: NotesBackupSettingsSession,
   ): Promise<void> {
     try {
-      const [preferences, readingStates] = await Promise.all([
+      const [preferences, readingStates, stagedNotes] = await Promise.all([
         getPreferencesByPrefix(
           readingNotePreferencePrefixesForServer(
             session.serverId,
@@ -11737,16 +11740,17 @@
           ),
         ),
         getReadingStatesForServer(session.serverId).catch(() => new SvelteMap()),
+        getStagedReadingNotes(session.serverId).catch(() => []),
       ]);
       if (
         destroyed ||
         libraryConfirm?.id !== confirmId ||
         libraryConfirm.kind !== 'delete-server' ||
-        (preferences.size === 0 && readingStates.size === 0)
+        (preferences.size === 0 && readingStates.size === 0 && stagedNotes.length === 0)
       ) {
         return;
       }
-      let hasSavedNotes = readingStates.size > 0;
+      let hasSavedNotes = readingStates.size > 0 || stagedNotes.length > 0;
       if (!hasSavedNotes) {
         const { bookIdsWithSavedNotes } = await preloadNotesBackup();
         if (

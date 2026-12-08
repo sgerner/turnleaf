@@ -551,9 +551,11 @@ describe('Library Settings reading notes backup and native export', () => {
     ]);
     expect(JSON.parse(prefs.get(bookmarksPreferenceKey(syncedBook.id)) ?? '[]')).toHaveLength(1);
     expect(JSON.parse(prefs.get(bookmarksPreferenceKey(retainedBook.id)) ?? '[]')).toHaveLength(1);
-    expect(
-      JSON.parse(prefs.get(bookmarksPreferenceKey(`${rotatedId}:99:999:999`)) ?? '[]'),
-    ).toHaveLength(1);
+    expect(prefs.has(bookmarksPreferenceKey(`${rotatedId}:99:999:999`))).toBe(false);
+    const stagedAfterRestore = await actualDb.getStagedReadingNotes(rotatedId);
+    expect(stagedAfterRestore).toHaveLength(1);
+    expect(stagedAfterRestore[0]?.sourceBookId).toBe(`${rotatedId}:99:999:999`);
+    expect(JSON.parse(stagedAfterRestore[0]!.bookmarksJson)).toHaveLength(1);
 
     // Retained offline book now has local notes and immediately appears in displayableBooks!
     expect(target.textContent).toContain('The Dispossessed');
@@ -653,14 +655,18 @@ describe('Library Settings reading notes backup and native export', () => {
     });
     expect(dialog.querySelector('textarea')).toBeNull();
 
-    // Verify staged preferences exist before the book enters the catalog
+    // Verify staged notes exist in stagedReadingNotes (not preferences) before the book enters the catalog
     const stagedId = `${rotatedId}:1:100:500`;
     const stagedPrefs = await getPreferences([
       bookmarksPreferenceKey(stagedId),
       annotationsPreferenceKey(stagedId),
     ]);
-    expect(JSON.parse(stagedPrefs.get(bookmarksPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
-    expect(JSON.parse(stagedPrefs.get(annotationsPreferenceKey(stagedId)) ?? '[]')).toHaveLength(1);
+    expect(stagedPrefs.size).toBe(0);
+    const stagedRows = await actualDb.getStagedReadingNotes(rotatedId);
+    expect(stagedRows).toHaveLength(1);
+    expect(stagedRows[0]?.sourceBookId).toBe(stagedId);
+    expect(JSON.parse(stagedRows[0]!.bookmarksJson)).toHaveLength(1);
+    expect(JSON.parse(stagedRows[0]!.annotationsJson)).toHaveLength(1);
 
     // Book later enters the catalog with re-indexed Kavita IDs
     const reindexedBook: BookRecord = {
@@ -671,6 +677,7 @@ describe('Library Settings reading notes backup and native export', () => {
       fileId: 990,
     };
     await reconcileBooks(rotatedId, [reindexedBook]);
+    expect(await actualDb.getStagedReadingNotes(rotatedId)).toEqual([]);
 
     const promotedPrefs = await getPreferences([
       bookmarksPreferenceKey(reindexedBook.id),
