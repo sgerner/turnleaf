@@ -631,6 +631,205 @@ it('skips native SQLite writes and returns restoredBookCount when restoring an i
   expect(mocks.db.run).not.toHaveBeenCalled();
 });
 
+it('aborts native backup restores without writing when shouldCommit invalidates mid-restore', async () => {
+  const { restoreReadingNotesBackup, restoreReadingNotesBackupForCatalog } =
+    await import('./database');
+  const { parseReadingNotesBackup, serializeReadingNotesBackup } =
+    await import('../reader/notes-backup');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+  const bookId = 'primary:82:1406';
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId,
+          title: 'Vol 3',
+          author: 'Author',
+          series: null,
+          bookmarks: [
+            {
+              id: 'bm-1',
+              cfi: 'epubcfi(/6/2!/4/2)',
+              href: 'chapter-2.xhtml',
+              percentage: 0.25,
+              label: 'Chapter 2',
+              savedAt: '2026-01-05T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  let commitAllowed = true;
+  mocks.db.query.mockImplementation(async () => {
+    commitAllowed = false;
+    return { values: [] };
+  });
+  await expect(restoreReadingNotesBackup(backup, 'primary', () => commitAllowed)).resolves.toBe(0);
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.run).not.toHaveBeenCalled();
+
+  commitAllowed = true;
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.includes('FROM books WHERE server_id = ?')) {
+      commitAllowed = false;
+      return {
+        values: [
+          {
+            id: bookId,
+            library_id: 1,
+            series_id: 82,
+            chapter_id: 1406,
+            file_id: null,
+            file_name: 'vol3.epub',
+            title: 'Vol 3',
+            author: 'Author',
+            series: null,
+            chapter_key: null,
+          },
+        ],
+      };
+    }
+    return { values: [] };
+  });
+  await expect(
+    restoreReadingNotesBackupForCatalog(backup, 'primary', () => commitAllowed),
+  ).resolves.toEqual({
+    matchedBookCount: 0,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+  });
+  expect(mocks.executeSet).not.toHaveBeenCalled();
+  expect(mocks.db.run).not.toHaveBeenCalled();
+});
+
+it('reconciles unchanged pendingNativePreferences revisions and preserves newer concurrent revisions after native restore', async () => {
+  const { getPreferencesByPrefix, restoreReadingNotesBackup, setPreference } =
+    await import('./database');
+  const { bookmarksPreferenceKey, parseReadingNotesBackup, serializeReadingNotesBackup } =
+    await import('../reader/notes-backup');
+  await openAndClearMocks();
+  mocks.setDatabaseVersion(STUDY_STORAGE_MIGRATION_VERSION);
+
+  const bookA = 'primary:82:1406';
+  const bookB = 'primary:82:1407';
+  const keyA = bookmarksPreferenceKey(bookA);
+  const keyB = bookmarksPreferenceKey(bookB);
+
+  const localBookmarkA = {
+    id: 'bm-local-a',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-1.xhtml',
+    percentage: 0.1,
+    label: 'Local A',
+    savedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const restoredBookmarkA = {
+    id: 'bm-restored-a',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.2,
+    label: 'Restored A',
+    savedAt: '2026-01-02T00:00:00.000Z',
+  };
+  const localBookmarkB = {
+    id: 'bm-local-b',
+    cfi: 'epubcfi(/6/2!/4/2)',
+    href: 'chapter-1.xhtml',
+    percentage: 0.15,
+    label: 'Local B',
+    savedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const restoredBookmarkB = {
+    id: 'bm-restored-b',
+    cfi: 'epubcfi(/6/4!/4/2)',
+    href: 'chapter-2.xhtml',
+    percentage: 0.3,
+    label: 'Restored B',
+    savedAt: '2026-01-02T00:00:00.000Z',
+  };
+  const newerConcurrentBookmarkB = {
+    id: 'bm-concurrent-b',
+    cfi: 'epubcfi(/6/6!/4/2)',
+    href: 'chapter-3.xhtml',
+    percentage: 0.5,
+    label: 'Concurrent B',
+    savedAt: '2026-01-03T00:00:00.000Z',
+  };
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: bookA,
+          title: 'Book A',
+          author: null,
+          series: null,
+          bookmarks: [restoredBookmarkA],
+          annotations: [],
+        },
+        {
+          bookId: bookB,
+          title: 'Book B',
+          author: null,
+          series: null,
+          bookmarks: [restoredBookmarkB],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  let queuedBeforeSnapshot = false;
+  let concurrentWriteB: Promise<void> | null = null;
+  let initialWriteA: Promise<void> | null = null;
+  let initialWriteB: Promise<void> | null = null;
+  const storedPreferences = new Map<string, string>();
+
+  mocks.db.query.mockImplementation(async (statement: string) => {
+    if (statement.startsWith('SELECT key, value FROM preferences')) {
+      if (!queuedBeforeSnapshot) {
+        queuedBeforeSnapshot = true;
+        initialWriteA = setPreference(keyA, JSON.stringify([localBookmarkA]));
+        initialWriteB = setPreference(keyB, JSON.stringify([localBookmarkB]));
+      }
+      return {
+        values: [...storedPreferences.entries()].map(([key, value]) => ({ key, value })),
+      };
+    }
+    return { values: [] };
+  });
+
+  mocks.executeSet.mockImplementation(async (tasks) => {
+    for (const task of tasks) {
+      if (task.statement?.includes('INSERT INTO preferences') && Array.isArray(task.values)) {
+        for (let index = 0; index < task.values.length; index += 3) {
+          storedPreferences.set(String(task.values[index]), String(task.values[index + 1]));
+        }
+      }
+    }
+    if (!concurrentWriteB) {
+      concurrentWriteB = setPreference(keyB, JSON.stringify([newerConcurrentBookmarkB]));
+    }
+    return { changes: { changes: tasks.length } };
+  });
+
+  await expect(restoreReadingNotesBackup(backup, 'primary')).resolves.toBe(2);
+  await Promise.all([initialWriteA, initialWriteB, concurrentWriteB]);
+
+  const finalPrefs = await getPreferencesByPrefix(['readerBookmarks:primary:']);
+  const finalBookmarksA = JSON.parse(finalPrefs.get(keyA) ?? '[]') as Array<{ id: string }>;
+  const finalBookmarksB = JSON.parse(finalPrefs.get(keyB) ?? '[]') as Array<{ id: string }>;
+
+  expect(finalBookmarksA.map((item) => item.id).sort()).toEqual(['bm-local-a', 'bm-restored-a']);
+  expect(finalBookmarksB.map((item) => item.id)).toEqual(['bm-concurrent-b']);
+});
+
 it('round-trips library filter preferences through native SQLite upserts and batched reads', async () => {
   const { getPreferences, setPreference } = await import('./database');
   const stored = new Map<string, string>();
