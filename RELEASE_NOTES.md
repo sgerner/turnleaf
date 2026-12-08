@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(reader): enforce selected prose fonts with language-aware stacks
+
 ## 0.10.0
 
 - ci(release): gate APK signing with android-release environment

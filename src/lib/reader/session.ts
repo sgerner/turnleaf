@@ -1,6 +1,6 @@
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
-import { t, translate, type MessageDescriptor } from '../i18n/index.svelte';
+import { getResolvedLocale, t, translate, type MessageDescriptor } from '../i18n/index.svelte';
 
 export class ReaderMessageError extends Error {
   readonly descriptor: MessageDescriptor;
@@ -404,6 +404,7 @@ interface EpubCfiRuntime {
 type EpubCfiRuntimeConstructor = new (cfi?: string) => EpubCfiRuntime;
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
+const TURNLEAF_EXCLUDED_FONT_STYLE_ID = 'epubjs-inserted-css-turnleaf-excluded-fonts';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -727,6 +728,160 @@ const PUBLISHER_PROSE_OVERRIDE_SELECTOR = [
   buildProseOverrideSelector('li'),
   buildProseOverrideSelector('dd'),
 ].join(', ');
+
+const HEADING_FONT_SUBTREE_TAGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hgroup'] as const;
+
+const TECHNICAL_FONT_SUBTREE_TAGS = [
+  'code',
+  'pre',
+  'kbd',
+  'samp',
+  'tt',
+  'var',
+  'math',
+  'svg',
+] as const;
+
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS = [
+  ...HEADING_FONT_SUBTREE_TAGS,
+  ...TECHNICAL_FONT_SUBTREE_TAGS,
+] as const;
+
+const PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.join(', ');
+
+const TECHNICAL_FONT_SUBTREE_EXCLUSIONS = TECHNICAL_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+const PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS = PUBLISHER_EXCLUDED_FONT_SUBTREE_TAGS.map(
+  (tag) => `:not(${tag}):not(${tag} *)`,
+).join('');
+
+function buildBodyElementPathSelector(element: Element, body: Element): string | null {
+  const steps: string[] = [];
+  let current: Element | null = element;
+  while (current && current !== body) {
+    const parent: Element | null = current.parentElement;
+    if (!parent) return null;
+    let index = 1;
+    for (
+      let sibling = current.previousElementSibling;
+      sibling;
+      sibling = sibling.previousElementSibling
+    ) {
+      index += 1;
+    }
+    steps.push(`*:nth-child(${index})`);
+    current = parent;
+  }
+  if (current !== body || steps.length === 0) return null;
+  steps.reverse();
+  return `:where(body > ${steps.join(' > ')})`;
+}
+
+const PROSE_FONT_TARGET_TAGS = [
+  'p',
+  'li',
+  'dd',
+  'dt',
+  'blockquote',
+  'aside',
+  'figcaption',
+  'figure',
+  'div',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'main',
+  'nav',
+  'address',
+  'ol',
+  'ul',
+  'dl',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'td',
+  'th',
+  'caption',
+  'span',
+  'a',
+  'em',
+  'strong',
+  'i',
+  'b',
+  'u',
+  's',
+  'small',
+  'sub',
+  'sup',
+  'cite',
+  'q',
+  'dfn',
+  'abbr',
+  'mark',
+  'time',
+  'ins',
+  'del',
+  'ruby',
+  'rb',
+  'rt',
+  'rp',
+  'bdi',
+  'bdo',
+  'summary',
+  'details',
+  'label',
+] as const;
+
+const PROSE_FONT_TARGET_TAG_SET = new Set<string>(PROSE_FONT_TARGET_TAGS);
+
+const PROSE_FONT_OVERRIDE_ROOT_SELECTOR =
+  ':is(:root:not(#turnleaf-s1):not(#turnleaf-s2):not(#turnleaf-s3):not(#turnleaf-s4):not(#turnleaf-s5):not(#turnleaf-s6), :root:not(#turnleaf-s7):not(#turnleaf-s8):not(#turnleaf-s9):not(#turnleaf-s10):not(#turnleaf-s11):not(#turnleaf-s12))';
+
+const PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELECTOR} body :is(${PROSE_FONT_TARGET_TAGS.join(', ')})${PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS}`;
+
+const UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELECTOR} body :is(${PROSE_FONT_TARGET_TAGS.join(', ')}, ${HEADING_FONT_SUBTREE_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
+
+interface ExcludedPublisherFontCacheEntry {
+  family: string;
+  styleSignature: number;
+  css: string;
+}
+
+function setStyleElementDisabled(
+  style: (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null,
+  disabled: boolean,
+): void {
+  if (!style) return;
+  style.disabled = disabled;
+  if (style.sheet) {
+    style.sheet.disabled = disabled;
+  }
+}
+
+function computeAuthorStyleSignature(doc: Document): number {
+  let hash = 0x811c9dc5;
+  const sheets = doc.styleSheets;
+  if (!sheets) return hash;
+  for (let i = 0; i < sheets.length; i += 1) {
+    const sheet = sheets[i];
+    if (!sheet) continue;
+    const owner = sheet.ownerNode as Element | null;
+    if (isInternalReaderStyleElement(owner)) continue;
+    hash = fnv1aUpdateNumber(hash, sheet.disabled ? 1 : 0);
+    hash = fnv1aUpdateString(hash, sheet.media?.mediaText ?? '');
+    try {
+      hash = fnv1aUpdateNumber(hash, sheet.cssRules?.length ?? 0);
+    } catch {
+      hash = fnv1aUpdateNumber(hash, owner?.textContent?.length ?? -1);
+    }
+  }
+  return hash;
+}
 
 const AUTHOR_COLOR_PROPERTIES = new Set([
   'color',
@@ -1732,7 +1887,7 @@ function computeDocumentStyleRuleFlags(doc: Document): {
       if (!sheet) continue;
       const ownerEl = sheet.ownerNode as Element | null;
       if (ownerEl) visitedOwners.add(ownerEl);
-      if (ownerEl?.id === TURNLEAF_STYLE_ID) continue;
+      if (isInternalReaderStyleElement(ownerEl)) continue;
       if (sheet.disabled || sheet.media?.mediaText?.trim().toLowerCase() === 'not all') continue;
       visitedSheets.add(sheet);
       try {
@@ -1746,7 +1901,7 @@ function computeDocumentStyleRuleFlags(doc: Document): {
   for (let i = 0; i < styleElements.length; i += 1) {
     if (flags.hasTabIndexLayoutRules && flags.hasFocusLayoutRules) return flags;
     const styleEl = styleElements[i];
-    if (!styleEl || visitedOwners.has(styleEl) || styleEl.id === TURNLEAF_STYLE_ID) continue;
+    if (!styleEl || visitedOwners.has(styleEl) || isInternalReaderStyleElement(styleEl)) continue;
     if (
       (styleEl as HTMLStyleElement).disabled ||
       styleEl.getAttribute('media')?.trim().toLowerCase() === 'not all'
@@ -7278,6 +7433,13 @@ export class ReaderSession {
   private readonly contentsFrames = new WeakMap<Contents, Node>();
   private readonly savedLightInlineStyles = new Map<Document, Map<Element, string | null>>();
   private readonly lightSurfaceStates = new Map<Document, LightPublisherSurfaceState>();
+  private readonly excludedPublisherFontCssCache = new Map<
+    Document,
+    ExcludedPublisherFontCacheEntry
+  >();
+  private readonly excludedPublisherFontObservers = new Map<Document, MutationObserver>();
+  private readonly excludedPublisherFontDocs = new Set<Document>();
+  private readonly pendingExcludedFontLinks = new WeakSet<Element>();
   private internalLightSurfaceWriteDepth = 0;
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
@@ -7434,7 +7596,9 @@ export class ReaderSession {
     try {
       const installed = registerEpubSpineSanitizer(targetBook, this.stylesheetCache, {
         beforeSerialize: (document) => {
-          if (this.themeCss) this.applyThemeCssToDocument(document, this.themeCss);
+          if (this.themeCss) {
+            this.applyThemeCssToDocument(document, this.themeCssForDocument(document));
+          }
         },
         isAborted: () => this.destroyed,
         sanitizedDocuments: this.sanitizedDocuments,
@@ -10657,6 +10821,9 @@ export class ReaderSession {
     ])) {
       this.restoreLightPublisherSurfaces(doc);
     }
+    for (const doc of [...this.excludedPublisherFontDocs]) {
+      this.clearExcludedPublisherFontStyles(doc);
+    }
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = null;
@@ -12260,6 +12427,7 @@ export class ReaderSession {
       });
     });
 
+    this.excludedPublisherFontCssCache.delete(document);
     const cached = this.sectionTextNodeCache.get(document);
     if (cached) {
       cached.styleRevision += 1;
@@ -12657,10 +12825,14 @@ export class ReaderSession {
         const publisherStyles = this.appearance?.publisherStyles !== false;
         if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
           this.restoreLightPublisherSurfaces(document);
+          if (publisherStyles) {
+            this.syncExcludedPublisherFontStyles(document);
+          }
           return;
         }
         const nextPalette = this.resolvePalette('light');
         this.restoreLightPublisherSurfaces(document);
+        this.syncExcludedPublisherFontStyles(document);
         this.syncLightPublisherSurfaces(document, nextPalette);
       });
     };
@@ -12805,6 +12977,7 @@ export class ReaderSession {
 
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
     if (!document) return;
+    this.excludedPublisherFontCssCache.delete(document);
     this.lightSurfaceStates.get(document)?.drainMutations?.();
     this.clearLightPublisherSurfaceState(document);
     const savedStyles = this.savedLightInlineStyles.get(document);
@@ -14006,6 +14179,7 @@ export class ReaderSession {
     this.contentReadiness.get(contents)?.resolve();
     this.contentReadiness.delete(contents);
     this.restoreLightPublisherSurfaces(contents.document);
+    this.clearExcludedPublisherFontStyles(contents.document);
     const cleanups = this.contentCleanups.get(contents);
     if (cleanups) {
       this.contentCleanups.delete(contents);
@@ -17509,7 +17683,10 @@ export class ReaderSession {
         contents?.document &&
         !contents.document.getElementById(TURNLEAF_STYLE_ID)
       ) {
-        this.applyThemeCssToDocument(contents.document, this.themeCss);
+        this.applyThemeCssToDocument(
+          contents.document,
+          this.themeCssForDocument(contents.document),
+        );
       }
       this.wrapContentsColumns(contents);
       const formatted = originalFormat(contents, section, axis);
@@ -18727,6 +18904,18 @@ export class ReaderSession {
     return bySection;
   }
 
+  private resolveEffectiveLanguage(doc?: Document | null): string {
+    const docLanguage = doc
+      ? ((doc.documentElement ? readDirectElementLanguage(doc.documentElement) : null) ??
+        (doc.body ? readDirectElementLanguage(doc.body) : null))
+      : null;
+    return (
+      docLanguage ??
+      resolveBookPrimaryLanguage(this.book as unknown as EpubBookLike) ??
+      getResolvedLocale()
+    );
+  }
+
   private themeCssForDocument(
     doc: Document | null | undefined,
     fallbackCss = this.themeCss,
@@ -18737,17 +18926,28 @@ export class ReaderSession {
       : 'horizontal';
     const expectedTouchAction =
       docAxis === 'vertical' ? 'touch-action: pan-x;' : 'touch-action: pan-y;';
-    if (fallbackCss.includes(expectedTouchAction)) return fallbackCss;
     const appearance = this.appearance ?? defaultAppearance;
-    return this.buildThemeCss(appearance, this.resolvePalette(appearance.mode), docAxis);
+    const docLanguage = this.resolveEffectiveLanguage(doc);
+    const expectedFamily = getReaderFontStack(appearance.fontFamily, docLanguage);
+    const matchesFontStack = expectedFamily
+      ? fallbackCss.includes(`font-family: ${expectedFamily} !important;`)
+      : !fallbackCss.includes('font-family:');
+    if (fallbackCss.includes(expectedTouchAction) && matchesFontStack) return fallbackCss;
+    return this.buildThemeCss(
+      appearance,
+      this.resolvePalette(appearance.mode),
+      docAxis,
+      docLanguage,
+    );
   }
 
   private buildThemeCss(
     value: Appearance,
     palette: ResolvedReaderPalette,
     axis: ReaderAxis = this.appliedStageAxis,
+    language: string = this.resolveEffectiveLanguage(null),
   ): string {
-    const family = getReaderFontStack(value.fontFamily);
+    const family = getReaderFontStack(value.fontFamily, language);
     const hyphens = value.hyphenation ? 'auto' : 'none';
     const isScrolled = value.flow === 'scrolled';
     const touchAction = isScrolled ? 'pan-y' : axis === 'vertical' ? 'pan-x' : 'pan-y';
@@ -18768,9 +18968,12 @@ export class ReaderSession {
       : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
     const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
+    const proseFontOverrideSelector = value.publisherStyles
+      ? PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR
+      : UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR;
     const rules = [
       `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
-      ...(family ? [`:where(html) { font-family: ${family}; }`] : []),
+      ...(family ? [`${proseFontOverrideSelector} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
     ];
@@ -18884,6 +19087,240 @@ export class ReaderSession {
       }
       if (style.textContent !== css) {
         style.textContent = css;
+        const cached = this.sectionTextNodeCache.get(document);
+        if (cached) {
+          cached.styleRevision += 1;
+          cached.styleRuleFlags = null;
+        }
+        this.invalidateVisualIndex(document);
+      }
+    });
+    this.syncExcludedPublisherFontStyles(document);
+  }
+
+  private findHeadStyleById(
+    document: Document,
+    id: string,
+  ): (Element & { disabled?: boolean }) | null {
+    const head = document.head;
+    if (!head) return null;
+    for (let i = 0; i < head.children.length; i += 1) {
+      const child = head.children[i];
+      if (child && child.localName === 'style' && child.id === id) {
+        return child as Element & { disabled?: boolean };
+      }
+    }
+    return null;
+  }
+
+  private clearExcludedPublisherFontStyles(
+    document: Document | null | undefined,
+    invalidateCache = true,
+  ): void {
+    if (!document) return;
+    if (invalidateCache) {
+      this.excludedPublisherFontCssCache.delete(document);
+      this.excludedPublisherFontObservers.get(document)?.disconnect();
+      this.excludedPublisherFontObservers.delete(document);
+    }
+    const existing = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID);
+    if (existing) {
+      this.runInternalLightSurfaceWrite(document, () => {
+        existing.remove();
+      });
+      const cached = this.sectionTextNodeCache.get(document);
+      if (cached) {
+        cached.styleRevision += 1;
+        cached.styleRuleFlags = null;
+      }
+      this.invalidateVisualIndex(document);
+    }
+    if (invalidateCache) {
+      this.excludedPublisherFontDocs.delete(document);
+    }
+  }
+
+  private resolveExcludedPublisherFontCss(document: Document): string | null {
+    const win = document.defaultView;
+    const body = document.body;
+    if (!win || !body?.querySelectorAll) {
+      return null;
+    }
+    const candidates = body.querySelectorAll(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR);
+    if (candidates.length === 0) return '';
+    const roots: Element[] = [];
+    for (const candidate of candidates) {
+      if (candidate.parentElement?.closest(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR)) continue;
+      let hasOverriddenAncestor = false;
+      for (let anc = candidate.parentElement; anc && anc !== body; anc = anc.parentElement) {
+        if (PROSE_FONT_TARGET_TAG_SET.has(anc.localName.toLowerCase())) {
+          hasOverriddenAncestor = true;
+          break;
+        }
+      }
+      if (hasOverriddenAncestor) {
+        roots.push(candidate);
+      }
+    }
+    if (roots.length === 0) return '';
+
+    const themeStyle = this.findHeadStyleById(document, TURNLEAF_STYLE_ID) as
+      (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
+    const excludedStyle = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID) as
+      (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
+
+    const { baselineFonts, overriddenFonts } = this.runInternalLightSurfaceWrite(document, () => {
+      const prevThemeDisabled = Boolean(themeStyle?.disabled || themeStyle?.sheet?.disabled);
+      const prevExcludedDisabled = Boolean(
+        excludedStyle?.disabled || excludedStyle?.sheet?.disabled,
+      );
+      try {
+        setStyleElementDisabled(themeStyle, true);
+        setStyleElementDisabled(excludedStyle, true);
+        const baseline = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+
+        setStyleElementDisabled(themeStyle, prevThemeDisabled);
+        const overridden = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+
+        return { baselineFonts: baseline, overriddenFonts: overridden };
+      } finally {
+        setStyleElementDisabled(themeStyle, prevThemeDisabled);
+        setStyleElementDisabled(excludedStyle, prevExcludedDisabled);
+      }
+    });
+
+    const selectorsByFont = new Map<string, string[]>();
+    for (let i = 0; i < roots.length; i += 1) {
+      const baselineFont = baselineFonts[i]!;
+      const overriddenFont = overriddenFonts[i]!;
+      if (!baselineFont || baselineFont === overriddenFont) continue;
+
+      const selector = buildBodyElementPathSelector(roots[i]!, body);
+      if (!selector) continue;
+      const safeDecl = sanitizeCss(`font-family: ${baselineFont}`, document.baseURI).trim();
+      if (!safeDecl) continue;
+      const group = selectorsByFont.get(safeDecl) ?? [];
+      group.push(selector);
+      selectorsByFont.set(safeDecl, group);
+    }
+
+    if (selectorsByFont.size === 0) return '';
+    const rules: string[] = [];
+    for (const [safeDecl, selectors] of selectorsByFont) {
+      const normalizedDecl = safeDecl.endsWith(';') ? safeDecl : `${safeDecl};`;
+      rules.push(`${selectors.join(', ')} { ${normalizedDecl} }`);
+    }
+    return rules.join('\n');
+  }
+
+  private syncExcludedPublisherFontStyles(document: Document | null | undefined): void {
+    if (!document) return;
+    const appearance = this.appearance ?? defaultAppearance;
+    const family = getReaderFontStack(
+      appearance.fontFamily,
+      this.resolveEffectiveLanguage(document),
+    );
+    if (!appearance.publisherStyles || !family) {
+      this.clearExcludedPublisherFontStyles(document);
+      return;
+    }
+
+    if (
+      !this.excludedPublisherFontObservers.has(document) &&
+      typeof MutationObserver === 'function' &&
+      document.documentElement
+    ) {
+      const observer = new MutationObserver((records) => {
+        if (this.destroyed) return;
+        const body = document.body;
+        const bodyStructureChanged = records.some(
+          (record) =>
+            record.type === 'childList' &&
+            (record.target === document.documentElement ||
+              record.target === body ||
+              Boolean(body?.contains(record.target))),
+        );
+        if (!bodyStructureChanged) return;
+        this.excludedPublisherFontCssCache.delete(document);
+        const currentAppearance = this.appearance ?? defaultAppearance;
+        if (
+          currentAppearance.publisherStyles &&
+          getReaderFontStack(currentAppearance.fontFamily, this.resolveEffectiveLanguage(document))
+        ) {
+          this.syncExcludedPublisherFontStyles(document);
+        }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      this.excludedPublisherFontObservers.set(document, observer);
+    }
+
+    if (document.defaultView && typeof document.querySelectorAll === 'function') {
+      for (const link of document.querySelectorAll('link')) {
+        if (
+          !this.pendingExcludedFontLinks.has(link) &&
+          isStylesheetLink(link) &&
+          !link.disabled &&
+          (link.getAttribute('media') ?? '').trim().toLowerCase() !== 'not all' &&
+          !link.sheet
+        ) {
+          this.pendingExcludedFontLinks.add(link);
+          link.addEventListener(
+            'load',
+            () => {
+              this.pendingExcludedFontLinks.delete(link);
+              if (this.destroyed) return;
+              this.excludedPublisherFontCssCache.delete(document);
+              this.syncExcludedPublisherFontStyles(document);
+            },
+            { once: true },
+          );
+        }
+      }
+    }
+
+    const styleSignature = computeAuthorStyleSignature(document);
+    const cachedEntry = this.excludedPublisherFontCssCache.get(document);
+    let excludedCss: string;
+    if (
+      cachedEntry !== undefined &&
+      cachedEntry.family === family &&
+      cachedEntry.styleSignature === styleSignature
+    ) {
+      excludedCss = cachedEntry.css;
+    } else {
+      const resolved = this.resolveExcludedPublisherFontCss(document);
+      if (resolved === null) return;
+      excludedCss = resolved;
+      this.excludedPublisherFontCssCache.set(document, {
+        family,
+        styleSignature,
+        css: excludedCss,
+      });
+      this.excludedPublisherFontDocs.add(document);
+    }
+
+    if (!excludedCss) {
+      this.clearExcludedPublisherFontStyles(document, false);
+      return;
+    }
+
+    this.runInternalLightSurfaceWrite(document, () => {
+      const head =
+        document.head ??
+        document.documentElement?.insertBefore(
+          document.createElementNS(document.documentElement.namespaceURI, 'head'),
+          document.documentElement.firstChild,
+        );
+      if (!head) return;
+      let style = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID);
+      if (!style) {
+        style = document.createElementNS(head.namespaceURI, 'style');
+        style.id = TURNLEAF_EXCLUDED_FONT_STYLE_ID;
+        head.appendChild(style);
+      }
+      this.excludedPublisherFontDocs.add(document);
+      if (style.textContent !== excludedCss) {
+        style.textContent = excludedCss;
         const cached = this.sectionTextNodeCache.get(document);
         if (cached) {
           cached.styleRevision += 1;
