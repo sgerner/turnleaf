@@ -941,7 +941,7 @@ export const fr: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Zone d’illustration interactive',
   'reader.imageViewer.captionAriaLabel': 'Légende de l’illustration',
   'reader.imageViewer.keyboardHelp':
-    'Utilisez plus et moins ou les boutons pour zoomer, les flèches, les boutons de déplacement ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
+    'Utilisez plus et moins lorsque la zone d’illustration a le focus ou les boutons pour zoomer, les flèches, les boutons de déplacement ou le glissement pour déplacer l’image agrandie et Échap pour fermer.',
   'reader.imageViewer.illustrationAlt': 'Illustration du livre',
 
   // Book accessibility labels
