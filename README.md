@@ -227,17 +227,25 @@ installed somewhere else, set `ANDROID_HOME` or create the ignored
 Useful follow-up commands:
 
 ```bash
+npm run android:check
+npm run android:lint
+npm run android:test
 npm run android:open
 npm run android:smoke
+npm run android:journey
 npm run android:release
 ```
 
-`android:smoke` installs the debug APK as `app.turnleaf.reader.debug` and
-verifies that the app process starts on a connected emulator or USB device. The
-`.debug` application ID lets it run alongside a signed production install.
-`android:open` and `ios:open` read an optional `.env` file when present, so a
-fresh checkout does not need one. Copy `.env.example` to `.env` only when you
-need to set an Android Studio path or a remote browser-proxy origin.
+`android:check` validates the Gradle Wrapper and locked Gradle configurations,
+`android:lint` runs Android Lint, and `android:test` runs Android JVM unit
+tests. `android:smoke` installs the debug APK as `app.turnleaf.reader.debug` and
+verifies that the app process starts on a connected emulator or USB device, while
+`android:journey` runs the automated local-fixture reading journey on an
+emulator (clearing app data before each run). The `.debug` application ID lets
+debug builds run alongside a signed production install. `android:open` and
+`ios:open` read an optional `.env` file when present, so a fresh checkout does
+not need one. Copy `.env.example` to `.env` only when you need to set an Android
+Studio path or a remote browser-proxy origin.
 
 If you want to run from Android Studio, open the generated Android project after `cap sync` and use the usual emulator or device workflow.
 
@@ -280,9 +288,9 @@ Please keep changes small and direct:
 - Preserve offline-first behavior.
 - Do not add new dependencies unless they are clearly necessary.
 
-GitHub Actions runs `npm run verify`, an Android debug build, an emulator startup smoke test, dependency review, and CodeQL scanning. PRs that touch native behavior should also be verified locally on the relevant platform when possible.
+GitHub Actions runs `npm run verify`, Android Gradle lockfile/wrapper checks (`android:check`), debug build, lint, and JVM unit tests (`android:test`), an automated Android emulator reading journey (`npm run android:journey` on an API 36 `pixel_6` emulator), dependency review, and CodeQL scanning. PRs that touch native behavior should also be verified locally on the relevant platform when possible.
 
-Use [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) for the Android accessibility, network-isolation, and offline-reopen acceptance pass. CI also runs an emulator startup smoke test; that smoke test does not replace TalkBack or network-trace validation.
+Use [DEVICE_VALIDATION.md](DEVICE_VALIDATION.md) to record automated emulator results separately from the manual physical-hardware accessibility, network-isolation, and offline-reopen acceptance pass. CI runs the automated emulator reading journey (`npm run android:journey`), which does not replace manual TalkBack or hardware network-trace validation.
 
 Before opening a pull request, run:
 
