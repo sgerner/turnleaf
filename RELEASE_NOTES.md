@@ -3,6 +3,7 @@
 ## Unreleased
 
 - test(android): extend reading journey script and fixtures for CBZ, conflicts, and RTL/vertical-rl
+- fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
