@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(ci): enforce 7-day Dependabot cooldown and grouped Gradle updates
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only

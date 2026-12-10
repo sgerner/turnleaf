@@ -16,6 +16,7 @@ import {
   collectMappingEntries,
   findAndroidSigningSecretRefs,
   getEntryLine,
+  getEntryMap,
   getNodeLine,
   isMappingNode,
   isMultilineScalar,
@@ -89,6 +90,13 @@ const SHELL_PREFIX_KEYWORDS = new Set([
   '{',
 ]);
 const MAX_SHELL_NESTING_DEPTH = 8;
+const MIN_DEPENDABOT_COOLDOWN_DAYS = 7;
+const DEPENDABOT_GROUPED_ECOSYSTEMS = new Set(['npm', 'github-actions', 'gradle']);
+const DEPENDABOT_COOLDOWN_SEMVER_KEYS = [
+  'semver-major-days',
+  'semver-minor-days',
+  'semver-patch-days',
+];
 
 function getCommandBasename(token) {
   if (!token) {
@@ -2791,6 +2799,303 @@ async function isLikelyFileTarget(targetPath) {
   );
 }
 
+function parseDependabotCooldownDays(entry, aliasCtx, fallbackLine = 1) {
+  const line = getEntryLine(entry, fallbackLine);
+  const rawNode = entry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawNode || isMultilineScalar(rawNode)) {
+    return { ok: false, invalidAlias: false, days: null, line };
+  }
+
+  const { node: resolvedNode, invalidAlias } = unwrapNode(rawNode, aliasCtx);
+  if (invalidAlias) {
+    return { ok: false, invalidAlias: true, days: null, line };
+  }
+
+  if (
+    !resolvedNode ||
+    isMultilineScalar(resolvedNode) ||
+    resolvedNode.type !== 'plain' ||
+    typeof resolvedNode.value !== 'string'
+  ) {
+    return { ok: false, invalidAlias: false, days: null, line };
+  }
+
+  const trimmed = resolvedNode.value.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, invalidAlias: false, days: null, line };
+  }
+
+  const days = Number(trimmed);
+  if (!Number.isSafeInteger(days) || days < MIN_DEPENDABOT_COOLDOWN_DAYS) {
+    return { ok: false, invalidAlias: false, days, line };
+  }
+
+  return { ok: true, invalidAlias: false, days, line };
+}
+
+function groupHasWildcardPattern(groupEntry, aliasCtx) {
+  const rawGroupNode = groupEntry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawGroupNode) return false;
+  const { node: groupNode, invalidAlias } = unwrapNode(rawGroupNode, aliasCtx);
+  if (invalidAlias || !isMappingNode(groupNode)) return false;
+
+  const groupMap = getEntryMap(collectMappingEntries(groupNode, aliasCtx));
+  const patternsEntry = groupMap.get('patterns');
+  const rawPatternsNode = patternsEntry?.valueWrapper?.children?.[0] ?? null;
+  if (!rawPatternsNode) return false;
+  const { node: patternsNode, invalidAlias: invalidPatternsAlias } = unwrapNode(
+    rawPatternsNode,
+    aliasCtx,
+  );
+  if (invalidPatternsAlias || !isSequenceNode(patternsNode)) return false;
+
+  for (const seqItem of patternsNode.children ?? []) {
+    const rawItem = seqItem.children?.[0] ?? null;
+    if (!rawItem) continue;
+    const { node: itemNode, invalidAlias: invalidItemAlias } = unwrapNode(rawItem, aliasCtx);
+    if (
+      !invalidItemAlias &&
+      itemNode &&
+      INLINE_SCALAR_NODE_TYPES.has(itemNode.type) &&
+      typeof itemNode.value === 'string' &&
+      itemNode.value.trim() === '*'
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function auditDependabotConfig(content, filePath = '.github/dependabot.yml') {
+  const violations = [];
+  let ast;
+  try {
+    ast = parsers.yaml.parse(content);
+  } catch (error) {
+    const line = error?.loc?.start?.line ?? error?.position?.start?.line ?? 1;
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      checkedCount: 0,
+      violations: [
+        {
+          filePath,
+          line,
+          reason: `YAML syntax error: ${message}`,
+        },
+      ],
+    };
+  }
+
+  const documents = ast?.children ?? [];
+  if (documents.length !== 1) {
+    return {
+      checkedCount: 0,
+      violations: [
+        {
+          filePath,
+          line: 1,
+          reason: 'Dependabot config must contain a single YAML document',
+        },
+      ],
+    };
+  }
+
+  const documentNode = documents[0];
+  const aliasCtx = buildAliasContext(documentNode, filePath, violations);
+  auditDuplicateMappingKeys(documentNode, aliasCtx, filePath, violations);
+
+  const bodyNode = documentNode.children?.find((child) => child.type === 'documentBody');
+  const rawRootContent = bodyNode?.children?.[0] ?? null;
+  const { node: rootMap, invalidAlias: invalidRootAlias } = unwrapNode(rawRootContent, aliasCtx);
+  if (invalidRootAlias) {
+    return { checkedCount: 0, violations };
+  }
+  if (!isMappingNode(rootMap)) {
+    violations.push({
+      filePath,
+      line: getNodeLine(rawRootContent ?? documentNode, 1),
+      reason: 'Dependabot config must define a top-level YAML mapping',
+    });
+    return { checkedCount: 0, violations };
+  }
+
+  const rootEntries = getEntryMap(collectMappingEntries(rootMap, aliasCtx));
+  const updatesEntry = rootEntries.get('updates');
+  if (!updatesEntry) {
+    violations.push({
+      filePath,
+      line: getNodeLine(rootMap, 1),
+      reason: 'Dependabot config must define a non-empty updates list',
+    });
+    return { checkedCount: 0, violations };
+  }
+
+  const rawUpdatesNode = updatesEntry.valueWrapper?.children?.[0] ?? null;
+  const { node: updatesNode, invalidAlias: invalidUpdatesAlias } = unwrapNode(
+    rawUpdatesNode,
+    aliasCtx,
+  );
+  if (invalidUpdatesAlias) {
+    return { checkedCount: 0, violations };
+  }
+  if (!isSequenceNode(updatesNode) || (updatesNode.children?.length ?? 0) === 0) {
+    violations.push({
+      filePath,
+      line: getEntryLine(updatesEntry),
+      reason: 'Dependabot config must define a non-empty updates list',
+    });
+    return { checkedCount: 0, violations };
+  }
+
+  let checkedCount = 0;
+
+  for (const seqItem of updatesNode.children ?? []) {
+    checkedCount += 1;
+    const rawEntryNode = seqItem.children?.[0] ?? null;
+    const { node: entryNode, invalidAlias: invalidEntryAlias } = unwrapNode(rawEntryNode, aliasCtx);
+    const entryLine = getNodeLine(entryNode ?? seqItem);
+    if (invalidEntryAlias) continue;
+
+    if (!isMappingNode(entryNode)) {
+      violations.push({
+        filePath,
+        line: entryLine,
+        reason: 'Dependabot updates entry must be a YAML mapping',
+      });
+      continue;
+    }
+
+    const entryMap = getEntryMap(collectMappingEntries(entryNode, aliasCtx));
+    const ecosystemScalar = readScalarValue(entryMap.get('package-ecosystem'), aliasCtx);
+    const ecosystem = ecosystemScalar?.value?.trim() || null;
+    const ecosystemLabel = ecosystem
+      ? `Dependabot "${ecosystem}" update entry`
+      : 'Dependabot update entry';
+
+    if (!ecosystem) {
+      violations.push({
+        filePath,
+        line: entryLine,
+        reason: 'Dependabot update entry must specify package-ecosystem',
+      });
+    }
+
+    const cooldownEntry = entryMap.get('cooldown');
+    if (!cooldownEntry) {
+      violations.push({
+        filePath,
+        line: entryLine,
+        reason: `${ecosystemLabel} must configure cooldown.default-days >= ${MIN_DEPENDABOT_COOLDOWN_DAYS}`,
+      });
+    } else {
+      const cooldownLine = getEntryLine(cooldownEntry, entryLine);
+      const rawCooldownNode = cooldownEntry.valueWrapper?.children?.[0] ?? null;
+      const { node: cooldownNode, invalidAlias: invalidCooldownAlias } = unwrapNode(
+        rawCooldownNode,
+        aliasCtx,
+      );
+      if (!invalidCooldownAlias) {
+        if (!isMappingNode(cooldownNode)) {
+          violations.push({
+            filePath,
+            line: cooldownLine,
+            reason: `${ecosystemLabel} cooldown must be a YAML mapping with default-days >= ${MIN_DEPENDABOT_COOLDOWN_DAYS}`,
+          });
+        } else {
+          const cooldownMap = getEntryMap(collectMappingEntries(cooldownNode, aliasCtx));
+          const defaultDaysEntry = cooldownMap.get('default-days');
+          if (!defaultDaysEntry) {
+            violations.push({
+              filePath,
+              line: cooldownLine,
+              reason: `${ecosystemLabel} cooldown must set default-days >= ${MIN_DEPENDABOT_COOLDOWN_DAYS}`,
+            });
+          } else {
+            const parsedDays = parseDependabotCooldownDays(
+              defaultDaysEntry,
+              aliasCtx,
+              cooldownLine,
+            );
+            if (!parsedDays.ok && !parsedDays.invalidAlias) {
+              violations.push({
+                filePath,
+                line: parsedDays.line,
+                reason: `${ecosystemLabel} cooldown.default-days must be an integer >= ${MIN_DEPENDABOT_COOLDOWN_DAYS}`,
+              });
+            }
+          }
+
+          for (const semverKey of DEPENDABOT_COOLDOWN_SEMVER_KEYS) {
+            const semverEntry = cooldownMap.get(semverKey);
+            if (!semverEntry) continue;
+            const parsedSemverDays = parseDependabotCooldownDays(
+              semverEntry,
+              aliasCtx,
+              cooldownLine,
+            );
+            if (!parsedSemverDays.ok && !parsedSemverDays.invalidAlias) {
+              violations.push({
+                filePath,
+                line: parsedSemverDays.line,
+                reason: `${ecosystemLabel} cooldown.${semverKey} must be an integer >= ${MIN_DEPENDABOT_COOLDOWN_DAYS}`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (ecosystem && DEPENDABOT_GROUPED_ECOSYSTEMS.has(ecosystem)) {
+      const groupsEntry = entryMap.get('groups');
+      if (!groupsEntry) {
+        violations.push({
+          filePath,
+          line: entryLine,
+          reason: `${ecosystemLabel} must define a non-empty groups mapping`,
+        });
+      } else {
+        const groupsLine = getEntryLine(groupsEntry, entryLine);
+        const rawGroupsNode = groupsEntry.valueWrapper?.children?.[0] ?? null;
+        const { node: groupsNode, invalidAlias: invalidGroupsAlias } = unwrapNode(
+          rawGroupsNode,
+          aliasCtx,
+        );
+        if (!invalidGroupsAlias) {
+          if (!isMappingNode(groupsNode)) {
+            violations.push({
+              filePath,
+              line: groupsLine,
+              reason: `${ecosystemLabel} groups must be a non-empty YAML mapping`,
+            });
+          } else {
+            const groupEntries = collectMappingEntries(groupsNode, aliasCtx);
+            if (groupEntries.length === 0) {
+              violations.push({
+                filePath,
+                line: groupsLine,
+                reason: `${ecosystemLabel} groups must define at least one update group`,
+              });
+            } else if (
+              ecosystem === 'gradle' &&
+              !groupEntries.some((groupEntry) => groupHasWildcardPattern(groupEntry, aliasCtx))
+            ) {
+              violations.push({
+                filePath,
+                line: groupsLine,
+                reason:
+                  'Dependabot "gradle" groups must include a wildcard "*" pattern to consolidate weekly updates',
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { checkedCount, violations };
+}
+
 export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
   let resolvedWorkflowsDir;
   let resolvedCwd;
@@ -2825,8 +3130,10 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
 
   const violations = [];
   const discoveredEntries = [];
+  let auditedDirectory = false;
 
   async function discoverDirectoryEntries(targetDir) {
+    auditedDirectory = true;
     const repoWorkflowsDir = join(resolvedCwd, '.github', 'workflows');
     const repoActionsDir = join(resolvedCwd, '.github', 'actions');
 
@@ -2949,6 +3256,30 @@ export async function checkWorkflowPins({ workflowsDir, cwd } = {}) {
         queuedRealPaths.add(refManifest.realPath);
         workflowQueue.push(refManifest);
       }
+    }
+  }
+
+  if (auditedDirectory) {
+    const dependabotPath = join(resolvedCwd, '.github', 'dependabot.yml');
+    if (lstatExistsSync(dependabotPath)) {
+      const resolvedDependabot = await resolveContainedEntry(dependabotPath, {
+        resolvedCwd,
+        realCwd,
+        violations,
+        label: 'Dependabot config',
+      });
+      if (resolvedDependabot?.stats.isFile()) {
+        const dependabotDisplayPath = toDisplayPath(resolvedCwd, resolvedDependabot.filePath);
+        const dependabotContent = await readFile(resolvedDependabot.realPath, 'utf8');
+        const dependabotResult = auditDependabotConfig(dependabotContent, dependabotDisplayPath);
+        violations.push(...dependabotResult.violations);
+      }
+    } else if (!workflowsDirExplicit && cwd === undefined) {
+      violations.push({
+        filePath: '.github/dependabot.yml',
+        line: 1,
+        reason: 'missing .github/dependabot.yml configuration',
+      });
     }
   }
 
