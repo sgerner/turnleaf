@@ -53,11 +53,7 @@
     type BookRecord,
     type ServerConfig,
   } from './lib/database/database';
-  import {
-    emptyServerShelves,
-    getServerShelves,
-    type ServerShelvesSnapshot,
-  } from './lib/database/shelves';
+  import type { ServerShelvesSnapshot } from './lib/database/shelves';
   import {
     clearBootLocaleCache,
     getLocalePreference,
@@ -182,7 +178,7 @@
     credentialRef: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
-    shelves: ServerShelvesSnapshot;
+    shelves: ServerShelvesSnapshot | undefined;
     networkStatus: ConnectionStatus | null;
     networkHandoff: StartupNetworkHandoff;
   };
@@ -579,8 +575,12 @@
             : Promise.resolve(null),
           saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
           saved
-            ? getServerShelves(saved.id).catch(() => emptyServerShelves())
-            : Promise.resolve(emptyServerShelves()),
+            ? import('./lib/database/shelves')
+                .then(({ getServerShelves, emptyServerShelves }) =>
+                  getServerShelves(saved.id).catch(() => emptyServerShelves()),
+                )
+                .catch(() => undefined)
+            : Promise.resolve(undefined),
           saved ? initialStatusPromise : Promise.resolve(null),
           localePromise,
           activeViewPromise,
