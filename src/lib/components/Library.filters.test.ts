@@ -1486,7 +1486,7 @@ describe('Library filter preference persistence', () => {
       expect(target.scrollTop).toBe(120);
       expect(document.activeElement).toBe(authorInput);
 
-      // Tabbing from input to Clear closes listbox and resets draftQuery
+      // Tabbing from input to Clear keeps listbox open, preserves draftQuery, and keeps Clear mounted until activated
       authorInput.value = 'Author 01';
       flushSync(() => {
         authorInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1499,6 +1499,13 @@ describe('Library filter preference persistence', () => {
         authorInput.dispatchEvent(
           new FocusEvent('focusout', { bubbles: true, relatedTarget: clearBtn }),
         );
+      });
+      expect(authorInput.getAttribute('aria-expanded')).toBe('true');
+      expect(authorInput.value).toBe('Author 01');
+      expect(clearBtn.isConnected).toBe(true);
+
+      flushSync(() => {
+        clearBtn.click();
       });
       expect(authorInput.getAttribute('aria-expanded')).toBe('false');
       expect(authorInput.value).toBe('');

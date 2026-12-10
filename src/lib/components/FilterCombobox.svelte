@@ -32,6 +32,7 @@
 
   let wrapperElement = $state<HTMLDivElement | null>(null);
   let inputElement = $state<HTMLInputElement | null>(null);
+  let clearButtonElement = $state<HTMLButtonElement | null>(null);
   let listboxElement = $state<HTMLDivElement | null>(null);
   let uncontrolledOpen = $state(false);
   let hasTyped = $state(false);
@@ -152,24 +153,27 @@
       popupMaxHeight = null;
       return;
     }
-    updatePopupLayout();
+    updatePopupLayout({ allowStageScroll: true });
     void tick().then(() => {
-      if (isOpen) updatePopupLayout();
+      if (isOpen) updatePopupLayout({ allowStageScroll: true });
     });
     const stage = wrapperElement?.closest<HTMLElement>('.app-stage') ?? null;
     const visualViewport = window.visualViewport ?? null;
-    const handleViewportChange = (): void => {
-      updatePopupLayout();
+    const handleViewportResize = (): void => {
+      updatePopupLayout({ allowStageScroll: true });
     };
-    window.addEventListener('resize', handleViewportChange, { passive: true });
-    visualViewport?.addEventListener('resize', handleViewportChange, { passive: true });
-    visualViewport?.addEventListener('scroll', handleViewportChange, { passive: true });
-    stage?.addEventListener('scroll', handleViewportChange, { passive: true });
+    const handleViewportScroll = (): void => {
+      updatePopupLayout({ allowStageScroll: false });
+    };
+    window.addEventListener('resize', handleViewportResize, { passive: true });
+    visualViewport?.addEventListener('resize', handleViewportResize, { passive: true });
+    visualViewport?.addEventListener('scroll', handleViewportScroll, { passive: true });
+    stage?.addEventListener('scroll', handleViewportScroll, { passive: true });
     return () => {
-      window.removeEventListener('resize', handleViewportChange);
-      visualViewport?.removeEventListener('resize', handleViewportChange);
-      visualViewport?.removeEventListener('scroll', handleViewportChange);
-      stage?.removeEventListener('scroll', handleViewportChange);
+      window.removeEventListener('resize', handleViewportResize);
+      visualViewport?.removeEventListener('resize', handleViewportResize);
+      visualViewport?.removeEventListener('scroll', handleViewportScroll);
+      stage?.removeEventListener('scroll', handleViewportScroll);
     };
   });
 
@@ -179,23 +183,30 @@
     return Number.isFinite(parsed) && parsed > 0 ? parsed : 16;
   }
 
-  function updatePopupLayout(): void {
+  function updatePopupLayout(options: { allowStageScroll?: boolean } = {}): void {
     if (!inputElement || typeof window === 'undefined') {
       popupPlacement = 'bottom';
       popupMaxHeight = null;
       return;
     }
-    const inputRect = inputElement.getBoundingClientRect();
+    const allowStageScroll = options.allowStageScroll ?? false;
     const vv = window.visualViewport ?? null;
     const viewportTop = vv ? vv.offsetTop : 0;
     const viewportBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
     const stage = wrapperElement?.closest<HTMLElement>('.app-stage') ?? null;
-    const stageRect = stage?.getBoundingClientRect();
-    const hasStageBounds = Boolean(stageRect && stageRect.height > 0);
-    const boundTop = hasStageBounds ? Math.max(viewportTop, stageRect!.top) : viewportTop;
-    const boundBottom = hasStageBounds
-      ? Math.min(viewportBottom, stageRect!.bottom)
-      : viewportBottom;
+
+    const measureBounds = () => {
+      const inputRect = inputElement!.getBoundingClientRect();
+      const stageRect = stage?.getBoundingClientRect();
+      const hasStageBounds = Boolean(stageRect && stageRect.height > 0);
+      const boundTop = hasStageBounds ? Math.max(viewportTop, stageRect!.top) : viewportTop;
+      const boundBottom = hasStageBounds
+        ? Math.min(viewportBottom, stageRect!.bottom)
+        : viewportBottom;
+      return { inputRect, boundTop, boundBottom };
+    };
+
+    let { inputRect, boundTop, boundBottom } = measureBounds();
 
     if (
       boundBottom <= boundTop ||
@@ -207,16 +218,76 @@
     }
 
     const gapPx = 8;
-    const spaceBelow = Math.max(0, boundBottom - inputRect.bottom - gapPx);
-    const spaceAbove = Math.max(0, inputRect.top - boundTop - gapPx);
-    const preferredMaxPx = Math.round(readRootFontPx() * 13);
+    const rootFontPx = readRootFontPx();
+    const preferredMaxPx = Math.round(rootFontPx * 13);
+    const availableStageHeight = Math.max(0, boundBottom - boundTop);
+    const maxStagePopupPx = Math.max(0, availableStageHeight - inputRect.height - gapPx);
+    const minPopupPx = Math.floor(
+      Math.min(preferredMaxPx, Math.round(rootFontPx * 6), maxStagePopupPx),
+    );
 
-    if (spaceBelow < preferredMaxPx && spaceAbove > spaceBelow) {
+    let spaceBelow = Math.max(0, boundBottom - inputRect.bottom - gapPx);
+    let spaceAbove = Math.max(0, inputRect.top - boundTop - gapPx);
+
+    if (allowStageScroll && stage) {
+      const maxScrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight);
+      const inputClipped = inputRect.top < boundTop || inputRect.bottom > boundBottom;
+      if (maxScrollTop > 0 && (inputClipped || Math.max(spaceBelow, spaceAbove) < minPopupPx)) {
+        const targetSpace = Math.min(preferredMaxPx, maxStagePopupPx);
+        let nextScrollTop = stage.scrollTop;
+
+        if (inputRect.top < boundTop + gapPx) {
+          const revealUpDelta = Math.min(stage.scrollTop, boundTop + gapPx - inputRect.top);
+          nextScrollTop = stage.scrollTop - revealUpDelta;
+        } else if (inputRect.bottom > boundBottom - gapPx) {
+          const revealDownDelta = Math.min(
+            maxScrollTop - stage.scrollTop,
+            inputRect.bottom - (boundBottom - gapPx),
+          );
+          nextScrollTop = stage.scrollTop + revealDownDelta;
+        } else {
+          const downDelta = Math.min(
+            Math.max(0, targetSpace - spaceBelow),
+            Math.max(0, inputRect.top - (boundTop + gapPx)),
+            Math.max(0, maxScrollTop - stage.scrollTop),
+          );
+          const upDelta = Math.min(
+            Math.max(0, targetSpace - spaceAbove),
+            Math.max(0, boundBottom - gapPx - inputRect.bottom),
+            Math.max(0, stage.scrollTop),
+          );
+          const spaceBelowAfterDown = spaceBelow + downDelta;
+          const spaceAboveAfterUp = spaceAbove + upDelta;
+          if (
+            downDelta > 0 &&
+            (spaceBelowAfterDown >= minPopupPx || spaceBelowAfterDown >= spaceAboveAfterUp)
+          ) {
+            nextScrollTop = stage.scrollTop + downDelta;
+          } else if (upDelta > 0) {
+            nextScrollTop = stage.scrollTop - upDelta;
+          }
+        }
+
+        const clampedScrollTop = Math.max(0, Math.min(maxScrollTop, Math.round(nextScrollTop)));
+        if (clampedScrollTop !== stage.scrollTop) {
+          stage.scrollTop = clampedScrollTop;
+          ({ inputRect, boundTop, boundBottom } = measureBounds());
+          spaceBelow = Math.max(0, boundBottom - inputRect.bottom - gapPx);
+          spaceAbove = Math.max(0, inputRect.top - boundTop - gapPx);
+        }
+      }
+    }
+
+    if (
+      spaceBelow < preferredMaxPx &&
+      spaceAbove > spaceBelow &&
+      (spaceAbove >= minPopupPx || spaceBelow === 0)
+    ) {
       popupPlacement = 'top';
       popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceAbove));
     } else {
       popupPlacement = 'bottom';
-      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceBelow));
+      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, Math.max(spaceBelow, minPopupPx)));
     }
   }
 
@@ -401,7 +472,10 @@
     const nextTarget = event.relatedTarget;
     if (
       nextTarget instanceof Node &&
-      (nextTarget === inputElement || listboxElement?.contains(nextTarget))
+      (nextTarget === inputElement ||
+        nextTarget === clearButtonElement ||
+        clearButtonElement?.contains(nextTarget) ||
+        listboxElement?.contains(nextTarget))
     ) {
       return;
     }
@@ -439,6 +513,7 @@
     />
     {#if canClear}
       <button
+        bind:this={clearButtonElement}
         type="button"
         class="btn btn-sm absolute right-0 top-1/2 h-11 w-11 -translate-y-1/2 rounded-l-none !p-0 text-surface-800-200 hover:preset-tonal-surface"
         aria-label={t('library.clearFilterValue', { label })}
@@ -480,7 +555,7 @@
       data-combobox-popup
       data-placement={popupPlacement}
       style:max-height={popupMaxHeight !== null ? `${popupMaxHeight}px` : undefined}
-      class="preset-filled-surface-50-950 absolute inset-x-0 z-30 flex flex-col overflow-hidden rounded-xl border border-surface-300-700 shadow-xl {popupPlacement ===
+      class="preset-filled-surface-50-950 absolute inset-x-0 z-30 flex flex-col overflow-x-hidden overflow-y-auto rounded-xl border border-surface-300-700 shadow-xl {popupPlacement ===
       'top'
         ? 'bottom-full mb-1'
         : 'top-full mt-1'}"
@@ -491,7 +566,7 @@
         role="listbox"
         aria-label={label}
         hidden={!listboxExpanded}
-        class="relative min-h-0 flex-1 overflow-y-auto p-1 {popupMaxHeight === null
+        class="relative min-h-11 flex-1 overflow-y-auto p-1 {popupMaxHeight === null
           ? 'max-h-52'
           : ''}"
       >
@@ -543,10 +618,11 @@
       <p
         data-combobox-empty
         data-placement={popupPlacement}
-        class="preset-filled-surface-50-950 absolute inset-x-0 z-30 rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl {popupPlacement ===
-        'top'
-          ? 'bottom-full mb-1'
-          : 'top-full mt-1'}"
+        style:max-height={popupMaxHeight !== null ? `${popupMaxHeight}px` : undefined}
+        class="preset-filled-surface-50-950 absolute inset-x-0 z-30 overflow-y-auto rounded-xl border border-surface-300-700 px-4 py-3.5 text-sm text-surface-700-300 shadow-xl {popupMaxHeight ===
+        null
+          ? 'max-h-52'
+          : ''} {popupPlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1'}"
       >
         {t('library.filterNoMatches')}
       </p>
