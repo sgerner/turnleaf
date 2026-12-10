@@ -949,7 +949,7 @@ export const de: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
   'reader.imageViewer.captionAriaLabel': 'Abbildungsbeschreibung',
   'reader.imageViewer.keyboardHelp':
-    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
+    'Verwende Plus und Minus, wenn die Abbildungsfläche fokussiert ist, oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
   'reader.imageViewer.illustrationAlt': 'Buchabbildung',
 
   // Book accessibility labels
