@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(library): raise timeout for 10,000-book progressive sync test
 - feat(database): add schema v20 staged reading state and separate staged claims
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
