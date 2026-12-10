@@ -716,6 +716,23 @@ export const ja: PartialMessages = {
   'reader.appearance.columnsAuto': '自動',
   'reader.appearance.columnsSingle': '1段',
   'reader.appearance.columnsTwo': '2段',
+  'reader.appearance.tapZones': 'タップ領域',
+  'reader.appearance.tapZonesRightHanded': '右利き',
+  'reader.appearance.tapZonesLeftHanded': '左利き',
+  'reader.appearance.tapZonesTopBottom': '上下',
+  'reader.appearance.tapZonesDisabled': 'スワイプのみ',
+  'reader.appearance.tapZonesPreviewNext': '次へ',
+  'reader.appearance.tapZonesPreviewPrevious': '前へ',
+  'reader.appearance.tapZonesPreviewMenu': 'メニュー',
+  'reader.appearance.tapZonesPreviewSwipeHint': 'スワイプでページをめくる',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    'タップ領域プレビュー：左で前へ、中央上でメニュー、右と中央下で次へ',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    'タップ領域プレビュー：左と中央下で次へ、中央上でメニュー、右で前へ',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    'タップ領域プレビュー：上で前へ、中央でメニュー、下で次へ',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    'タップ領域プレビュー：どこをタップしてもメニュー、スワイプでページをめくる',
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',
   'reader.appearance.progressBar': '進捗バー',

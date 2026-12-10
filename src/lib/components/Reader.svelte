@@ -2652,6 +2652,24 @@
   const keyboardHelpText = $derived(
     activeDirection === 'rtl' ? t('reader.keyboardHelpRtl') : t('reader.keyboardHelp'),
   );
+  const tapZonesMirrored = $derived(
+    appearance.tapZones === 'left-handed' ? activeDirection !== 'rtl' : activeDirection === 'rtl',
+  );
+  const firstTapZoneAction = $derived<'previous' | 'next'>(
+    appearance.tapZones === 'top-bottom' ? 'previous' : tapZonesMirrored ? 'next' : 'previous',
+  );
+  const lastTapZoneAction = $derived<'previous' | 'next'>(
+    firstTapZoneAction === 'next' ? 'previous' : 'next',
+  );
+  const tapZonesPreviewAriaLabel = $derived(
+    appearance.tapZones === 'disabled'
+      ? t('reader.appearance.tapZonesPreviewDisabledAriaLabel')
+      : appearance.tapZones === 'top-bottom'
+        ? t('reader.appearance.tapZonesPreviewTopBottomAriaLabel')
+        : tapZonesMirrored
+          ? t('reader.appearance.tapZonesPreviewNextLeftAriaLabel')
+          : t('reader.appearance.tapZonesPreviewNextRightAriaLabel'),
+  );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
       minimumFractionDigits: 1,
@@ -7672,6 +7690,7 @@
         (event.clientX - shell.left) / shell.width,
         (event.clientY - shell.top) / shell.height,
         currentReadingDirection(),
+        appearance.tapZones,
       ),
     );
   }
@@ -8000,27 +8019,45 @@
 
     <nav
       class="tap-zones"
+      data-tap-zones={appearance.tapZones}
       aria-label={t('reader.pageNavigationAriaLabel')}
       inert={hasOpenReaderPanel()}
     >
-      <button
-        type="button"
-        aria-label={activeDirection === 'rtl' ? t('reader.nextPage') : t('reader.previousPage')}
-        aria-keyshortcuts={activeDirection === 'rtl' ? nextPageShortcuts : previousPageShortcuts}
-        onclick={() => turn(activeDirection === 'rtl' ? 'next' : 'previous')}
-      ></button>
-      <button
-        type="button"
-        aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
-        aria-keyshortcuts="Escape"
-        onclick={() => (controlsVisible ? hideControls() : showControls())}
-      ></button>
-      <button
-        type="button"
-        aria-label={activeDirection === 'rtl' ? t('reader.previousPage') : t('reader.nextPage')}
-        aria-keyshortcuts={activeDirection === 'rtl' ? previousPageShortcuts : nextPageShortcuts}
-        onclick={() => turn(activeDirection === 'rtl' ? 'previous' : 'next')}
-      ></button>
+      {#if appearance.tapZones === 'disabled'}
+        <button
+          type="button"
+          aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
+          aria-keyshortcuts="Escape"
+          onclick={() => (controlsVisible ? hideControls() : showControls())}
+        ></button>
+      {:else}
+        <button
+          type="button"
+          aria-label={firstTapZoneAction === 'next'
+            ? t('reader.nextPage')
+            : t('reader.previousPage')}
+          aria-keyshortcuts={firstTapZoneAction === 'next'
+            ? nextPageShortcuts
+            : previousPageShortcuts}
+          onclick={() => turn(firstTapZoneAction)}
+        ></button>
+        <button
+          type="button"
+          aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
+          aria-keyshortcuts="Escape"
+          onclick={() => (controlsVisible ? hideControls() : showControls())}
+        ></button>
+        <button
+          type="button"
+          aria-label={lastTapZoneAction === 'next'
+            ? t('reader.nextPage')
+            : t('reader.previousPage')}
+          aria-keyshortcuts={lastTapZoneAction === 'next'
+            ? nextPageShortcuts
+            : previousPageShortcuts}
+          onclick={() => turn(lastTapZoneAction)}
+        ></button>
+      {/if}
     </nav>
 
     {#if appearance.progressBar}
@@ -8853,6 +8890,84 @@
                   <option value="two">{t('reader.appearance.columnsTwo')}</option>
                 </select>
               </label>
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.tapZones')}</span>
+                <select
+                  class="select"
+                  value={appearance.tapZones}
+                  onchange={(event) =>
+                    updateAppearance({
+                      tapZones: event.currentTarget.value as Appearance['tapZones'],
+                    })}
+                >
+                  <option value="right-handed">
+                    {t('reader.appearance.tapZonesRightHanded')}
+                  </option>
+                  <option value="left-handed">
+                    {t('reader.appearance.tapZonesLeftHanded')}
+                  </option>
+                  <option value="top-bottom">
+                    {t('reader.appearance.tapZonesTopBottom')}
+                  </option>
+                  <option value="disabled">
+                    {t('reader.appearance.tapZonesDisabled')}
+                  </option>
+                </select>
+              </label>
+              <div
+                class="tap-zones-preview mt-3"
+                dir="ltr"
+                role="img"
+                data-tap-zones-preview={appearance.tapZones}
+                aria-label={tapZonesPreviewAriaLabel}
+              >
+                {#if appearance.tapZones === 'disabled'}
+                  <div class="tap-zones-preview-disabled">
+                    <span class="tap-zones-preview-label">
+                      {t('reader.appearance.tapZonesPreviewMenu')}
+                    </span>
+                    <span class="tap-zones-preview-hint">
+                      {t('reader.appearance.tapZonesPreviewSwipeHint')}
+                    </span>
+                  </div>
+                {:else if appearance.tapZones === 'top-bottom'}
+                  <div class="tap-zones-preview-vertical">
+                    <div class="tap-zones-preview-band is-previous">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.appearance.tapZonesPreviewPrevious')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-menu">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.appearance.tapZonesPreviewMenu')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-next">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.appearance.tapZonesPreviewNext')}
+                      </span>
+                    </div>
+                  </div>
+                {:else}
+                  <div class="tap-zones-preview-horizontal" class:is-mirrored={tapZonesMirrored}>
+                    <div class="tap-zones-preview-prev-strip">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.appearance.tapZonesPreviewPrevious')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-next-region">
+                      <div class="tap-zones-preview-menu-cutout">
+                        <span class="tap-zones-preview-label">
+                          {t('reader.appearance.tapZonesPreviewMenu')}
+                        </span>
+                      </div>
+                      <span class="tap-zones-preview-label tap-zones-preview-next-label">
+                        {t('reader.appearance.tapZonesPreviewNext')}
+                      </span>
+                    </div>
+                  </div>
+                {/if}
+              </div>
             {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
@@ -10590,13 +10705,167 @@
     pointer-events: none;
   }
 
-  .reader-shell[data-direction='rtl'] .tap-zones {
+  .reader-shell[data-direction='rtl'] .tap-zones[data-tap-zones='right-handed'],
+  .reader-shell:not([data-direction='rtl']) .tap-zones[data-tap-zones='left-handed'] {
     grid-template-columns: 42fr 33fr 25fr;
+  }
+
+  .tap-zones[data-tap-zones='top-bottom'] {
+    grid-template-columns: 1fr;
+    grid-template-rows: 30fr 40fr 30fr;
+  }
+
+  .tap-zones[data-tap-zones='disabled'] {
+    grid-template-columns: 1fr;
   }
 
   .tap-zones button:nth-child(2) {
     height: 65%;
     align-self: start;
+  }
+
+  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2) {
+    height: auto;
+    align-self: stretch;
+  }
+
+  .tap-zones-preview {
+    position: relative;
+    height: 7.5rem;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-container, 0.75rem);
+    border: 1px solid var(--control-border);
+    background: var(--color-surface-50-950);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .tap-zones-preview-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1rem;
+    letter-spacing: 0.01em;
+  }
+
+  .tap-zones-preview-hint {
+    font-size: 0.75rem;
+    line-height: 1rem;
+    color: var(--color-surface-600-400);
+  }
+
+  .tap-zones-preview-disabled {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    height: 100%;
+    width: 100%;
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+  }
+
+  .tap-zones-preview-vertical {
+    display: grid;
+    grid-template-rows: 30fr 40fr 30fr;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-band {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tap-zones-preview-band.is-previous {
+    background: color-mix(in oklab, var(--color-tertiary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-tertiary-800-200);
+    border-bottom: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-band.is-menu {
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+    border-bottom: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-band.is-next {
+    background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-horizontal {
+    display: flex;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored {
+    flex-direction: row-reverse;
+  }
+
+  .tap-zones-preview-prev-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28%;
+    height: 100%;
+    background: color-mix(in oklab, var(--color-tertiary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-tertiary-800-200);
+    border-right: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-prev-strip {
+    border-right: 0;
+    border-left: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-next-region {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 72%;
+    height: 100%;
+    background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-menu-cutout {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46%;
+    height: 45%;
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+    border-right: 1px solid var(--control-border);
+    border-bottom: 1px solid var(--control-border);
+    border-bottom-right-radius: 0.5rem;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-menu-cutout {
+    left: auto;
+    right: 0;
+    border-right: 0;
+    border-left: 1px solid var(--control-border);
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0.5rem;
+  }
+
+  .tap-zones-preview-next-label {
+    margin-top: 1.25rem;
+    margin-left: 1.5rem;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-next-label {
+    margin-left: 0;
+    margin-right: 1.5rem;
   }
 
   .reader-top-reveal {

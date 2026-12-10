@@ -737,6 +737,23 @@ export const de: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automatisch',
   'reader.appearance.columnsSingle': 'Eine Spalte',
   'reader.appearance.columnsTwo': 'Zwei Spalten',
+  'reader.appearance.tapZones': 'Tippzonen',
+  'reader.appearance.tapZonesRightHanded': 'Rechtshändig',
+  'reader.appearance.tapZonesLeftHanded': 'Linkshändig',
+  'reader.appearance.tapZonesTopBottom': 'Oben und unten',
+  'reader.appearance.tapZonesDisabled': 'Nur Wischen',
+  'reader.appearance.tapZonesPreviewNext': 'Weiter',
+  'reader.appearance.tapZonesPreviewPrevious': 'Zurück',
+  'reader.appearance.tapZonesPreviewMenu': 'Menü',
+  'reader.appearance.tapZonesPreviewSwipeHint': 'Zum Umblättern wischen',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    'Vorschau der Tippzonen: links für Zurück, oben mittig für Menü, rechts und unten mittig für Weiter',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    'Vorschau der Tippzonen: links und unten mittig für Weiter, oben mittig für Menü, rechts für Zurück',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    'Vorschau der Tippzonen: oben für Zurück, Mitte für Menü, unten für Weiter',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    'Vorschau der Tippzonen: überall tippen für Menü, zum Umblättern wischen',
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',

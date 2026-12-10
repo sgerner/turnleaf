@@ -2,6 +2,7 @@ export type ReadingMode = 'light' | 'dark';
 export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
 export type ReaderFlow = 'paginated' | 'scrolled';
 export type ReaderColumns = 'auto' | 'single' | 'two';
+export type ReaderTapZones = 'right-handed' | 'left-handed' | 'top-bottom' | 'disabled';
 
 const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'book',
@@ -13,6 +14,13 @@ const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
 
 const READER_COLUMNS: ReadonlySet<ReaderColumns> = new Set(['auto', 'single', 'two']);
 
+const READER_TAP_ZONES: ReadonlySet<ReaderTapZones> = new Set([
+  'right-handed',
+  'left-handed',
+  'top-bottom',
+  'disabled',
+]);
+
 export function isReaderFontFamily(value: unknown): value is ReaderFontFamily {
   return typeof value === 'string' && READER_FONT_FAMILIES.has(value as ReaderFontFamily);
 }
@@ -21,10 +29,15 @@ export function isReaderColumns(value: unknown): value is ReaderColumns {
   return typeof value === 'string' && READER_COLUMNS.has(value as ReaderColumns);
 }
 
+export function isReaderTapZones(value: unknown): value is ReaderTapZones {
+  return typeof value === 'string' && READER_TAP_ZONES.has(value as ReaderTapZones);
+}
+
 export interface Appearance {
   mode: ReadingMode;
   flow: ReaderFlow;
   columns: ReaderColumns;
+  tapZones: ReaderTapZones;
   fontFamily: ReaderFontFamily;
   fontSize: number;
   lineHeight: number;
@@ -51,6 +64,7 @@ export const defaultAppearance: Appearance = {
   mode: 'light',
   flow: 'paginated',
   columns: 'auto',
+  tapZones: 'right-handed',
   fontFamily: 'book',
   fontSize: 18,
   lineHeight: 1.55,
@@ -127,6 +141,10 @@ export function parseAppearance(value: string): Appearance {
   const columns: ReaderColumns = isReaderColumns(rawColumns)
     ? rawColumns
     : defaultAppearance.columns;
+  const rawTapZones = readOwnField(parsed, 'tapZones');
+  const tapZones: ReaderTapZones = isReaderTapZones(rawTapZones)
+    ? rawTapZones
+    : defaultAppearance.tapZones;
   const rawFontFamily = readOwnField(parsed, 'fontFamily');
   const fontFamily: Appearance['fontFamily'] = isReaderFontFamily(rawFontFamily)
     ? rawFontFamily
@@ -140,6 +158,7 @@ export function parseAppearance(value: string): Appearance {
     mode,
     flow,
     columns,
+    tapZones,
     fontFamily,
     fontSize: clampNumber(readOwnField(parsed, 'fontSize'), 14, 34, defaultAppearance.fontSize),
     lineHeight: clampNumber(

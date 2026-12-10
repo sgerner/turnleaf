@@ -645,6 +645,23 @@ export const zhHans: PartialMessages = {
   'reader.appearance.columnsAuto': '自动',
   'reader.appearance.columnsSingle': '单栏',
   'reader.appearance.columnsTwo': '双栏',
+  'reader.appearance.tapZones': '点击区域',
+  'reader.appearance.tapZonesRightHanded': '右手习惯',
+  'reader.appearance.tapZonesLeftHanded': '左手习惯',
+  'reader.appearance.tapZonesTopBottom': '上下分区',
+  'reader.appearance.tapZonesDisabled': '仅滑动翻页',
+  'reader.appearance.tapZonesPreviewNext': '下一页',
+  'reader.appearance.tapZonesPreviewPrevious': '上一页',
+  'reader.appearance.tapZonesPreviewMenu': '菜单',
+  'reader.appearance.tapZonesPreviewSwipeHint': '滑动翻页',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    '点击区域预览：左侧上一页，中上部菜单，右侧及中下部下一页',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    '点击区域预览：左侧及中下部下一页，中上部菜单，右侧上一页',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    '点击区域预览：顶部上一页，中部菜单，底部下一页',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    '点击区域预览：点击任意位置打开菜单，滑动翻页',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '断字连字符',
   'reader.appearance.progressBar': '进度条',

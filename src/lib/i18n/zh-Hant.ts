@@ -617,6 +617,23 @@ export const zhHant: PartialMessages = {
   'reader.appearance.columnsAuto': '自動',
   'reader.appearance.columnsSingle': '單欄',
   'reader.appearance.columnsTwo': '雙欄',
+  'reader.appearance.tapZones': '點擊區域',
+  'reader.appearance.tapZonesRightHanded': '右手習慣',
+  'reader.appearance.tapZonesLeftHanded': '左手習慣',
+  'reader.appearance.tapZonesTopBottom': '上下分區',
+  'reader.appearance.tapZonesDisabled': '僅滑動翻頁',
+  'reader.appearance.tapZonesPreviewNext': '下一頁',
+  'reader.appearance.tapZonesPreviewPrevious': '上一頁',
+  'reader.appearance.tapZonesPreviewMenu': '選單',
+  'reader.appearance.tapZonesPreviewSwipeHint': '滑動翻頁',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    '點擊區域預覽：左側上一頁，中上部選單，右側及中下部下一頁',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    '點擊區域預覽：左側及中下部下一頁，中上部選單，右側上一頁',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    '點擊區域預覽：頂部上一頁，中部選單，底部下一頁',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    '點擊區域預覽：點擊任意位置開啟選單，滑動翻頁',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '斷字連字號',
   'reader.appearance.progressBar': '進度條',

@@ -726,6 +726,23 @@ export const pt: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automático',
   'reader.appearance.columnsSingle': 'Uma coluna',
   'reader.appearance.columnsTwo': 'Duas colunas',
+  'reader.appearance.tapZones': 'Zonas de toque',
+  'reader.appearance.tapZonesRightHanded': 'Destro',
+  'reader.appearance.tapZonesLeftHanded': 'Canhoto',
+  'reader.appearance.tapZonesTopBottom': 'Topo e base',
+  'reader.appearance.tapZonesDisabled': 'Apenas deslizar',
+  'reader.appearance.tapZonesPreviewNext': 'Próxima',
+  'reader.appearance.tapZonesPreviewPrevious': 'Anterior',
+  'reader.appearance.tapZonesPreviewMenu': 'Menu',
+  'reader.appearance.tapZonesPreviewSwipeHint': 'Deslize para virar páginas',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    'Pré-visualização das zonas de toque: esquerda para Anterior, centro superior para Menu, direita e centro inferior para Próxima',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    'Pré-visualização das zonas de toque: esquerda e centro inferior para Próxima, centro superior para Menu, direita para Anterior',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    'Pré-visualização das zonas de toque: topo para Anterior, meio para Menu, base para Próxima',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    'Pré-visualização das zonas de toque: toque em qualquer lugar para Menu, deslize para virar páginas',
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',
   'reader.appearance.progressBar': 'Barra de progresso',

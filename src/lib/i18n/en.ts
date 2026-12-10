@@ -622,6 +622,23 @@ export const en = {
   'reader.appearance.columnsAuto': 'Automatic',
   'reader.appearance.columnsSingle': 'Single column',
   'reader.appearance.columnsTwo': 'Two columns',
+  'reader.appearance.tapZones': 'Tap zones',
+  'reader.appearance.tapZonesRightHanded': 'Right-handed',
+  'reader.appearance.tapZonesLeftHanded': 'Left-handed',
+  'reader.appearance.tapZonesTopBottom': 'Top and bottom',
+  'reader.appearance.tapZonesDisabled': 'Swipe only',
+  'reader.appearance.tapZonesPreviewNext': 'Next',
+  'reader.appearance.tapZonesPreviewPrevious': 'Previous',
+  'reader.appearance.tapZonesPreviewMenu': 'Menu',
+  'reader.appearance.tapZonesPreviewSwipeHint': 'Swipe to turn pages',
+  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+    'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
+  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+    'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
+  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+    'Tap zones preview: top for Previous, middle for Menu, bottom for Next',
+  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+    'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
