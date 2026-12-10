@@ -1077,7 +1077,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     );
     expect(outcome.matchedBookCount).toBe(2);
     expect(outcome.restoredPositionCount).toBe(1);
-    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 });
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 });
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const states = await database.getReadingStatesForServer('primary');
