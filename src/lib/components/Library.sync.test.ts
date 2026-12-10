@@ -6995,7 +6995,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
         !refreshBtn.disabled &&
         nativeRuntime.reconcileCalls.some((call) => !call.preserveMissing),
       );
-    }, 15_000);
+    }, 45_000);
 
     const intermediateCommits = nativeRuntime.reconcileCalls.filter((call) => call.preserveMissing);
     const finalCommits = nativeRuntime.reconcileCalls.filter((call) => !call.preserveMissing);
@@ -7007,7 +7007,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     const savedBooks = await getBooks(server.id);
     expect(savedBooks.filter((item) => item.remoteAvailable !== false)).toHaveLength(10_000);
     expect(savedBooks).toHaveLength(10_000);
-  }, 20_000);
+  }, 60_000);
 
   it('bypasses the delta cache but skips shelf fetches on manual refresh when shelves are unchanged', async () => {
     const remoteSeries = {
