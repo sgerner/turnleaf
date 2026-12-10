@@ -58,6 +58,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
   let loads: {
     onboarding: number;
     library: number;
+    startupRecovery: number;
     diagnosticsPanel: number;
     confirmDialog: number;
     nativeDownload: number;
@@ -80,6 +81,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     loads = {
       onboarding: 0,
       library: 0,
+      startupRecovery: 0,
       diagnosticsPanel: 0,
       confirmDialog: 0,
       nativeDownload: 0,
@@ -201,6 +203,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     vi.doMock('./lib/components/Library.svelte', async (importOriginal) => {
       loads.library += 1;
       if (libraryGate) await libraryGate;
+      return importOriginal();
+    });
+    vi.doMock('./lib/components/StartupRecovery.svelte', async (importOriginal) => {
+      loads.startupRecovery += 1;
       return importOriginal();
     });
     vi.doMock('./lib/components/DiagnosticsPanel.svelte', async (importOriginal) => {
@@ -368,6 +374,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     expect(loads).toEqual({
       onboarding: 0,
       library: 0,
+      startupRecovery: 1,
       diagnosticsPanel: 1,
       confirmDialog: 0,
       nativeDownload: 0,
@@ -414,6 +421,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     expect(loads).toEqual({
       onboarding: 2,
       library: 0,
+      startupRecovery: 1,
       diagnosticsPanel: 1,
       confirmDialog: 1,
       nativeDownload: 0,
@@ -493,6 +501,7 @@ describe('Deferred root views, download modules, and transfer errors', () => {
 
     expect(loads.onboarding).toBe(0);
     expect(loads.library).toBe(1);
+    expect(loads.startupRecovery).toBe(0);
     expect(loads.downloadSession).toBe(0);
     expect(loads.epubValidation).toBe(0);
     expect(loads.bookOpen).toBe(0);
@@ -633,9 +642,30 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       });
       expect(confirmSpy).not.toHaveBeenCalled();
       expect(dialog.textContent).not.toContain('Export backup first');
+      expect(target.querySelector<HTMLElement>('[data-setup-toolbar]')?.inert).toBe(true);
+      expect(target.querySelector<HTMLElement>('main')?.inert).toBe(true);
+      expect(dialog.closest('[inert]')).toBeNull();
+
+      // Canceling restores inert state and returns focus to the Reset local data trigger
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+        .find((btn) => btn.textContent?.trim() === 'Cancel')!
+        .click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[role="alertdialog"]')).toBeNull();
+        expect(target.querySelector<HTMLElement>('[data-setup-toolbar]')?.inert).toBe(false);
+        expect(target.querySelector<HTMLElement>('main')?.inert).toBe(false);
+        expect(document.activeElement).toBe(resetTriggerAfterInline);
+      });
+
+      resetTriggerAfterInline.click();
+      const reopenedDialog = await vi.waitFor(() => {
+        const el = target.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
 
       getServerImpl = async () => null;
-      Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+      Array.from(reopenedDialog.querySelectorAll<HTMLButtonElement>('button'))
         .find((btn) => btn.textContent?.trim() === 'Reset local data')!
         .click();
 
