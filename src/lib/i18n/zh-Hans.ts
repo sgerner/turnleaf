@@ -237,8 +237,13 @@ export const zhHans: PartialMessages = {
   'library.filtersAriaLabel': '书库筛选',
   'library.downloadedShort': '已下载',
   'library.downloadedOnly': '仅已下载',
-  'library.hideDoneShort': '隐藏已读',
-  'library.hideCompleted': '隐藏已读完',
+  'library.readingStatus': '阅读状态',
+  'library.chipReadingStatus': '状态：{status}',
+  'library.readingStatusNotCompleted': '未读完',
+  'library.readingStatusAll': '全部',
+  'library.readingStatusUnread': '未读',
+  'library.readingStatusInProgress': '阅读中',
+  'library.readingStatusCompleted': '已读完',
   'library.showFilters': '显示书库筛选',
   'library.hideFilters': '隐藏书库筛选',
   'library.moreFiltersTooltip': '更多筛选与排序',
@@ -426,21 +431,21 @@ export const zhHans: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '将《{title}》标记为已读？',
   'library.confirm.markDoneReplaceProgressHideOn':
-    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneReplaceProgressHideOff':
-    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.removePermanentTitle': '永久移除《{title}》？',
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
@@ -835,7 +840,7 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
   'reader.imageViewer.captionAriaLabel': '插图说明',
   'reader.imageViewer.keyboardHelp':
-    '使用加减键或工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
+    '插图画布获得焦点时可使用加减键，或使用工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
   'reader.imageViewer.illustrationAlt': '书籍插图',
 
   // Book accessibility labels
