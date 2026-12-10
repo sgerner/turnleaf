@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.11.0
+
 - fix(library): cap FilterCombobox height to measured space on roomier side
 - perf(downloads): use bounded range reads for conflict TOC
 - fix(a11y): use native button text with aria-describedby for Continue reading
