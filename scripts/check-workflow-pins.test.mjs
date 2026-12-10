@@ -63,11 +63,9 @@ describe('workflow SHA pin verification', () => {
     expect(codeqlWorkflow).toContain(wrapperValidationPin);
     expect(releaseWorkflow).toContain(wrapperValidationPin);
 
+    expect(ciWorkflow).toContain('run: npm run android:verify');
     expect(ciWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
-      ciWorkflow.indexOf('run: npm run android:check'),
-    );
-    expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
-      ciWorkflow.indexOf('run: npm run android:debug'),
+      ciWorkflow.indexOf('run: npm run android:verify'),
     );
     const codeqlAndroidCheckStep = 'run: npm run android:check -- --no-daemon';
     const codeqlInitStep = '- name: Initialize CodeQL';

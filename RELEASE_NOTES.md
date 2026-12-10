@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
