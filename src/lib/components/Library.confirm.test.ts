@@ -298,7 +298,7 @@ describe('Library destructive action confirmations', () => {
     expect(dialog?.closest('[inert]')).toBeNull();
     expect(dialog?.textContent).toContain('Mark “The Left Hand of Darkness” as read?');
     expect(dialog?.textContent).toContain('40% complete');
-    expect(dialog?.textContent).toContain('Hide completed is active');
+    expect(dialog?.textContent).toContain('will be hidden from the current library view');
     expect(onOverlayActiveChange).not.toHaveBeenCalledWith(false);
 
     // Progress has NOT been overwritten yet
@@ -346,11 +346,12 @@ describe('Library destructive action confirmations', () => {
     expect(onOverlayActiveChange).toHaveBeenLastCalledWith(false);
     expect(document.activeElement?.id).toBe('library-results');
 
-    const hideCompletedButton = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
-      (button) => button.textContent?.includes('Hide completed'),
+    const readingStatusSelect = host.querySelector<HTMLSelectElement>(
+      '#library-reading-status-filter',
     );
-    expect(hideCompletedButton).toBeDefined();
-    hideCompletedButton!.click();
+    expect(readingStatusSelect).not.toBeNull();
+    readingStatusSelect!.value = 'all';
+    readingStatusSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     await flushUi();
 
     const updatedCatalogBook = mockOpenBookLabel.mock.calls
@@ -618,7 +619,8 @@ describe('Library destructive action confirmations', () => {
 
     const dialog = host.querySelector<HTMLElement>('[role="alertdialog"]');
     expect(dialog).not.toBeNull();
-    expect(dialog?.textContent).not.toContain('Hide completed is active');
+    expect(dialog?.textContent).not.toContain('will be hidden from the current library view');
+    expect(dialog?.textContent).toContain('will remain visible in your library');
 
     const confirmMarkRead = Array.from(dialog!.querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Mark as read',

@@ -173,8 +173,13 @@ export const en = {
   'library.filtersAriaLabel': 'Library filters',
   'library.downloadedShort': 'Downloaded',
   'library.downloadedOnly': 'Downloaded Only',
-  'library.hideDoneShort': 'Hide done',
-  'library.hideCompleted': 'Hide completed',
+  'library.readingStatus': 'Reading status',
+  'library.chipReadingStatus': 'Status: {status}',
+  'library.readingStatusNotCompleted': 'Not completed',
+  'library.readingStatusAll': 'All',
+  'library.readingStatusUnread': 'Unread',
+  'library.readingStatusInProgress': 'In progress',
+  'library.readingStatusCompleted': 'Completed',
   'library.showFilters': 'Show library filters',
   'library.hideFilters': 'Hide library filters',
   'library.moreFiltersTooltip': 'More filters and sorting',
@@ -193,15 +198,10 @@ export const en = {
   'library.shelfAll': 'All books',
   'library.shelfWantToRead': 'Want to Read',
   'library.shelfHighlights': 'Highlights',
-  'library.highlightsSearchLabel': 'Search highlights and notes',
   'library.highlightsSearchPlaceholder': 'Search highlights and notes',
   'library.highlightsFiltersAriaLabel': 'Highlight filters',
   'library.highlightsBookFilterAriaLabel': 'Filter highlights by book',
-  'library.highlightsAllBooks': 'All books',
   'library.highlightsWithNotes': 'With notes',
-  'library.highlightsExportMarkdown': 'Export Markdown',
-  'library.highlightsClearFiltersAriaLabel': 'Clear highlight filters',
-  'library.highlightsSectionAriaLabel': 'Highlights',
   'library.highlightsCount': '{visible} of {total} highlights',
   'library.loadingHighlights': 'Loading highlights…',
   'library.highlightsLoadFailed': 'Could not load saved highlights.',
@@ -409,21 +409,21 @@ export const en = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. This book will remain visible in your library.',
   'library.confirm.removePermanentTitle': 'Remove “{title}” permanently?',
   'library.confirm.removePermanentBody':
     'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
@@ -848,7 +848,7 @@ export const en = {
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.captionAriaLabel': 'Illustration caption',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus when the illustration canvas has focus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels

@@ -1,5 +1,6 @@
 import type { BookRecord } from '../database/database';
 import { usableSequenceNumber } from '../kavita/normalization';
+import { hasReadingProgress, isBookCompleted } from './reading-status';
 import { compareBooksInSeries, sortLibraryBooks } from './series-metadata';
 
 export type ContinueReadingSource = 'in-progress' | 'next-part' | 'next-volume' | 'reading-list';
@@ -22,22 +23,6 @@ export interface ContinueReadingSelection {
 
 function isAvailable(book: BookRecord, offline: boolean): boolean {
   return Boolean(book.downloadPath) || (!offline && book.remoteAvailable !== false);
-}
-
-function hasReadingProgress(book: BookRecord): boolean {
-  return (
-    book.pagesRead > 0 ||
-    Boolean(book.hasActiveLocator) ||
-    (typeof book.localPercentage === 'number' && book.localPercentage > 0)
-  );
-}
-
-function isBookCompleted(book: BookRecord): boolean {
-  return (
-    book.pages > 0 &&
-    book.pagesRead >= book.pages &&
-    !(book.pages === 1 && Boolean(book.hasActiveLocator))
-  );
 }
 
 function isMembershipMap(
