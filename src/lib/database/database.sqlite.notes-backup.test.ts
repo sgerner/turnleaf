@@ -1077,7 +1077,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     );
     expect(outcome.matchedBookCount).toBe(2);
     expect(outcome.restoredPositionCount).toBe(1);
-    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 19 });
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 });
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const states = await database.getReadingStatesForServer('primary');
@@ -1930,5 +1930,345 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     expect(await database.getReadingState(orphanMismatchBook.id)).toEqual(
       mismatchStateBeforeConfirm,
     );
+  });
+
+  it('migrates v19 to v20 idempotently with PRAGMA foreign_keys = ON and cascades staged reading_state_json on server deletion', async () => {
+    vi.resetModules();
+    const { DatabaseSync } = await import('node:sqlite');
+    const { migrations, V19_MIGRATION_VERSION, V20_MIGRATION_VERSION } = await import('./schema');
+    const { createSqliteTestAdapter } = await import('./fixtures/sqlite-test-adapter');
+    const { migrateDatabase } = await import('./database');
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON;');
+      for (const migration of migrations) {
+        if (migration.version > V19_MIGRATION_VERSION) break;
+        db.exec(migration.statements);
+        db.exec(`PRAGMA user_version = ${migration.version};`);
+      }
+      db.prepare(
+        `INSERT INTO server_config (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(
+        'srv-v19',
+        'V19 Server',
+        'https://v19.example',
+        'cred-v19',
+        '0.8.8',
+        '2026-11-01T00:00:00.000Z',
+      );
+      db.prepare(
+        `INSERT INTO staged_reading_notes (
+           staged_id, server_id, source_book_id, title, bookmarks_json, annotations_json, updated_at
+         ) VALUES (?, ?, ?, ?, '[]', '[]', ?)`,
+      ).run(
+        'staged-v19',
+        'srv-v19',
+        'srv-v19:1:10',
+        'Existing V19 Staged',
+        '2026-11-01T00:00:00.000Z',
+      );
+
+      const adapter = createSqliteTestAdapter(db);
+      await migrateDatabase(adapter);
+      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
+
+      const columns = (
+        db.prepare("PRAGMA table_info('staged_reading_notes')").all() as Array<{ name: string }>
+      ).map((col) => col.name);
+      expect(columns).toContain('reading_state_json');
+
+      // Re-running migration from v19 when reading_state_json already exists must be idempotent
+      db.exec(`PRAGMA user_version = ${V19_MIGRATION_VERSION};`);
+      await migrateDatabase(adapter);
+      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
+
+      // Store reading_state_json and verify ON DELETE CASCADE on server_config deletion
+      db.prepare('UPDATE staged_reading_notes SET reading_state_json = ? WHERE staged_id = ?').run(
+        JSON.stringify({
+          cfi: 'epubcfi(/6/4!/4/2)',
+          xpath: '/body/p[4]',
+          percentage: 0.35,
+          localUpdatedAt: '2026-11-15T00:00:00.000Z',
+        }),
+        'staged-v19',
+      );
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+
+      db.prepare('DELETE FROM server_config WHERE id = ?').run('srv-v19');
+      expect(db.prepare('SELECT * FROM staged_reading_notes').all()).toEqual([]);
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('stages position-only and note-plus-position backup entries, exports them, merges newest timestamps, and promotes across progressive batches + final sweep when all server IDs change', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+    const { collectLibraryReadingNotes } = await import('../reader/notes-backup');
+
+    await database.saveServer(testServer);
+    const serverId = testServer.id;
+
+    // Restore backup before catalog sync with 1 position-only book and 1 note-plus-position book
+    const initialBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: `${serverId}:10:100:1000`,
+            title: 'Dune',
+            author: 'Frank Herbert',
+            series: 'Dune Chronicles',
+            chapterKey: 'number:1',
+            fileName: 'dune.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/6!/4/10/1:0)',
+              xpath: '/body/p[10]',
+              percentage: 0.33,
+              chapterLabel: 'Book One',
+              localUpdatedAt: '2026-11-10T10:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: `${serverId}:20:200:2000`,
+            title: 'Hyperion',
+            author: 'Dan Simmons',
+            series: 'Hyperion Cantos',
+            chapterKey: 'number:1',
+            fileName: 'hyperion.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/8!/4/14/1:0)',
+              xpath: '/body/p[14]',
+              percentage: 0.55,
+              chapterLabel: 'The Priest Tale',
+              localUpdatedAt: '2026-11-12T12:00:00.000Z',
+            },
+            bookmarks: [
+              {
+                id: 'bm-hyp-1',
+                cfi: 'epubcfi(/6/8!/4/2)',
+                href: 'ch1.xhtml',
+                percentage: 0.2,
+                label: 'Shrike',
+                savedAt: '2026-11-11T09:00:00.000Z',
+              },
+            ],
+            annotations: [
+              {
+                id: 'ann-hyp-1',
+                cfi: 'epubcfi(/6/8!/4/4)',
+                excerpt: 'Time Tombs',
+                note: 'Key plot detail',
+                createdAt: '2026-11-11T09:30:00.000Z',
+              },
+            ],
+          },
+        ],
+        'f'.repeat(64),
+      ),
+    );
+
+    const firstOutcome = await database.restoreReadingNotesBackupForCatalog(
+      initialBackup,
+      serverId,
+      () => true,
+      { stageUnmatchedBooks: true, includeSummary: true },
+    );
+    expect(firstOutcome.matchedBookCount).toBe(0);
+    expect(firstOutcome.stagedBookCount).toBe(2);
+    expect(firstOutcome.skippedBookCount).toBe(0);
+    expect(firstOutcome.restoredPositionCount).toBe(2);
+    expect(firstOutcome.restoredBooks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: 'Dune',
+          noteCount: 0,
+          restoredPosition: true,
+          readingPercentage: 0.33,
+          chapterLabel: 'Book One',
+          staged: true,
+        }),
+        expect.objectContaining({
+          title: 'Hyperion',
+          noteCount: 2,
+          restoredPosition: true,
+          readingPercentage: 0.55,
+          chapterLabel: 'The Priest Tale',
+          staged: true,
+        }),
+      ]),
+    );
+
+    // Re-restoring with a newer position for Dune and an older position for Hyperion merges by newest timestamp
+    const secondBackup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: `${serverId}:10:100:1000`,
+            title: 'Dune',
+            author: 'Frank Herbert',
+            series: 'Dune Chronicles',
+            chapterKey: 'number:1',
+            fileName: 'dune.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/10!/4/22/1:0)',
+              xpath: '/body/p[22]',
+              percentage: 0.62,
+              chapterLabel: 'Book Two',
+              localUpdatedAt: '2026-11-18T15:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+          {
+            bookId: `${serverId}:20:200:2000`,
+            title: 'Hyperion',
+            author: 'Dan Simmons',
+            series: 'Hyperion Cantos',
+            chapterKey: 'number:1',
+            fileName: 'hyperion.epub',
+            readingState: {
+              cfi: 'epubcfi(/6/2!/4/2/1:0)',
+              xpath: '/body/p[2]',
+              percentage: 0.1,
+              chapterLabel: 'Prologue',
+              localUpdatedAt: '2026-11-01T00:00:00.000Z',
+            },
+            bookmarks: [],
+            annotations: [],
+          },
+        ],
+        'f'.repeat(64),
+      ),
+    );
+
+    const secondOutcome = await database.restoreReadingNotesBackupForCatalog(
+      secondBackup,
+      serverId,
+      () => true,
+      { stageUnmatchedBooks: true, includeSummary: true },
+    );
+    expect(secondOutcome.stagedBookCount).toBe(2);
+    expect(secondOutcome.restoredPositionCount).toBe(1);
+
+    // Exporting while staged rows are still pending preserves both staged readingState payloads
+    const stagedBeforeSync = await database.getStagedReadingNotes(serverId);
+    expect(stagedBeforeSync).toHaveLength(2);
+    const exportedBooks = collectLibraryReadingNotes(
+      new Map(),
+      [],
+      serverId,
+      new Map(),
+      stagedBeforeSync,
+    );
+    expect(exportedBooks.find((item) => item.title === 'Dune')?.readingState).toMatchObject({
+      percentage: 0.62,
+      chapterLabel: 'Book Two',
+      localUpdatedAt: '2026-11-18T15:00:00.000Z',
+    });
+    expect(exportedBooks.find((item) => item.title === 'Hyperion')?.readingState).toMatchObject({
+      percentage: 0.55,
+      chapterLabel: 'The Priest Tale',
+      localUpdatedAt: '2026-11-12T12:00:00.000Z',
+    });
+
+    // Simulate Kavita server rebuild: all series/chapter/file IDs changed, arriving in progressive batches
+    const rebuiltDune = createTestBook({
+      id: `${serverId}:901:9101:9901`,
+      serverId,
+      seriesId: 901,
+      volumeId: 910,
+      chapterId: 9101,
+      fileId: 9901,
+      title: 'Dune',
+      author: 'Frank Herbert',
+      series: 'Dune Chronicles',
+      chapterKey: 'number:1',
+      fileName: 'dune.epub',
+      pages: 412,
+    });
+    const rebuiltHyperion = createTestBook({
+      id: `${serverId}:902:9102:9902`,
+      serverId,
+      seriesId: 902,
+      volumeId: 920,
+      chapterId: 9102,
+      fileId: 9902,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      chapterKey: 'number:1',
+      fileName: 'hyperion.epub',
+      pages: 482,
+    });
+
+    // Progressive batches insert both books with preserveMissing: true (Pass 3 skipped)
+    await database.reconcileBooks(serverId, [rebuiltDune], { preserveMissing: true });
+    await database.reconcileBooks(serverId, [rebuiltHyperion], { preserveMissing: true });
+    expect(await database.getStagedReadingNotes(serverId)).toHaveLength(2);
+
+    // Seed an older local progress + stale sync_queue row on rebuiltDune so we verify sync_queue cleanup
+    await database.saveLocalProgress(
+      rebuiltDune,
+      'epubcfi(/6/2!/4/1)',
+      '/body/p[1]',
+      0.05,
+      20,
+      'Prologue',
+    );
+    native
+      .database!.prepare('UPDATE reading_state SET local_updated_at = ? WHERE book_id = ?')
+      .run('2026-11-05T00:00:00.000Z', rebuiltDune.id);
+    expect(
+      native
+        .database!.prepare('SELECT book_id FROM sync_queue WHERE book_id = ?')
+        .all(rebuiltDune.id),
+    ).toHaveLength(1);
+
+    // Final sweep with preserveMissing: false must promote both staged rows even though both books already exist with the same IDs
+    await database.reconcileBooks(serverId, [rebuiltDune, rebuiltHyperion], {
+      preserveMissing: false,
+    });
+    expect(await database.getStagedReadingNotes(serverId)).toEqual([]);
+
+    const duneState = await database.getReadingState(rebuiltDune.id);
+    expect(duneState).toMatchObject({
+      cfi: 'epubcfi(/6/10!/4/22/1:0)',
+      xpath: '/body/p[22]',
+      percentage: 0.62,
+      chapterLabel: 'Book Two',
+      localUpdatedAt: '2026-11-18T15:00:00.000Z',
+      pendingSync: false,
+    });
+    expect(
+      native
+        .database!.prepare('SELECT book_id FROM sync_queue WHERE book_id = ?')
+        .all(rebuiltDune.id),
+    ).toEqual([]);
+
+    const hyperionState = await database.getReadingState(rebuiltHyperion.id);
+    expect(hyperionState).toMatchObject({
+      cfi: 'epubcfi(/6/8!/4/14/1:0)',
+      xpath: '/body/p[14]',
+      percentage: 0.55,
+      chapterLabel: 'The Priest Tale',
+      localUpdatedAt: '2026-11-12T12:00:00.000Z',
+      pendingSync: false,
+    });
+    const hyperionPrefs = await database.getPreferences([
+      `readerBookmarks:${rebuiltHyperion.id}`,
+      `readerAnnotations:${rebuiltHyperion.id}`,
+    ]);
+    expect(JSON.parse(hyperionPrefs.get(`readerBookmarks:${rebuiltHyperion.id}`) ?? '[]')).toEqual([
+      expect.objectContaining({ id: 'bm-hyp-1', label: 'Shrike' }),
+    ]);
+    expect(
+      JSON.parse(hyperionPrefs.get(`readerAnnotations:${rebuiltHyperion.id}`) ?? '[]'),
+    ).toEqual([expect.objectContaining({ id: 'ann-hyp-1', note: 'Key plot detail' })]);
+    expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });
