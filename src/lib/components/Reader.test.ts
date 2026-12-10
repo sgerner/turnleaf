@@ -406,6 +406,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     document.documentElement.removeAttribute('style');
     resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
+    scrollContinuousMock.mockReturnValue(true);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
         const anim = {
@@ -667,6 +668,122 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       ['scroll-page-up', { repeat: false }],
       ['scroll-page-down', { repeat: false }],
       ['scroll-page-up', { repeat: false }],
+      ['scroll-start', { repeat: false }],
+      ['scroll-end', { repeat: false }],
+    ]);
+  });
+
+  it('falls back to chapter turns on non-repeating directional scroll keys at boundaries while ignoring repeats, Home, and End', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+    scrollContinuousMock.mockReturnValue(false);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:scrolled-boundary-book',
+        bookId: 'book-scrolled-boundary',
+        title: 'Scrolled Boundary Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const iframeKeyboardHandler = openSessionMock.mock.calls[0]?.[8] as
+      ((event: KeyboardEvent) => void) | undefined;
+    expect(typeof iframeKeyboardHandler).toBe('function');
+
+    // Non-repeating forward directional keys fall back to next chapter turn
+    for (const init of [{ key: 'ArrowDown' }, { key: 'PageDown' }, { key: ' ' }]) {
+      nextSessionMock.mockClear();
+      previousSessionMock.mockClear();
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(nextSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(previousSessionMock).not.toHaveBeenCalled();
+    }
+
+    // Non-repeating backward directional keys fall back to previous chapter turn
+    for (const init of [{ key: 'ArrowUp' }, { key: 'PageUp' }, { key: ' ', shiftKey: true }]) {
+      nextSessionMock.mockClear();
+      previousSessionMock.mockClear();
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(previousSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(nextSessionMock).not.toHaveBeenCalled();
+    }
+
+    // Iframe-forwarded non-repeating directional key also falls back to chapter turn
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    const iframeArrowDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    iframeKeyboardHandler!(iframeArrowDown);
+    expect(iframeArrowDown.defaultPrevented).toBe(true);
+    await vi.waitFor(() => {
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    });
+    expect(previousSessionMock).not.toHaveBeenCalled();
+
+    // Repeated directional keys stop at chapter boundaries without turning
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    scrollContinuousMock.mockClear();
+    for (const init of [
+      { key: 'ArrowDown', repeat: true },
+      { key: 'ArrowUp', repeat: true },
+      { key: 'PageDown', repeat: true },
+      { key: 'PageUp', repeat: true },
+      { key: ' ', repeat: true },
+      { key: ' ', shiftKey: true, repeat: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
+    const iframeArrowUpRepeat = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    iframeKeyboardHandler!(iframeArrowUpRepeat);
+    expect(iframeArrowUpRepeat.defaultPrevented).toBe(true);
+
+    // Home and End remain no-ops at boundaries without changing chapters
+    for (const init of [{ key: 'Home' }, { key: 'End' }]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
+    await settle();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(scrollContinuousMock.mock.calls).toEqual([
+      ['scroll-line-down', { repeat: true }],
+      ['scroll-line-up', { repeat: true }],
+      ['scroll-page-down', { repeat: true }],
+      ['scroll-page-up', { repeat: true }],
+      ['scroll-page-down', { repeat: true }],
+      ['scroll-page-up', { repeat: true }],
+      ['scroll-line-up', { repeat: true }],
       ['scroll-start', { repeat: false }],
       ['scroll-end', { repeat: false }],
     ]);

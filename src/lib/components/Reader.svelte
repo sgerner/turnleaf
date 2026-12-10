@@ -7590,7 +7590,13 @@
       action === 'scroll-start' ||
       action === 'scroll-end'
     ) {
-      session?.scrollContinuous?.(action, { repeat: event.repeat });
+      const scrolled = session?.scrollContinuous?.(action, { repeat: event.repeat }) ?? false;
+      if (scrolled || event.repeat) return;
+      if (action === 'scroll-line-down' || action === 'scroll-page-down') {
+        void turn('next');
+      } else if (action === 'scroll-line-up' || action === 'scroll-page-up') {
+        void turn('previous');
+      }
       return;
     }
     if (event.repeat) return;
