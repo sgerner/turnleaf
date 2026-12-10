@@ -342,6 +342,10 @@ export const hi: PartialMessages = {
   'library.conflictBadge': 'टकराव',
   'library.msg.syncConflictPaused':
     'पठन टकराव के कारण सिंक रुका हुआ है। कहाँ से जारी रखना है यह चुनने के लिए टकराव की समीक्षा करें।',
+  'library.msg.conflictReviewOffline':
+    'कोई नेटवर्क कनेक्शन नहीं है। इस पठन टकराव की समीक्षा करने के लिए Kavita से कनेक्ट करें।',
+  'library.msg.conflictReviewFailed':
+    'Turnleaf इस टकराव की समीक्षा के लिए Kavita की पठन स्थिति लोड नहीं कर सका। फिर से प्रयास करें।',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'नेटवर्क कनेक्शन नहीं है। आपकी सहेजी गई लाइब्रेरी दिखाई जा रही है।',

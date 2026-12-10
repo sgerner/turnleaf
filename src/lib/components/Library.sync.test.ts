@@ -78,6 +78,8 @@ const nativeRuntime = vi.hoisted(() => ({
   enabled: false,
   inDatabase: false,
   getSyncStatusGate: null as (() => Promise<void>) | null,
+  acknowledgeConflictBaselineGate: null as (() => Promise<void>) | null,
+  acceptRemoteProgressGate: null as (() => Promise<void>) | null,
   reconcileCalls: [] as Array<{ count: number; preserveMissing: boolean }>,
   getBooksCalls: 0,
   getServerShelvesCalls: 0,
@@ -143,6 +145,20 @@ vi.mock('../database/database', async (importOriginal) => {
     return (wrapped.getSyncStatusBase as typeof actual.getSyncStatus)(serverId);
   };
   wrapped.getSyncStatusBase = wrap(actual.getSyncStatus);
+  const wrappedAcknowledgeConflictBaseline = wrap(actual.acknowledgeConflictBaseline);
+  wrapped.acknowledgeConflictBaseline = async (
+    ...args: Parameters<typeof actual.acknowledgeConflictBaseline>
+  ) => {
+    await nativeRuntime.acknowledgeConflictBaselineGate?.();
+    return wrappedAcknowledgeConflictBaseline(...args);
+  };
+  const wrappedAcceptRemoteProgress = wrap(actual.acceptRemoteProgress);
+  wrapped.acceptRemoteProgress = async (
+    ...args: Parameters<typeof actual.acceptRemoteProgress>
+  ) => {
+    await nativeRuntime.acceptRemoteProgressGate?.();
+    return wrappedAcceptRemoteProgress(...args);
+  };
   return wrapped;
 });
 
@@ -491,6 +507,7 @@ async function mountLibrary(
     apiKey?: string;
     onApiKeyChange?: (next: string) => void;
     onServerChange?: (server: ServerConfig, apiKey: string) => void;
+    registerBackHandler?: (handler: () => boolean) => () => void;
   } = {},
 ) {
   const Library = (await import('./Library.svelte')).default;
@@ -510,6 +527,7 @@ async function mountLibrary(
       onApiKeyChange: options.onApiKeyChange ?? vi.fn(),
       onServerDeleted: vi.fn(),
       onServerChange: options.onServerChange ?? vi.fn(),
+      registerBackHandler: options.registerBackHandler,
     },
   });
   mountedInstances.push(instance);
@@ -578,6 +596,8 @@ beforeEach(async () => {
   latestReaderProps = null;
   nativeRuntime.enabled = false;
   nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.acknowledgeConflictBaselineGate = null;
+  nativeRuntime.acceptRemoteProgressGate = null;
   networkConnected = true;
   useRealReader = false;
   realReaderSessionHandlers = {
@@ -670,6 +690,8 @@ afterEach(async () => {
   }
   clearDiagnostics();
   nativeRuntime.getSyncStatusGate = null;
+  nativeRuntime.acknowledgeConflictBaselineGate = null;
+  nativeRuntime.acceptRemoteProgressGate = null;
   nativeRuntime.enabled = false;
   nativeRuntime.inDatabase = false;
   resetNativeNetworkTracker();
@@ -8194,5 +8216,732 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await synced!.stay!();
     await waitForCondition(() => saveProgressCalls > saveCallsBefore);
     expect((await getSyncStatus(server.id)).conflictCount).toBe(0);
+  });
+
+  it('parks focus on the conflict dialog and locks all buttons, Escape, and Back while saving local or Kavita choices, then restores focus to book actions', async () => {
+    const heldBook: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    const remoteAhead = {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    };
+
+    const seedConflict = async () => {
+      await saveServer(server);
+      await reconcileBooks(server.id, [heldBook]);
+      await saveRemoteProgress(
+        heldBook,
+        {
+          libraryId: heldBook.libraryId,
+          seriesId: heldBook.seriesId,
+          volumeId: heldBook.volumeId,
+          chapterId: heldBook.chapterId,
+          pageNum: 10,
+          bookScrollId: '//body/p[10]',
+          lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+        },
+        null,
+      );
+      await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+      const pendingItem = (await getPendingSync(server.id))[0]!;
+      await markSyncConflictHold(
+        heldBook.id,
+        {
+          remote: remoteAhead,
+          baselinePageNum: 10,
+          baselineXpath: '//body/p[10]',
+          baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+        },
+        pendingItem.revision,
+        pendingItem.updatedAt,
+      );
+    };
+
+    await seedConflict();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(80)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(80));
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse(remoteAhead);
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        return jsonResponse({});
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const backHandlers: Array<() => boolean> = [];
+    const { target } = await mountLibrary({
+      registerBackHandler: (handler) => {
+        backHandlers.push(handler);
+        return () => {
+          const index = backHandlers.indexOf(handler);
+          if (index >= 0) backHandlers.splice(index, 1);
+        };
+      },
+    });
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+
+    // --- Part 1: Continue from this device ---
+    const reviewBtn = target.querySelector<HTMLButtonElement>('[data-review-conflict]')!;
+    reviewBtn.focus();
+    reviewBtn.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(target.querySelector('[role="dialog"]')));
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    // Persistent role="alert" region exists even before any error
+    const alertRegion = dialog.querySelector<HTMLElement>('[role="alert"]');
+    expect(alertRegion).not.toBeNull();
+    expect(alertRegion?.textContent?.trim()).toBe('');
+
+    let releaseLocalSave!: () => void;
+    nativeRuntime.acknowledgeConflictBaselineGate = () =>
+      new Promise<void>((resolve) => {
+        releaseLocalSave = resolve;
+      });
+
+    const keepLocalBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue from this device'),
+    )!;
+    keepLocalBtn.focus();
+    keepLocalBtn.click();
+    flushSync();
+
+    // Focus must stay on dialog container (never document.body) and all 4 buttons must be disabled
+    expect(document.activeElement).toBe(dialog);
+    expect(document.activeElement).not.toBe(document.body);
+    const allButtonsWhileSavingLocal = [...dialog.querySelectorAll<HTMLButtonElement>('button')];
+    expect(allButtonsWhileSavingLocal).toHaveLength(4);
+    expect(allButtonsWhileSavingLocal.every((btn) => btn.disabled)).toBe(true);
+
+    // Escape and Android Back must be ignored while saving
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(backHandlers.at(-1)?.()).toBe(true);
+    flushSync();
+    expect(target.querySelector('[role="dialog"]')).not.toBeNull();
+
+    releaseLocalSave();
+    nativeRuntime.acknowledgeConflictBaselineGate = null;
+
+    await waitForCondition(() => !target.querySelector('[role="dialog"]'));
+    await waitForCondition(() => !target.querySelector('[data-sync-conflict-banner]'));
+    const bookActionsBtn = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${heldBook.id}"] [data-book-actions]`,
+    )!;
+    await waitForCondition(() => document.activeElement === bookActionsBtn);
+    expect(document.activeElement).toBe(bookActionsBtn);
+
+    // --- Part 2: Continue from Kavita ---
+    await seedConflict();
+    // Trigger sync status refresh by clicking Refresh
+    const refreshBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh library"]',
+    );
+    refreshBtn?.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+
+    const reviewBtn2 = target.querySelector<HTMLButtonElement>('[data-review-conflict]')!;
+    reviewBtn2.focus();
+    reviewBtn2.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[role="dialog"]')));
+    const dialog2 = target.querySelector<HTMLElement>('[role="dialog"]')!;
+
+    let releaseRemoteSave!: () => void;
+    nativeRuntime.acceptRemoteProgressGate = () =>
+      new Promise<void>((resolve) => {
+        releaseRemoteSave = resolve;
+      });
+
+    const keepKavitaBtn = [...dialog2.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue from Kavita'),
+    )!;
+    keepKavitaBtn.focus();
+    keepKavitaBtn.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(releaseRemoteSave));
+    await waitForCondition(() =>
+      [...dialog2.querySelectorAll<HTMLButtonElement>('button')].every((btn) => btn.disabled),
+    );
+    expect(document.activeElement).toBe(dialog2);
+    expect(document.activeElement).not.toBe(document.body);
+    expect(keepKavitaBtn.getAttribute('aria-busy')).toBe('true');
+
+    // Escape and Android Back ignored while saving Kavita choice
+    dialog2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    expect(backHandlers.at(-1)?.()).toBe(true);
+    flushSync();
+    expect(target.querySelector('[role="dialog"]')).not.toBeNull();
+
+    releaseRemoteSave();
+    nativeRuntime.acceptRemoteProgressGate = null;
+
+    await waitForCondition(() => !target.querySelector('[role="dialog"]'));
+    await waitForCondition(() => !target.querySelector('[data-sync-conflict-banner]'));
+    const bookActionsBtn2 = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${heldBook.id}"] [data-book-actions]`,
+    )!;
+    await waitForCondition(() => document.activeElement === bookActionsBtn2);
+    expect(document.activeElement).toBe(bookActionsBtn2);
+  });
+
+  it('announces conflictError in persistent alert region and keeps focus inside dialog when local state changes before Kavita adoption', async () => {
+    const heldBook: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    const remoteAhead = {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [heldBook]);
+    await saveRemoteProgress(
+      heldBook,
+      {
+        libraryId: heldBook.libraryId,
+        seriesId: heldBook.seriesId,
+        volumeId: heldBook.volumeId,
+        chapterId: heldBook.chapterId,
+        pageNum: 10,
+        bookScrollId: '//body/p[10]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+    const pendingItem = (await getPendingSync(server.id))[0]!;
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteAhead,
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingItem.revision,
+      pendingItem.updatedAt,
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(80)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(80));
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+    target.querySelector<HTMLButtonElement>('[data-review-conflict]')!.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('[role="dialog"]')));
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    const alertRegion = dialog.querySelector<HTMLElement>('[data-conflict-error][role="alert"]')!;
+    expect(alertRegion.textContent?.trim()).toBe('');
+
+    // Mutate local progress underneath so continueFromKavita detects a changed local position
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/35)', '//body/p[35]', 0.35, 35);
+
+    const keepKavitaBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) =>
+      btn.textContent?.includes('Continue from Kavita'),
+    )!;
+    keepKavitaBtn.focus();
+    keepKavitaBtn.click();
+    flushSync();
+
+    await waitForCondition(() => (alertRegion.textContent?.trim().length ?? 0) > 0);
+    expect(alertRegion.textContent).toContain('local reading position changed');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('shows busy state, blocks duplicate clicks, announces error, and preserves trigger focus when remote conflict lookup fails or is offline', async () => {
+    const heldBook: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [heldBook]);
+    await saveRemoteProgress(
+      heldBook,
+      {
+        libraryId: heldBook.libraryId,
+        seriesId: heldBook.seriesId,
+        volumeId: heldBook.volumeId,
+        chapterId: heldBook.chapterId,
+        pageNum: 10,
+        bookScrollId: '//body/p[10]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+    const pendingItem = (await getPendingSync(server.id))[0]!;
+    // Held conflict with NO cached remote progress (remote: null in storage)
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: null as unknown as Parameters<typeof markSyncConflictHold>[1]['remote'],
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingItem.revision,
+      pendingItem.updatedAt,
+    );
+
+    let getProgressCalls = 0;
+    let releaseProgressFetch!: () => void;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(10)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(10));
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        getProgressCalls += 1;
+        if (getProgressCalls === 1) {
+          await new Promise<void>((resolve) => {
+            releaseProgressFetch = resolve;
+          });
+        }
+        return new Response('server error', { status: 500 });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+
+    const reviewBtn = target.querySelector<HTMLButtonElement>('[data-review-conflict]')!;
+    reviewBtn.focus();
+    reviewBtn.click();
+    flushSync();
+
+    await waitForCondition(() => getProgressCalls === 1);
+    expect(reviewBtn.getAttribute('aria-busy')).toBe('true');
+    expect(reviewBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(reviewBtn);
+
+    // Duplicate click while lookup is in flight must be ignored
+    reviewBtn.click();
+    flushSync();
+    expect(getProgressCalls).toBe(1);
+
+    // Network/server failure announces error in library status region and keeps focus on trigger button
+    releaseProgressFetch();
+    await waitForCondition(() => {
+      const status = target.querySelector<HTMLElement>('[data-banner="status-message"]');
+      return Boolean(status?.textContent?.includes('could not load Kavita'));
+    });
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(reviewBtn);
+
+    // Offline attempt announces offline error without calling fetch and keeps focus on trigger button
+    const callsBeforeOffline = getProgressCalls;
+    networkConnected = false;
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+    for (const listener of networkListeners) {
+      listener({ connected: false, connectionType: 'none' });
+    }
+    flushSync();
+    reviewBtn.focus();
+    reviewBtn.click();
+    flushSync();
+    await waitForCondition(() => {
+      const status = target.querySelector<HTMLElement>('[data-banner="status-message"]');
+      return Boolean(
+        status?.textContent?.includes('Connect to Kavita to review this reading conflict'),
+      );
+    });
+    expect(getProgressCalls).toBe(callsBeforeOffline);
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(reviewBtn);
+  });
+
+  it('prevents conflictDialog from mounting when Settings opens during a pending reviewHeldConflict call', async () => {
+    const heldBook: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    const remoteAhead = {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 80,
+      bookScrollId: '//body/p[80]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [heldBook]);
+    await saveRemoteProgress(
+      heldBook,
+      {
+        libraryId: heldBook.libraryId,
+        seriesId: heldBook.seriesId,
+        volumeId: heldBook.volumeId,
+        chapterId: heldBook.chapterId,
+        pageNum: 10,
+        bookScrollId: '//body/p[10]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+    const pendingItem = (await getPendingSync(server.id))[0]!;
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: null as unknown as Parameters<typeof markSyncConflictHold>[1]['remote'],
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingItem.revision,
+      pendingItem.updatedAt,
+    );
+
+    let resolveProgressFetch!: (response: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(10)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        return jsonResponse(seriesDetailPayload(10));
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return new Promise<Response>((resolve) => {
+          resolveProgressFetch = resolve;
+        });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+
+    const reviewBtn = target.querySelector<HTMLButtonElement>('[data-review-conflict]')!;
+    reviewBtn.click();
+    flushSync();
+    await waitForCondition(() => Boolean(resolveProgressFetch));
+
+    // User opens Settings while reviewHeldConflict is still fetching remote progress
+    const settingsBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open settings"]',
+    )!;
+    settingsBtn.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('#library-settings-title')));
+
+    // Now the in-flight getProgress resolves; conflictDialog MUST NOT mount
+    resolveProgressFetch(jsonResponse(remoteAhead));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    flushSync();
+
+    expect(target.querySelector('#sync-conflict-title')).toBeNull();
+    expect(target.querySelector('#library-settings-title')).not.toBeNull();
+
+    // Close Settings, start another pending reviewHeldConflict, and open Book Actions mid-flight
+    const closeSettingsBtn = target.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close settings"]',
+    )!;
+    closeSettingsBtn.click();
+    flushSync();
+    await waitForCondition(() => !target.querySelector('#library-settings-title'));
+
+    let resolveSecondFetch!: (response: Response) => void;
+    resolveProgressFetch = undefined as unknown as (response: Response) => void;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Reader/get-progress') {
+        return new Promise<Response>((resolve) => {
+          resolveSecondFetch = resolve;
+        });
+      }
+      return jsonResponse([]);
+    });
+
+    reviewBtn.click();
+    flushSync();
+    await waitForCondition(() => Boolean(resolveSecondFetch));
+
+    const bookActionsBtn = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${heldBook.id}"] [data-book-actions]`,
+    )!;
+    bookActionsBtn.click();
+    flushSync();
+    await waitForCondition(() => Boolean(target.querySelector('#book-actions-title')));
+
+    resolveSecondFetch(jsonResponse(remoteAhead));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    flushSync();
+
+    expect(target.querySelector('#sync-conflict-title')).toBeNull();
+    expect(target.querySelector('#book-actions-title')).not.toBeNull();
+  });
+
+  it('allows reviewing any conflicted book via Book Actions when multiple conflicts exist and hands off focus cleanly', async () => {
+    const bookOne: BookRecord = {
+      ...seededBook,
+      pages: 100,
+      pagesRead: 10,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    const bookTwo: BookRecord = {
+      ...seededBook,
+      id: `${server.id}:2:20`,
+      seriesId: 2,
+      volumeId: 2,
+      chapterId: 20,
+      title: 'Piranesi',
+      author: 'Susanna Clarke',
+      pages: 100,
+      pagesRead: 15,
+      downloadStatus: 'none',
+      downloadPath: null,
+    };
+    const remoteOne = {
+      libraryId: bookOne.libraryId,
+      seriesId: bookOne.seriesId,
+      volumeId: bookOne.volumeId,
+      chapterId: bookOne.chapterId,
+      pageNum: 70,
+      bookScrollId: '//body/p[70]',
+      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+    };
+    const remoteTwo = {
+      libraryId: bookTwo.libraryId,
+      seriesId: bookTwo.seriesId,
+      volumeId: bookTwo.volumeId,
+      chapterId: bookTwo.chapterId,
+      pageNum: 85,
+      bookScrollId: '//body/p[85]',
+      lastModifiedUtc: '2026-09-03T00:00:00.000Z',
+    };
+
+    await saveServer(server);
+    await reconcileBooks(server.id, [bookOne, bookTwo]);
+    await saveRemoteProgress(
+      bookOne,
+      {
+        libraryId: bookOne.libraryId,
+        seriesId: bookOne.seriesId,
+        volumeId: bookOne.volumeId,
+        chapterId: bookOne.chapterId,
+        pageNum: 10,
+        bookScrollId: '//body/p[10]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveRemoteProgress(
+      bookTwo,
+      {
+        libraryId: bookTwo.libraryId,
+        seriesId: bookTwo.seriesId,
+        volumeId: bookTwo.volumeId,
+        chapterId: bookTwo.chapterId,
+        pageNum: 15,
+        bookScrollId: '//body/p[15]',
+        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+      },
+      null,
+    );
+    await saveLocalProgress(bookOne, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+    await saveLocalProgress(bookTwo, 'epubcfi(/6/6!/4/40)', '//body/p[40]', 0.4, 40);
+    const pendingItems = await getPendingSync(server.id);
+    const pendingOne = pendingItems.find((item) => item.bookId === bookOne.id)!;
+    const pendingTwo = pendingItems.find((item) => item.bookId === bookTwo.id)!;
+    await markSyncConflictHold(
+      bookOne.id,
+      {
+        remote: remoteOne,
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingOne.revision,
+      pendingOne.updatedAt,
+    );
+    await markSyncConflictHold(
+      bookTwo.id,
+      {
+        remote: remoteTwo,
+        baselinePageNum: 15,
+        baselineXpath: '//body/p[15]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      pendingTwo.revision,
+      pendingTwo.updatedAt,
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(
+          pageNumber === 1
+            ? [
+                seriesListItem(70),
+                {
+                  ...seriesListItem(85),
+                  id: 2,
+                  name: 'Piranesi',
+                  localizedName: 'Piranesi',
+                  sortName: 'Piranesi',
+                },
+              ]
+            : [],
+        );
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        if (seriesId === 2) {
+          return jsonResponse({
+            volumes: [
+              {
+                id: 2,
+                chapters: [
+                  {
+                    id: 20,
+                    volumeId: 2,
+                    title: 'Piranesi',
+                    titleName: 'Piranesi',
+                    pages: 100,
+                    pagesRead: 85,
+                    format: 3,
+                    files: [{ id: 2, format: 3, extension: '.epub', bytes: 2048 }],
+                  },
+                ],
+              },
+            ],
+          });
+        }
+        return jsonResponse(seriesDetailPayload(70));
+      }
+      if (url.pathname === '/api/Reader/progress') {
+        return jsonResponse({});
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    expect((await getSyncStatus(server.id)).conflictCount).toBe(2);
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => Boolean(target.querySelector('[data-sync-conflict-banner]')));
+    expect(target.querySelector('[data-sync-conflict-banner]')?.textContent).toContain(
+      '2 books have reading conflicts',
+    );
+
+    // Open Book Actions on the second conflicted book (Piranesi)
+    const bookTwoActionsBtn = target.querySelector<HTMLButtonElement>(
+      `article[data-book-id="${bookTwo.id}"] [data-book-actions]`,
+    )!;
+    expect(bookTwoActionsBtn).not.toBeNull();
+    bookTwoActionsBtn.focus();
+    bookTwoActionsBtn.click();
+    flushSync();
+
+    await waitForCondition(() => Boolean(target.querySelector('#book-actions-title')));
+    const reviewConflictAction = target.querySelector<HTMLButtonElement>(
+      '[data-book-action-review-conflict]',
+    )!;
+    expect(reviewConflictAction).not.toBeNull();
+    reviewConflictAction.click();
+    flushSync();
+
+    // Book Actions closes and conflict dialog opens specifically for Piranesi
+    await waitForCondition(() => Boolean(target.querySelector('#sync-conflict-title')));
+    expect(target.querySelector('#book-actions-title')).toBeNull();
+    expect(target.querySelector('#sync-conflict-description')?.textContent).toContain('Piranesi');
+
+    // Cancel returns focus to Piranesi's [data-book-actions] button
+    const cancelBtn = [
+      ...target.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+    ].find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    cancelBtn.click();
+    flushSync();
+
+    await waitForCondition(() => !target.querySelector('#sync-conflict-title'));
+    await waitForCondition(() => document.activeElement === bookTwoActionsBtn);
+    expect(document.activeElement).toBe(bookTwoActionsBtn);
   });
 });

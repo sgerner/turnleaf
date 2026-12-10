@@ -354,6 +354,10 @@ export const ja: PartialMessages = {
   'library.conflictBadge': '競合',
   'library.msg.syncConflictPaused':
     '読書位置の競合により同期が一時停止されました。競合を確認して続きから読む位置を選択してください。',
+  'library.msg.conflictReviewOffline':
+    'ネットワーク接続がありません。この読書位置の競合を確認するにはKavitaに接続してください。',
+  'library.msg.conflictReviewFailed':
+    'この競合を確認するためにKavitaの読書位置を読み込めませんでした。もう一度お試しください。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':

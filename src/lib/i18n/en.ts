@@ -264,6 +264,10 @@ export const en = {
   'library.conflictBadge': 'Conflict',
   'library.msg.syncConflictPaused':
     'Reading conflict paused sync. Review conflict to choose where to continue.',
+  'library.msg.conflictReviewOffline':
+    'No network connection. Connect to Kavita to review this reading conflict.',
+  'library.msg.conflictReviewFailed':
+    'Turnleaf could not load Kavita’s reading position to review this conflict. Try again.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'No network connection. Showing your saved library.',

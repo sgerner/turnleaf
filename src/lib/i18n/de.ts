@@ -366,6 +366,10 @@ export const de: PartialMessages = {
   'library.conflictBadge': 'Konflikt',
   'library.msg.syncConflictPaused':
     'Lesekonflikt hat die Synchronisierung pausiert. Prüfe den Konflikt, um auszuwählen, wo du weiterlesen möchtest.',
+  'library.msg.conflictReviewOffline':
+    'Keine Netzwerkverbindung. Verbinde dich mit Kavita, um diesen Lesekonflikt zu prüfen.',
+  'library.msg.conflictReviewFailed':
+    'Turnleaf konnte die Leseposition aus Kavita nicht laden, um diesen Konflikt zu prüfen. Versuche es erneut.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved':

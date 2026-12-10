@@ -310,6 +310,9 @@ export const zhHant: PartialMessages = {
   'library.reviewConflict': '檢視衝突',
   'library.conflictBadge': '衝突',
   'library.msg.syncConflictPaused': '閱讀進度衝突已暫停同步。請檢視衝突以選擇繼續閱讀的位置。',
+  'library.msg.conflictReviewOffline': '無網路連線。請連線至 Kavita 以檢視此閱讀進度衝突。',
+  'library.msg.conflictReviewFailed':
+    'Turnleaf 無法載入 Kavita 的閱讀進度以檢視此衝突。請再試一次。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '無網路連線。目前顯示已儲存的書庫。',

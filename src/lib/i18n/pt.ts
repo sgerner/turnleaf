@@ -361,6 +361,10 @@ export const pt: PartialMessages = {
   'library.conflictBadge': 'Conflito',
   'library.msg.syncConflictPaused':
     'Um conflito de leitura pausou a sincronização. Revise o conflito para escolher onde continuar.',
+  'library.msg.conflictReviewOffline':
+    'Sem conexão de rede. Conecte-se ao Kavita para revisar este conflito de leitura.',
+  'library.msg.conflictReviewFailed':
+    'O Turnleaf não conseguiu carregar a posição de leitura do Kavita para revisar este conflito. Tente novamente.',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'Sem conexão de rede. Mostrando sua biblioteca salva.',

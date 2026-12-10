@@ -326,6 +326,8 @@ export const zhHans: PartialMessages = {
   'library.reviewConflict': '查看冲突',
   'library.conflictBadge': '冲突',
   'library.msg.syncConflictPaused': '阅读进度冲突已暂停同步。请查看冲突以选择继续阅读的位置。',
+  'library.msg.conflictReviewOffline': '无网络连接。请连接到 Kavita 以查看此阅读进度冲突。',
+  'library.msg.conflictReviewFailed': 'Turnleaf 无法加载 Kavita 的阅读进度以查看此冲突。请重试。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '无网络连接。当前显示已保存的书库。',
