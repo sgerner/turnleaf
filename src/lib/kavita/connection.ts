@@ -281,6 +281,8 @@ export function parsePendingServerIdentityGate(
       !('expectedAccountKey' in parsed) ||
       typeof parsed.libraryFingerprint !== 'string' ||
       !parsed.libraryFingerprint.trim() ||
+      (parsed.libraryFingerprint.startsWith(STRUCTURAL_FP_PREFIX) &&
+        !parseStructuralLibraryFingerprint(parsed.libraryFingerprint)) ||
       typeof parsed.createdAt !== 'string' ||
       !parsed.createdAt.trim()
     ) {
@@ -378,36 +380,48 @@ function hasIncompatibleLibraryTypes(
   return sharedCount === 0;
 }
 
-function parseStructuralLibrariesFromFingerprint(fingerprint: string): Map<number, string> | null {
-  if (!fingerprint.trim()) return null;
-  const parts = fingerprint.split('|');
-  const previousById = new Map<number, string>();
-  for (const part of parts) {
-    const match = /^(-?\d+):(-?\d+|unknown):/.exec(part);
-    if (!match) {
-      if (previousById.size === 0) return null;
-      continue;
+const STRUCTURAL_FP_PREFIX = 'v2:';
+
+export function createStructuralLibraryFingerprint(
+  bookLibraries: readonly KavitaLibrary[],
+): string {
+  if (!bookLibraries.length) return '';
+  const entries = bookLibraries
+    .map((lib) => [lib.id, lib.type ?? null] as const)
+    .sort((a, b) => a[0] - b[0] || (a[1] ?? -1) - (b[1] ?? -1));
+  return STRUCTURAL_FP_PREFIX + JSON.stringify(entries);
+}
+
+function parseStructuralLibraryFingerprint(fingerprint: string): Map<number, string> | null {
+  if (!fingerprint.startsWith(STRUCTURAL_FP_PREFIX)) return null;
+  try {
+    const parsed: unknown = JSON.parse(fingerprint.slice(STRUCTURAL_FP_PREFIX.length));
+    if (!Array.isArray(parsed) || !parsed.length) return null;
+    const byId = new Map<number, string>();
+    for (const entry of parsed) {
+      if (!Array.isArray(entry) || entry.length !== 2) return null;
+      const [id, type] = entry as [unknown, unknown];
+      if (!isInteger(id) || (type !== null && !isInteger(type))) return null;
+      const typeKey = formatLibraryTypeKey(type as KavitaLibrary['type']);
+      const prev = byId.get(id);
+      if (prev !== undefined && prev !== typeKey) return null;
+      byId.set(id, typeKey);
     }
-    const id = Number(match[1]);
-    const typeRaw = match[2]!;
-    if (!Number.isSafeInteger(id)) return null;
-    if (typeRaw !== 'unknown' && !Number.isSafeInteger(Number(typeRaw))) return null;
-    const existingType = previousById.get(id);
-    if (existingType !== undefined && existingType !== typeRaw) return null;
-    previousById.set(id, typeRaw);
+    return byId;
+  } catch {
+    return null;
   }
-  return previousById.size > 0 ? previousById : null;
 }
 
 export function hasIncompatibleLibraryFingerprint(
   bookLibraries: readonly KavitaLibrary[],
   previousFingerprint: string,
 ): boolean {
-  const previousById = parseStructuralLibrariesFromFingerprint(previousFingerprint);
-  if (!previousById) {
-    return createLibraryFingerprint(bookLibraries) !== previousFingerprint;
+  if (previousFingerprint.startsWith(STRUCTURAL_FP_PREFIX)) {
+    const prev = parseStructuralLibraryFingerprint(previousFingerprint);
+    return !prev || hasIncompatibleLibraryTypes(bookLibraries, prev);
   }
-  return hasIncompatibleLibraryTypes(bookLibraries, previousById);
+  return createLibraryFingerprint(bookLibraries) !== previousFingerprint;
 }
 
 export function hasOnlyLibraryRenamesOrAdditions(
@@ -670,6 +684,7 @@ export interface ContinuityDecision {
 export function evaluateServerContinuity(input: ContinuityDecisionInput): ContinuityDecision {
   const nextAccountKey = formatAccountIdentityKey(input.nextAccountIdentity);
   const libraryFingerprint = createLibraryFingerprint(input.bookLibraries);
+  const pendingLibraryFingerprint = createStructuralLibraryFingerprint(input.bookLibraries);
   const gateCorrupted = Boolean(input.previousPendingGate?.corrupted);
   const bindingCorrupted = Boolean(input.previousBinding?.corrupted);
   const corruptedState =
@@ -686,6 +701,7 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
     !input.localStateReadFailed &&
     (hasIncompatibleLibraries(input.existingBooks, input.bookLibraries, baselineLibraries) ||
       (input.existingBooks.length === 0 &&
+        (!baselineLibraries || baselineLibraries.length === 0) &&
         !gateCorrupted &&
         Boolean(input.previousPendingGate?.libraryFingerprint) &&
         hasIncompatibleLibraryFingerprint(
@@ -780,7 +796,7 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
         pendingIdentityGate: serializePendingServerIdentityGate({
           serverId: targetServerId,
           expectedAccountKey: confirmedAccountKey,
-          libraryFingerprint,
+          libraryFingerprint: pendingLibraryFingerprint,
           createdAt: now,
           reason: 'verify-catalog',
         }),
@@ -827,49 +843,27 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
       }
       if (requiresCatalogGate) {
         const now = new Date().toISOString();
-        if (corruptedState) {
-          return {
-            pendingIdentityGate: serializePendingServerIdentityGate({
-              serverId: targetServerId,
-              expectedAccountKey: null,
-              libraryFingerprint,
-              createdAt: now,
-              reason: 'corrupted-state',
-            }),
-          };
-        }
-        if (preferencesReadFailed || input.previousPendingGate?.reason === 'recover-binding') {
-          return {
-            pendingIdentityGate: serializePendingServerIdentityGate({
-              serverId: targetServerId,
-              expectedAccountKey: null,
-              libraryFingerprint,
-              createdAt: now,
-              reason: 'recover-binding',
-            }),
-          };
-        }
+        const recoverBinding =
+          preferencesReadFailed || input.previousPendingGate?.reason === 'recover-binding';
         const gateAccountKey =
-          expectedAccountKey ??
-          (input.previousPendingGate === null && !input.keyChanged ? nextAccountKey : null);
-        if (gateAccountKey !== null) {
-          return {
-            pendingIdentityGate: serializePendingServerIdentityGate({
-              serverId: targetServerId,
-              expectedAccountKey: gateAccountKey,
-              libraryFingerprint,
-              createdAt: now,
-              reason: 'verify-continuity',
-            }),
-          };
-        }
+          corruptedState || recoverBinding
+            ? null
+            : (expectedAccountKey ??
+              (input.previousPendingGate === null && !input.keyChanged ? nextAccountKey : null));
+        const gateReason: PendingIdentityGateReason = corruptedState
+          ? 'corrupted-state'
+          : recoverBinding
+            ? 'recover-binding'
+            : gateAccountKey !== null
+              ? 'verify-continuity'
+              : 'unbound-legacy';
         return {
           pendingIdentityGate: serializePendingServerIdentityGate({
             serverId: targetServerId,
-            expectedAccountKey: null,
-            libraryFingerprint,
+            expectedAccountKey: gateAccountKey,
+            libraryFingerprint: pendingLibraryFingerprint,
             createdAt: now,
-            reason: 'unbound-legacy',
+            reason: gateReason,
           }),
         };
       }

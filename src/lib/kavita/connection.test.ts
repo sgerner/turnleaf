@@ -7,6 +7,7 @@ import {
   cleanupPendingNamespaceFiles,
   cleanupStaleCredentials,
   createLibraryFingerprint,
+  createStructuralLibraryFingerprint,
   doesCatalogMatchSavedServer,
   evaluateServerContinuity,
   formatAccountIdentityKey,
@@ -1047,23 +1048,58 @@ describe('connection helpers', () => {
     const changedTypeLibraries = [{ id: 1, name: 'Books', type: 4 }];
     const disjointLibraries = [{ id: 2, name: 'Books', type: 2 }];
 
-    // Structural fingerprint checks allow renames and additions, reject type changes/disjoint IDs, and fail closed on malformed fingerprints
-    const initialFingerprint = createLibraryFingerprint(initialLibraries);
-    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, initialFingerprint)).toBe(false);
-    expect(hasIncompatibleLibraryFingerprint(addedLibraries, initialFingerprint)).toBe(false);
-    expect(hasIncompatibleLibraryFingerprint(changedTypeLibraries, initialFingerprint)).toBe(true);
-    expect(hasIncompatibleLibraryFingerprint(disjointLibraries, initialFingerprint)).toBe(true);
-    expect(hasIncompatibleLibraryFingerprint([], initialFingerprint)).toBe(true);
-    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'malformed-fingerprint')).toBe(true);
+    // Versioned structured fingerprint checks allow renames and additions, reject type changes/disjoint IDs, and fail closed on malformed v2 payloads
+    const structuredFingerprint = createStructuralLibraryFingerprint(initialLibraries);
+    expect(structuredFingerprint).toBe('v2:[[1,2]]');
+    expect(createStructuralLibraryFingerprint([])).toBe('');
     expect(
-      hasIncompatibleLibraryFingerprint(
-        renamedLibraries,
-        createLibraryFingerprint([
-          { id: 1, name: 'Books | Sci-Fi', type: 2 },
-          { id: 2, name: 'Light Novels', type: 4 },
-        ]),
-      ),
+      createStructuralLibraryFingerprint([
+        { id: 2, name: 'Light Novels', type: 4 },
+        { id: 1, name: 'Books|2:4:Other', type: 2 },
+      ]),
+    ).toBe('v2:[[1,2],[2,4]]');
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, structuredFingerprint)).toBe(false);
+    expect(hasIncompatibleLibraryFingerprint(addedLibraries, structuredFingerprint)).toBe(false);
+    expect(hasIncompatibleLibraryFingerprint(changedTypeLibraries, structuredFingerprint)).toBe(
+      true,
+    );
+    expect(hasIncompatibleLibraryFingerprint(disjointLibraries, structuredFingerprint)).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint([], structuredFingerprint)).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'v2:not-json')).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'v2:[]')).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'v2:[["bad",2]]')).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'v2:[[1,2],[1,4]]')).toBe(true);
+
+    // Malformed v2 pending gate fingerprints fail closed as corrupted
+    for (const badV2Fingerprint of ['v2:not-json', 'v2:[]', 'v2:[["bad",2]]', 'v2:[[1,2],[1,4]]']) {
+      const parsedBadV2 = parsePendingServerIdentityGate(
+        JSON.stringify({
+          serverId: 'primary',
+          expectedAccountKey: '1:alice',
+          libraryFingerprint: badV2Fingerprint,
+          createdAt: '2026-09-01T00:00:00.000Z',
+          reason: 'verify-catalog',
+        }),
+        'primary',
+      );
+      expect(parsedBadV2?.corrupted).toBe(true);
+    }
+
+    // Legacy delimiter-joined fingerprint strings preserve strict legacy comparison instead of splitting display names
+    const delimiterLegacyLibraries = [{ id: 1, name: 'Books|2:4:Other', type: 2 }];
+    const unrelatedSpoofedLibraries = [{ id: 2, name: 'Other', type: 4 }];
+    const delimiterLegacyFingerprint = createLibraryFingerprint(delimiterLegacyLibraries);
+    expect(delimiterLegacyFingerprint).toBe('1:2:books|2:4:other');
+    expect(
+      hasIncompatibleLibraryFingerprint(delimiterLegacyLibraries, delimiterLegacyFingerprint),
     ).toBe(false);
+    expect(
+      hasIncompatibleLibraryFingerprint(unrelatedSpoofedLibraries, delimiterLegacyFingerprint),
+    ).toBe(true);
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, delimiterLegacyFingerprint)).toBe(
+      true,
+    );
+    expect(hasIncompatibleLibraryFingerprint(renamedLibraries, 'malformed-fingerprint')).toBe(true);
 
     // hasOnlyLibraryRenamesOrAdditions permits name changes and added libraries, rejects removals/type changes/disjoint sets
     expect(hasOnlyLibraryRenamesOrAdditions(initialLibraries, renamedLibraries)).toBe(true);
@@ -1141,16 +1177,17 @@ describe('connection helpers', () => {
     ).toMatchObject({
       serverId: 'primary',
       expectedAccountKey: '1:alice',
-      libraryFingerprint: '1:2:novels',
+      libraryFingerprint: 'v2:[[1,2]]',
       reason: 'verify-catalog',
     });
 
-    // Empty-library active pending gate tolerates library renames without forcing a destructive reset
+    // Empty-library active pending gate with a versioned structured fingerprint tolerates library renames
+    // while still forcing reset confirmation for an unrelated library set
     const activeGate = parsePendingServerIdentityGate(
       serializePendingServerIdentityGate({
         serverId: 'primary',
         expectedAccountKey: '1:alice',
-        libraryFingerprint: initialFingerprint,
+        libraryFingerprint: structuredFingerprint,
         createdAt: '2026-09-01T00:00:00.000Z',
         reason: 'verify-catalog',
       }),
@@ -1173,6 +1210,139 @@ describe('connection helpers', () => {
     expect(renamedDuringEmptyGate.confirmation).toBe('keep-or-reset');
     expect(renamedDuringEmptyGate.rotateIdentity).toBe(false);
     expect(renamedDuringEmptyGate.requiresCatalogGate).toBe(true);
+
+    const unrelatedDuringStructuredGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'http://192.168.1.50:5000',
+      nextBaseUrl: 'https://books.tailnet.ts.net',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: unrelatedSpoofedLibraries,
+      previousBinding: null,
+      previousPendingGate: activeGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(unrelatedDuringStructuredGate.confirmation).toBe('reset');
+    expect(unrelatedDuringStructuredGate.reason).toBe('incompatible-libraries');
+    expect(unrelatedDuringStructuredGate.rotateIdentity).toBe(true);
+
+    // When stored structured libraries exist in previousBinding, continuity uses them even if a legacy
+    // pending gate carries an ambiguous delimiter-containing fingerprint string
+    const delimiterLegacyBinding = parseServerIdentityBinding(
+      serializeServerIdentityBinding({
+        serverId: 'primary',
+        accountKey: '1:alice',
+        libraryFingerprint: delimiterLegacyFingerprint,
+        libraries: delimiterLegacyLibraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      'primary',
+    )!;
+    const delimiterLegacyGate = parsePendingServerIdentityGate(
+      serializePendingServerIdentityGate({
+        serverId: 'primary',
+        expectedAccountKey: '1:alice',
+        libraryFingerprint: delimiterLegacyFingerprint,
+        createdAt: '2026-09-01T00:00:00.000Z',
+        reason: 'verify-catalog',
+      }),
+      'primary',
+    )!;
+    const renamedWithStoredBindingAndLegacyGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: renamedLibraries,
+      previousBinding: delimiterLegacyBinding,
+      previousPendingGate: delimiterLegacyGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(renamedWithStoredBindingAndLegacyGate.confirmation).toBeNull();
+    expect(renamedWithStoredBindingAndLegacyGate.reason).toBe('verified');
+    expect(renamedWithStoredBindingAndLegacyGate.rotateIdentity).toBe(false);
+
+    const unrelatedWithStoredBindingAndLegacyGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'https://books.example.com',
+      nextBaseUrl: 'https://books.example.com',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: unrelatedSpoofedLibraries,
+      previousBinding: delimiterLegacyBinding,
+      previousPendingGate: delimiterLegacyGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(unrelatedWithStoredBindingAndLegacyGate.confirmation).toBe('reset');
+    expect(unrelatedWithStoredBindingAndLegacyGate.reason).toBe('incompatible-libraries');
+    expect(unrelatedWithStoredBindingAndLegacyGate.rotateIdentity).toBe(true);
+
+    // When only the ambiguous legacy pending gate string is available (no stored structured libraries),
+    // strict legacy comparison is preserved: an unrelated library set matching an injected delimiter
+    // fragment still goes through reset confirmation, while the exact unchanged legacy set stays compatible
+    const unrelatedDuringLegacyDelimiterGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'http://192.168.1.50:5000',
+      nextBaseUrl: 'https://books.tailnet.ts.net',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: unrelatedSpoofedLibraries,
+      previousBinding: null,
+      previousPendingGate: delimiterLegacyGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(unrelatedDuringLegacyDelimiterGate.confirmation).toBe('reset');
+    expect(unrelatedDuringLegacyDelimiterGate.reason).toBe('incompatible-libraries');
+    expect(unrelatedDuringLegacyDelimiterGate.rotateIdentity).toBe(true);
+
+    const exactMatchDuringLegacyDelimiterGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'http://192.168.1.50:5000',
+      nextBaseUrl: 'https://books.tailnet.ts.net',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: delimiterLegacyLibraries,
+      previousBinding: null,
+      previousPendingGate: delimiterLegacyGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(exactMatchDuringLegacyDelimiterGate.confirmation).toBe('keep-or-reset');
+    expect(exactMatchDuringLegacyDelimiterGate.rotateIdentity).toBe(false);
+    expect(exactMatchDuringLegacyDelimiterGate.requiresCatalogGate).toBe(true);
+
+    const renamedDuringLegacyOnlyGate = evaluateServerContinuity({
+      savedServerId: 'primary',
+      previousBaseUrl: 'http://192.168.1.50:5000',
+      nextBaseUrl: 'https://books.tailnet.ts.net',
+      keyChanged: true,
+      localStateReadFailed: false,
+      existingBooks: [],
+      pendingSyncCount: 0,
+      hasLocalDownloads: false,
+      bookLibraries: renamedLibraries,
+      previousBinding: null,
+      previousPendingGate: delimiterLegacyGate,
+      nextAccountIdentity: { userId: 1, username: 'alice', oidcId: null },
+    });
+    expect(renamedDuringLegacyOnlyGate.confirmation).toBe('reset');
+    expect(renamedDuringLegacyOnlyGate.reason).toBe('incompatible-libraries');
+    expect(renamedDuringLegacyOnlyGate.rotateIdentity).toBe(true);
 
     // Changing library type or switching to disjoint library IDs still forces reset and identity rotation
     const typeChangedDecision = evaluateServerContinuity({
