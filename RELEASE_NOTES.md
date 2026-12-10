@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
 - feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage

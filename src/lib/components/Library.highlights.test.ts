@@ -454,4 +454,111 @@ describe('Library inline Highlights shelf tab', () => {
       );
     });
   });
+
+  it('preserves the primary toolbar Reading status default and persists selected status and visible filter across Highlights and standard shelf switches', async () => {
+    const unreadBook = makeBook({
+      id: 'server-1:1:101',
+      seriesId: 101,
+      chapterId: 101,
+      title: 'Alpha Unread',
+      pages: 120,
+      pagesRead: 0,
+      lastReadAt: null,
+    });
+    const inProgressBook = makeBook({
+      id: 'server-1:1:102',
+      seriesId: 102,
+      chapterId: 102,
+      title: 'Beta In Progress',
+      pages: 200,
+      pagesRead: 80,
+      lastReadAt: '2026-12-05T10:00:00.000Z',
+    });
+    const completedBook = makeBook({
+      id: 'server-1:1:103',
+      seriesId: 103,
+      chapterId: 103,
+      title: 'Gamma Completed',
+      pages: 150,
+      pagesRead: 150,
+      lastReadAt: '2026-12-01T10:00:00.000Z',
+    });
+
+    await reconcileBooks(server.id, [unreadBook, inProgressBook, completedBook]);
+    await setPreference(
+      `${ANNOTATIONS_PREFERENCE_PREFIX}${inProgressBook.id}`,
+      JSON.stringify([
+        {
+          id: 'hl-status-1',
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          excerpt: 'Progress persists across shelf switches.',
+          note: '',
+          chapter: 'Chapter 1',
+          percentage: 0.4,
+          createdAt: '2026-12-06T12:00:00.000Z',
+        },
+      ]),
+    );
+
+    await mountLibrary();
+
+    await vi.waitFor(() => {
+      const labels = [
+        ...target.querySelectorAll('[role="group"][aria-label="Library shelves"] button'),
+      ].map((b) => b.textContent?.trim());
+      expect(labels).toContain('Highlights (1)');
+    });
+
+    const visibleBookIds = () =>
+      [...target.querySelectorAll<HTMLElement>('[data-book-id]')].map(
+        (el) => el.dataset.bookId ?? '',
+      );
+
+    // 1. Primary toolbar Reading status selector defaults to "not-completed"
+    const initialSelect = target.querySelector<HTMLSelectElement>('#library-reading-status-filter');
+    expect(initialSelect).not.toBeNull();
+    expect(initialSelect!.value).toBe('not-completed');
+    expect(visibleBookIds()).toEqual([unreadBook.id, inProgressBook.id]);
+
+    // 2. Select "in-progress" and verify visible books narrow to the in-progress book
+    initialSelect!.value = 'in-progress';
+    initialSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(visibleBookIds()).toEqual([inProgressBook.id]);
+
+    // 3. Switch to Highlights shelf (toolbar swaps to highlight filters)
+    clickShelf('Highlights (1)');
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-highlight-id]').length).toBe(1);
+    });
+    expect(target.querySelector('#library-reading-status-filter')).toBeNull();
+
+    // 4. Switch back to the standard All books shelf: Reading status & visible filter persist
+    clickShelf('All books');
+    const restoredInProgressSelect = target.querySelector<HTMLSelectElement>(
+      '#library-reading-status-filter',
+    );
+    expect(restoredInProgressSelect).not.toBeNull();
+    expect(restoredInProgressSelect!.value).toBe('in-progress');
+    expect(visibleBookIds()).toEqual([inProgressBook.id]);
+
+    // 5. Switch to "completed", hop to Highlights, and return to All books again
+    restoredInProgressSelect!.value = 'completed';
+    restoredInProgressSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(visibleBookIds()).toEqual([completedBook.id]);
+
+    clickShelf('Highlights (1)');
+    await vi.waitFor(() => {
+      expect(target.querySelectorAll('[data-highlight-id]').length).toBe(1);
+    });
+
+    clickShelf('All books');
+    const restoredCompletedSelect = target.querySelector<HTMLSelectElement>(
+      '#library-reading-status-filter',
+    );
+    expect(restoredCompletedSelect).not.toBeNull();
+    expect(restoredCompletedSelect!.value).toBe('completed');
+    expect(visibleBookIds()).toEqual([completedBook.id]);
+  });
 });
