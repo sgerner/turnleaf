@@ -262,8 +262,13 @@ export const ja: PartialMessages = {
   'library.filtersAriaLabel': 'ライブラリフィルター',
   'library.downloadedShort': 'DL済み',
   'library.downloadedOnly': 'ダウンロード済みのみ',
-  'library.hideDoneShort': '既読を隠す',
-  'library.hideCompleted': '読了を隠す',
+  'library.readingStatus': '読書状況',
+  'library.chipReadingStatus': '状況: {status}',
+  'library.readingStatusNotCompleted': '未完了',
+  'library.readingStatusAll': 'すべて',
+  'library.readingStatusUnread': '未読',
+  'library.readingStatusInProgress': '読書中',
+  'library.readingStatusCompleted': '読了',
   'library.showFilters': 'ライブラリフィルターを表示',
   'library.hideFilters': 'ライブラリフィルターを隠す',
   'library.moreFiltersTooltip': '詳細フィルターと並び替え',
@@ -485,21 +490,21 @@ export const ja: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
   'library.confirm.markDoneReplaceProgressHideOn':
-    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneReplaceProgressHideOff':
-    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。この書籍はライブラリに表示されたままになります。',
   'library.confirm.removePermanentTitle': '「{title}」を完全に削除しますか？',
   'library.confirm.removePermanentBody':
     'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',

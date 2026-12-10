@@ -10849,6 +10849,9 @@ export class ReaderSession {
     ])) {
       this.restoreLightPublisherSurfaces(doc);
     }
+    for (const doc of [...this.excludedPublisherFontDocs]) {
+      this.clearExcludedPublisherFontStyles(doc);
+    }
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = null;
@@ -11018,131 +11021,27 @@ export class ReaderSession {
     this.activeSearchAbort = null;
     this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
-    this.stopRenditionQueue(this.rendition);
-    this.locationGeneration += 1;
-    this.activeNavigationGeneration = null;
-    this.synchronousNavigationDepth = 0;
     this.fontGeneration += 1;
-    this.activeReflowTokens.clear();
-    this.pendingPreReflowCaptures.clear();
-    this.reflowAnchorCfi = null;
-    this.renditionStarted = false;
-    this.pendingLayoutSync = false;
-    this.handlingResizedEvent = false;
-    this.pendingStageRecoveryPromise = null;
     this.illustrationGeneration += 1;
     this.footnoteGeneration += 1;
-    this.pendingReports.length = 0;
-    this.appliedLayoutState = null;
-    this.invalidateTextNodeCache();
     this.pointerGesture = null;
     this.lastContentScrollAt = 0;
     this.onIllustration = null;
     this.onFootnotePopover = null;
-    this.pendingPreviousRetry = null;
-    this.activeTurn = null;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    for (const abort of [...this.pendingViewWaits]) {
-      abort();
-    }
-    this.pendingViewWaits.clear();
-    for (const contents of [
-      ...new Set([...this.trackedContents, ...this.contentLinkStates.keys()]),
-    ]) {
-      this.cleanupContents(contents);
-    }
-    this.trackedContents.clear();
-    this.hardeningContents.clear();
-    this.contentCleanups.clear();
-    this.contentLinkStates.clear();
     this.layoutGeneration = 0;
     if (this.tapBoundsTarget && this.viewportClick) {
       this.tapBoundsTarget.removeEventListener('click', this.viewportClick);
     }
     this.tapBoundsTarget = null;
     this.viewportClick = null;
-    for (const doc of new Set([
-      ...this.savedLightInlineStyles.keys(),
-      ...this.lightSurfaceStates.keys(),
-    ])) {
-      this.restoreLightPublisherSurfaces(doc);
-    }
-    for (const doc of [...this.excludedPublisherFontDocs]) {
-      this.clearExcludedPublisherFontStyles(doc);
-    }
-    if (this.epubContainer) {
-      this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
-      this.epubContainer = null;
-    }
-    if (this.rendition && this.startedListener) this.rendition.off('started', this.startedListener);
-    if (this.rendition && this.relocated) this.rendition.off('relocated', this.relocated);
-    if (this.rendition && this.renderedListener) {
-      this.rendition.off('rendered', this.renderedListener);
-    }
-    if (this.rendition && this.displayedListener) {
-      this.rendition.off('displayed', this.displayedListener);
-    }
-    if (this.rendition && this.removedListener) this.rendition.off('removed', this.removedListener);
-    if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
-    if (this.rendition && this.contentTouchStart)
-      this.rendition.off('touchstart', this.contentTouchStart);
-    if (this.rendition && this.contentTouchMove)
-      this.rendition.off('touchmove', this.contentTouchMove);
-    if (this.rendition && this.contentTouchEnd)
-      this.rendition.off('touchend', this.contentTouchEnd);
-    if (this.rendition && this.contentMouseDown)
-      this.rendition.off('mousedown', this.contentMouseDown);
-    if (this.rendition && this.contentMouseMove)
-      this.rendition.off('mousemove', this.contentMouseMove);
-    if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
-    if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
-    if (this.keyboardNavigation || this.contentFocusChange) {
-      for (const doc of this.keydownDocuments) {
-        if (this.keyboardNavigation) {
-          doc.removeEventListener('keydown', this.keyboardNavigation);
-        }
-        if (this.contentFocusChange) {
-          doc.removeEventListener('focusin', this.contentFocusChange);
-          doc.removeEventListener('focusout', this.contentFocusChange);
-        }
-      }
-    }
-    this.keydownDocuments.clear();
-    for (const view of [...this.activeViews.keys()]) {
-      this.disposeHighlightView(view);
-    }
-    this.resizingViews.clear();
-    this.pendingSelectionCancels.clear();
-    this.deregisterRenditionSpineHooks();
-    try {
-      this.rendition?.destroy();
-    } catch {
-      // EPUB.js can throw when teardown precedes attachment of its view manager.
-      // Continue releasing application state and preserve the original open failure.
-    }
+    this.teardownRendition();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
-    this.appliedStageSize = null;
-    this.appliedStageAxis = 'horizontal';
-    this.appliedStageColumns = defaultAppearance.columns;
-    this.pendingManagerResize = null;
     this.viewportTarget = null;
-    this.lockedScrollLeft = 0;
-    this.lockedScrollTop = 0;
-    this.userScrolledSinceRelocation = false;
-    this.displayOperationCount = 0;
-    this.enqueuingAwaitedDisplay = false;
-    this.currentDisplayOwnedBySession = null;
     this.resizeRevision = 0;
-    this.activeTargetOperations = 0;
     this.initialDisplayTarget = null;
     this.aligningFocusTarget = null;
-    this.unloadedHookRegistered = false;
-    this.rendition = null;
-    this.startedListener = null;
     this.relocated = null;
     this.applyRelocation = null;
     this.renderedListener = null;
@@ -11170,12 +11069,7 @@ export class ReaderSession {
     this.lastDisplayAborted = false;
     this.initialRestoreReportedCfi = null;
     this.suppressUserReportBindingCount = 0;
-    this.pendingLinkOperation = null;
     this.inResizeExecution = false;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    this.clearPendingUserNavigation(true);
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
@@ -11184,8 +11078,6 @@ export class ReaderSession {
     this.highlightsBySection.clear();
     this.unscopedHighlightCfis = [];
     this.searchHighlight = null;
-    this.reflowPending = false;
-    this.reflowAnchorCfi = null;
     const book = this.book as unknown as EpubBookLike;
     for (const section of [
       ...(this.spine?.sections ?? []),
