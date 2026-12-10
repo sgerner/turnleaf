@@ -48,6 +48,7 @@ import {
   turnUntilChapter,
   turnUntilMidChapter,
   volumeTwoTitle,
+  waitForDisconnectedState,
   waitForStableChapterPosition,
   waitForStableCompletionUpload,
   waitForStableMidChapterPosition,
@@ -1566,5 +1567,47 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     } finally {
       window.close();
     }
+  });
+
+  it('waits for disconnected state to remain quiet across the full native settle window', async () => {
+    const samples = [
+      { status: { connected: false, connectionType: 'none' }, inFlight: 0, requests: 10, t: 0 },
+      // A late request arriving during teardown resets the quiet settle window.
+      { status: { connected: false, connectionType: 'none' }, inFlight: 0, requests: 11, t: 250 },
+      // A transient cellular status also resets the quiet settle window.
+      {
+        status: { connected: false, connectionType: 'cellular' },
+        inFlight: 0,
+        requests: 11,
+        t: 500,
+      },
+      { status: { connected: false, connectionType: 'none' }, inFlight: 0, requests: 11, t: 750 },
+      { status: { connected: false, connectionType: 'none' }, inFlight: 0, requests: 11, t: 1000 },
+      { status: { connected: false, connectionType: 'none' }, inFlight: 0, requests: 11, t: 1250 },
+    ];
+    let index = -1;
+    const currentSample = () => samples[Math.min(Math.max(index, 0), samples.length - 1)];
+    const fixture = {
+      get inFlightRequests() {
+        return currentSample().inFlight;
+      },
+      get requestCount() {
+        return currentSample().requests;
+      },
+    };
+    const web = {
+      evaluate: async () => {
+        index += 1;
+        return currentSample().status;
+      },
+    };
+
+    await waitForDisconnectedState('test disconnected state', web, fixture, {
+      settleMs: 500,
+      pollMs: 1,
+      now: () => currentSample().t,
+    });
+
+    expect(index).toBe(5);
   });
 });
