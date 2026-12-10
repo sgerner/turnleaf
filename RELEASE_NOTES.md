@@ -10,6 +10,7 @@
 - fix(reader): fall back to chapter turns at scroll boundaries
 - refactor(reader): reuse teardownRendition inside ReaderSession.destroy
 - refactor(android): remove dead pre-spool export code and migrate tests
+- feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
