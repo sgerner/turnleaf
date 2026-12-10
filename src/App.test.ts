@@ -1069,7 +1069,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
 
   it('prompts before resetting local data that valid downloaded EPUB files remain and reconnect after sync', async () => {
     getServerMock.mockRejectedValueOnce(new Error('corrupt database'));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, 'confirm');
 
     try {
       mounted = mount(App, { target });
@@ -1084,11 +1084,23 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       });
 
       findResetButton()?.click();
-      flushSync();
 
-      expect(confirmSpy).toHaveBeenCalledWith(
+      const dialog = await vi.waitFor(() => {
+        const el = target.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(dialog.textContent).toContain(
         'Reset local data? This clears saved reading progress, bookmarks, highlights, notes, settings, and server configuration. Valid downloaded EPUB files stay on this device and reconnect after library sync.',
       );
+      expect(dialog.textContent).not.toContain('Export backup first');
+
+      const confirmResetBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      );
+      confirmResetBtn?.click();
+
       await vi.waitFor(() => {
         expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
       });
@@ -1493,7 +1505,7 @@ describe('App cold-launch parallel hydration', () => {
     await clearDiagnostics();
 
     getServerMock.mockRejectedValueOnce(new Error('sqlite corrupt')).mockResolvedValueOnce(null);
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, 'confirm');
     try {
       mounted = mount(App, { target: container });
       await vi.waitFor(() => {
@@ -1505,6 +1517,16 @@ describe('App cold-launch parallel hydration', () => {
         (btn) => btn.textContent?.includes('Reset local data'),
       );
       resetBtn?.click();
+      const dialog = await vi.waitFor(() => {
+        const el = container.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const confirmResetBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      );
+      confirmResetBtn?.click();
       await vi.waitFor(() => {
         expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
         expect(container.textContent).toContain('Your books,');

@@ -443,6 +443,7 @@ describe('i18n locale resolution and fallback', () => {
     expect(en['library.syncFailedOne']).not.toContain('remain queued.');
 
     const errorKeys: MessageKey[] = [
+      'app.error.viewLoadFailed',
       'onboarding.error.invalidServerUrl',
       'onboarding.error.credentialSaveFailed',
       'kavita.error.authRejected',

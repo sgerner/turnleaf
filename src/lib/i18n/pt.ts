@@ -125,6 +125,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu abrir seus dados locais. Tente novamente primeiro; redefinir é o último recurso e apaga o progresso de leitura e as configurações salvos.',
   'app.error.databaseResetFailed':
     'Não foi possível redefinir os dados locais. Seus arquivos EPUB baixados foram mantidos; tente novamente ou reinstale o aplicativo.',
+  'app.error.viewLoadFailed':
+    'O Turnleaf não conseguiu carregar esta tela. Tente novamente ou recarregue o aplicativo.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livros',

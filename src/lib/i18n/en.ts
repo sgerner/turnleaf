@@ -37,6 +37,7 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
+  'app.error.viewLoadFailed': 'Turnleaf could not load this screen. Retry or reload the app.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',

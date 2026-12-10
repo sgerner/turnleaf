@@ -129,6 +129,8 @@ export const fr: PartialMessages = {
     'Turnleaf n’a pas pu ouvrir ses données locales. Réessayez d’abord ; la réinitialisation est un dernier recours qui efface la progression et les paramètres enregistrés.',
   'app.error.databaseResetFailed':
     'Impossible de réinitialiser les données locales. Vos fichiers EPUB téléchargés ont été conservés ; réessayez ou réinstallez l’application.',
+  'app.error.viewLoadFailed':
+    'Turnleaf n’a pas pu charger cet écran. Réessayez ou rechargez l’application.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livres',

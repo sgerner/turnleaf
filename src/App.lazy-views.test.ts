@@ -69,7 +69,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
   };
   let libraryGate: Promise<void> | null;
   let failNextOnboardingImport: boolean;
+  let failNextConfirmDialogImport: boolean;
+  let backButtonListener: (() => void) | null;
   let getServerImpl: () => Promise<ServerConfig | null>;
+  let resetLocalDatabaseSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.resetModules();
@@ -88,7 +91,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     };
     libraryGate = null;
     failNextOnboardingImport = false;
+    failNextConfirmDialogImport = false;
+    backButtonListener = null;
     getServerImpl = async () => null;
+    resetLocalDatabaseSpy = vi.fn(async () => {});
 
     originalAnimate = Element.prototype.animate;
     Element.prototype.animate = (() => {
@@ -124,7 +130,16 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     }));
     vi.doMock('@capacitor/app', () => ({
       App: {
-        addListener: vi.fn(async () => ({ remove: async () => {} })),
+        addListener: vi.fn(async (eventName: string, listener: () => void) => {
+          if (eventName === 'backButton') {
+            backButtonListener = listener;
+          }
+          return {
+            remove: async () => {
+              if (backButtonListener === listener) backButtonListener = null;
+            },
+          };
+        }),
         exitApp: vi.fn(async () => {}),
       },
     }));
@@ -150,6 +165,8 @@ describe('Deferred root views, download modules, and transfer errors', () => {
           lastUpdatedAt: null,
         })),
         markDownloaded: vi.fn(async () => {}),
+        removeServer: vi.fn(async () => {}),
+        resetLocalDatabase: resetLocalDatabaseSpy,
       };
     });
     vi.doMock('./lib/native/credentials', () => ({
@@ -192,6 +209,10 @@ describe('Deferred root views, download modules, and transfer errors', () => {
     });
     vi.doMock('./lib/components/ConfirmDialog.svelte', async (importOriginal) => {
       loads.confirmDialog += 1;
+      if (failNextConfirmDialogImport) {
+        failNextConfirmDialogImport = false;
+        throw new Error('simulated confirm dialog chunk failure');
+      }
       return importOriginal();
     });
     vi.doMock('./lib/downloads/native-download', async (importOriginal) => {
@@ -367,8 +388,20 @@ describe('Deferred root views, download modules, and transfer errors', () => {
 
     await vi.waitFor(() => {
       expect(loads.onboarding).toBe(1);
-      expect(target.querySelector('[role="alert"]')).not.toBeNull();
+      expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not load this screen. Retry or reload the app.',
+      );
+      expect(
+        Array.from(target.querySelectorAll('button')).find(
+          (btn) => btn.textContent?.trim() === 'View diagnostics',
+        ),
+      ).toBeTruthy();
     });
+    const { exportDiagnostics } = await import('./lib/diagnostics/log');
+    expect(exportDiagnostics({ appVersion: '0.10.0', platform: 'web' })).toContain(
+      'startup endpoint=local/view detail=view-load-failed',
+    );
 
     // Next Retry loads Onboarding cleanly without evaluating Library or download modules
     Array.from(target.querySelectorAll('button'))
@@ -512,5 +545,154 @@ describe('Deferred root views, download modules, and transfer errors', () => {
       expect(loads.epubValidation).toBe(1);
     });
     expect(loads.onboarding).toBe(0);
+  }, 15_000);
+
+  it('loads ConfirmDialog on demand for startupError reset with empty notes and falls back to inline confirmation if ConfirmDialog fails to load', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm');
+    getServerImpl = async () => {
+      throw new Error('SQLite unavailable');
+    };
+
+    try {
+      const svelte = await import('svelte');
+      const { default: App } = await import('./App.svelte');
+      const instance = svelte.mount(App, { target });
+      cleanupMount = () => svelte.unmount(instance);
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+          'Turnleaf could not open its local data.',
+        );
+      });
+      expect(loads.confirmDialog).toBe(0);
+
+      // 1. If preloadConfirmDialog fails, show inline confirmation fallback without calling window.confirm
+      failNextConfirmDialogImport = true;
+      const resetTrigger = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      )!;
+      resetTrigger.click();
+
+      await vi.waitFor(() => {
+        expect(loads.confirmDialog).toBe(1);
+        expect(target.querySelector('[data-inline-reset-confirm]')).not.toBeNull();
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+
+      // Escape dismisses the inline confirmation fallback
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-inline-reset-confirm]')).toBeNull();
+      });
+
+      // Re-open with another ConfirmDialog failure and dismiss via hardware back button
+      failNextConfirmDialogImport = true;
+      resetTrigger.click();
+      await vi.waitFor(() => {
+        expect(loads.confirmDialog).toBe(2);
+        expect(target.querySelector('[data-inline-reset-confirm]')).not.toBeNull();
+      });
+      backButtonListener?.();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-inline-reset-confirm]')).toBeNull();
+      });
+
+      // Re-open with another ConfirmDialog failure and confirm reset from the inline fallback
+      failNextConfirmDialogImport = true;
+      resetTrigger.click();
+      const inlineConfirm = await vi.waitFor(() => {
+        expect(loads.confirmDialog).toBe(3);
+        const el = target.querySelector<HTMLElement>('[data-inline-reset-confirm]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      Array.from(inlineConfirm.querySelectorAll<HTMLButtonElement>('button'))
+        .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+        .click();
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseSpy).toHaveBeenCalledTimes(1);
+        expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+          'Turnleaf could not open its local data.',
+        );
+      });
+
+      // 2. When preloadConfirmDialog succeeds, opens themed ConfirmDialog without Export backup first
+      const resetTriggerAfterInline = await vi.waitFor(() => {
+        const btn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+          (el) => el.textContent?.trim() === 'Reset local data' && !el.disabled && !el.hidden,
+        );
+        expect(btn).toBeTruthy();
+        return btn!;
+      });
+      resetTriggerAfterInline.click();
+      const dialog = await vi.waitFor(() => {
+        expect(loads.confirmDialog).toBe(4);
+        const el = target.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+      expect(dialog.textContent).not.toContain('Export backup first');
+
+      getServerImpl = async () => null;
+      Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'))
+        .find((btn) => btn.textContent?.trim() === 'Reset local data')!
+        .click();
+
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseSpy).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  }, 15_000);
+
+  it('records view-load-failed diagnostics and shows setup toolbar + DiagnosticsPanel when runAfterPreload fails', async () => {
+    getServerImpl = async () => savedServer;
+    const svelte = await import('svelte');
+    const { default: App } = await import('./App.svelte');
+    const instance = svelte.mount(App, { target });
+    cleanupMount = () => svelte.unmount(instance);
+
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('Deferred Bundle Odyssey');
+    });
+
+    // Open settings and trigger Delete server -> Onboarding preload fails in runAfterPreload
+    failNextOnboardingImport = true;
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')!.click();
+    svelte.flushSync();
+    const deleteServerBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(
+      (btn) => btn.textContent?.trim() === 'Delete server',
+    );
+    expect(deleteServerBtn).toBeTruthy();
+    deleteServerBtn!.click();
+    svelte.flushSync();
+
+    const confirmDialog = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    Array.from(confirmDialog.querySelectorAll<HTMLButtonElement>('button'))
+      .find((btn) => btn.textContent?.trim() === 'Delete now')!
+      .click();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+        'Turnleaf could not load this screen. Retry or reload the app.',
+      );
+      expect(
+        Array.from(target.querySelectorAll('button')).find(
+          (btn) => btn.textContent?.trim() === 'View diagnostics',
+        ),
+      ).toBeTruthy();
+    });
+    expect(loads.diagnosticsPanel).toBe(1);
+    const { exportDiagnostics } = await import('./lib/diagnostics/log');
+    expect(exportDiagnostics({ appVersion: '0.10.0', platform: 'web' })).toContain(
+      'startup endpoint=local/view detail=view-load-failed',
+    );
   }, 15_000);
 });

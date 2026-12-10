@@ -11,14 +11,24 @@
   type LibraryModule = { default: typeof LibraryComponentType };
   type DiagnosticsPanelModule = { default: typeof DiagnosticsPanelComponentType };
 
-  let cachedConfirmDialog: typeof ConfirmDialogComponentType | null = null;
-  let cachedOnboarding: typeof OnboardingComponentType | null = null;
-  let cachedLibrary: typeof LibraryComponentType | null = null;
-  let cachedDiagnosticsPanel: typeof DiagnosticsPanelComponentType | null = null;
-  let confirmDialogPromise: Promise<ConfirmDialogModule> | null = null;
-  let onboardingPromise: Promise<OnboardingModule> | null = null;
-  let libraryPromise: Promise<LibraryModule> | null = null;
-  let diagnosticsPanelPromise: Promise<DiagnosticsPanelModule> | null = null;
+  type LazySlot<T> = { cached: T | null; promise: Promise<{ default: T }> | null };
+
+  const confirmDialogSlot: LazySlot<typeof ConfirmDialogComponentType> = {
+    cached: null,
+    promise: null,
+  };
+  const onboardingSlot: LazySlot<typeof OnboardingComponentType> = {
+    cached: null,
+    promise: null,
+  };
+  const librarySlot: LazySlot<typeof LibraryComponentType> = {
+    cached: null,
+    promise: null,
+  };
+  const diagnosticsPanelSlot: LazySlot<typeof DiagnosticsPanelComponentType> = {
+    cached: null,
+    promise: null,
+  };
   let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
   let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
 </script>
@@ -188,114 +198,77 @@
   };
 
   let ConfirmDialogComponent = $state.raw<typeof ConfirmDialogComponentType | null>(
-    cachedConfirmDialog,
+    confirmDialogSlot.cached,
   );
-  let OnboardingComponent = $state.raw<typeof OnboardingComponentType | null>(cachedOnboarding);
-  let LibraryComponent = $state.raw<typeof LibraryComponentType | null>(cachedLibrary);
+  let OnboardingComponent = $state.raw<typeof OnboardingComponentType | null>(
+    onboardingSlot.cached,
+  );
+  let LibraryComponent = $state.raw<typeof LibraryComponentType | null>(librarySlot.cached);
   let DiagnosticsPanelComponent = $state.raw<typeof DiagnosticsPanelComponentType | null>(
-    cachedDiagnosticsPanel,
+    diagnosticsPanelSlot.cached,
   );
   let viewLoadFailed = $state(false);
   let viewSwitchSequence = 0;
 
-  function preloadConfirmDialog(): Promise<ConfirmDialogModule> {
-    if (!confirmDialogPromise) {
-      const loading = import('./lib/components/ConfirmDialog.svelte')
+  function preloadComponent<T>(
+    slot: LazySlot<T>,
+    importer: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+  ): Promise<{ default: T }> {
+    if (!slot.promise) {
+      const loading = importer()
         .then((module) => {
-          cachedConfirmDialog = module.default;
-          ConfirmDialogComponent = module.default;
+          slot.cached = module.default;
+          assign(module.default);
           return module;
         })
         .catch((error: unknown) => {
-          if (confirmDialogPromise === loading) confirmDialogPromise = null;
+          if (slot.promise === loading) slot.promise = null;
           throw error;
         });
-      confirmDialogPromise = loading;
-    } else if (cachedConfirmDialog) {
-      ConfirmDialogComponent = cachedConfirmDialog;
+      slot.promise = loading;
+    } else if (slot.cached) {
+      assign(slot.cached);
     } else {
-      void confirmDialogPromise
+      void slot.promise
         .then((module) => {
-          ConfirmDialogComponent = module.default;
+          assign(module.default);
         })
         .catch(() => {});
     }
-    return confirmDialogPromise;
+    return slot.promise;
+  }
+
+  function preloadConfirmDialog(): Promise<ConfirmDialogModule> {
+    return preloadComponent(
+      confirmDialogSlot,
+      () => import('./lib/components/ConfirmDialog.svelte'),
+      (component) => (ConfirmDialogComponent = component),
+    );
   }
 
   function preloadOnboarding(): Promise<OnboardingModule> {
-    if (!onboardingPromise) {
-      const loading = import('./lib/components/Onboarding.svelte')
-        .then((module) => {
-          cachedOnboarding = module.default;
-          OnboardingComponent = module.default;
-          return module;
-        })
-        .catch((error: unknown) => {
-          if (onboardingPromise === loading) onboardingPromise = null;
-          throw error;
-        });
-      onboardingPromise = loading;
-    } else if (cachedOnboarding) {
-      OnboardingComponent = cachedOnboarding;
-    } else {
-      void onboardingPromise
-        .then((module) => {
-          OnboardingComponent = module.default;
-        })
-        .catch(() => {});
-    }
-    return onboardingPromise;
+    return preloadComponent(
+      onboardingSlot,
+      () => import('./lib/components/Onboarding.svelte'),
+      (component) => (OnboardingComponent = component),
+    );
   }
 
   function preloadLibrary(): Promise<LibraryModule> {
-    if (!libraryPromise) {
-      const loading = import('./lib/components/Library.svelte')
-        .then((module) => {
-          cachedLibrary = module.default;
-          LibraryComponent = module.default;
-          return module;
-        })
-        .catch((error: unknown) => {
-          if (libraryPromise === loading) libraryPromise = null;
-          throw error;
-        });
-      libraryPromise = loading;
-    } else if (cachedLibrary) {
-      LibraryComponent = cachedLibrary;
-    } else {
-      void libraryPromise
-        .then((module) => {
-          LibraryComponent = module.default;
-        })
-        .catch(() => {});
-    }
-    return libraryPromise;
+    return preloadComponent(
+      librarySlot,
+      () => import('./lib/components/Library.svelte'),
+      (component) => (LibraryComponent = component),
+    );
   }
 
   function preloadDiagnosticsPanel(): Promise<DiagnosticsPanelModule> {
-    if (!diagnosticsPanelPromise) {
-      const loading = import('./lib/components/DiagnosticsPanel.svelte')
-        .then((module) => {
-          cachedDiagnosticsPanel = module.default;
-          DiagnosticsPanelComponent = module.default;
-          return module;
-        })
-        .catch((error: unknown) => {
-          if (diagnosticsPanelPromise === loading) diagnosticsPanelPromise = null;
-          throw error;
-        });
-      diagnosticsPanelPromise = loading;
-    } else if (cachedDiagnosticsPanel) {
-      DiagnosticsPanelComponent = cachedDiagnosticsPanel;
-    } else {
-      void diagnosticsPanelPromise
-        .then((module) => {
-          DiagnosticsPanelComponent = module.default;
-        })
-        .catch(() => {});
-    }
-    return diagnosticsPanelPromise;
+    return preloadComponent(
+      diagnosticsPanelSlot,
+      () => import('./lib/components/DiagnosticsPanel.svelte'),
+      (component) => (DiagnosticsPanelComponent = component),
+    );
   }
 
   function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
@@ -320,6 +293,15 @@
     return documentExportPromise;
   }
 
+  function recordViewLoadFailure(): Promise<DiagnosticsPanelModule | null> {
+    recordDiagnostic({
+      category: 'startup',
+      endpoint: 'local/view',
+      detail: 'view-load-failed',
+    });
+    return preloadDiagnosticsPanel().catch(() => null);
+  }
+
   async function runAfterPreload(
     ready: boolean,
     preload: () => Promise<unknown>,
@@ -338,7 +320,10 @@
       await preload();
     } catch {
       if (!destroyed && mounted && seq === viewSwitchSequence && generation === loadGeneration) {
-        viewLoadFailed = true;
+        await recordViewLoadFailure();
+        if (!destroyed && mounted && seq === viewSwitchSequence && generation === loadGeneration) {
+          viewLoadFailed = true;
+        }
       }
       return;
     }
@@ -354,11 +339,18 @@
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let recoverableStartupNotes = $state<ReadingNotesBookBackup[] | null>(null);
+  const hasRecoverableStartupNotes = $derived(
+    Boolean(recoverableStartupNotes && recoverableStartupNotes.length > 0),
+  );
   let resetConfirmState = $state<{
     opener: HTMLElement | null;
     backupMessage?: string | undefined;
     error?: string | undefined;
   } | null>(null);
+  let inlineResetConfirmState = $state<{ opener: HTMLElement | null } | null>(null);
+  let inlineResetConfirmCancelRef = $state<HTMLButtonElement | null>(null);
+  let loadingResetConfirm = $state(false);
+  let resetConfirmRequestSequence = 0;
   let resetConfirmRef = $state<{ requestCancel: () => void } | null>(null);
   let removeResetBackHandler: (() => void) | null = null;
   let autoFocusOnboarding = $state(false);
@@ -419,6 +411,8 @@
   async function loadLocalData(): Promise<void> {
     const generation = ++loadGeneration;
     viewSwitchSequence += 1;
+    resetConfirmRequestSequence += 1;
+    loadingResetConfirm = false;
     disposeActiveNetworkHandoff();
     booting = true;
     viewLoadFailed = false;
@@ -603,6 +597,8 @@
       credentialCleanupWarning = nextWarning;
 
       if (!viewLoaded) {
+        await recordViewLoadFailure();
+        if (destroyed || !mounted || generation !== loadGeneration) return;
         viewLoadFailed = true;
       } else if (saved) {
         server = saved;
@@ -700,6 +696,8 @@
 
   onDestroy(() => {
     destroyed = true;
+    resetConfirmRequestSequence += 1;
+    loadingResetConfirm = false;
     closeResetConfirmDialog();
     disposeActiveNetworkHandoff();
     stopRestoredTransfer?.();
@@ -708,10 +706,27 @@
     backListenerHandle = null;
   });
 
+  function closeInlineResetConfirm(restoreFocus = false): void {
+    const opener = inlineResetConfirmState?.opener ?? null;
+    if (inlineResetConfirmState) {
+      removeResetBackHandler?.();
+      removeResetBackHandler = null;
+      inlineResetConfirmState = null;
+    }
+    if (restoreFocus && opener) {
+      void tick().then(() => {
+        if (!destroyed && mounted && opener.isConnected) {
+          opener.focus({ preventScroll: true });
+        }
+      });
+    }
+  }
+
   function closeResetConfirmDialog(): void {
     removeResetBackHandler?.();
     removeResetBackHandler = null;
     resetConfirmState = null;
+    inlineResetConfirmState = null;
   }
 
   function openResetConfirmDialog(opener: HTMLElement | null): void {
@@ -722,6 +737,51 @@
       resetConfirmRef?.requestCancel();
       return true;
     });
+  }
+
+  function openInlineResetConfirm(opener: HTMLElement | null): void {
+    closeResetConfirmDialog();
+    inlineResetConfirmState = { opener };
+    removeResetBackHandler = registerBackHandler(() => {
+      if (!inlineResetConfirmState) return false;
+      if (repairing) return true;
+      closeInlineResetConfirm(true);
+      return true;
+    });
+    void tick().then(() => {
+      if (!destroyed && mounted && inlineResetConfirmState) {
+        inlineResetConfirmCancelRef?.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  async function requestStartupResetConfirm(opener: HTMLElement | null): Promise<void> {
+    if (repairing || loadingResetConfirm) return;
+    if (ConfirmDialogComponent) {
+      openResetConfirmDialog(opener);
+      return;
+    }
+    const requestSeq = ++resetConfirmRequestSequence;
+    const generation = loadGeneration;
+    const isActive = () =>
+      !destroyed &&
+      mounted &&
+      requestSeq === resetConfirmRequestSequence &&
+      generation === loadGeneration &&
+      Boolean(startupError) &&
+      !server;
+    loadingResetConfirm = true;
+    try {
+      await preloadConfirmDialog();
+    } catch {
+      if (isActive()) openInlineResetConfirm(opener);
+      return;
+    } finally {
+      if (requestSeq === resetConfirmRequestSequence) {
+        loadingResetConfirm = false;
+      }
+    }
+    if (isActive()) openResetConfirmDialog(opener);
   }
 
   async function probeRecoverableStartupNotes(generation: number): Promise<void> {
@@ -1138,6 +1198,11 @@
 
 <svelte:window
   onkeydown={(event) => {
+    if (inlineResetConfirmState && event.key === 'Escape' && !repairing) {
+      event.preventDefault();
+      closeInlineResetConfirm(true);
+      return;
+    }
     if (!appOverlayActive) forwardStageScrollKey(event, appStage);
   }}
 />
@@ -1240,32 +1305,7 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if viewLoadFailed}
-      <main
-        class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
-      >
-        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-          <h1
-            class="break-words font-serif text-xl"
-            tabindex="-1"
-            data-view-focus
-            use:focusViewEntry
-          >
-            {t('app.startupErrorTitle')}
-          </h1>
-          <p class="break-words" role="alert">{t('confirm.errorFailed')}</p>
-          <div class="flex flex-wrap gap-2">
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-              type="button"
-              onclick={() => void loadLocalData()}
-            >
-              {t('common.retry')}
-            </button>
-          </div>
-        </div>
-      </main>
-    {:else if server && !startupError && !editingSavedCredential}
+    {:else if server && !startupError && !viewLoadFailed && !editingSavedCredential}
       {@const activeServer = server}
       {@const preloaded =
         startupLibrary?.serverId === activeServer.id &&
@@ -1411,12 +1451,12 @@
             <div class="min-w-0 max-w-full flex-1 basis-[min(100%,11rem)] sm:flex-initial sm:w-52">
               <label
                 class="sr-only"
-                for={startupError ? 'startup-language' : 'onboarding-language'}
+                for={startupError || viewLoadFailed ? 'startup-language' : 'onboarding-language'}
               >
                 {t('settings.languageTitle')}
               </label>
               <select
-                id={startupError ? 'startup-language' : 'onboarding-language'}
+                id={startupError || viewLoadFailed ? 'startup-language' : 'onboarding-language'}
                 data-language-select
                 aria-label={t('settings.languageTitle')}
                 class="select preset-tonal-surface min-h-11 w-full max-w-full"
@@ -1432,7 +1472,7 @@
           </div>
         </section>
 
-        {#if startupError}
+        {#if startupError || viewLoadFailed}
           <main
             class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-4"
           >
@@ -1445,7 +1485,9 @@
               >
                 {t('app.startupErrorTitle')}
               </h1>
-              <p class="break-words" role="alert">{t(startupError)}</p>
+              <p class="break-words" role="alert">
+                {t(startupError ?? 'app.error.viewLoadFailed')}
+              </p>
               <div class="flex flex-wrap gap-2">
                 <button
                   class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
@@ -1455,49 +1497,86 @@
                 >
                   {t('common.retry')}
                 </button>
-                {#if server}
-                  <button
-                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
-                    type="button"
-                    onclick={() => {
-                      void runAfterPreload(
-                        editingSavedCredential
-                          ? OnboardingComponent !== null
-                          : LibraryComponent !== null,
-                        editingSavedCredential ? preloadOnboarding : preloadLibrary,
-                        () => {
-                          startupError = null;
-                        },
-                      );
-                    }}
-                  >
-                    {t('app.enterAuthKey')}
-                  </button>
-                {:else}
-                  <button
-                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
-                    type="button"
-                    disabled={repairing}
-                    onclick={(event) => {
-                      if (
-                        recoverableStartupNotes &&
-                        recoverableStartupNotes.length > 0 &&
-                        ConfirmDialogComponent
-                      ) {
-                        openResetConfirmDialog(
+                {#if startupError}
+                  {#if server}
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                      type="button"
+                      onclick={() => {
+                        void runAfterPreload(
+                          editingSavedCredential
+                            ? OnboardingComponent !== null
+                            : LibraryComponent !== null,
+                          editingSavedCredential ? preloadOnboarding : preloadLibrary,
+                          () => {
+                            startupError = null;
+                          },
+                        );
+                      }}
+                    >
+                      {t('app.enterAuthKey')}
+                    </button>
+                  {:else}
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
+                      type="button"
+                      hidden={Boolean(inlineResetConfirmState)}
+                      disabled={repairing || loadingResetConfirm}
+                      onclick={(event) => {
+                        void requestStartupResetConfirm(
                           (event.currentTarget as HTMLElement | null) ?? activeElement(),
                         );
-                        return;
-                      }
-                      if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                        void repairLocalData();
-                      }
-                    }}
-                  >
-                    {repairing ? t('app.resetting') : t('app.resetLocalData')}
-                  </button>
+                      }}
+                    >
+                      {repairing ? t('app.resetting') : t('app.resetLocalData')}
+                    </button>
+                  {/if}
                 {/if}
               </div>
+              {#if startupError && inlineResetConfirmState}
+                <div
+                  class="min-w-0 rounded-xl border border-[var(--control-border)] p-3 text-left"
+                  role="region"
+                  aria-labelledby="startup-inline-reset-confirm-title"
+                  aria-describedby="startup-inline-reset-confirm-description"
+                  data-inline-reset-confirm
+                >
+                  <h2
+                    id="startup-inline-reset-confirm-title"
+                    class="break-words font-serif text-lg text-surface-950-50"
+                  >
+                    {t('app.resetLocalDataConfirmTitle')}
+                  </h2>
+                  <p
+                    id="startup-inline-reset-confirm-description"
+                    class="mt-1 break-words text-sm text-surface-800-200"
+                  >
+                    {t('app.resetLocalDataConfirm')}
+                  </p>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <button
+                      bind:this={inlineResetConfirmCancelRef}
+                      class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                      type="button"
+                      disabled={repairing}
+                      onclick={() => closeInlineResetConfirm(true)}
+                    >
+                      {t('common.cancel')}
+                    </button>
+                    <button
+                      class="btn btn-sm btn-multiline min-h-11 preset-filled-error-700-300 !text-sm"
+                      type="button"
+                      disabled={repairing}
+                      onclick={() => {
+                        closeInlineResetConfirm(false);
+                        void repairLocalData();
+                      }}
+                    >
+                      {repairing ? t('app.resetting') : t('app.resetLocalData')}
+                    </button>
+                  </div>
+                </div>
+              {/if}
               {#if DiagnosticsPanelComponent}
                 <DiagnosticsPanelComponent compact kavitaVersion={server?.kavitaVersion} />
               {:else}
@@ -1575,10 +1654,10 @@
       description={t('app.resetLocalDataConfirm')}
       confirmLabel={t('app.resetLocalData')}
       busyLabel={t('app.resetting')}
-      secondaryLabel={t('notesBackup.exportBackupFirst')}
-      secondaryBusyLabel={t('notesBackup.exportingBackup')}
+      secondaryLabel={hasRecoverableStartupNotes ? t('notesBackup.exportBackupFirst') : undefined}
+      secondaryBusyLabel={hasRecoverableStartupNotes ? t('notesBackup.exportingBackup') : undefined}
       secondaryTone="surface"
-      onSecondary={() => exportStartupRecoveryBackup()}
+      onSecondary={hasRecoverableStartupNotes ? () => exportStartupRecoveryBackup() : undefined}
       busy={repairing}
       errorMessage={activeResetConfirm.error}
       opener={activeResetConfirm.opener}

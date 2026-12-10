@@ -125,6 +125,8 @@ export const es: PartialMessages = {
     'Turnleaf no pudo abrir sus datos locales. Reintenta primero; restablecer es el último recurso y borra el progreso de lectura y la configuración guardados.',
   'app.error.databaseResetFailed':
     'No se pudieron restablecer los datos locales. Tus archivos EPUB descargados se mantuvieron; inténtalo de nuevo o reinstala la aplicación.',
+  'app.error.viewLoadFailed':
+    'Turnleaf no pudo cargar esta pantalla. Reintenta o vuelve a cargar la aplicación.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Libros',

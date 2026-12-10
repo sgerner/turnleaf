@@ -123,6 +123,8 @@ export const ja: PartialMessages = {
     'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
   'app.error.databaseResetFailed':
     'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
+  'app.error.viewLoadFailed':
+    'Turnleaf はこの画面を読み込めませんでした。再試行するか、アプリを再読み込みしてください。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
