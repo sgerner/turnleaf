@@ -29,7 +29,11 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
-  import { startRestoredTransferListener } from './lib/native/restored-transfer';
+  import {
+    startRestoredTransferListener,
+    subscribeRestoredTransfer,
+    type RestoredTransferEvent,
+  } from './lib/native/restored-transfer';
   import { motionFade } from './lib/a11y/motion';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
   import { clearDiagnostics, hydrateDiagnostics, recordDiagnostic } from './lib/diagnostics/log';
@@ -359,6 +363,10 @@
     backupMessage?: string | undefined;
     error?: string | undefined;
   } | null>(null);
+  let startupRecoveryExportOutcome: {
+    backupMessage?: string | undefined;
+    error?: string | undefined;
+  } | null = null;
   let resetConfirmRef = $state<{ requestCancel: () => void } | null>(null);
   let removeResetBackHandler: (() => void) | null = null;
   let autoFocusOnboarding = $state(false);
@@ -712,17 +720,71 @@
     removeResetBackHandler?.();
     removeResetBackHandler = null;
     resetConfirmState = null;
+    startupRecoveryExportOutcome = null;
   }
 
   function openResetConfirmDialog(opener: HTMLElement | null): void {
+    const pendingOutcome = startupRecoveryExportOutcome;
     closeResetConfirmDialog();
-    resetConfirmState = { opener };
+    resetConfirmState = {
+      opener,
+      ...(pendingOutcome?.backupMessage ? { backupMessage: pendingOutcome.backupMessage } : {}),
+      ...(pendingOutcome?.error ? { error: pendingOutcome.error } : {}),
+    };
     removeResetBackHandler = registerBackHandler(() => {
       if (!resetConfirmState) return false;
       resetConfirmRef?.requestCancel();
       return true;
     });
   }
+
+  function handleStartupRecoveryRestoredTransfer(event: RestoredTransferEvent): void {
+    if (destroyed) return;
+    if (event.methodName !== 'exportDocument' && event.methodName !== 'exportMarkdown') {
+      return;
+    }
+    if (event.success) {
+      if (!event.data.exported) return;
+      const statusMessage =
+        event.methodName === 'exportMarkdown' ||
+        (event.data.fileName && /\.md$/i.test(event.data.fileName))
+          ? t('notesBackup.savedMarkdown', {
+              filename: event.data.fileName || 'turnleaf-notes.md',
+            })
+          : t('notesBackup.savedJson', {
+              filename: event.data.fileName || 'turnleaf-notes-backup.json',
+            });
+      if (resetConfirmState) {
+        resetConfirmState = {
+          ...resetConfirmState,
+          error: undefined,
+          backupMessage: statusMessage,
+        };
+      } else {
+        startupRecoveryExportOutcome = { backupMessage: statusMessage };
+      }
+      return;
+    }
+    const errorMessage = t('notesBackup.exportFailed');
+    if (resetConfirmState) {
+      resetConfirmState = {
+        ...resetConfirmState,
+        backupMessage: undefined,
+        error: errorMessage,
+      };
+    } else {
+      startupRecoveryExportOutcome = { error: errorMessage };
+    }
+  }
+
+  $effect(() => {
+    const libraryMounted = Boolean(!booting && server && !startupError && !editingSavedCredential);
+    const startupRecoveryActive = Boolean(
+      !booting && !libraryMounted && (startupError !== null || resetConfirmState !== null),
+    );
+    if (!startupRecoveryActive) return;
+    return subscribeRestoredTransfer(handleStartupRecoveryRestoredTransfer);
+  });
 
   async function probeRecoverableStartupNotes(generation: number): Promise<void> {
     const canReadPreferences =
