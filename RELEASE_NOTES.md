@@ -4,7 +4,9 @@
 
 - feat: expand multi-conflict banner and add card review actions
 - perf(reader): use indexed attribute buckets and baseline font cache for excluded publisher fonts
-- feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
+
+## 0.11.0
+
 - fix(library): cap FilterCombobox height to measured space on roomier side
 - perf(downloads): use bounded range reads for conflict TOC
 - fix(a11y): use native button text with aria-describedby for Continue reading
