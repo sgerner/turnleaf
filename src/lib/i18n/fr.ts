@@ -463,8 +463,6 @@ export const fr: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La position de lecture enregistrée a changé. Synchronisez à nouveau pour réessayer.',
   'library.msg.markedAsRead': '{title} marqué comme lu.',
-  'library.msg.addedToWantToRead': '« {title} » ajouté à À lire.',
-  'library.msg.removedFromWantToRead': '« {title} » retiré de À lire.',
   'library.msg.removedAllOne': '{count} livre téléchargé supprimé. Kavita n’a pas été modifié.',
   'library.msg.removedAllOther':
     '{count} livres téléchargés supprimés. Kavita n’a pas été modifié.',
@@ -495,14 +493,6 @@ export const fr: PartialMessages = {
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
   'bookActions.downloadForOffline': 'Télécharger pour lecture hors ligne',
-  'bookActions.addToWantToRead': 'Ajouter à À lire',
-  'bookActions.removeFromWantToRead': 'Retirer de À lire',
-  'bookActions.addSeriesToWantToRead': 'Ajouter la série à À lire',
-  'bookActions.removeSeriesFromWantToRead': 'Retirer la série de À lire',
-  'bookActions.addingToWantToRead': 'Ajout à À lire…',
-  'bookActions.removingFromWantToRead': 'Retrait de À lire…',
-  'bookActions.wantToReadOffline': 'Hors ligne — connectez-vous pour modifier À lire.',
-  'bookActions.wantToReadFailed': 'Impossible de mettre à jour À lire. Réessayez.',
   'bookActions.savedOnThisDevice':
     'La progression des chapitres multi-EPUB est enregistrée sur cet appareil.',
   'bookActions.syncFurthestRead': 'Synchroniser la lecture la plus avancée',

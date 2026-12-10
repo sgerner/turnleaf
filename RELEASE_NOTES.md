@@ -4,7 +4,9 @@
 
 - test(library): raise timeout for 10,000-book progressive sync test
 - feat(database): add schema v20 staged reading state and separate staged claims
-- feat: add online Want to Read toggle and cover badge
+
+## 0.11.0
+
 - fix(library): cap FilterCombobox height to measured space on roomier side
 - perf(downloads): use bounded range reads for conflict TOC
 - fix(a11y): use native button text with aria-describedby for Continue reading

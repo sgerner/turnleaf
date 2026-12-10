@@ -170,8 +170,6 @@ interface ClientRequestInit extends RequestInit {
    * Safe only for side-effect-free reads; mutations must await plugin settlement.
    */
   readonly settleOnAbort?: boolean;
-  /** Allows empty HTTP 200 bodies on void write endpoints such as Want to Read. */
-  readonly allowEmptyResponse?: boolean;
 }
 
 export class KavitaClient {
@@ -277,35 +275,6 @@ export class KavitaClient {
       signal,
     );
     return series.map((item) => item.id);
-  }
-
-  private async postWantToReadSeries(
-    action: 'add-series' | 'remove-series',
-    seriesId: number,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    await this.request(`/api/want-to-read/${action}`, {
-      method: 'POST',
-      body: JSON.stringify({ seriesIds: [seriesId] }),
-      allowEmptyResponse: true,
-      ...(signal ? { signal } : {}),
-    });
-  }
-
-  /**
-   * Adds a series to Kavita's Want to Read shelf. Uses write-safe abort handling
-   * so already-dispatched write hops settle rather than cancelling mid-flight.
-   */
-  addSeriesToWantToRead(seriesId: number, signal?: AbortSignal): Promise<void> {
-    return this.postWantToReadSeries('add-series', seriesId, signal);
-  }
-
-  /**
-   * Removes a series from Kavita's Want to Read shelf. Uses write-safe abort
-   * handling so already-dispatched write hops settle rather than cancelling mid-flight.
-   */
-  removeSeriesFromWantToRead(seriesId: number, signal?: AbortSignal): Promise<void> {
-    return this.postWantToReadSeries('remove-series', seriesId, signal);
   }
 
   async getReadingLists(signal?: AbortSignal): Promise<KavitaReadingList[]> {
@@ -759,9 +728,11 @@ export class KavitaClient {
     if (Capacitor.isNativePlatform()) return this.nativeRequest<T>(path, init, recordErrors);
     const method = init.method ?? 'GET';
     const upperMethod = method.toUpperCase();
-    const { settleOnAbort, allowEmptyResponse, ...fetchInit } = init;
-    const canSettleInFlight = settleOnAbort ?? (upperMethod === 'GET' || upperMethod === 'HEAD');
-    const callerSignal = fetchInit.signal;
+    const canSettleInFlight =
+      init.settleOnAbort ?? (upperMethod === 'GET' || upperMethod === 'HEAD');
+    const callerSignal = init.signal;
+    const fetchInit: RequestInit & { settleOnAbort?: boolean } = { ...init };
+    delete fetchInit.settleOnAbort;
     return this.withBrowserTimeout(
       canSettleInFlight ? callerSignal : undefined,
       async (dispatchSignal, timeoutSignal) => {
@@ -795,10 +766,6 @@ export class KavitaClient {
               if (path === '/api/Health' && getHeader('content-type')?.startsWith('text/plain')) {
                 const body = await response.text();
                 return (body.trim().toLowerCase() === 'ok' ? body : JSON.parse(body)) as T;
-              }
-              if (allowEmptyResponse) {
-                const body = await response.text();
-                return (body.trim() ? JSON.parse(body) : undefined) as T;
               }
               return (await response.json()) as T;
             },
