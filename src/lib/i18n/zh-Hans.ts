@@ -834,7 +834,7 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
   'reader.imageViewer.captionAriaLabel': '插图说明',
   'reader.imageViewer.keyboardHelp':
-    '使用加减键或工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
+    '插图画布获得焦点时可使用加减键，或使用工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
   'reader.imageViewer.illustrationAlt': '书籍插图',
 
   // Book accessibility labels
