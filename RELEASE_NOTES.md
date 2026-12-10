@@ -5,6 +5,9 @@
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 
+- test(library): raise timeout for 10,000-book progressive sync test
+- feat(database): add schema v20 staged reading state and separate staged claims
+
 ## 0.11.0
 
 - fix(library): cap FilterCombobox height to measured space on roomier side
