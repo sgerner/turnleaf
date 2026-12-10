@@ -742,15 +742,15 @@ export const fr: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Gaucher',
   'reader.appearance.tapZonesTopBottom': 'Haut et bas',
   'reader.appearance.tapZonesDisabled': 'Balayage uniquement',
-  'reader.appearance.tapZonesPreviewMenu': 'Menu',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'Balayez pour tourner les pages',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Balayez pour tourner les pages',
+  'reader.tapZones.nextRight':
     'Aperçu des zones tactiles : à gauche pour Précédent, en haut au centre pour Menu, à droite et en bas au centre pour Suivant',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+  'reader.tapZones.nextLeft':
     'Aperçu des zones tactiles : à gauche et en bas au centre pour Suivant, en haut au centre pour Menu, à droite pour Précédent',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+  'reader.tapZones.topBottom':
     'Aperçu des zones tactiles : en haut pour Précédent, au milieu pour Menu, en bas pour Suivant',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+  'reader.tapZones.disabled':
     'Aperçu des zones tactiles : touchez n’importe où pour Menu, balayez pour tourner les pages',
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
   'reader.appearance.hyphenation': 'Césure',

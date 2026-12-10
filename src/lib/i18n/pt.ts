@@ -736,15 +736,15 @@ export const pt: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Canhoto',
   'reader.appearance.tapZonesTopBottom': 'Topo e base',
   'reader.appearance.tapZonesDisabled': 'Apenas deslizar',
-  'reader.appearance.tapZonesPreviewMenu': 'Menu',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'Deslize para virar páginas',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Deslize para virar páginas',
+  'reader.tapZones.nextRight':
     'Pré-visualização das zonas de toque: esquerda para Anterior, centro superior para Menu, direita e centro inferior para Próxima',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+  'reader.tapZones.nextLeft':
     'Pré-visualização das zonas de toque: esquerda e centro inferior para Próxima, centro superior para Menu, direita para Anterior',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+  'reader.tapZones.topBottom':
     'Pré-visualização das zonas de toque: topo para Anterior, meio para Menu, base para Próxima',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+  'reader.tapZones.disabled':
     'Pré-visualização das zonas de toque: toque em qualquer lugar para Menu, deslize para virar páginas',
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',

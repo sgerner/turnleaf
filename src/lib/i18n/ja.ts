@@ -726,15 +726,12 @@ export const ja: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': '左利き',
   'reader.appearance.tapZonesTopBottom': '上下',
   'reader.appearance.tapZonesDisabled': 'スワイプのみ',
-  'reader.appearance.tapZonesPreviewMenu': 'メニュー',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'スワイプでページをめくる',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
-    'タップ領域プレビュー：左で前へ、中央上でメニュー、右と中央下で次へ',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
-    'タップ領域プレビュー：左と中央下で次へ、中央上でメニュー、右で前へ',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
-    'タップ領域プレビュー：上で前へ、中央でメニュー、下で次へ',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+  'reader.tapZones.menu': 'メニュー',
+  'reader.tapZones.swipeHint': 'スワイプでページをめくる',
+  'reader.tapZones.nextRight': 'タップ領域プレビュー：左で前へ、中央上でメニュー、右と中央下で次へ',
+  'reader.tapZones.nextLeft': 'タップ領域プレビュー：左と中央下で次へ、中央上でメニュー、右で前へ',
+  'reader.tapZones.topBottom': 'タップ領域プレビュー：上で前へ、中央でメニュー、下で次へ',
+  'reader.tapZones.disabled':
     'タップ領域プレビュー：どこをタップしてもメニュー、スワイプでページをめくる',
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',

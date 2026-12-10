@@ -632,16 +632,15 @@ export const en = {
   'reader.appearance.tapZonesLeftHanded': 'Left-handed',
   'reader.appearance.tapZonesTopBottom': 'Top and bottom',
   'reader.appearance.tapZonesDisabled': 'Swipe only',
-  'reader.appearance.tapZonesPreviewMenu': 'Menu',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'Swipe to turn pages',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Swipe to turn pages',
+  'reader.tapZones.nextRight':
     'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+  'reader.tapZones.nextLeft':
     'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+  'reader.tapZones.topBottom':
     'Tap zones preview: top for Previous, middle for Menu, bottom for Next',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
-    'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
+  'reader.tapZones.disabled': 'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',

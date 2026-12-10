@@ -747,15 +747,15 @@ export const de: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Linkshändig',
   'reader.appearance.tapZonesTopBottom': 'Oben und unten',
   'reader.appearance.tapZonesDisabled': 'Nur Wischen',
-  'reader.appearance.tapZonesPreviewMenu': 'Menü',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'Zum Umblättern wischen',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+  'reader.tapZones.menu': 'Menü',
+  'reader.tapZones.swipeHint': 'Zum Umblättern wischen',
+  'reader.tapZones.nextRight':
     'Vorschau der Tippzonen: links für Zurück, oben mittig für Menü, rechts und unten mittig für Weiter',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+  'reader.tapZones.nextLeft':
     'Vorschau der Tippzonen: links und unten mittig für Weiter, oben mittig für Menü, rechts für Zurück',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+  'reader.tapZones.topBottom':
     'Vorschau der Tippzonen: oben für Zurück, Mitte für Menü, unten für Weiter',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
+  'reader.tapZones.disabled':
     'Vorschau der Tippzonen: überall tippen für Menü, zum Umblättern wischen',
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',

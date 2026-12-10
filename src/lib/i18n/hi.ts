@@ -693,16 +693,15 @@ export const hi: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
   'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
   'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
-  'reader.appearance.tapZonesPreviewMenu': 'मेनू',
-  'reader.appearance.tapZonesPreviewSwipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
+  'reader.tapZones.menu': 'मेनू',
+  'reader.tapZones.swipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
+  'reader.tapZones.nextRight':
     'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए बाईं ओर, मेनू के लिए ऊपर बीच में, अगले पृष्ठ के लिए दाईं ओर और नीचे बीच में',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
+  'reader.tapZones.nextLeft':
     'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर और नीचे बीच में, मेनू के लिए ऊपर बीच में, पिछले पृष्ठ के लिए दाईं ओर',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
+  'reader.tapZones.topBottom':
     'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए ऊपर, मेनू के लिए बीच में, अगले पृष्ठ के लिए नीचे',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
-    'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
+  'reader.tapZones.disabled': 'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',

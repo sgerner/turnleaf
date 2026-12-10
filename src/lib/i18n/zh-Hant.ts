@@ -627,16 +627,12 @@ export const zhHant: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': '左手習慣',
   'reader.appearance.tapZonesTopBottom': '上下分區',
   'reader.appearance.tapZonesDisabled': '僅滑動翻頁',
-  'reader.appearance.tapZonesPreviewMenu': '選單',
-  'reader.appearance.tapZonesPreviewSwipeHint': '滑動翻頁',
-  'reader.appearance.tapZonesPreviewNextRightAriaLabel':
-    '點擊區域預覽：左側上一頁，中上部選單，右側及中下部下一頁',
-  'reader.appearance.tapZonesPreviewNextLeftAriaLabel':
-    '點擊區域預覽：左側及中下部下一頁，中上部選單，右側上一頁',
-  'reader.appearance.tapZonesPreviewTopBottomAriaLabel':
-    '點擊區域預覽：頂部上一頁，中部選單，底部下一頁',
-  'reader.appearance.tapZonesPreviewDisabledAriaLabel':
-    '點擊區域預覽：點擊任意位置開啟選單，滑動翻頁',
+  'reader.tapZones.menu': '選單',
+  'reader.tapZones.swipeHint': '滑動翻頁',
+  'reader.tapZones.nextRight': '點擊區域預覽：左側上一頁，中上部選單，右側及中下部下一頁',
+  'reader.tapZones.nextLeft': '點擊區域預覽：左側及中下部下一頁，中上部選單，右側上一頁',
+  'reader.tapZones.topBottom': '點擊區域預覽：頂部上一頁，中部選單，底部下一頁',
+  'reader.tapZones.disabled': '點擊區域預覽：點擊任意位置開啟選單，滑動翻頁',
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '斷字連字號',
   'reader.appearance.progressBar': '進度條',

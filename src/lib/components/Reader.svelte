@@ -2663,12 +2663,12 @@
   );
   const tapZonesPreviewAriaLabel = $derived(
     appearance.tapZones === 'disabled'
-      ? t('reader.appearance.tapZonesPreviewDisabledAriaLabel')
+      ? t('reader.tapZones.disabled')
       : appearance.tapZones === 'top-bottom'
-        ? t('reader.appearance.tapZonesPreviewTopBottomAriaLabel')
+        ? t('reader.tapZones.topBottom')
         : tapZonesMirrored
-          ? t('reader.appearance.tapZonesPreviewNextLeftAriaLabel')
-          : t('reader.appearance.tapZonesPreviewNextRightAriaLabel'),
+          ? t('reader.tapZones.nextLeft')
+          : t('reader.tapZones.nextRight'),
   );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
@@ -8934,10 +8934,10 @@
                 {#if appearance.tapZones === 'disabled'}
                   <div class="tap-zones-preview-disabled">
                     <span class="tap-zones-preview-label">
-                      {t('reader.appearance.tapZonesPreviewMenu')}
+                      {t('reader.tapZones.menu')}
                     </span>
                     <span class="tap-zones-preview-hint">
-                      {t('reader.appearance.tapZonesPreviewSwipeHint')}
+                      {t('reader.tapZones.swipeHint')}
                     </span>
                   </div>
                 {:else if appearance.tapZones === 'top-bottom'}
@@ -8949,7 +8949,7 @@
                     </div>
                     <div class="tap-zones-preview-band is-menu">
                       <span class="tap-zones-preview-label">
-                        {t('reader.appearance.tapZonesPreviewMenu')}
+                        {t('reader.tapZones.menu')}
                       </span>
                     </div>
                     <div class="tap-zones-preview-band is-next">
@@ -8968,7 +8968,7 @@
                     <div class="tap-zones-preview-next-region">
                       <div class="tap-zones-preview-menu-cutout">
                         <span class="tap-zones-preview-label">
-                          {t('reader.appearance.tapZonesPreviewMenu')}
+                          {t('reader.tapZones.menu')}
                         </span>
                       </div>
                       <span class="tap-zones-preview-label tap-zones-preview-next-label">
