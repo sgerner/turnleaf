@@ -4,6 +4,7 @@
 
 - fix(library): cap FilterCombobox height to measured space on roomier side
 - fix(library): bound FilterCombobox height and preserve Clear focus
+- feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
