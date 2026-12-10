@@ -127,4 +127,74 @@ describe('sequence metadata library ordering', () => {
       ).map(({ id }) => id),
     ).toEqual([largest.id, tiedSeriesVol1.id, tiedSeriesVol2.id, remoteSmall.id, unknownSize.id]);
   });
+
+  it('sorts added and recent ISO-8601 timestamps descending with null/empty last and deterministic tie-breaking', () => {
+    const newest = book('server:1:1', {
+      seriesId: 1,
+      series: 'Zeta',
+      title: 'Zeta',
+      createdAt: '2026-06-15T12:00:00.000Z',
+      lastReadAt: '2026-06-16T08:30:00.000Z',
+    });
+    const tiedB = book('server:2:2', {
+      seriesId: 2,
+      series: 'Chronicles',
+      title: 'Chronicles Vol 2',
+      volumeNumber: 2,
+      createdAt: '2026-06-10T00:00:00.000Z',
+      lastReadAt: '2026-06-10T00:00:00.000Z',
+    });
+    const tiedA = book('server:2:1', {
+      seriesId: 2,
+      series: 'Chronicles',
+      title: 'Chronicles Vol 1',
+      volumeNumber: 1,
+      createdAt: '2026-06-10T00:00:00.000Z',
+      lastReadAt: '2026-06-10T00:00:00.000Z',
+    });
+    const unread = book('server:3:1', {
+      seriesId: 3,
+      series: 'Alpha',
+      title: 'Alpha',
+      createdAt: '',
+      lastReadAt: null,
+    });
+
+    expect(
+      sortLibraryBooks([unread, tiedB, newest, tiedA], 'added', 'en').map(({ id }) => id),
+    ).toEqual([newest.id, tiedA.id, tiedB.id, unread.id]);
+
+    expect(
+      sortLibraryBooks([unread, tiedB, newest, tiedA], 'recent', 'en').map(({ id }) => id),
+    ).toEqual([newest.id, tiedA.id, tiedB.id, unread.id]);
+  });
+
+  it('sorts sequence order using readingListMembership with series tie-breaking', () => {
+    const second = book('server:10:2', {
+      seriesId: 10,
+      series: 'Saga',
+      title: 'Saga Vol 2',
+      volumeNumber: 2,
+    });
+    const first = book('server:10:1', {
+      seriesId: 10,
+      series: 'Saga',
+      title: 'Saga Vol 1',
+      volumeNumber: 1,
+    });
+    const earlier = book('server:20:1', {
+      seriesId: 20,
+      series: 'Prequel',
+      title: 'Prequel',
+    });
+    const membership = new Map<string, number>([
+      [earlier.id, 0],
+      [first.id, 1],
+      [second.id, 1],
+    ]);
+
+    expect(
+      sortLibraryBooks([second, first, earlier], 'sequence', 'en', membership).map(({ id }) => id),
+    ).toEqual([earlier.id, first.id, second.id]);
+  });
 });

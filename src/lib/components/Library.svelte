@@ -810,6 +810,59 @@
     },
   );
   let books = $state.raw<BookRecord[]>([]);
+  let structuralBooks = $state.raw<BookRecord[]>([]);
+  let sortCatalogVersion = $state(0);
+  let patchedBooksById = $state.raw<Record<string, BookRecord> | null>(null);
+  function isBookDisplayable(book: BookRecord): boolean {
+    return (
+      book.remoteAvailable !== false || Boolean(book.downloadPath) || Boolean(book.hasLocalData)
+    );
+  }
+  function bookShelfStructureChanged(previous: BookRecord, next: BookRecord): boolean {
+    return (
+      previous.id !== next.id ||
+      previous.libraryId !== next.libraryId ||
+      previous.seriesId !== next.seriesId ||
+      previous.chapterId !== next.chapterId ||
+      isBookDisplayable(previous) !== isBookDisplayable(next)
+    );
+  }
+  function bookSortKeysChanged(previous: BookRecord, next: BookRecord): boolean {
+    if (
+      previous.title !== next.title ||
+      previous.series !== next.series ||
+      previous.volumeNumber !== next.volumeNumber ||
+      previous.sortOrder !== next.sortOrder ||
+      previous.minNumber !== next.minNumber ||
+      previous.chapterEpubIndex !== next.chapterEpubIndex ||
+      previous.fileId !== next.fileId
+    ) {
+      return true;
+    }
+    if (sortOrder === 'recent') {
+      return (previous.lastReadAt ?? '') !== (next.lastReadAt ?? '');
+    }
+    if (sortOrder === 'size') {
+      return (
+        previous.downloadedBytes !== next.downloadedBytes ||
+        previous.fileSize !== next.fileSize ||
+        previous.remoteFileSize !== next.remoteFileSize
+      );
+    }
+    if (sortOrder === 'added') {
+      return (previous.createdAt ?? '') !== (next.createdAt ?? '');
+    }
+    if (sortOrder === 'author') {
+      return (previous.author ?? '') !== (next.author ?? '');
+    }
+    return false;
+  }
+  function setCatalogBooks(nextBooks: BookRecord[]): void {
+    books = nextBooks;
+    structuralBooks = nextBooks;
+    patchedBooksById = null;
+    sortCatalogVersion += 1;
+  }
   const coverKeysBySlot = $derived.by(() => {
     const items = books;
     return untrack(() => indexCoverKeysBySlot(items));
@@ -819,16 +872,10 @@
   let shelvesLoaded = $state(false);
   let shelvesSnapshotSynced = false;
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);
-  let displayableBooks = $derived(
-    localAccessBlocked
-      ? []
-      : books.filter(
-          (book) =>
-            book.remoteAvailable !== false ||
-            Boolean(book.downloadPath) ||
-            Boolean(book.hasLocalData),
-        ),
+  const structuralDisplayableBooks = $derived(
+    localAccessBlocked ? [] : structuralBooks.filter(isBookDisplayable),
   );
+  let displayableBooks = $derived(localAccessBlocked ? [] : books.filter(isBookDisplayable));
   type OfflineBannerState =
     | { readonly kind: 'disconnected'; readonly hasSavedBooks: boolean }
     | { readonly kind: 'incomplete-details' }
@@ -897,7 +944,7 @@
       advancedFiltersActive,
   );
   const MAX_INLINE_SHELVES = 5;
-  const shelfCatalog = $derived(deriveShelfCatalog(effectiveShelves, displayableBooks));
+  const shelfCatalog = $derived(deriveShelfCatalog(effectiveShelves, structuralDisplayableBooks));
   const shelfCountFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
       notation: 'compact',
@@ -981,56 +1028,86 @@
     const listId = Number(activeShelf.slice('reading-list:'.length));
     return shelfCatalog.readingListMemberships.get(listId) ?? new Map<string, number>();
   });
-  const shelfBooks = $derived.by(() => {
-    if (activeShelf === 'all') return displayableBooks;
-    if (activeShelf === 'want-to-read') {
-      const seriesSet = new Set(effectiveShelves.wantToReadSeriesIds);
-      return displayableBooks.filter((book) => seriesSet.has(book.seriesId));
+  function filterBooksForShelf(
+    items: readonly BookRecord[],
+    shelfKey: string,
+    shelves: ServerShelvesSnapshot,
+    membership: ReadonlyMap<string, number> | null,
+  ): readonly BookRecord[] {
+    if (shelfKey === 'all') return items;
+    if (shelfKey === 'want-to-read') {
+      const seriesSet = new Set(shelves.wantToReadSeriesIds);
+      return items.filter((book) => seriesSet.has(book.seriesId));
     }
-    if (activeShelf.startsWith('library:')) {
-      const libraryId = Number(activeShelf.slice('library:'.length));
-      return displayableBooks.filter((book) => book.libraryId === libraryId);
+    if (shelfKey.startsWith('library:')) {
+      const libraryId = Number(shelfKey.slice('library:'.length));
+      return items.filter((book) => book.libraryId === libraryId);
     }
-    if (activeShelf.startsWith('reading-list:') && readingListMembership) {
-      return displayableBooks.filter((book) => readingListMembership.has(book.id));
+    if (shelfKey.startsWith('reading-list:') && membership) {
+      return items.filter((book) => membership.has(book.id));
     }
-    if (activeShelf.startsWith('collection:')) {
-      const collectionId = Number(activeShelf.slice('collection:'.length));
-      const collection = effectiveShelves.collections.find((entry) => entry.id === collectionId);
+    if (shelfKey.startsWith('collection:')) {
+      const collectionId = Number(shelfKey.slice('collection:'.length));
+      const collection = shelves.collections.find((entry) => entry.id === collectionId);
       if (!collection) return [];
       const seriesSet = new Set(collection.seriesIds);
-      return displayableBooks.filter((book) => seriesSet.has(book.seriesId));
+      return items.filter((book) => seriesSet.has(book.seriesId));
     }
-    return displayableBooks;
-  });
+    return items;
+  }
+  const shelfBooks = $derived(
+    filterBooksForShelf(displayableBooks, activeShelf, effectiveShelves, readingListMembership),
+  );
   const libraryCollator = $derived(new Intl.Collator(getResolvedLocale()));
-  const bookWriters = $derived.by(() => {
-    const items = displayableBooks;
-    return untrack(() => new Map(items.map((book) => [book.id, writersOfBook(book)])));
+  const bookWritersCache = new WeakMap<BookRecord, readonly string[]>();
+  const bookSearchTextCache = new WeakMap<BookRecord, string>();
+  function writersForBook(book: BookRecord): readonly string[] {
+    let cached = bookWritersCache.get(book);
+    if (!cached) {
+      cached = writersOfBook(book);
+      bookWritersCache.set(book, cached);
+    }
+    return cached;
+  }
+  function searchTextForBook(book: BookRecord): string {
+    let cached = bookSearchTextCache.get(book);
+    if (cached === undefined) {
+      const writers = writersForBook(book);
+      cached = normalizeLibrarySearch(
+        `${book.title} ${book.author ?? ''} ${writers.join(' ')} ${book.series ?? ''}`,
+      );
+      bookSearchTextCache.set(book, cached);
+    }
+    return cached;
+  }
+  const sortedBaseCatalog = $derived.by(() => {
+    void sortCatalogVersion;
+    const blocked = localAccessBlocked;
+    const shelfKey = activeShelf;
+    const shelves = effectiveShelves;
+    const membership = readingListMembership;
+    const order = sortOrder;
+    const locale = getResolvedLocale();
+    if (blocked) return [];
+    const currentDisplayable = untrack(() => displayableBooks);
+    const scopedBooks = filterBooksForShelf(currentDisplayable, shelfKey, shelves, membership);
+    return sortLibraryBooks(scopedBooks, order, locale, membership);
   });
-  const searchableText = $derived.by(() => {
-    const items = displayableBooks;
-    const writersMap = bookWriters;
-    return untrack(
-      () =>
-        new Map(
-          items.map((book) => [
-            book.id,
-            normalizeLibrarySearch(
-              `${book.title} ${book.author ?? ''} ${(writersMap.get(book.id) ?? []).join(' ')} ${book.series ?? ''}`,
-            ),
-          ]),
-        ),
-    );
+  const sortedCatalog = $derived.by(() => {
+    const base = sortedBaseCatalog;
+    const patches = patchedBooksById;
+    if (!patches) return base;
+    return base.map((book) => patches[book.id] ?? book);
   });
   const matchingBooks = $derived(
-    shelfBooks.filter((book) => {
+    sortedCatalog.filter((book) => {
       const completed =
         book.pages > 0 &&
         book.pagesRead >= book.pages &&
         !(book.pages === 1 && Boolean(book.hasActiveLocator));
       return (
-        queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
+        (queryTerms.length === 0 ||
+          queryTerms.every((term) => searchTextForBook(book).includes(term))) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
         (!hideCompleted || !completed)
       );
@@ -1039,29 +1116,26 @@
   const authors = $derived.by(() => {
     const options = matchingBooks
       .filter((book) => !seriesFilter || book.series?.trim() === seriesFilter)
-      .flatMap((book) => bookWriters.get(book.id) ?? []);
+      .flatMap((book) => writersForBook(book));
     if (authorFilter) options.push(authorFilter);
     return [...new Set(options)].sort(libraryCollator.compare);
   });
   const seriesNames = $derived.by(() => {
     const options = matchingBooks
-      .filter((book) => !authorFilter || bookWriters.get(book.id)?.includes(authorFilter))
+      .filter((book) => !authorFilter || writersForBook(book).includes(authorFilter))
       .map((book) => book.series?.trim())
       .filter((series): series is string => Boolean(series));
     if (seriesFilter) options.push(seriesFilter);
     return [...new Set(options)].sort(libraryCollator.compare);
   });
   const visibleBooks = $derived(
-    sortLibraryBooks(
-      matchingBooks.filter(
-        (book) =>
-          (!authorFilter || bookWriters.get(book.id)?.includes(authorFilter)) &&
-          (!seriesFilter || book.series?.trim() === seriesFilter),
-      ),
-      sortOrder,
-      getResolvedLocale(),
-      readingListMembership,
-    ),
+    !authorFilter && !seriesFilter
+      ? matchingBooks
+      : matchingBooks.filter(
+          (book) =>
+            (!authorFilter || writersForBook(book).includes(authorFilter)) &&
+            (!seriesFilter || book.series?.trim() === seriesFilter),
+        ),
   );
   const activeChips = $derived.by(() => {
     const chips: Array<{
@@ -1745,7 +1819,7 @@
     const { includeShelf = true } = options;
     if (
       authorFilter &&
-      !displayableBooks.some((book) => writersOfBook(book).includes(authorFilter))
+      !displayableBooks.some((book) => writersForBook(book).includes(authorFilter))
     ) {
       authorFilter = '';
       void setPreference('libraryAuthor', '');
@@ -2421,6 +2495,7 @@
   }
 
   $effect.pre(() => {
+    if (reading) return;
     void visibleBooks;
     void activeShelf;
     void sortOrder;
@@ -2435,6 +2510,12 @@
   });
 
   $effect(() => {
+    if (reading) {
+      untrack(() => {
+        if (focusedRow !== -1) focusedRow = -1;
+      });
+      return;
+    }
     const currentBooks = visibleBooks;
     void activeShelf;
     void sortOrder;
@@ -2446,23 +2527,21 @@
       const hadCardFocus = cardFocusedBeforeResultsUpdate;
       cardFocusedBeforeResultsUpdate = false;
 
-      if (!reading && currentBooks.length > 0) {
+      if (currentBooks.length > 0) {
         if (focusedRow >= 0) syncFocusedRow();
         syncVirtualWindow();
       } else {
         if (focusedRow !== -1) focusedRow = -1;
-        if (!reading) syncVirtualWindow();
+        syncVirtualWindow();
       }
 
-      if (!reading) {
-        const currentActive = activeElement();
-        const focusLostOutsideLibrary =
-          !currentActive ||
-          !libraryMain?.contains(currentActive) ||
-          currentActive.matches('[data-view-focus]');
-        if (restoreChipIndex !== null || (hadCardFocus && focusLostOutsideLibrary)) {
-          focusRemainingChipOrResults(restoreChipIndex ?? 0);
-        }
+      const currentActive = activeElement();
+      const focusLostOutsideLibrary =
+        !currentActive ||
+        !libraryMain?.contains(currentActive) ||
+        currentActive.matches('[data-view-focus]');
+      if (restoreChipIndex !== null || (hadCardFocus && focusLostOutsideLibrary)) {
+        focusRemainingChipOrResults(restoreChipIndex ?? 0);
       }
     });
   });
@@ -3546,7 +3625,7 @@
         return;
       }
     }
-    books = mergeConcurrentDownloads(reconciledBooks);
+    setCatalogBooks(mergeConcurrentDownloads(reconciledBooks));
     seededBooks = [];
     retainCoversFor(books);
     reachability = createReachabilityState(lastKnownNativeStatus, transportOptions());
@@ -4219,7 +4298,7 @@
     lastResumeProbeAtMs = null;
     activeResumeProbe = null;
     cancelProgressFlush(previousServerId);
-    books = [];
+    setCatalogBooks([]);
     seededBooks = [];
     shelvesSnapshot = emptyServerShelves();
     shelvesLoaded = false;
@@ -5356,7 +5435,7 @@
                 !batchAffectedSeriesIds.has(item.seriesId) &&
                 !(batchRemapped && batchRemapped.has(item.id)),
             );
-            books = mergeBooksBatch(priorBooks, mergedBatch);
+            setCatalogBooks(mergeBooksBatch(priorBooks, mergedBatch));
             if (batchRemapped && batchRemapped.size > 0) {
               const resolveBatchBook = (id: string) => {
                 const targetId = batchRemapped.get(id);
@@ -6130,9 +6209,11 @@
         }
       }
       const cleanedDuringRefresh = cleanupRevision !== refreshCleanupRevision;
-      books = cleanedDuringRefresh
-        ? reconciledBooks
-        : mergeConcurrentDownloads(reconciledBooks, remapped);
+      setCatalogBooks(
+        cleanedDuringRefresh
+          ? reconciledBooks
+          : mergeConcurrentDownloads(reconciledBooks, remapped),
+      );
     } else if (cleanupRevision !== refreshCleanupRevision) {
       await localReconcileWork;
       if (
@@ -6141,7 +6222,7 @@
       ) {
         return false;
       }
-      books = await getBooks(targetServerId, { includeDescription: false });
+      setCatalogBooks(await getBooks(targetServerId, { includeDescription: false }));
       if (
         destroyed ||
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
@@ -7452,7 +7533,7 @@
           return null;
         }
         if (Array.isArray(savedBooks)) {
-          books = savedBooks;
+          setCatalogBooks(savedBooks);
           const persisted =
             savedBooks.find((item) => item.downloadPath === file.relativePath) ?? null;
           if (persisted) {
@@ -7629,9 +7710,11 @@
           if (openingBookId === book.id) {
             openingBookId = persistedBook.id;
           }
-          books = books.some((item) => item.id === persistedBook.id)
-            ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
-            : [...books, persistedBook];
+          setCatalogBooks(
+            books.some((item) => item.id === persistedBook.id)
+              ? books.map((item) => (item.id === persistedBook.id ? persistedBook : item))
+              : [...books, persistedBook],
+          );
           if (actionMenuBook?.id === book.id || actionMenuBook?.id === persistedBook.id) {
             actionMenuBook = persistedBook;
           }
@@ -8055,23 +8138,25 @@
             ? await getBooks(activeServer.id, { includeDescription: false }).catch(() => null)
             : null;
         if (Array.isArray(savedBooks)) {
-          books = savedBooks;
+          setCatalogBooks(savedBooks);
         } else {
-          books = books.flatMap((item) => {
-            if (item.id !== book.id) return [item];
-            if (item.remoteAvailable === false) return [];
-            return [
-              {
-                ...item,
-                downloadPath: null,
-                downloadStatus: 'none',
-                fileSize: item.remoteFileSize ?? null,
-                downloadedBytes: null,
-                downloadedPages: null,
-                downloadOutdated: false,
-              },
-            ];
-          });
+          setCatalogBooks(
+            books.flatMap((item) => {
+              if (item.id !== book.id) return [item];
+              if (item.remoteAvailable === false) return [];
+              return [
+                {
+                  ...item,
+                  downloadPath: null,
+                  downloadStatus: 'none',
+                  fileSize: item.remoteFileSize ?? null,
+                  downloadedBytes: null,
+                  downloadedPages: null,
+                  downloadOutdated: false,
+                },
+              ];
+            }),
+          );
         }
         if (!refreshWork) clearUnavailableFacets();
         if (reachability.offline && bannerCause === 'offline') {
@@ -8556,13 +8641,15 @@
           if (refreshed && openingBookId) {
             openingBookId = refreshed.id;
           }
-          books = refreshed
-            ? books.some((item) => item.id === refreshed.id || item.id === missingBook.id)
-              ? books.map((item) =>
-                  item.id === refreshed.id || item.id === missingBook.id ? refreshed : item,
-                )
-              : [...books, refreshed]
-            : books.filter((item) => item.id !== targetId && item.id !== missingBook.id);
+          setCatalogBooks(
+            refreshed
+              ? books.some((item) => item.id === refreshed.id || item.id === missingBook.id)
+                ? books.map((item) =>
+                    item.id === refreshed.id || item.id === missingBook.id ? refreshed : item,
+                  )
+                : [...books, refreshed]
+              : books.filter((item) => item.id !== targetId && item.id !== missingBook.id),
+          );
           if (actionMenuBook?.id === missingBook.id || actionMenuBook?.id === targetId) {
             actionMenuBook = refreshed;
           }
@@ -9662,6 +9749,21 @@
     const updatedBooks = books.slice();
     updatedBooks[index] = updatedBook;
     books = updatedBooks;
+    if (bookShelfStructureChanged(savedBook, updatedBook)) {
+      structuralBooks = updatedBooks;
+      patchedBooksById = null;
+      sortCatalogVersion += 1;
+    } else if (bookSortKeysChanged(savedBook, updatedBook)) {
+      patchedBooksById = null;
+      sortCatalogVersion += 1;
+    } else {
+      const nextPatched: Record<string, BookRecord> = Object.assign(
+        Object.create(null) as Record<string, BookRecord>,
+        patchedBooksById,
+      );
+      nextPatched[updatedBook.id] = updatedBook;
+      patchedBooksById = nextPatched;
+    }
     return updatedBook;
   }
 
@@ -11544,7 +11646,7 @@
             ];
             const freshSnapshot = buildRemoveAllDownloadsSnapshot(mergedCatalog, currentDiskFiles);
             if (freshSnapshot.count === 0) {
-              if (!destroyed) books = mergedCatalog;
+              if (!destroyed) setCatalogBooks(mergedCatalog);
               if (libraryConfirm?.id === initiatingConfirm.id) libraryConfirm = null;
               if (
                 settingsVisible &&
@@ -11557,7 +11659,7 @@
             }
             if (!isSameRemoveAllSnapshot(initiatingConfirm.snapshot, freshSnapshot)) {
               if (!destroyed) {
-                books = mergedCatalog;
+                setCatalogBooks(mergedCatalog);
                 if (libraryConfirm?.id === initiatingConfirm.id) {
                   libraryConfirm = {
                     ...initiatingConfirm,
@@ -11586,7 +11688,7 @@
               );
               const latestBooks = await getBooks(cleanupServerId, { includeDescription: false });
               if (!destroyed && isCurrentCleanup()) {
-                books = latestBooks;
+                setCatalogBooks(latestBooks);
                 if (!refreshWork) clearUnavailableFacets();
                 if (reachability.offline && bannerCause === 'offline') {
                   offlineState = disconnectedLibraryState();
@@ -12176,7 +12278,7 @@
       return item;
     });
     if (changedInMemory) {
-      books = nextBooks;
+      setCatalogBooks(nextBooks);
     }
     const missingIds = matchedBookIds.filter((id) => !presentIds.has(id));
     if (missingIds.length === 0) return true;
@@ -12209,7 +12311,7 @@
         merged.push(item);
       }
     }
-    books = mergeConcurrentDownloads(merged);
+    setCatalogBooks(mergeConcurrentDownloads(merged));
     return true;
   }
 
@@ -13227,7 +13329,7 @@
           () => null,
         );
         if (latestBooks && !destroyed) {
-          books = mergeConcurrentDownloads(latestBooks);
+          setCatalogBooks(mergeConcurrentDownloads(latestBooks));
         }
       }
       await refreshDownloadedStorage();

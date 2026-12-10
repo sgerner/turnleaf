@@ -1,6 +1,6 @@
 import type { BookRecord } from '../database/database';
 import { usableSequenceNumber } from '../kavita/normalization';
-import { compareBooksInSeries, sortLibraryBooks } from './series-metadata';
+import { compareBooksInSeries, compareNaturalText } from './series-metadata';
 
 export type ContinueReadingSource = 'in-progress' | 'next-part' | 'next-volume' | 'reading-list';
 
@@ -124,21 +124,18 @@ function sortReadingListPeers(
   readingListMembership: ReadonlyMap<string, number>,
   locale?: string,
 ): BookRecord[] {
-  const baseline = sortLibraryBooks(
-    books.filter((book) => readingListMembership.has(book.id)),
-    'sequence',
-    locale,
-    readingListMembership,
-  );
-  const baselineIndex = new Map(baseline.map((book, index) => [book.id, index]));
-  return [...baseline].sort((a, b) => {
+  const members = books.filter((book) => readingListMembership.has(book.id));
+  if (members.length <= 1) return members;
+  return members.sort((a, b) => {
     const orderA = readingListMembership.get(a.id) ?? Number.MAX_SAFE_INTEGER;
     const orderB = readingListMembership.get(b.id) ?? Number.MAX_SAFE_INTEGER;
     if (orderA !== orderB) return orderA - orderB;
     if (a.serverId === b.serverId && a.seriesId === b.seriesId) {
       return compareBooksInSeries(a, b, locale);
     }
-    return (baselineIndex.get(a.id) ?? 0) - (baselineIndex.get(b.id) ?? 0);
+    const labelA = a.series?.trim() || a.title;
+    const labelB = b.series?.trim() || b.title;
+    return compareNaturalText(labelA, labelB, locale) || compareBooksInSeries(a, b, locale);
   });
 }
 
