@@ -819,6 +819,21 @@ textarea::placeholder {
   --tw-ring-shadow: 0 0 #0000;
 }
 
+.select.preset-filled-primary-700-300 {
+  color: var(--color-primary-contrast-700-300);
+  border-color: transparent;
+}
+
+.select.preset-filled-tertiary-100-900 {
+  color: var(--color-tertiary-contrast-100-900);
+  border-color: transparent;
+}
+
+.select option {
+  background-color: var(--color-surface-50-950);
+  color: var(--turnleaf-text-strong);
+}
+
 .input:not([type='range']):not([type='color'])[aria-invalid='true'],
 .textarea[aria-invalid='true'] {
   border-color: var(--control-border-error);

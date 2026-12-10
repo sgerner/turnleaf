@@ -269,8 +269,13 @@ export const de: PartialMessages = {
   'library.filtersAriaLabel': 'Bibliotheksfilter',
   'library.downloadedShort': 'Heruntergeladen',
   'library.downloadedOnly': 'Nur heruntergeladene',
-  'library.hideDoneShort': 'Gelesene ausbl.',
-  'library.hideCompleted': 'Abgeschlossene ausblenden',
+  'library.readingStatus': 'Lesestatus',
+  'library.chipReadingStatus': 'Status: {status}',
+  'library.readingStatusNotCompleted': 'Nicht abgeschlossen',
+  'library.readingStatusAll': 'Alle',
+  'library.readingStatusUnread': 'Ungelesen',
+  'library.readingStatusInProgress': 'In Bearbeitung',
+  'library.readingStatusCompleted': 'Abgeschlossen',
   'library.showFilters': 'Bibliotheksfilter anzeigen',
   'library.hideFilters': 'Bibliotheksfilter ausblenden',
   'library.moreFiltersTooltip': 'Weitere Filter und Sortierung',
@@ -504,21 +509,21 @@ export const de: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '„{title}“ als gelesen markieren?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
   'library.confirm.removePermanentBody':
     'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',

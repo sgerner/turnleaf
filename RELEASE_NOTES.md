@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(reader): add tap-zone presets and swipe-only mode to Reading appearance
+- feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
