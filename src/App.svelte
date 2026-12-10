@@ -1376,57 +1376,23 @@
               role="group"
               aria-label={t('settings.appearanceTitle')}
             >
-              <button
-                type="button"
-                data-setup-mode="system"
-                aria-pressed={uiModePreference === 'system'}
-                class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference === 'system'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('system')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 0 1 0-16v16z"
-                  />
-                </svg>
-                <span>{t('common.system')}</span>
-              </button>
-              <button
-                type="button"
-                data-setup-mode="light"
-                aria-pressed={uiModePreference === 'light'}
-                class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference === 'light'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('light')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
-                  />
-                </svg>
-                <span>{t('common.light')}</span>
-              </button>
-              <button
-                type="button"
-                data-setup-mode="dark"
-                aria-pressed={uiModePreference === 'dark'}
-                class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference === 'dark'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('dark')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
-                  />
-                </svg>
-                <span>{t('common.dark')}</span>
-              </button>
+              {#each [['system', 'common.system', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 0 1 0-16v16z'], ['light', 'common.light', 'M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z'], ['dark', 'common.dark', 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z']] as const as [modeOption, labelKey, iconPath] (modeOption)}
+                <button
+                  type="button"
+                  data-setup-mode={modeOption}
+                  aria-pressed={uiModePreference === modeOption}
+                  class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference ===
+                  modeOption
+                    ? 'preset-filled-primary-700-300'
+                    : 'preset-tonal-surface'}"
+                  onclick={() => void updateSetupMode(modeOption)}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                    <path fill="currentColor" d={iconPath} />
+                  </svg>
+                  <span>{t(labelKey)}</span>
+                </button>
+              {/each}
               <button
                 type="button"
                 data-setup-eink
