@@ -1,4 +1,3 @@
-import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { extractEpubTocAndSpine, type ExtractedEpubTocAndSpine } from './epub-validation';
 import { indexToc, sectionLabelForHref, type TocItem } from '../reader/toc';
@@ -15,6 +14,44 @@ function decodeBase64Bytes(data: string): Uint8Array {
     bytes[index] = binary.charCodeAt(index);
   }
   return bytes;
+}
+
+function isSafeRelativePath(relativePath: string): boolean {
+  return Boolean(relativePath) && !relativePath.includes('..') && !relativePath.startsWith('/');
+}
+
+async function decodeSliceBytes(data: string | Blob): Promise<Uint8Array> {
+  if (data instanceof Blob) {
+    return new Uint8Array(await data.arrayBuffer());
+  }
+  if (typeof data === 'string') {
+    return decodeBase64Bytes(data);
+  }
+  throw new Error('The native EPUB read returned unsupported data.');
+}
+
+async function readNativeRange(path: string, offset: number, length: number): Promise<Uint8Array> {
+  const result = await Filesystem.readFile({
+    path,
+    directory: Directory.Data,
+    offset,
+    length,
+  });
+  const bytes = await decodeSliceBytes(result.data);
+  if (bytes.length !== length) {
+    throw new Error('The native EPUB read was incomplete.');
+  }
+  return bytes;
+}
+
+async function readWebUrlBytes(url: string): Promise<Uint8Array | null> {
+  if (!url || (!url.startsWith('data:') && !/^blob:(?:https?:\/\/|null\/)/i.test(url))) {
+    return null;
+  }
+  const response = await fetch(url);
+  if (!response.ok) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  return bytes.length > 0 ? bytes : null;
 }
 
 export function resolveChapterLabelForSpineIndex(
@@ -38,58 +75,36 @@ export function resolveChapterLabelForSpineIndex(
   return label || null;
 }
 
-async function readEpubBytes(file: ConflictEpubFileRef): Promise<Uint8Array | null> {
-  const relativePath = file.relativePath?.trim() ?? '';
-  const url = file.webViewUrl?.trim() ?? '';
-
-  if (Capacitor.isNativePlatform() && url) {
-    try {
-      const response = await fetch(url);
-      if (response.ok) {
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length > 0) return bytes;
-      }
-    } catch {
-      // Fall through to Filesystem.readFile when the WebView file URL is unavailable.
-    }
-  }
-
-  if (relativePath && !relativePath.includes('..') && !relativePath.startsWith('/')) {
-    try {
-      const readResult = await Filesystem.readFile({
-        path: relativePath,
-        directory: Directory.Data,
-      });
-      const bytes =
-        readResult.data instanceof Blob
-          ? new Uint8Array(await readResult.data.arrayBuffer())
-          : typeof readResult.data === 'string' && readResult.data.length > 0
-            ? decodeBase64Bytes(readResult.data)
-            : null;
-      if (bytes && bytes.length > 0) return bytes;
-    } catch {
-      // Fall through to data:/blob: URL inspection when Filesystem does not hold the file.
-    }
-  }
-
-  if (!url || (!url.startsWith('data:') && !/^blob:(?:https?:\/\/|null\/)/i.test(url))) {
-    return null;
-  }
-  try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return bytes.length > 0 ? bytes : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function readDownloadedEpubTocAndSpine(
   file: ConflictEpubFileRef,
 ): Promise<ExtractedEpubTocAndSpine | null> {
   try {
-    const bytes = await readEpubBytes(file);
+    const relativePath = file.relativePath?.trim() ?? '';
+    if (relativePath) {
+      if (!isSafeRelativePath(relativePath)) {
+        return null;
+      }
+      let stat: Awaited<ReturnType<typeof Filesystem.stat>> | null = null;
+      try {
+        stat = await Filesystem.stat({
+          path: relativePath,
+          directory: Directory.Data,
+        });
+      } catch {
+        // Fall through to data:/blob: URL inspection when Filesystem does not hold the file.
+      }
+      if (stat) {
+        if (stat.type !== 'file' || !Number.isFinite(stat.size) || stat.size <= 0) {
+          return null;
+        }
+        return await extractEpubTocAndSpine(stat.size, (offset, length) =>
+          readNativeRange(relativePath, offset, length),
+        );
+      }
+    }
+
+    const url = file.webViewUrl?.trim() ?? '';
+    const bytes = await readWebUrlBytes(url);
     if (!bytes || bytes.length === 0) return null;
     return await extractEpubTocAndSpine(bytes.length, async (offset, length) =>
       bytes.subarray(offset, offset + length),
