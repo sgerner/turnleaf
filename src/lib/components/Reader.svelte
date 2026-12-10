@@ -407,9 +407,11 @@
   let annotationSearchQuery = $state('');
   let annotationChapterFilter = $state('');
   let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
+  let annotationFilterStatusActive = $state(false);
   let bookmarkSortOrder = $state<AnnotationSortOrder>('reading');
   let bookmarkSearchQuery = $state('');
   let bookmarkChapterFilter = $state('');
+  let bookmarkFilterStatusActive = $state(false);
   const annotationDrafts = new SvelteMap<string, string>();
   let bookmarksScrollTop = $state(0);
   let bookmarksViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
@@ -1416,11 +1418,29 @@
     if (nextBookId === activeBookId) return;
     activeBookId = nextBookId;
     includeBookmarksInExport = false;
+    bookmarkFilterStatusActive = false;
+    annotationFilterStatusActive = false;
     bookmarkExportMessage = '';
     bookmarkExportFallback = '';
     exportMessage = '';
     exportFallback = '';
     void syncReaderPreferencesForBook(nextBookId);
+  });
+
+  $effect(() => {
+    if (!bookmarksVisible) {
+      bookmarkFilterStatusActive = false;
+    } else if (bookmarkFiltersActive) {
+      bookmarkFilterStatusActive = true;
+    }
+  });
+
+  $effect(() => {
+    if (!annotationsVisible) {
+      annotationFilterStatusActive = false;
+    } else if (annotationFiltersActive) {
+      annotationFilterStatusActive = true;
+    }
   });
 
   $effect(() => {
@@ -9390,14 +9410,32 @@
                       </select>
                     </label>
                   </div>
-                  {#if bookmarkFiltersActive}
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <p class="break-words text-xs" role="status">
+                  <div
+                    class={bookmarkFiltersActive
+                      ? 'flex flex-wrap items-center justify-between gap-2'
+                      : 'contents'}
+                  >
+                    <p
+                      class={bookmarkFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {#if bookmarkFiltersActive}
                         {t('reader.annotations.filteredCount', {
                           visible: filteredBookmarks.length,
                           total: bookmarks.length,
                         })}
-                      </p>
+                        {#if filteredBookmarks.length === 0}
+                          <span class="sr-only">{` ${t('reader.bookmarks.noMatches')}`}</span>
+                        {/if}
+                      {:else if bookmarkFilterStatusActive}
+                        {t('reader.annotations.filteredCount', {
+                          visible: bookmarks.length,
+                          total: bookmarks.length,
+                        })}
+                      {/if}
+                    </p>
+                    {#if bookmarkFiltersActive}
                       <button
                         class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
@@ -9405,8 +9443,8 @@
                       >
                         {t('reader.annotations.clearFilters')}
                       </button>
-                    </div>
-                  {/if}
+                    {/if}
+                  </div>
                 </div>
                 {#if filteredBookmarks.length === 0}
                   <p class="mt-3 text-sm">{t('reader.bookmarks.noMatches')}</p>
@@ -9478,6 +9516,7 @@
                               <button
                                 class="btn btn-multiline preset-tonal-surface min-w-0 flex-1 flex-col items-stretch justify-start gap-1 whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left"
                                 type="button"
+                                aria-current={isCurrentPageBookmark ? 'location' : undefined}
                                 data-reader-focus="bookmark-location"
                                 data-reader-focus-id={bookmark.id}
                                 onclick={() => void returnToLocation(bookmark)}
@@ -9825,14 +9864,32 @@
                     </select>
                   </label>
                 </div>
-                {#if annotationFiltersActive}
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <p class="break-words text-xs" role="status">
+                <div
+                  class={annotationFiltersActive
+                    ? 'flex flex-wrap items-center justify-between gap-2'
+                    : 'contents'}
+                >
+                  <p
+                    class={annotationFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {#if annotationFiltersActive}
                       {t('reader.annotations.filteredCount', {
                         visible: filteredAnnotations.length,
                         total: annotations.length,
                       })}
-                    </p>
+                      {#if filteredAnnotations.length === 0}
+                        <span class="sr-only">{` ${t('reader.annotations.noMatches')}`}</span>
+                      {/if}
+                    {:else if annotationFilterStatusActive}
+                      {t('reader.annotations.filteredCount', {
+                        visible: annotations.length,
+                        total: annotations.length,
+                      })}
+                    {/if}
+                  </p>
+                  {#if annotationFiltersActive}
                     <button
                       class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                       type="button"
@@ -9840,8 +9897,8 @@
                     >
                       {t('reader.annotations.clearFilters')}
                     </button>
-                  </div>
-                {/if}
+                  {/if}
+                </div>
               </div>
               {#if filteredAnnotations.length === 0}
                 <p class="mt-3 break-words text-sm">

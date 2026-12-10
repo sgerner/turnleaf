@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(a11y): add bookmark aria-current and persistent filter status live regions
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
