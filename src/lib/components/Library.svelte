@@ -3577,6 +3577,17 @@
       initialNetworkHandoff?.dispose();
       return;
     }
+    const restoredTransferSubscription = subscribeRestoredTransfer(handleRestoredTransferEvent);
+    cleanups.push(async () => {
+      restoredTransferSubscription();
+    });
+    await restoredTransferSubscription.drained;
+    if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
+      initialRefreshPending = false;
+      if (!refreshWork) refreshing = false;
+      initialNetworkHandoff?.dispose();
+      return;
+    }
     mountConnectivityReady = true;
     window.addEventListener('online', handleWindowConnectivityEvent);
     window.addEventListener('offline', handleWindowConnectivityEvent);
@@ -3617,10 +3628,6 @@
     cleanups.push(
       await registerListener(await App.addListener('appStateChange', handleAppStateChange)),
     );
-    const unsubscribeRestoredTransfer = subscribeRestoredTransfer(handleRestoredTransferEvent);
-    cleanups.push(async () => {
-      unsubscribeRestoredTransfer();
-    });
     if (fallbackBackStack) {
       cleanups.push(
         await registerListener(
@@ -4147,6 +4154,10 @@
     );
   }
 
+  function isNotesBackupBlockingSync(): boolean {
+    return notesBackupBusy || libraryConfirm?.kind === 'notes-backup-mismatch';
+  }
+
   function replayDeferredSync(): void {
     if (
       !deferredSync ||
@@ -4155,7 +4166,8 @@
       syncWork ||
       conflict ||
       isOpenBlockingSync() ||
-      acceptingRemoteProgress
+      acceptingRemoteProgress ||
+      isNotesBackupBlockingSync()
     ) {
       return;
     }
@@ -4305,7 +4317,12 @@
     if (serverTransferBlocked) {
       return Promise.resolve({ status: 'skipped' });
     }
-    if (conflict || isOpenBlockingSync() || acceptingRemoteProgress) {
+    if (
+      conflict ||
+      isOpenBlockingSync() ||
+      acceptingRemoteProgress ||
+      isNotesBackupBlockingSync()
+    ) {
       deferredSync = { showFeedback: Boolean(deferredSync?.showFeedback || showFeedback) };
       return Promise.resolve({ status: 'skipped' });
     }
@@ -7827,6 +7844,10 @@
       return;
     }
     libraryConfirm = null;
+    if (cancelled.kind === 'notes-backup-mismatch') {
+      replayDeferredSync();
+      return;
+    }
     if (cancelled.kind === 'gate-continuity') {
       if (isCurrentConnection(cancelled.generation, cancelled.serverId, cancelled.credentialRef)) {
         pendingGateConfirm = {
@@ -10274,7 +10295,6 @@
     }
     const local = await getReadingState(targetBook.id).catch(() => null);
     if (
-      !local ||
       destroyed ||
       deletingServer ||
       localAccessBlocked ||
@@ -10282,6 +10302,10 @@
       reading ||
       !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
     ) {
+      return;
+    }
+    if (!local || !local.pendingSync || local.syncRevision == null) {
+      await refreshSyncStatus();
       return;
     }
     let remote = held.remote;
@@ -10621,12 +10645,16 @@
       libraryConfirm?.kind === 'notes-backup-mismatch'
     ) {
       const wasSettingsContinuity = libraryConfirm.kind === 'settings-continuity';
+      const wasNotesBackupMismatch = libraryConfirm.kind === 'notes-backup-mismatch';
       if (libraryConfirm.kind === 'settings-continuity' && libraryConfirm.source === 'address') {
         replacementApiKey = addressEditInitialKey;
       }
       libraryConfirm = null;
       if (wasSettingsContinuity) {
         coverReloadRequest += 1;
+      }
+      if (wasNotesBackupMismatch) {
+        replayDeferredSync();
       }
     }
     if (editingServerAddress) {
@@ -11894,6 +11922,7 @@
       await action();
     } finally {
       notesBackupBusy = false;
+      replayDeferredSync();
       if (
         !destroyed &&
         settingsVisible &&
@@ -12235,6 +12264,11 @@
       }
     }
     const hydratedCatalogBooks = [...hydratedById.values()];
+    while (syncWork) {
+      cancelProgressFlush(session.serverId);
+      await syncWork;
+    }
+    if (!isCurrentNotesBackupSettingsSession(session)) return;
     let matchedBookIds: readonly string[] = [];
     const {
       matchedBookCount,
@@ -12273,6 +12307,10 @@
       );
       if (!refreshed) return;
     }
+    if ((matchedBookCount > 0 || restoredPositionCount > 0) && !localAccessBlocked) {
+      await refreshSyncStatus();
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
+    }
     notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
     lastRestoreSummary = {
       matchedBookCount,
@@ -12297,6 +12335,7 @@
       if (libraryConfirm?.id === activeConfirm.id) {
         libraryConfirm = null;
       }
+      replayDeferredSync();
       return false;
     }
     notesBackupBusy = true;
@@ -12323,6 +12362,7 @@
       if (libraryConfirm?.id === activeConfirm.id) {
         libraryConfirm = null;
       }
+      replayDeferredSync();
       if (settingsVisible) {
         restoreModalFocus(
           activeConfirm.opener,
@@ -12410,7 +12450,7 @@
       : t('notesBackup.fileReadFailed');
   }
 
-  function handleRestoredTransferEvent(event: RestoredTransferEvent): void {
+  function handleRestoredTransferEvent(event: RestoredTransferEvent): void | Promise<void> {
     if (destroyed) return;
 
     if (event.methodName === 'importJsonDocument') {
@@ -12423,8 +12463,7 @@
         }
         const session = captureNotesBackupSettingsSession();
         const opener = restoreFileBackupButton ?? settingsDialog ?? activeElement();
-        void restoreNotesFromRawJson(event.data.content, session, false, opener);
-        return;
+        return restoreNotesFromRawJson(event.data.content, session, false, opener);
       }
       if (!settingsVisible) {
         openSettings();

@@ -1368,3 +1368,153 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanClearedId)).toEqual(clearedBefore);
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
+
+it('removes matching browser unconfirmed upload entries when backup restore replaces reading state', async () => {
+  const storage = new MemoryStorage();
+  const serverId = 'server';
+  const restoredBookId = `${serverId}:1:2`;
+  const untouchedBookId = `${serverId}:1:3`;
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: serverId,
+        displayName: 'Home Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_server',
+        kavitaVersion: '0.8.0',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [
+        {
+          id: restoredBookId,
+          serverId,
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 2,
+          fileId: 10,
+          title: 'Restored Book',
+          author: null,
+          series: null,
+          seriesIndex: null,
+          pages: 200,
+          pagesRead: 0,
+          format: 'epub',
+          coverUrl: null,
+          coverCacheKey: null,
+          downloadPath: null,
+          downloadedAt: null,
+          fileSize: null,
+          lastModifiedUtc: null,
+          metadataRefreshedAt: '2026-10-01T00:00:00.000Z',
+          remoteAvailable: true,
+        },
+        {
+          id: untouchedBookId,
+          serverId,
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 1,
+          chapterId: 3,
+          fileId: 11,
+          title: 'Untouched Book',
+          author: null,
+          series: null,
+          seriesIndex: null,
+          pages: 200,
+          pagesRead: 0,
+          format: 'epub',
+          coverUrl: null,
+          coverCacheKey: null,
+          downloadPath: null,
+          downloadedAt: null,
+          fileSize: null,
+          lastModifiedUtc: null,
+          metadataRefreshedAt: '2026-10-01T00:00:00.000Z',
+          remoteAvailable: true,
+        },
+      ],
+      readingState: {
+        [restoredBookId]: {
+          cfi: 'epubcfi(/6/6!/4/2)',
+          xpath: '/body/p[10]',
+          percentage: 0.2,
+          localUpdatedAt: '2026-10-02T00:00:00.000Z',
+          syncedLocalUpdatedAt: null,
+          localSyncedAt: null,
+          serverPageNum: null,
+          serverXpath: null,
+          serverUpdatedAt: null,
+          pendingSync: true,
+          syncRevision: 1,
+        },
+      },
+      syncQueue: {
+        [restoredBookId]: {
+          bookId: restoredBookId,
+          serverId,
+          payloadJson: '{"libraryId":1,"seriesId":1,"volumeId":1,"chapterId":2,"pageNum":40}',
+          attemptCount: 0,
+          lastAttemptAt: null,
+          lastError: null,
+          createdAt: '2026-10-02T00:00:00.000Z',
+          updatedAt: '2026-10-02T00:00:00.000Z',
+          revision: 1,
+        },
+      },
+      preferences: {},
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+  const { getUnconfirmedUpload, recordUnconfirmedUpload } =
+    await import('../sync/unconfirmed-uploads');
+
+  const recentServerUpdatedAt = new Date().toISOString();
+  await recordUnconfirmedUpload(serverId, restoredBookId, {
+    status: 'accepted',
+    revision: 1,
+    updatedAt: '2026-10-02T00:00:00.000Z',
+    payload: '{"libraryId":1,"seriesId":1,"volumeId":1,"chapterId":2,"pageNum":40}',
+    serverUpdatedAt: recentServerUpdatedAt,
+  });
+  await recordUnconfirmedUpload(serverId, untouchedBookId, {
+    status: 'accepted',
+    revision: 1,
+    updatedAt: '2026-10-02T00:00:00.000Z',
+    payload: '{"libraryId":1,"seriesId":1,"volumeId":1,"chapterId":3,"pageNum":50}',
+    serverUpdatedAt: recentServerUpdatedAt,
+  });
+  expect(await getUnconfirmedUpload(serverId, restoredBookId)).toBeDefined();
+  expect(await getUnconfirmedUpload(serverId, untouchedBookId)).toBeDefined();
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: restoredBookId,
+          title: 'Restored Book',
+          author: null,
+          series: null,
+          bookmarks: [],
+          annotations: [],
+          readingState: {
+            cfi: 'epubcfi(/6/12!/4/2)',
+            xpath: '/body/p[60]',
+            percentage: 0.6,
+            localUpdatedAt: '2026-10-03T00:00:00.000Z',
+          },
+        },
+      ],
+      'a'.repeat(64),
+    ),
+  );
+
+  const outcome = await database.restoreReadingNotesBackupForCatalog(backup, serverId);
+  expect(outcome.restoredPositionCount).toBe(1);
+  expect(await getUnconfirmedUpload(serverId, restoredBookId)).toBeUndefined();
+  expect(await getUnconfirmedUpload(serverId, untouchedBookId)).toBeDefined();
+});

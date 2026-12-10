@@ -1931,4 +1931,98 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       mismatchStateBeforeConfirm,
     );
   });
+
+  it('removes matching native unconfirmed-uploads.json entries when SQLite backup restore replaces reading state', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+    const { getUnconfirmedUpload, recordUnconfirmedUpload } =
+      await import('../sync/unconfirmed-uploads');
+    const serverId = testServer.id;
+    await database.saveServer(testServer);
+
+    const bookA = createTestBook({
+      id: `${serverId}:91:910`,
+      serverId,
+      seriesId: 91,
+      chapterId: 910,
+      fileId: 9100,
+      title: 'Restored Native Book',
+      author: 'Author',
+      series: null,
+      pages: 200,
+    });
+    const bookB = createTestBook({
+      id: `${serverId}:92:920`,
+      serverId,
+      seriesId: 92,
+      chapterId: 920,
+      fileId: 9200,
+      title: 'Untouched Native Book',
+      author: 'Author',
+      series: null,
+      pages: 200,
+    });
+    await database.reconcileBooks(serverId, [bookA, bookB]);
+    await database.saveLocalProgress(bookA, 'epubcfi(/6/6!/4/2)', '/body/p[10]', 0.2, 2, 'Ch 2');
+
+    const beforeState = await database.getReadingState(bookA.id);
+    expect(beforeState?.pendingSync).toBe(true);
+    const newerUpdatedAt = new Date(Date.parse(beforeState!.localUpdatedAt) + 5_000).toISOString();
+
+    await recordUnconfirmedUpload(serverId, bookA.id, {
+      status: 'accepted',
+      revision: beforeState!.syncRevision ?? 1,
+      updatedAt: beforeState!.localUpdatedAt,
+      payload: JSON.stringify({
+        libraryId: bookA.libraryId,
+        seriesId: bookA.seriesId,
+        volumeId: bookA.volumeId,
+        chapterId: bookA.chapterId,
+        pageNum: 40,
+      }),
+      serverUpdatedAt: beforeState!.localUpdatedAt,
+    });
+    await recordUnconfirmedUpload(serverId, bookB.id, {
+      status: 'accepted',
+      revision: 1,
+      updatedAt: beforeState!.localUpdatedAt,
+      payload: JSON.stringify({
+        libraryId: bookB.libraryId,
+        seriesId: bookB.seriesId,
+        volumeId: bookB.volumeId,
+        chapterId: bookB.chapterId,
+        pageNum: 50,
+      }),
+      serverUpdatedAt: beforeState!.localUpdatedAt,
+    });
+    expect(await getUnconfirmedUpload(serverId, bookA.id)).toBeDefined();
+    expect(await getUnconfirmedUpload(serverId, bookB.id)).toBeDefined();
+
+    const backup = parseReadingNotesBackup(
+      serializeReadingNotesBackup(
+        [
+          {
+            bookId: bookA.id,
+            title: bookA.title,
+            author: bookA.author,
+            series: bookA.series,
+            bookmarks: [],
+            annotations: [],
+            readingState: {
+              cfi: 'epubcfi(/6/12!/4/2)',
+              xpath: '/body/p[60]',
+              percentage: 0.6,
+              localUpdatedAt: newerUpdatedAt,
+            },
+          },
+        ],
+        'a'.repeat(64),
+      ),
+    );
+
+    const outcome = await database.restoreReadingNotesBackupForCatalog(backup, serverId);
+    expect(outcome.restoredPositionCount).toBe(1);
+    expect(await getUnconfirmedUpload(serverId, bookA.id)).toBeUndefined();
+    expect(await getUnconfirmedUpload(serverId, bookB.id)).toBeDefined();
+  });
 });

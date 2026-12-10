@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -435,6 +436,7 @@ export async function startFixture({
   let chapterTitle = title;
   let includeExtraChapter = false;
   let seriesMetadata = { summary: '', writers: [] };
+  const remoteProgressOverrides = new Map();
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
   const seriesCreatedUtc = '2026-09-01T00:00:00Z';
@@ -895,7 +897,9 @@ export async function startFixture({
           requestUrl.searchParams.get('chapterId') ?? '',
           10,
         );
-        if (requestedChapterId === 3) {
+        if (remoteProgressOverrides.has(requestedChapterId)) {
+          body = remoteProgressOverrides.get(requestedChapterId);
+        } else if (requestedChapterId === 3) {
           body = { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 3, pageNum: 0 };
         } else if (
           includeMixedFormatSeries &&
@@ -1024,6 +1028,13 @@ export async function startFixture({
         summary: typeof nextMetadata.summary === 'string' ? nextMetadata.summary : '',
         writers: Array.isArray(nextMetadata.writers) ? nextMetadata.writers : [],
       };
+    },
+    setRemoteProgressOverride(chapterId, progress) {
+      if (progress == null) {
+        remoteProgressOverrides.delete(chapterId);
+      } else {
+        remoteProgressOverrides.set(chapterId, progress);
+      }
     },
     close() {
       for (const gate of [...pendingDownloadGates]) gate.abort();
@@ -1552,6 +1563,28 @@ export function isExternalPickerFocused(focusOutput, pkg) {
   return !currentFocus.includes(pkg);
 }
 
+export function findUiNodeCenterByText(xml, targetText) {
+  if (typeof xml !== 'string' || !xml || !targetText) return null;
+  const escapedTarget = targetText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const nodePattern = /<node\b[^>]*>/g;
+  const textPattern = new RegExp(`\\b(?:text|content-desc)="${escapedTarget}"`);
+  for (const match of xml.matchAll(nodePattern)) {
+    const tag = match[0];
+    if (!textPattern.test(tag)) continue;
+    const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(tag);
+    if (!bounds) continue;
+    const x1 = Number(bounds[1]);
+    const y1 = Number(bounds[2]);
+    const x2 = Number(bounds[3]);
+    const y2 = Number(bounds[4]);
+    return {
+      x: Math.round((x1 + x2) / 2),
+      y: Math.round((y1 + y2) / 2),
+    };
+  }
+  return null;
+}
+
 async function readFocusedWindow() {
   try {
     return await adb('shell', 'dumpsys window | grep -E "mCurrentFocus|mFocusedApp"');
@@ -1589,6 +1622,8 @@ async function run() {
   let disabledNetwork = false;
   let previousCaptivePortalSettings;
   let previousAlwaysFinishActivities;
+  let pushedSafBackupDevicePath = null;
+  let pushedSafBackupLocalDir = null;
   let journeyError;
   let cleanupError;
   let journeyPassed = false;
@@ -2119,6 +2154,355 @@ async function run() {
         `Expected restored reading_state to stay intact after reconnect, received ${JSON.stringify(postReconnectState)}.`,
       );
     }
+
+    // Exercise a real restored SAF backup over queued offline progress while MainActivity is
+    // destroyed under always_finish_activities=1 and recreated online.
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let prevSafOfflineReqCount = -1;
+    await waitFor('disconnected state before SAF backup restore check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        prevSafOfflineReqCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const settled = currentReqCount === prevSafOfflineReqCount;
+      prevSafOfflineReqCount = currentReqCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    const uploadsBeforeSafRestore = fixture.uploads.length;
+
+    await waitFor('open downloaded book offline for SAF restore check', () =>
+      web.evaluate(
+        click(`[aria-label^="Open ${title}, ${seriesTitle}, downloaded for offline reading"]`),
+      ),
+    );
+    await waitFor('settled Chapter 1 before offline turn for SAF restore check', () =>
+      web.evaluate(settledChapter(1)),
+    );
+    await turnUntilChapter(web, 2);
+    await waitFor('settled Chapter 2 offline turn before SAF restore check', () =>
+      web.evaluate(settledChapter(2)),
+    );
+    const queuedSafOfflineRow = await waitFor(
+      'queued offline progress row in SQLite before SAF backup restore',
+      async () => {
+        const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT sq.book_id, sq.updated_at, sq.revision, rs.local_updated_at FROM sync_queue sq INNER JOIN reading_state rs ON rs.book_id = sq.book_id WHERE sq.book_id = ? AND rs.pending_sync = 1',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(result?.values) ? result.values[0] : null;
+        return row?.local_updated_at ? row : false;
+      },
+    );
+    await waitFor('return to library for SAF backup restore', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('open settings for SAF backup restore', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('settings dialog visible for SAF backup restore', () =>
+      web.evaluate("Boolean(document.querySelector('#library-settings-notes-backup-title'))"),
+    );
+    const safBackupTimestamp = new Date(
+      Date.parse(String(queuedSafOfflineRow.local_updated_at)) + 1_000,
+    ).toISOString();
+    primaryBackupBook.readingState = {
+      cfi: chapterOneBookmark.cfi,
+      xpath: null,
+      percentage: Number(chapterOneBookmark.percentage) || 0,
+      ...(chapterOneBookmark.chapter ? { chapterLabel: chapterOneBookmark.chapter } : {}),
+      localUpdatedAt: safBackupTimestamp,
+    };
+    const safBackupFileName = 'turnleaf-saf-restore.json';
+    pushedSafBackupLocalDir = mkdtempSync(join(tmpdir(), 'turnleaf-saf-backup-'));
+    const safBackupLocalPath = join(pushedSafBackupLocalDir, safBackupFileName);
+    writeFileSync(safBackupLocalPath, JSON.stringify(capturedBackup), 'utf8');
+    pushedSafBackupDevicePath = `/sdcard/Download/${safBackupFileName}`;
+    await adb('push', safBackupLocalPath, pushedSafBackupDevicePath);
+    await adb(
+      'shell',
+      'am',
+      'broadcast',
+      '-a',
+      'android.intent.action.MEDIA_SCANNER_SCAN_FILE',
+      '-d',
+      `file://${pushedSafBackupDevicePath}`,
+    );
+
+    previousAlwaysFinishActivities = (
+      await adb('shell', 'settings', 'get', 'global', 'always_finish_activities')
+    ).trim();
+    await adb('shell', 'settings', 'put', 'global', 'always_finish_activities', '1');
+    await waitFor('launch native SAF import picker for real backup restore', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('native SAF import picker visible for real backup restore', async () =>
+      isExternalPickerFocused(await readFocusedWindow(), packageName),
+    );
+    await delay(500);
+    await web.close();
+    web = null;
+
+    // Re-enable network while MainActivity is destroyed so recreated startup runs online and must
+    // finish the restored SAF backup before starting progress sync.
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+
+    await waitFor('select pushed SAF backup JSON in native document picker', async () => {
+      const focus = await readFocusedWindow();
+      if (!isExternalPickerFocused(focus, packageName)) {
+        return focus.includes(packageName);
+      }
+      await adb('shell', 'uiautomator', 'dump', '/sdcard/window_dump.xml');
+      const xml = await adb('shell', 'cat', '/sdcard/window_dump.xml');
+      const target = findUiNodeCenterByText(xml, safBackupFileName);
+      if (target) {
+        await adb('shell', 'input', 'tap', String(target.x), String(target.y));
+        await delay(500);
+        return false;
+      }
+      const downloadsTab =
+        findUiNodeCenterByText(xml, 'Downloads') ?? findUiNodeCenterByText(xml, 'Show roots');
+      if (downloadsTab) {
+        await adb('shell', 'input', 'tap', String(downloadsTab.x), String(downloadsTab.y));
+      }
+      await delay(500);
+      return false;
+    });
+    if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
+      await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
+    } else {
+      await adb(
+        'shell',
+        'settings',
+        'put',
+        'global',
+        'always_finish_activities',
+        previousAlwaysFinishActivities,
+      );
+    }
+    previousAlwaysFinishActivities = undefined;
+    web = await connectWebView();
+    await web.evaluate(installCspMonitor);
+    await waitFor('SAF restored backup applied and SQLite sync_queue cleared', async () => {
+      const hasSummary = await web.evaluate(
+        'Boolean(document.querySelector(\'[data-purpose="restore-summary-card"]\'))',
+      );
+      if (!hasSummary) return false;
+      const [queueRes, stateRes] = await Promise.all([
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT book_id FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+      ]);
+      const queueRows = Array.isArray(queueRes?.values) ? queueRes.values : [];
+      const stateRow = Array.isArray(stateRes?.values) ? stateRes.values[0] : null;
+      return (
+        queueRows.length === 0 &&
+        Number(stateRow?.pending_sync) === 0 &&
+        stateRow?.local_updated_at === safBackupTimestamp &&
+        stateRow?.cfi === primaryBackupBook.readingState.cfi
+      );
+    });
+    await waitFor('online startup settled after SAF backup restore', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connected === true && fixture.inFlightRequests === 0;
+    });
+    if (fixture.uploads.length !== uploadsBeforeSafRestore) {
+      throw new Error(
+        `Expected zero stale progress uploads after SAF backup restore under always_finish_activities=1, got ${fixture.uploads.length - uploadsBeforeSafRestore}.`,
+      );
+    }
+    await waitFor('close settings after SAF backup restore', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('settings closed after SAF backup restore', () =>
+      web.evaluate("!document.querySelector('#library-settings-title')"),
+    );
+
+    // Trigger a real held sync conflict banner, restore a newer backup over it, and verify the
+    // conflict banner clears immediately without manual refresh or stale uploads.
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let prevConflictOfflineReqCount = -1;
+    await waitFor('disconnected state before held-conflict backup restore check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        prevConflictOfflineReqCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const settled = currentReqCount === prevConflictOfflineReqCount;
+      prevConflictOfflineReqCount = currentReqCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    await waitFor('open downloaded book offline for held-conflict check', () =>
+      web.evaluate(
+        click(`[aria-label^="Open ${title}, ${seriesTitle}, downloaded for offline reading"]`),
+      ),
+    );
+    await waitFor('settled Chapter 1 before offline turn for held-conflict check', () =>
+      web.evaluate(settledChapter(1)),
+    );
+    await turnUntilChapter(web, 2);
+    await waitFor('settled Chapter 2 offline turn for held-conflict check', () =>
+      web.evaluate(settledChapter(2)),
+    );
+    const queuedConflictRow = await waitFor(
+      'queued offline progress row in SQLite for held-conflict check',
+      async () => {
+        const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT sq.book_id, rs.local_updated_at FROM sync_queue sq INNER JOIN reading_state rs ON rs.book_id = sq.book_id WHERE sq.book_id = ? AND rs.pending_sync = 1',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(result?.values) ? result.values[0] : null;
+        return row?.local_updated_at ? row : false;
+      },
+    );
+    await waitFor('return to library for held-conflict check', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    const conflictRemoteTimestamp = new Date(
+      Date.parse(String(queuedConflictRow.local_updated_at)) + 500,
+    ).toISOString();
+    fixture.setRemoteProgressOverride(1, {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 1,
+      bookScrollId: '//body/p[2]',
+      lastModifiedUtc: conflictRemoteTimestamp,
+    });
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+    await waitFor('reconnected state for held-conflict check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connected === true && fixture.inFlightRequests === 0;
+    });
+    await waitFor('held sync conflict banner visible in library', async () => {
+      const hasBanner = await web.evaluate(
+        "Boolean(document.querySelector('[data-sync-conflict-banner]'))",
+      );
+      if (hasBanner) return true;
+      await web.evaluate(click('[aria-label="Refresh library"]'));
+      return false;
+    });
+    const uploadsBeforeConflictRestore = fixture.uploads.length;
+    await waitFor('open settings to restore backup over held conflict', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('expand Paste JSON backup panel over held conflict', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Paste JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const conflictRestoreTimestamp = new Date(
+      Date.parse(String(queuedConflictRow.local_updated_at)) + 2_000,
+    ).toISOString();
+    primaryBackupBook.readingState = {
+      cfi: chapterOneBookmark.cfi,
+      xpath: null,
+      percentage: Number(chapterOneBookmark.percentage) || 0,
+      ...(chapterOneBookmark.chapter ? { chapterLabel: chapterOneBookmark.chapter } : {}),
+      localUpdatedAt: conflictRestoreTimestamp,
+    };
+    const conflictRestoreJson = JSON.stringify(capturedBackup);
+    await waitFor('submit pasted backup restore over held conflict', () =>
+      web.evaluate(`(() => {
+        const textarea = document.querySelector('#settings-notes-paste-input');
+        if (!textarea) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(textarea, ${JSON.stringify(conflictRestoreJson)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore pasted JSON');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('backup restore over held conflict completed in SQLite', async () => {
+      const hasSummary = await web.evaluate(
+        'Boolean(document.querySelector(\'[data-purpose="restore-summary-card"]\'))',
+      );
+      if (!hasSummary) return false;
+      const [queueRes, stateRes] = await Promise.all([
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT book_id FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+      ]);
+      const queueRows = Array.isArray(queueRes?.values) ? queueRes.values : [];
+      const stateRow = Array.isArray(stateRes?.values) ? stateRes.values[0] : null;
+      return (
+        queueRows.length === 0 &&
+        Number(stateRow?.pending_sync) === 0 &&
+        stateRow?.local_updated_at === conflictRestoreTimestamp &&
+        stateRow?.cfi === primaryBackupBook.readingState.cfi
+      );
+    });
+    await waitFor('close settings after held-conflict backup restore', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('held conflict banner cleared immediately without manual refresh', () =>
+      web.evaluate(
+        "!document.querySelector('#library-settings-title') && !document.querySelector('[data-sync-conflict-banner]')",
+      ),
+    );
+    if (fixture.uploads.length !== uploadsBeforeConflictRestore) {
+      throw new Error(
+        `Expected zero stale progress uploads after restoring backup over held conflict, got ${fixture.uploads.length - uploadsBeforeConflictRestore}.`,
+      );
+    }
+    fixture.setRemoteProgressOverride(1, null);
     fixture.setSecondaryBook(true);
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
@@ -2520,6 +2904,18 @@ async function run() {
     }
   } finally {
     const cleanup = [];
+    if (pushedSafBackupDevicePath) {
+      cleanup.push([
+        'remove pushed SAF backup file from device',
+        () => adb('shell', 'rm', '-f', pushedSafBackupDevicePath, '/sdcard/window_dump.xml'),
+      ]);
+    }
+    if (pushedSafBackupLocalDir) {
+      cleanup.push([
+        'remove temporary local SAF backup directory',
+        () => rmSync(pushedSafBackupLocalDir, { recursive: true, force: true }),
+      ]);
+    }
     if (previousAlwaysFinishActivities !== undefined) {
       cleanup.push([
         'restore always_finish_activities setting',
