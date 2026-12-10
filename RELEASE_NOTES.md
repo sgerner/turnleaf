@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor(reader): reuse teardownRendition inside ReaderSession.destroy
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
