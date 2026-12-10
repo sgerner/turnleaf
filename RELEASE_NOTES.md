@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(downloads): use bounded range reads for conflict TOC
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
