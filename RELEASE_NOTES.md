@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(library): avoid copying displaced offline downloadPath onto revised rows
 - test(android): extend reading journey script and fixtures for CBZ, conflicts, and RTL/vertical-rl
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps

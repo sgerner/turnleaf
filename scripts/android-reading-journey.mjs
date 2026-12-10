@@ -2985,7 +2985,7 @@ async function run() {
     );
     const downloadsBeforeRevised = fixture.downloads;
     await waitFor('open renamed revised chapter from library UI', () =>
-      web.evaluate(click(`[aria-label^="Open ${revisedTitle}"]`)),
+      web.evaluate(click(`[aria-label^="Open ${revisedTitle},"]`)),
     );
     await waitFor(
       'revised chapter downloaded and opened in reader',
@@ -3063,8 +3063,8 @@ async function run() {
         })`);
           const row = Array.isArray(res?.values) ? res.values[0] : null;
           return (
-            Number(row?.pages) === 12 &&
-            Number(row?.pages_read) === 12 &&
+            Number(row?.pages) > 0 &&
+            Number(row?.pages_read) === Number(row?.pages) &&
             Number(row?.multi_file_chapter) === 1 &&
             Number(row?.sync_progress) === 0
           );

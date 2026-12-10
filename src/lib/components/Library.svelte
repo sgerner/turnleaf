@@ -2766,6 +2766,10 @@
     nextBooks: BookRecord[],
     remapped?: ReadonlyMap<string, string>,
   ): BookRecord[] {
+    const claimedPaths = new SvelteSet<string>();
+    for (const item of nextBooks) {
+      if (item.downloadPath) claimedPaths.add(item.downloadPath);
+    }
     const currentById = new Map(
       books
         .filter((item) => Boolean(item.downloadPath))
@@ -2774,7 +2778,8 @@
     return nextBooks.map((item) => {
       if (item.downloadPath) return item;
       const live = currentById.get(item.id);
-      if (!live?.downloadPath) return item;
+      if (!live?.downloadPath || claimedPaths.has(live.downloadPath)) return item;
+      claimedPaths.add(live.downloadPath);
       return {
         ...item,
         downloadPath: live.downloadPath,
