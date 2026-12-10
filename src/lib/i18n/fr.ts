@@ -269,8 +269,13 @@ export const fr: PartialMessages = {
   'library.filtersAriaLabel': 'Filtres de bibliothèque',
   'library.downloadedShort': 'Téléchargés',
   'library.downloadedOnly': 'Téléchargés uniquement',
-  'library.hideDoneShort': 'Masquer lus',
-  'library.hideCompleted': 'Masquer terminés',
+  'library.readingStatus': 'Statut de lecture',
+  'library.chipReadingStatus': 'Statut : {status}',
+  'library.readingStatusNotCompleted': 'Non terminés',
+  'library.readingStatusAll': 'Tous',
+  'library.readingStatusUnread': 'Non lus',
+  'library.readingStatusInProgress': 'En cours',
+  'library.readingStatusCompleted': 'Terminés',
   'library.showFilters': 'Afficher les filtres de bibliothèque',
   'library.hideFilters': 'Masquer les filtres de bibliothèque',
   'library.moreFiltersTooltip': 'Plus de filtres et tri',
@@ -510,21 +515,21 @@ export const fr: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marquer « {title} » comme lu ?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. Votre filtre de statut de lecture actuel masque les livres terminés, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % et synchronise 100 % avec Kavita. Ce livre restera visible dans votre bibliothèque.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. Votre filtre de statut de lecture actuel masque les livres terminés, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+    'Cela écrase toute position de lecture enregistrée par 100 % et synchronise 100 % avec Kavita. Ce livre restera visible dans votre bibliothèque.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. Votre filtre de statut de lecture actuel masque les livres terminés, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+    'Cela remplace votre position de lecture enregistrée ({percent}% terminé) par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. Ce livre restera visible dans votre bibliothèque.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est activé, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
+    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. Votre filtre de statut de lecture actuel masque les livres terminés, ce livre sera donc masqué de la vue actuelle de la bibliothèque.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. « Masquer terminés » est désactivé, ce livre restera donc visible dans votre bibliothèque.',
+    'Cela écrase toute position de lecture enregistrée par 100 % sur cet appareil uniquement. La progression des chapitres multi-EPUB n’est pas synchronisée avec Kavita. Ce livre restera visible dans votre bibliothèque.',
   'library.confirm.removePermanentTitle': 'Supprimer « {title} » définitivement ?',
   'library.confirm.removePermanentBody':
     'Kavita ne propose plus ce livre, Turnleaf ne peut donc pas retélécharger cet EPUB. La suppression de l’unique copie locale retire définitivement ce livre de votre bibliothèque.',
