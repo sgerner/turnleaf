@@ -908,4 +908,233 @@ describe('Continuous scroll layout, navigation, and in-session rendition swap', 
       host.remove();
     }
   });
+
+  it('clears excluded-font docs before rendition.destroy, detaches tapBoundsTarget, cancels pending selections, and deregisters spine hooks on destroy', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    document.body.appendChild(host);
+
+    const events: string[] = [];
+    const onTap = vi.fn();
+    const renditionSpineHook = vi.fn();
+    const originalRenderTo = harness.mockBook.renderTo.getMockImplementation() as (
+      target: HTMLElement,
+      options: Record<string, unknown>,
+    ) => MockRendition;
+    harness.mockBook.renderTo.mockImplementationOnce(
+      (target: HTMLElement, options: Record<string, unknown>) => {
+        harness.mockBook.spine.hooks.content.register(renditionSpineHook);
+        return originalRenderTo(target, options);
+      },
+    );
+
+    const session = new ReaderSession('book.epub');
+    try {
+      const spineHookCountBeforeOpen = harness.mockBook.spine.hooks.content.list().length;
+      await session.open(
+        host,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, flow: 'paginated' },
+        vi.fn(),
+        onTap,
+        vi.fn(),
+      );
+      expect(harness.mockBook.spine.hooks.content.list()).toHaveLength(
+        spineHookCountBeforeOpen + 1,
+      );
+
+      host.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 640, clientY: 450 }));
+      expect(onTap).toHaveBeenCalledTimes(1);
+      onTap.mockClear();
+
+      const rendition = harness.renditions[0]!;
+      rendition.destroy.mockImplementation(() => {
+        events.push('rendition.destroy');
+      });
+      const wrappedDeregister = harness.mockBook.spine.hooks.content.deregister;
+      const deregisterSpy = vi
+        .spyOn(harness.mockBook.spine.hooks.content, 'deregister')
+        .mockImplementation((task: unknown) => {
+          events.push('spine.deregister');
+          wrappedDeregister(task);
+        });
+
+      const contentDoc = document.implementation.createHTMLDocument('ch1');
+      const excludedStyle = contentDoc.createElement('style');
+      excludedStyle.id = 'epubjs-inserted-css-turnleaf-excluded-fonts';
+      const originalRemove = excludedStyle.remove.bind(excludedStyle);
+      excludedStyle.remove = () => {
+        events.push('excluded-font-style.remove');
+        originalRemove();
+      };
+      contentDoc.head.appendChild(excludedStyle);
+
+      const observer = {
+        disconnect: vi.fn(() => {
+          events.push('excluded-font-observer.disconnect');
+        }),
+      } as unknown as MutationObserver;
+      const cancelPendingSelection = vi.fn(() => {
+        events.push('selection.cancel');
+      });
+
+      const internals = session as unknown as {
+        excludedPublisherFontDocs: Set<Document>;
+        excludedPublisherFontObservers: Map<Document, MutationObserver>;
+        pendingSelectionCancels: Set<() => void>;
+      };
+      internals.excludedPublisherFontDocs.add(contentDoc);
+      internals.excludedPublisherFontObservers.set(contentDoc, observer);
+      internals.pendingSelectionCancels.add(cancelPendingSelection);
+
+      harness.mockBook.destroy.mockClear();
+      session.destroy();
+
+      expect(contentDoc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(internals.excludedPublisherFontDocs.size).toBe(0);
+      expect(internals.excludedPublisherFontObservers.size).toBe(0);
+      expect(observer.disconnect).toHaveBeenCalledTimes(1);
+      expect(cancelPendingSelection).toHaveBeenCalledTimes(1);
+      expect(internals.pendingSelectionCancels.size).toBe(0);
+      expect(deregisterSpy).toHaveBeenCalledTimes(1);
+      expect(harness.mockBook.spine.hooks.content.list()).toHaveLength(spineHookCountBeforeOpen);
+      expect(rendition.destroy).toHaveBeenCalledTimes(1);
+
+      const destroyIdx = events.indexOf('rendition.destroy');
+      expect(destroyIdx).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-observer.disconnect')).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-observer.disconnect')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('excluded-font-style.remove')).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-style.remove')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('selection.cancel')).toBeGreaterThan(-1);
+      expect(events.indexOf('selection.cancel')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('spine.deregister')).toBeGreaterThan(-1);
+      expect(events.indexOf('spine.deregister')).toBeLessThan(destroyIdx);
+
+      host.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 640, clientY: 450 }));
+      expect(onTap).not.toHaveBeenCalled();
+
+      // Calling destroy() a second time remains idempotent.
+      expect(() => session.destroy()).not.toThrow();
+      expect(harness.mockBook.destroy).toHaveBeenCalledTimes(1);
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
+
+  it('keeps tapBoundsTarget active while clearing excluded-font styles, canceling pending selections, and deregistering spine hooks during flow swap', async () => {
+    const host = document.createElement('div');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 900));
+    document.body.appendChild(host);
+
+    const events: string[] = [];
+    const onTap = vi.fn();
+    const firstRenditionSpineHook = vi.fn();
+    const originalRenderTo = harness.mockBook.renderTo.getMockImplementation() as (
+      target: HTMLElement,
+      options: Record<string, unknown>,
+    ) => MockRendition;
+    harness.mockBook.renderTo.mockImplementationOnce(
+      (target: HTMLElement, options: Record<string, unknown>) => {
+        harness.mockBook.spine.hooks.content.register(firstRenditionSpineHook);
+        return originalRenderTo(target, options);
+      },
+    );
+
+    const session = new ReaderSession('book.epub');
+    try {
+      const spineHookCountBeforeOpen = harness.mockBook.spine.hooks.content.list().length;
+      await session.open(
+        host,
+        null,
+        null,
+        null,
+        { ...defaultAppearance, flow: 'paginated' },
+        vi.fn(),
+        onTap,
+        vi.fn(),
+      );
+      expect(harness.mockBook.spine.hooks.content.list()).toHaveLength(
+        spineHookCountBeforeOpen + 1,
+      );
+
+      const firstRendition = harness.renditions[0]!;
+      firstRendition.destroy.mockImplementation(() => {
+        events.push('rendition.destroy');
+      });
+      const wrappedDeregister = harness.mockBook.spine.hooks.content.deregister;
+      const deregisterSpy = vi
+        .spyOn(harness.mockBook.spine.hooks.content, 'deregister')
+        .mockImplementation((task: unknown) => {
+          events.push('spine.deregister');
+          wrappedDeregister(task);
+        });
+
+      const contentDoc = document.implementation.createHTMLDocument('ch1');
+      const excludedStyle = contentDoc.createElement('style');
+      excludedStyle.id = 'epubjs-inserted-css-turnleaf-excluded-fonts';
+      const originalRemove = excludedStyle.remove.bind(excludedStyle);
+      excludedStyle.remove = () => {
+        events.push('excluded-font-style.remove');
+        originalRemove();
+      };
+      contentDoc.head.appendChild(excludedStyle);
+
+      const observer = {
+        disconnect: vi.fn(() => {
+          events.push('excluded-font-observer.disconnect');
+        }),
+      } as unknown as MutationObserver;
+      const cancelPendingSelection = vi.fn(() => {
+        events.push('selection.cancel');
+      });
+
+      const internals = session as unknown as {
+        excludedPublisherFontDocs: Set<Document>;
+        excludedPublisherFontObservers: Map<Document, MutationObserver>;
+        pendingSelectionCancels: Set<() => void>;
+      };
+      internals.excludedPublisherFontDocs.add(contentDoc);
+      internals.excludedPublisherFontObservers.set(contentDoc, observer);
+      internals.pendingSelectionCancels.add(cancelPendingSelection);
+
+      session.applyAppearance({ ...defaultAppearance, flow: 'scrolled' });
+
+      await vi.waitFor(() => expect(harness.renditions).toHaveLength(2));
+      const secondRendition = harness.renditions[1]!;
+      const secondReportSpy = vi.spyOn(secondRendition, 'reportLocation');
+      await vi.waitFor(() => expect(secondReportSpy).toHaveBeenCalledTimes(1));
+
+      expect(contentDoc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(internals.excludedPublisherFontDocs.has(contentDoc)).toBe(false);
+      expect(internals.excludedPublisherFontObservers.has(contentDoc)).toBe(false);
+      expect(observer.disconnect).toHaveBeenCalledTimes(1);
+      expect(cancelPendingSelection).toHaveBeenCalledTimes(1);
+      expect(internals.pendingSelectionCancels.size).toBe(0);
+      expect(deregisterSpy).toHaveBeenCalledTimes(1);
+      expect(harness.mockBook.spine.hooks.content.list()).toHaveLength(spineHookCountBeforeOpen);
+      expect(firstRendition.destroy).toHaveBeenCalledTimes(1);
+
+      const destroyIdx = events.indexOf('rendition.destroy');
+      expect(destroyIdx).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-observer.disconnect')).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-observer.disconnect')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('excluded-font-style.remove')).toBeGreaterThan(-1);
+      expect(events.indexOf('excluded-font-style.remove')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('selection.cancel')).toBeGreaterThan(-1);
+      expect(events.indexOf('selection.cancel')).toBeLessThan(destroyIdx);
+      expect(events.indexOf('spine.deregister')).toBeGreaterThan(-1);
+      expect(events.indexOf('spine.deregister')).toBeLessThan(destroyIdx);
+
+      // Session-scoped tap handler remains active after flow swap.
+      host.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 640, clientY: 450 }));
+      expect(onTap).toHaveBeenCalledTimes(1);
+    } finally {
+      session.destroy();
+      host.remove();
+    }
+  });
 });

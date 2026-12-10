@@ -29,8 +29,7 @@ export interface OpenBookLabelOptions extends BookStatusOptions {
   includeProgress?: boolean;
 }
 
-export interface ContinueReadingLabelOptions extends BookStatusOptions {
-  eyebrow: string;
+export interface ContinueReadingDescriptionOptions extends BookStatusOptions {
   unavailableOffline?: boolean | undefined;
   downloadToResume?: boolean | undefined;
 }
@@ -137,37 +136,17 @@ export function bookActionsLabel(book: BookLabelTarget, options: BookStatusOptio
   return parts.join(', ');
 }
 
-function splitPunctuatedSegments(text: string): string[] {
-  return text
-    .split(/\s*·\s*/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-}
-
-export function continueReadingLabel(
+export function continueReadingDescription(
   book: BookLabelTarget,
-  options: ContinueReadingLabelOptions,
-): string {
-  const parts: string[] = [
-    ...splitPunctuatedSegments(options.eyebrow),
-    book.title,
-    ...metadataParts(book),
-  ];
+  options: ContinueReadingDescriptionOptions = {},
+): string | undefined {
+  const parts: string[] = [];
 
-  if (options.unavailableOffline) {
-    parts.push(...splitPunctuatedSegments(t('library.unavailableOfflineSuffix')));
-  } else if (options.downloadToResume) {
-    parts.push(...splitPunctuatedSegments(t('library.downloadToResumeSuffix')));
-  } else if (book.downloadPath) {
+  if (!options.unavailableOffline && !options.downloadToResume && book.downloadPath) {
     parts.push(t('bookLabels.downloadedForOffline'));
   }
 
   parts.push(...statusParts(book, options));
 
-  const progress = progressPercent(book);
-  if (progress > 0) {
-    parts.push(t('bookLabels.percentComplete', { percent: Math.round(progress) }));
-  }
-
-  return parts.join(', ');
+  return parts.length > 0 ? parts.join(', ') : undefined;
 }
