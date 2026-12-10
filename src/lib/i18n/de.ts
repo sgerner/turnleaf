@@ -342,6 +342,7 @@ export const de: PartialMessages = {
   'library.openOffline': 'Offline öffnen',
   'library.downloadProgressFallback': 'Download-Fortschritt für Buch',
   'library.cleaningUp': 'Wird bereinigt…',
+  'library.manageStorage': 'Speicher verwalten',
   'library.retryCleanup': 'Bereinigung wiederholen',
   'library.retryDownload': 'Download wiederholen',
   'library.syncFailedOne':

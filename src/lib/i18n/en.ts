@@ -245,6 +245,7 @@ export const en = {
   'library.openOffline': 'Open offline',
   'library.downloadProgressFallback': 'Download progress for book',
   'library.cleaningUp': 'Cleaning up…',
+  'library.manageStorage': 'Manage storage',
   'library.retryCleanup': 'Retry cleanup',
   'library.retryDownload': 'Retry download',
   'library.syncFailedOne': '{count} reading progress update failed and remains queued.',

@@ -140,6 +140,7 @@ const ALLOWED_DETAILS = [
   'download-connection',
   'download-invalid-url',
   'download-retry',
+  'download-sibling-skipped',
   'download-status-unconfirmed',
   'download-storage',
   'download-storage-cleanup',

@@ -323,6 +323,7 @@ export const hi: PartialMessages = {
   'library.openOffline': 'ऑफ़लाइन खोलें',
   'library.downloadProgressFallback': 'पुस्तक डाउनलोड प्रगति',
   'library.cleaningUp': 'सफाई हो रही है…',
+  'library.manageStorage': 'स्टोरेज प्रबंधित करें',
   'library.retryCleanup': 'सफाई पुनः प्रयास करें',
   'library.retryDownload': 'डाउनलोड पुनः प्रयास करें',
   'library.syncFailedOne': '{count} पठन प्रगति अपडेट विफल रहा और कतार में है।',
