@@ -10775,13 +10775,12 @@ export async function restoreReadingNotesBackup(
   });
 }
 
-export async function getStagedReadingNotes(serverId: string): Promise<StagedReadingNoteRecord[]> {
+export async function getStagedReadingNotes(serverId?: string): Promise<StagedReadingNoteRecord[]> {
   if (!Capacitor.isNativePlatform()) {
-    return Object.values(readBrowserState().stagedReadingNotes)
-      .filter((row) => row.serverId === serverId)
-      .sort(
-        (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.stagedId.localeCompare(b.stagedId),
-      );
+    const rows = Object.values(readBrowserState().stagedReadingNotes);
+    return (serverId !== undefined ? rows.filter((row) => row.serverId === serverId) : rows).sort(
+      (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.stagedId.localeCompare(b.stagedId),
+    );
   }
   const db = await openDatabase();
   if (!db) return [];

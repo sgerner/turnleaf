@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: recover staged reading notes and route restored SAF results on startup error
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only

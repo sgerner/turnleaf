@@ -5,7 +5,8 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import type * as CapacitorCoreModule from '@capacitor/core';
-import type { BookRecord, ServerConfig } from './lib/database/database';
+import type { RestoredListenerEvent } from '@capacitor/app';
+import type { BookRecord, ServerConfig, StagedReadingNoteRecord } from './lib/database/database';
 import type * as NativeDownloadModule from './lib/downloads/native-download';
 import type * as ReleasesModule from './lib/github/releases';
 import type * as ThemesModule from './lib/themes/themes';
@@ -20,8 +21,11 @@ import {
 const {
   runtimeState,
   networkListeners,
+  appRestoredListeners,
   networkGetStatusMock,
   networkAddListenerMock,
+  appAddListenerMock,
+  exportAndroidDocumentMock,
   capacitorHttpRequestMock,
   prepareCredentialsMock,
   checkLatestGithubReleaseMock,
@@ -30,6 +34,7 @@ const {
   saveServerMock,
   getPreferencesMock,
   getPreferencesByPrefixMock,
+  getStagedReadingNotesMock,
   setPreferenceMock,
   setPreferencesMock,
   getBooksMock,
@@ -49,11 +54,13 @@ const {
   destroySessionMock,
 } = vi.hoisted(() => {
   const listeners = new Set<(status: { connected: boolean; connectionType: string }) => void>();
+  const restoredListeners = new Set<(event: RestoredListenerEvent) => void>();
   return {
     runtimeState: {
       platform: 'web' as 'web' | 'ios' | 'android',
     },
     networkListeners: listeners,
+    appRestoredListeners: restoredListeners,
     networkGetStatusMock: vi
       .fn()
       .mockResolvedValue({ connected: false, connectionType: 'none' as string }),
@@ -70,6 +77,20 @@ const {
         };
       },
     ),
+    appAddListenerMock: vi.fn(
+      async (eventName: string, listener: (event: RestoredListenerEvent) => void) => {
+        if (eventName === 'appRestoredResult') {
+          restoredListeners.add(listener);
+          return {
+            remove: async () => {
+              restoredListeners.delete(listener);
+            },
+          };
+        }
+        return { remove: async () => {} };
+      },
+    ),
+    exportAndroidDocumentMock: vi.fn(),
     capacitorHttpRequestMock: vi.fn().mockImplementation(async (options?: { url?: string }) => {
       const url = options?.url ?? 'https://books.example.com/api/Series/v2';
       const data = url.includes('/api/Reader/get-progress')
@@ -89,6 +110,9 @@ const {
     saveServerMock: vi.fn().mockResolvedValue(undefined),
     getPreferencesMock: vi.fn(),
     getPreferencesByPrefixMock: vi.fn().mockResolvedValue(new Map()),
+    getStagedReadingNotesMock: vi
+      .fn<(serverId?: string) => Promise<StagedReadingNoteRecord[]>>()
+      .mockResolvedValue([]),
     setPreferenceMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     getBooksMock: vi.fn(),
@@ -167,6 +191,7 @@ vi.mock('./lib/database/database', () => ({
   saveServer: saveServerMock,
   getPreferences: getPreferencesMock,
   getPreferencesByPrefix: getPreferencesByPrefixMock,
+  getStagedReadingNotes: getStagedReadingNotesMock,
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
@@ -225,8 +250,14 @@ vi.mock('@capacitor/network', () => ({
 
 vi.mock('@capacitor/app', () => ({
   App: {
-    addListener: vi.fn().mockResolvedValue({ remove: async () => {} }),
+    addListener: appAddListenerMock,
     exitApp: vi.fn(),
+  },
+}));
+
+vi.mock('./lib/native/private-transfer', () => ({
+  AppPrivateTransfer: {
+    exportDocument: exportAndroidDocumentMock,
   },
 }));
 
@@ -1213,6 +1244,330 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       createObjectUrlSpy.mockRestore();
       revokeObjectUrlSpy.mockRestore();
       anchorClickSpy.mockRestore();
+    }
+  });
+
+  it('detects staged-only databases on startup error, opens ConfirmDialog, and exports staged notes in server-scoped and unscoped fallback paths', async () => {
+    const serverScopedStaged: StagedReadingNoteRecord = {
+      stagedId: 'staged-primary',
+      serverId: savedServer.id,
+      sourceBookId: `${savedServer.id}:10:100`,
+      title: 'Scoped Staged Book',
+      author: 'Ada Lovelace',
+      series: 'Analytical Notes',
+      chapterKey: null,
+      fileName: null,
+      libraryId: 1,
+      seriesId: 10,
+      chapterId: 100,
+      fileId: null,
+      bookmarksJson: JSON.stringify([
+        {
+          id: 'bm-staged-1',
+          cfi: 'epubcfi(/6/2!/4/2)',
+          href: 'chapter-1.xhtml',
+          percentage: 0.25,
+          label: 'Chapter 1',
+          savedAt: '2026-10-01T00:00:00.000Z',
+        },
+      ]),
+      annotationsJson: '[]',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    };
+    const otherServerStaged: StagedReadingNoteRecord = {
+      stagedId: 'staged-other',
+      serverId: 'other-server',
+      sourceBookId: 'other-server:20:200',
+      title: 'Fallback Staged Book',
+      author: 'Grace Hopper',
+      series: null,
+      chapterKey: null,
+      fileName: null,
+      libraryId: 2,
+      seriesId: 20,
+      chapterId: 200,
+      fileId: null,
+      bookmarksJson: '[]',
+      annotationsJson: JSON.stringify([
+        {
+          id: 'ann-staged-2',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          excerpt: 'Staged fallback excerpt',
+          note: 'Recovered across servers',
+          createdAt: '2026-10-02T00:00:00.000Z',
+        },
+      ]),
+      updatedAt: '2026-10-02T00:00:00.000Z',
+    };
+
+    getServerMock
+      .mockRejectedValueOnce(new Error('corrupt database'))
+      .mockResolvedValueOnce(savedServer)
+      .mockResolvedValueOnce(savedServer);
+    getPreferencesByPrefixMock.mockResolvedValue(new Map());
+    let exportPass = 0;
+    getStagedReadingNotesMock.mockImplementation(async (serverId?: string) => {
+      if (serverId === undefined) {
+        return exportPass === 0 ? [serverScopedStaged] : [otherServerStaged];
+      }
+      return exportPass === 0 && serverId === savedServer.id ? [serverScopedStaged] : [];
+    });
+
+    const exportedBlobs: Blob[] = [];
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlobs.push(blob as Blob);
+      return `blob:staged-${exportedBlobs.length}`;
+    });
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      mounted = mount(App, { target });
+
+      const findButton = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === label,
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findButton('Reset local data')).not.toBeNull();
+        expect(getStagedReadingNotesMock).toHaveBeenCalledWith();
+      });
+      await tick();
+      await Promise.resolve();
+      await tick();
+
+      findButton('Reset local data')?.click();
+      flushSync();
+
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog).not.toBeNull();
+
+      const readBlobJson = async (blob: Blob) => {
+        const text = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ''));
+          reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+          reader.readAsText(blob);
+        });
+        return JSON.parse(text) as {
+          books: Array<{
+            bookId: string;
+            title: string;
+            bookmarks: Array<{ id: string }>;
+            annotations: Array<{ id: string }>;
+          }>;
+        };
+      };
+
+      const exportFirstBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export backup first');
+
+      // Pass 1: server-scoped staged notes export
+      exportFirstBtn?.click();
+      await vi.waitFor(() => {
+        expect(exportedBlobs).toHaveLength(1);
+      });
+      const scopedBackup = await readBlobJson(exportedBlobs[0]!);
+      expect(scopedBackup.books).toHaveLength(1);
+      expect(scopedBackup.books[0]?.title).toBe('Scoped Staged Book');
+      expect(scopedBackup.books[0]?.bookmarks[0]?.id).toBe('bm-staged-1');
+
+      // Pass 2: saved server has no staged notes; falls back to unscoped staged notes across servers
+      exportPass = 1;
+      exportFirstBtn?.click();
+      await vi.waitFor(() => {
+        expect(exportedBlobs).toHaveLength(2);
+      });
+      const fallbackBackup = await readBlobJson(exportedBlobs[1]!);
+      expect(fallbackBackup.books).toHaveLength(1);
+      expect(fallbackBackup.books[0]?.title).toBe('Fallback Staged Book');
+      expect(fallbackBackup.books[0]?.annotations[0]?.id).toBe('ann-staged-2');
+    } finally {
+      getServerMock.mockResolvedValue(savedServer);
+      getStagedReadingNotesMock.mockReset().mockResolvedValue([]);
+      confirmSpy.mockRestore();
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it('consumes restored Android exportDocument success on startup error screen and does not replay it in Library', async () => {
+    runtimeState.platform = 'android';
+    appRestoredListeners.clear();
+    getServerMock
+      .mockRejectedValueOnce(new Error('corrupt database'))
+      .mockResolvedValue(savedServer);
+    getBooksMock.mockResolvedValue([downloadedBook]);
+
+    try {
+      mounted = mount(App, { target });
+
+      await vi.waitFor(() => {
+        expect(appRestoredListeners.size).toBe(1);
+      });
+
+      for (const listener of appRestoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'exportDocument',
+          success: true,
+          data: { exported: true, fileName: 'turnleaf-recovery-2026-10-01.json' },
+        });
+      }
+
+      await vi.waitFor(() => {
+        expect(
+          target.querySelector('[data-startup-restored-export-status]')?.textContent,
+        ).toContain('Saved reading notes JSON backup as turnleaf-recovery-2026-10-01.json.');
+      });
+
+      const retryButton = [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Retry',
+      );
+      retryButton?.click();
+
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Static Glows Handbook');
+      });
+      await tick();
+      await Promise.resolve();
+      expect(target.textContent).not.toContain('turnleaf-recovery-2026-10-01.json');
+    } finally {
+      runtimeState.platform = 'web';
+      appRestoredListeners.clear();
+      getServerMock.mockResolvedValue(savedServer);
+    }
+  });
+
+  it('shows an explicit error alert with retry and clipboard fallback on startup when Android returns SPOOL_EXPORT_FAILED', async () => {
+    runtimeState.platform = 'android';
+    appRestoredListeners.clear();
+    const stagedNote: StagedReadingNoteRecord = {
+      stagedId: 'staged-spool-1',
+      serverId: 'primary',
+      sourceBookId: 'primary:30:300',
+      title: 'Spool Recovery Book',
+      author: 'Ursula K. Le Guin',
+      series: null,
+      chapterKey: null,
+      fileName: null,
+      libraryId: 1,
+      seriesId: 30,
+      chapterId: 300,
+      fileId: null,
+      bookmarksJson: '[]',
+      annotationsJson: JSON.stringify([
+        {
+          id: 'ann-spool-1',
+          cfi: 'epubcfi(/6/4!/4/2)',
+          excerpt: 'Spool fallback highlight',
+          note: 'Saved via fallback',
+          createdAt: '2026-10-03T00:00:00.000Z',
+        },
+      ]),
+      updatedAt: '2026-10-03T00:00:00.000Z',
+    };
+    getServerMock.mockRejectedValue(new Error('corrupt database'));
+    getStagedReadingNotesMock.mockResolvedValue([stagedNote]);
+    exportAndroidDocumentMock
+      .mockReset()
+      .mockResolvedValue({ exported: true, fileName: 'turnleaf-retry-backup.json' });
+
+    const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: clipboardWriteText },
+    });
+
+    try {
+      mounted = mount(App, { target });
+
+      await vi.waitFor(() => {
+        expect(appRestoredListeners.size).toBe(1);
+        expect(target.querySelector('[role="alert"]')?.textContent).toContain(
+          'Turnleaf could not open its local data.',
+        );
+      });
+
+      const emitSpoolFailure = () => {
+        for (const listener of appRestoredListeners) {
+          listener({
+            pluginId: 'AppPrivateTransfer',
+            methodName: 'exportDocument',
+            success: false,
+            error: { message: 'Could not stage export payload.' },
+          });
+        }
+      };
+
+      emitSpoolFailure();
+
+      await vi.waitFor(() => {
+        const errorBox = target.querySelector('[data-startup-restored-export-error]');
+        expect(errorBox).not.toBeNull();
+        expect(errorBox?.querySelector('[role="alert"]')?.textContent).toContain(
+          'Could not save the exported file. Try exporting again.',
+        );
+      });
+
+      const copyButton = [
+        ...(target.querySelectorAll<HTMLButtonElement>(
+          '[data-startup-restored-export-error] button',
+        ) ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Copy JSON backup');
+      expect(copyButton).not.toBeNull();
+      copyButton?.click();
+
+      await vi.waitFor(() => {
+        expect(clipboardWriteText).toHaveBeenCalledOnce();
+        expect(
+          target.querySelector('[data-startup-restored-export-status]')?.textContent,
+        ).toContain('Reading notes JSON copied to clipboard.');
+      });
+      const copiedPayload = JSON.parse(String(clipboardWriteText.mock.calls[0]?.[0] ?? '{}')) as {
+        books: Array<{ title: string }>;
+      };
+      expect(copiedPayload.books[0]?.title).toBe('Spool Recovery Book');
+      expect(target.querySelector('[data-startup-restored-export-error]')).toBeNull();
+
+      // Emit another spool failure and verify one-tap retry calls Android SAF export
+      emitSpoolFailure();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-startup-restored-export-error]')).not.toBeNull();
+      });
+
+      const retryExportButton = [
+        ...(target.querySelectorAll<HTMLButtonElement>(
+          '[data-startup-restored-export-error] button',
+        ) ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export JSON backup');
+      expect(retryExportButton).not.toBeNull();
+      retryExportButton?.click();
+
+      await vi.waitFor(() => {
+        expect(exportAndroidDocumentMock).toHaveBeenCalledOnce();
+        expect(
+          target.querySelector('[data-startup-restored-export-status]')?.textContent,
+        ).toContain('Saved reading notes JSON backup as turnleaf-retry-backup.json.');
+      });
+      expect(target.querySelector('[data-startup-restored-export-error]')).toBeNull();
+    } finally {
+      runtimeState.platform = 'web';
+      appRestoredListeners.clear();
+      getServerMock.mockResolvedValue(savedServer);
+      getStagedReadingNotesMock.mockReset().mockResolvedValue([]);
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
     }
   });
 

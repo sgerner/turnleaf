@@ -1368,3 +1368,61 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanClearedId)).toEqual(clearedBefore);
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
+
+it('returns staged reading notes across all servers when serverId is omitted in browser storage', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    'turnleaf_browser_staged_notes_v1',
+    JSON.stringify({
+      'staged-b': {
+        stagedId: 'staged-b',
+        serverId: 'server-b',
+        sourceBookId: 'server-b:20:200',
+        title: 'Second Server Book',
+        author: 'Author B',
+        series: null,
+        chapterKey: null,
+        fileName: null,
+        libraryId: 2,
+        seriesId: 20,
+        chapterId: 200,
+        fileId: null,
+        bookmarksJson: JSON.stringify([importedBookmark]),
+        annotationsJson: '[]',
+        updatedAt: '2026-10-02T00:00:00.000Z',
+      },
+      'staged-a': {
+        stagedId: 'staged-a',
+        serverId: 'server-a',
+        sourceBookId: 'server-a:10:100',
+        title: 'First Server Book',
+        author: 'Author A',
+        series: null,
+        chapterKey: null,
+        fileName: null,
+        libraryId: 1,
+        seriesId: 10,
+        chapterId: 100,
+        fileId: null,
+        bookmarksJson: '[]',
+        annotationsJson: JSON.stringify([importedAnnotation]),
+        updatedAt: '2026-10-01T00:00:00.000Z',
+      },
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const allStaged = await database.getStagedReadingNotes();
+  expect(allStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
+    ['server-a', 'staged-a'],
+    ['server-b', 'staged-b'],
+  ]);
+
+  const scopedStaged = await database.getStagedReadingNotes('server-b');
+  expect(scopedStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
+    ['server-b', 'staged-b'],
+  ]);
+});

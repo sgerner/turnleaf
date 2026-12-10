@@ -1931,4 +1931,86 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       mismatchStateBeforeConfirm,
     );
   });
+
+  it('returns staged reading notes across all servers in SQLite when serverId is omitted', async () => {
+    vi.resetModules();
+    const database = await import('./database');
+
+    await database.saveServer(testServer);
+    const secondServerId = createRotatedServerId('primary');
+    native
+      .database!.prepare(
+        `INSERT INTO server_config (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        secondServerId,
+        'Second Server',
+        'https://second.example.com',
+        'cred-second',
+        '0.8.4',
+        '2026-10-01T00:00:00.000Z',
+      );
+    native
+      .database!.prepare(
+        `INSERT INTO staged_reading_notes (
+         staged_id, server_id, source_book_id, title, author, series, chapter_key,
+         file_name, library_id, series_id, chapter_id, file_id,
+         bookmarks_json, annotations_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'staged-2',
+        secondServerId,
+        `${secondServerId}:20:200`,
+        'Second Server Staged Book',
+        'Author B',
+        null,
+        null,
+        null,
+        2,
+        20,
+        200,
+        null,
+        '[{"id":"bm-2","cfi":"epubcfi(/6/2!/4/2)","href":"c1.xhtml","percentage":0.2,"label":"Ch 1","savedAt":"2026-10-02T00:00:00.000Z"}]',
+        '[]',
+        '2026-10-02T00:00:00.000Z',
+      );
+    native
+      .database!.prepare(
+        `INSERT INTO staged_reading_notes (
+         staged_id, server_id, source_book_id, title, author, series, chapter_key,
+         file_name, library_id, series_id, chapter_id, file_id,
+         bookmarks_json, annotations_json, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        'staged-1',
+        testServer.id,
+        `${testServer.id}:10:100`,
+        'Primary Server Staged Book',
+        'Author A',
+        null,
+        null,
+        null,
+        1,
+        10,
+        100,
+        null,
+        '[]',
+        '[{"id":"ann-1","cfi":"epubcfi(/6/4!/4/2)","excerpt":"Excerpt","note":"Note","createdAt":"2026-10-01T00:00:00.000Z"}]',
+        '2026-10-01T00:00:00.000Z',
+      );
+
+    const allStaged = await database.getStagedReadingNotes();
+    expect(allStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
+      [testServer.id, 'staged-1'],
+      [secondServerId, 'staged-2'],
+    ]);
+
+    const scopedStaged = await database.getStagedReadingNotes(secondServerId);
+    expect(scopedStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
+      [secondServerId, 'staged-2'],
+    ]);
+  });
 });
