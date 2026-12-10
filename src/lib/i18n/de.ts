@@ -994,4 +994,21 @@ export const de: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} heruntergeladene Dateien',
   'continuity.detail.pendingSyncOne': '{count} ausstehende Synchronisierung',
   'continuity.detail.pendingSyncOther': '{count} ausstehende Synchronisierungen',
+  'notesBackup.scopeHeading': 'In Backup & Wiederherstellung einschließen',
+  'notesBackup.scopeNotesLabel': 'Lesenotizen & Fortschritt',
+  'notesBackup.scopeNotesHint': 'Lesezeichen, Markierungen, Notizen und Positionen',
+  'notesBackup.scopePreferencesLabel': 'Reader- & App-Einstellungen',
+  'notesBackup.scopePreferencesHint':
+    'Typografie & Hardware-Einstellungen, Design, Sprache, Bibliotheksansicht',
+  'notesBackup.restoredPreferencesOnly': 'Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} Buch, Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} Bücher, Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} Buch, Reader- und App-Einstellungen wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} Bücher, Reader- und App-Einstellungen wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.summaryPreferencesIncluded': 'Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Reader- & App-Einstellungen wiederhergestellt',
 };

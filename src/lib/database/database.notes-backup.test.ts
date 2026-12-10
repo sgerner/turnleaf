@@ -1368,3 +1368,174 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanClearedId)).toEqual(clearedBefore);
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
+
+it('restores v5 reader and app preferences atomically with book notes, respects restorePreferences: false, and supports preferences-only backups', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const serverId = 'server';
+  const book: BookRecord = {
+    id: `${serverId}:1:10`,
+    serverId,
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 10,
+    fileId: null,
+    title: 'Dune',
+    author: 'Frank Herbert',
+    series: 'Dune',
+    descriptionHtml: null,
+    chapterKey: null,
+    pages: 412,
+    pagesRead: 0,
+    format: 'epub',
+    createdAt: '2026-10-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+  const database = await import('./database');
+  await database.saveServer({
+    id: serverId,
+    displayName: 'Home Kavita',
+    baseUrl: 'https://kavita.example',
+    credentialRef: 'cred_server',
+    kavitaVersion: '0.8.0',
+    lastConnectedAt: '2026-10-01T00:00:00.000Z',
+  });
+  await database.reconcileBooks(serverId, [book]);
+  await database.setPreference('uiTheme', 'fennec');
+  await database.setPreference('libraryView', 'grid');
+
+  const { APPEARANCE_PREFERENCE_KEY, parseReadingNotesBackup, serializeReadingNotesBackup } =
+    await import('../reader/notes-backup');
+  const { defaultAppearance } = await import('../reader/appearance');
+
+  const customReader = {
+    ...defaultAppearance,
+    mode: 'dark' as const,
+    fontFamily: 'sans' as const,
+    fontSize: 24,
+    volumeButtons: true,
+    invertHardwareButtons: true,
+  };
+  const v5Backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'bm-1',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.25,
+              label: 'Ch 1',
+              savedAt: '2026-10-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+      '2026-12-10T00:00:00.000Z',
+      {
+        reader: customReader,
+        app: {
+          uiTheme: 'catppuccin',
+          uiMode: 'light',
+          locale: 'fr',
+          syncFurthest: 'false',
+          libraryView: 'list',
+          libraryDownloadedOnly: 'true',
+          libraryHideCompleted: 'false',
+        },
+      },
+    ),
+  );
+
+  // Opting out of preferences restores book notes without modifying existing local preferences.
+  const notesOnlyOutcome = await database.restoreReadingNotesBackupForCatalog(
+    v5Backup,
+    serverId,
+    () => true,
+    { restorePreferences: false },
+  );
+  expect(notesOnlyOutcome).toEqual({
+    matchedBookCount: 1,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+  });
+  const prefsAfterNotesOnly = await database.getPreferences([
+    'uiTheme',
+    'libraryView',
+    APPEARANCE_PREFERENCE_KEY,
+  ]);
+  expect(prefsAfterNotesOnly.get('uiTheme')).toBe('fennec');
+  expect(prefsAfterNotesOnly.get('libraryView')).toBe('grid');
+  expect(prefsAfterNotesOnly.get(APPEARANCE_PREFERENCE_KEY)).toBeUndefined();
+
+  // Default restore writes validated appearance and app preferences atomically.
+  const fullOutcome = await database.restoreReadingNotesBackupForCatalog(v5Backup, serverId);
+  expect(fullOutcome).toEqual({
+    matchedBookCount: 1,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+    restoredPreferences: true,
+    restoredReaderPreferences: true,
+    restoredAppPreferences: true,
+  });
+  const prefsAfterFull = await database.getPreferences([
+    APPEARANCE_PREFERENCE_KEY,
+    'uiTheme',
+    'uiMode',
+    'uiLocale',
+    'syncFurthest',
+    'libraryView',
+    'libraryDownloadedOnly',
+    'libraryHideCompleted',
+  ]);
+  expect(JSON.parse(prefsAfterFull.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toEqual(customReader);
+  expect(prefsAfterFull.get('uiTheme')).toBe('catppuccin');
+  expect(prefsAfterFull.get('uiMode')).toBe('light');
+  expect(prefsAfterFull.get('uiLocale')).toBe('fr');
+  expect(prefsAfterFull.get('syncFurthest')).toBe('false');
+  expect(prefsAfterFull.get('libraryView')).toBe('list');
+  expect(prefsAfterFull.get('libraryDownloadedOnly')).toBe('true');
+  expect(prefsAfterFull.get('libraryHideCompleted')).toBe('false');
+
+  // Preferences-only v5 backup (books: []) succeeds and updates preferences.
+  const prefsOnlyBackup = parseReadingNotesBackup(
+    serializeReadingNotesBackup([], 'b'.repeat(64), '2026-12-10T01:00:00.000Z', {
+      reader: { ...customReader, fontSize: 20 },
+      app: { uiTheme: 'eink', uiMode: 'dark' },
+    }),
+  );
+  const prefsOnlyOutcome = await database.restoreReadingNotesBackupForCatalog(
+    prefsOnlyBackup,
+    serverId,
+  );
+  expect(prefsOnlyOutcome).toEqual({
+    matchedBookCount: 0,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+    restoredPreferences: true,
+    restoredReaderPreferences: true,
+    restoredAppPreferences: true,
+  });
+  const prefsAfterPrefsOnly = await database.getPreferences([
+    APPEARANCE_PREFERENCE_KEY,
+    'uiTheme',
+    'uiMode',
+  ]);
+  expect(prefsAfterPrefsOnly.get('uiTheme')).toBe('eink');
+  expect(prefsAfterPrefsOnly.get('uiMode')).toBe('dark');
+  expect(JSON.parse(prefsAfterPrefsOnly.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toMatchObject({
+    fontSize: 20,
+  });
+});

@@ -92,7 +92,7 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
-  import { parseBookIdCoordinates, READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
+  import { READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
   import type { ReadingNotesBookBackup } from './lib/reader/notes-backup';
   import {
     createStartupNetworkHandoff,
@@ -779,11 +779,10 @@
     try {
       const [
         {
-          collectLibraryReadingNotes,
+          buildStartupRecoveryBackupJson,
           copyTextWithExecFallback,
           createNotesExportFileName,
-          createReadingNotesServerBinding,
-          serializeReadingNotesBackup,
+          PORTABLE_STORAGE_PREFERENCE_KEYS,
         },
         { exportTextDocument },
       ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
@@ -791,40 +790,44 @@
       const canReadReadingStates =
         'getReadingStatesForServer' in database &&
         typeof database.getReadingStatesForServer === 'function';
-      const [notePreferences, bindingPreferences, savedBooks, readingStates] = await Promise.all([
-        'getPreferencesByPrefix' in database &&
-        typeof database.getPreferencesByPrefix === 'function'
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-          : Promise.resolve(null),
-        getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
-        saved
-          ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
-          : Promise.resolve([]),
-        canReadReadingStates
-          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      let items =
-        notePreferences || readingStates
-          ? collectLibraryReadingNotes(
-              notePreferences ?? {},
-              savedBooks,
-              saved?.id,
-              readingStates ?? undefined,
-            )
-          : (recoverableStartupNotes ?? []);
-      if (items.length === 0 && (notePreferences || canReadReadingStates)) {
-        const allReadingStates = canReadReadingStates
-          ? await database.getReadingStatesForServer().catch(() => null)
-          : null;
-        items = collectLibraryReadingNotes(
-          notePreferences ?? {},
-          savedBooks,
-          undefined,
-          allReadingStates ?? undefined,
-        );
-      }
-      if (items.length === 0) {
+      const [notePreferences, bindingAndPortablePreferences, savedBooks, readingStates] =
+        await Promise.all([
+          'getPreferencesByPrefix' in database &&
+          typeof database.getPreferencesByPrefix === 'function'
+            ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+            : Promise.resolve(null),
+          getPreferences([
+            SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+            ...PORTABLE_STORAGE_PREFERENCE_KEYS,
+          ]).catch(() => null),
+          saved
+            ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
+            : Promise.resolve([]),
+          canReadReadingStates
+            ? database.getReadingStatesForServer(saved?.id).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+      const content = await buildStartupRecoveryBackupJson({
+        savedServer: saved,
+        savedBooks,
+        notePreferences,
+        bindingAndPortablePreferences,
+        readingStates,
+        ...(canReadReadingStates
+          ? {
+              loadAllReadingStates: () => database.getReadingStatesForServer().catch(() => null),
+            }
+          : {}),
+        recoverableStartupNotes,
+        fallbackAppPreferences: {
+          uiTheme,
+          uiMode,
+          locale: setupLocaleOverride ?? hydratedLocalePreference ?? getLocalePreference(),
+        },
+        bindingPreferenceKey: SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+        parseServerIdentityBinding,
+      });
+      if (!content) {
         if (resetConfirmState) {
           resetConfirmState = {
             ...resetConfirmState,
@@ -833,41 +836,6 @@
         }
         return false;
       }
-      const bindingRaw = bindingPreferences?.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY);
-      let parsedBinding =
-        saved && bindingRaw !== undefined ? parseServerIdentityBinding(bindingRaw, saved.id) : null;
-      if (!parsedBinding && !saved && bindingRaw !== undefined) {
-        const candidateNamespaces = [
-          ...new Set(
-            items
-              .map((item) => parseBookIdCoordinates(item.bookId)?.namespace ?? null)
-              .filter((namespace): namespace is string => Boolean(namespace)),
-          ),
-        ];
-        const unverifiedBinding = parseServerIdentityBinding(bindingRaw);
-        if (
-          unverifiedBinding &&
-          !unverifiedBinding.corrupted &&
-          (candidateNamespaces.length === 0 ||
-            candidateNamespaces.includes(unverifiedBinding.serverId))
-        ) {
-          parsedBinding = unverifiedBinding;
-        }
-      }
-      const identity =
-        parsedBinding &&
-        !parsedBinding.corrupted &&
-        (parsedBinding.accountKey || parsedBinding.libraryFingerprint.trim())
-          ? {
-              accountKey: parsedBinding.accountKey,
-              libraryFingerprint: parsedBinding.libraryFingerprint,
-            }
-          : undefined;
-      const serverBinding = await createReadingNotesServerBinding(
-        saved?.baseUrl ?? 'https://turnleaf.local',
-        identity,
-      );
-      const content = serializeReadingNotesBackup(items, serverBinding);
       let statusMessage = '';
       try {
         const outcome = await exportTextDocument({
@@ -918,6 +886,12 @@
     const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
+      const { PORTABLE_STORAGE_PREFERENCE_KEYS } = await preloadNotesBackup();
+      const extraRepairPreferenceKeys = PORTABLE_STORAGE_PREFERENCE_KEYS.filter(
+        (key) =>
+          key !== themePreferenceKey && key !== modePreferenceKey && key !== LOCALE_PREFERENCE_KEY,
+      );
+      const preservedExtras = await getPreferences(extraRepairPreferenceKeys).catch(() => null);
       await resetLocalDatabase();
       clearBootLocaleCache();
       setupThemeOverride = preservedTheme;
@@ -932,13 +906,22 @@
         writeBootLocaleCache(preservedLocale);
       }
       if ('setPreference' in database && typeof database.setPreference === 'function') {
-        await Promise.all([
+        const restoreWrites: Array<Promise<unknown>> = [
           database.setPreference(themePreferenceKey, preservedTheme).catch(() => {}),
           database.setPreference(modePreferenceKey, preservedMode).catch(() => {}),
           ...(preservedLocale
             ? [database.setPreference(LOCALE_PREFERENCE_KEY, preservedLocale).catch(() => {})]
             : []),
-        ]);
+        ];
+        if (preservedExtras) {
+          for (const key of extraRepairPreferenceKeys) {
+            const value = preservedExtras.get(key);
+            if (value !== undefined) {
+              restoreWrites.push(database.setPreference(key, value).catch(() => {}));
+            }
+          }
+        }
+        await Promise.all(restoreWrites);
       }
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;

@@ -561,3 +561,104 @@ export function mergeStagedReadingNotesWithBackup(
     restoredBooks,
   };
 }
+
+export function partitionRestoredNotesBooks(
+  remappedBackup: ReadingNotesBackup,
+  existingPreferences: ReadonlyMap<string, string>,
+  activeBookIds: ReadonlySet<string>,
+  hasSavedNotes: typeof NotesBackupModule.hasSavedNotesInPreferences,
+  restoredPositionBookIds: ReadonlySet<string>,
+): {
+  matchedBookCount: number;
+  stagedBookCount: number;
+  matchedBookIds: string[];
+  restoredBooks: RestoredBackupBookSummary[];
+} {
+  let matchedBookCount = 0;
+  let stagedBookCount = 0;
+  const matchedBookIds: string[] = [];
+  const restoredBooks: RestoredBackupBookSummary[] = [];
+  for (const book of remappedBackup.books) {
+    const isActive = activeBookIds.has(book.bookId);
+    const hasNotes =
+      book.bookmarks.length > 0 ||
+      book.annotations.length > 0 ||
+      hasSavedNotes(existingPreferences, book.bookId);
+    const hasActiveReadingState = isActive && book.readingState !== undefined;
+    if (!hasNotes && !hasActiveReadingState) {
+      continue;
+    }
+    const restoredPosition = restoredPositionBookIds.has(book.bookId);
+    if (isActive) {
+      matchedBookCount += 1;
+      matchedBookIds.push(book.bookId);
+    } else {
+      stagedBookCount += 1;
+    }
+    restoredBooks.push({
+      bookId: book.bookId,
+      title: book.title,
+      author: book.author,
+      series: book.series,
+      ...(book.fileName ? { fileName: book.fileName } : {}),
+      noteCount: book.bookmarks.length + book.annotations.length,
+      ...(restoredPosition && book.readingState
+        ? {
+            readingPercentage: book.readingState.percentage,
+            chapterLabel: book.readingState.chapterLabel ?? null,
+          }
+        : {}),
+      restoredPosition,
+      staged: !isActive,
+    });
+  }
+  return { matchedBookCount, stagedBookCount, matchedBookIds, restoredBooks };
+}
+
+export function buildNativeReadingStateRestorePlan(
+  matchedBooks: ReadingNotesBackup['books'],
+  existingReadingUpdatedAt: ReadonlyMap<string, string>,
+  isStrictlyNewerTimestamp: typeof NotesBackupModule.isStrictlyNewerTimestamp,
+  createReadingStateTask: (
+    bookId: string,
+    cfi: string,
+    xpath: string | null,
+    percentage: number,
+    chapterLabel: string | null,
+    localUpdatedAt: string,
+    isDirty: boolean,
+  ) => capTask,
+  normalizeChapterLabel: (label: string | null | undefined) => string | null,
+): {
+  readingStateTasks: Array<[capTask, capTask]>;
+  restoredPositionBookIds: Set<string>;
+} {
+  const readingStateTasks: Array<[capTask, capTask]> = [];
+  const restoredPositionBookIds = new Set<string>();
+  for (const book of matchedBooks) {
+    if (!book.readingState) continue;
+    const currentUpdatedAt = existingReadingUpdatedAt.get(book.bookId);
+    if (
+      !currentUpdatedAt ||
+      isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentUpdatedAt)
+    ) {
+      readingStateTasks.push([
+        createReadingStateTask(
+          book.bookId,
+          book.readingState.cfi,
+          book.readingState.xpath,
+          book.readingState.percentage,
+          normalizeChapterLabel(book.readingState.chapterLabel),
+          book.readingState.localUpdatedAt,
+          false,
+        ),
+        {
+          statement: 'DELETE FROM sync_queue WHERE book_id=?',
+          values: [book.bookId],
+        },
+      ]);
+      restoredPositionBookIds.add(book.bookId);
+    }
+  }
+  return { readingStateTasks, restoredPositionBookIds };
+}

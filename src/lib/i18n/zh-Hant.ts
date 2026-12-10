@@ -884,4 +884,18 @@ export const zhHant: PartialMessages = {
   'reader.bookmarks.searchLabel': '搜尋書籤',
   'reader.bookmarks.searchPlaceholder': '搜尋書籤、摘錄或章節',
   'reader.bookmarks.noMatches': '沒有符合篩選條件的書籤。',
+  'notesBackup.scopeHeading': '備份與還原範圍',
+  'notesBackup.scopeNotesLabel': '閱讀筆記與進度',
+  'notesBackup.scopeNotesHint': '書籤、標記、批註與閱讀位置',
+  'notesBackup.scopePreferencesLabel': '閱讀器與應用程式偏好',
+  'notesBackup.scopePreferencesHint': '排版與硬體按鍵設定、主題、語言、書庫檢視',
+  'notesBackup.restoredPreferencesOnly': '已還原閱讀器設定與應用程式偏好。',
+  'notesBackup.restoredBooksAndPreferencesOne': '已還原 {count} 本書、閱讀器設定與應用程式偏好。',
+  'notesBackup.restoredBooksAndPreferencesOther': '已還原 {count} 本書、閱讀器設定與應用程式偏好。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '已還原 {count} 本書、閱讀器設定與應用程式偏好（已略過 {skipped} 筆未同步記錄）。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '已還原 {count} 本書、閱讀器設定與應用程式偏好（已略過 {skipped} 筆未同步記錄）。',
+  'notesBackup.summaryPreferencesIncluded': '已還原閱讀器設定與應用程式偏好。',
+  'notesBackup.summaryPreferencesOnlyHeading': '已還原閱讀器與應用程式偏好',
 };

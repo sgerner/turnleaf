@@ -1,4 +1,11 @@
-import { t } from '../i18n/index.svelte';
+import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/index.svelte';
+import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme, normalizeUiMode } from '../themes/themes';
+import {
+  defaultAppearance,
+  parseAppearance,
+  serializeAppearance,
+  type Appearance,
+} from './appearance';
 import {
   extractNormalizedWorkIsbn,
   hasConflictingNormalizedWorkChapterKeys,
@@ -47,6 +54,29 @@ import {
   type ParsedBookIdCoordinates,
 } from './note-meta';
 
+export const APPEARANCE_PREFERENCE_KEY = 'appearance';
+
+export const PORTABLE_APP_PREFERENCE_KEYS = [
+  'uiTheme',
+  'uiMode',
+  'locale',
+  'syncFurthest',
+  'libraryShelf',
+  'librarySort',
+  'libraryAuthor',
+  'librarySeries',
+  'libraryView',
+  'libraryDownloadedOnly',
+  'libraryHideCompleted',
+] as const;
+
+export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
+
+export const PORTABLE_STORAGE_PREFERENCE_KEYS = [
+  APPEARANCE_PREFERENCE_KEY,
+  ...PORTABLE_APP_PREFERENCE_KEYS.map((key) => (key === 'locale' ? LOCALE_PREFERENCE_KEY : key)),
+] as const;
+
 export {
   ANNOTATIONS_PREFERENCE_PREFIX,
   BOOKMARKS_PREFERENCE_PREFIX,
@@ -88,14 +118,22 @@ export interface ReadingNotesBookBackup {
   annotations: StoredAnnotation[];
 }
 
+export type BackupAppPreferences = Partial<Record<PortableAppPreferenceKey, string>>;
+
+export interface BackupPreferences {
+  reader?: Appearance;
+  app?: BackupAppPreferences;
+}
+
 export interface ReadingNotesBackup {
   format: 'turnleaf-reading-notes';
-  version: 2 | 3 | 4;
+  version: 2 | 3 | 4 | 5;
   serverFingerprint: string;
   accountFingerprint?: string;
   originFingerprint?: string;
   exportedAt: string;
   books: ReadingNotesBookBackup[];
+  preferences?: BackupPreferences;
 }
 
 export interface ReadingNotesServerBinding {
@@ -430,10 +468,345 @@ export function collectLibraryReadingNotes(
   return items.sort((a, b) => a.title.localeCompare(b.title) || a.bookId.localeCompare(b.bookId));
 }
 
+const MAX_PORTABLE_FILTER_TEXT = 240;
+
+function normalizePortableShelf(value: unknown): string {
+  if (typeof value !== 'string') return 'all';
+  if (value === 'all' || value === 'want-to-read') return value;
+  if (/^(library|reading-list|collection):[1-9]\d*$/.test(value)) return value;
+  return 'all';
+}
+
+function normalizePortableSort(value: unknown, shelf: string): string {
+  const isList = shelf.startsWith('reading-list:');
+  if (value === 'sequence' && isList) return 'sequence';
+  if (
+    value === 'author' ||
+    value === 'recent' ||
+    value === 'added' ||
+    value === 'size' ||
+    value === 'title'
+  ) {
+    return value;
+  }
+  return isList ? 'sequence' : 'title';
+}
+
+function normalizePortableView(value: unknown): 'grid' | 'list' {
+  return value === 'list' ? 'list' : 'grid';
+}
+
+function normalizePortableBooleanString(value: unknown, fallback: boolean): 'true' | 'false' {
+  if (value === 'true' || value === true) return 'true';
+  if (value === 'false' || value === false) return 'false';
+  return fallback ? 'true' : 'false';
+}
+
+function normalizePortableFilterText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\0\r\n]/g, '')
+    .trim()
+    .slice(0, MAX_PORTABLE_FILTER_TEXT);
+}
+
+function normalizePortableAppPreference(
+  key: PortableAppPreferenceKey,
+  value: unknown,
+  resolvedShelf: string,
+): string {
+  switch (key) {
+    case 'uiTheme':
+      return typeof value === 'string' && isSkeletonTheme(value) ? value : DEFAULT_THEME;
+    case 'uiMode':
+      return value === 'light' || value === 'dark' ? value : normalizeUiMode(undefined);
+    case 'locale':
+      return typeof value === 'string' ? normalizeLocalePreference(value) : 'system';
+    case 'syncFurthest':
+      return normalizePortableBooleanString(value, true);
+    case 'libraryShelf':
+      return normalizePortableShelf(value);
+    case 'librarySort':
+      return normalizePortableSort(value, resolvedShelf);
+    case 'libraryAuthor':
+    case 'librarySeries':
+      return normalizePortableFilterText(value);
+    case 'libraryView':
+      return normalizePortableView(value);
+    case 'libraryDownloadedOnly':
+      return normalizePortableBooleanString(value, false);
+    case 'libraryHideCompleted':
+      return normalizePortableBooleanString(value, true);
+  }
+}
+
+export function hasBackupPreferences(preferences: BackupPreferences | undefined): boolean {
+  if (!preferences) return false;
+  if (preferences.reader !== undefined) return true;
+  if (!preferences.app) return false;
+  return PORTABLE_APP_PREFERENCE_KEYS.some(
+    (key) => Object.hasOwn(preferences.app!, key) && preferences.app![key] !== undefined,
+  );
+}
+
+export function collectBackupPreferences(
+  preferences: ReadonlyMap<string, string> | Record<string, string>,
+  overrides?: Partial<Record<PortableAppPreferenceKey, string | undefined>>,
+): BackupPreferences {
+  const rawAppearance = getPrefValue(preferences, APPEARANCE_PREFERENCE_KEY);
+  const reader = rawAppearance ? parseAppearance(rawAppearance) : { ...defaultAppearance };
+  const readAppValue = (key: PortableAppPreferenceKey): unknown => {
+    const stored =
+      key === 'locale'
+        ? (getPrefValue(preferences, LOCALE_PREFERENCE_KEY) ?? getPrefValue(preferences, key))
+        : getPrefValue(preferences, key);
+    if (stored !== undefined) return stored;
+    if (overrides && Object.hasOwn(overrides, key) && overrides[key] !== undefined) {
+      return overrides[key];
+    }
+    return undefined;
+  };
+  const resolvedShelf = normalizePortableShelf(readAppValue('libraryShelf'));
+  const app: BackupAppPreferences = {
+    uiTheme: normalizePortableAppPreference('uiTheme', readAppValue('uiTheme'), resolvedShelf),
+    uiMode:
+      readAppValue('uiMode') === 'light' || readAppValue('uiMode') === 'dark'
+        ? (readAppValue('uiMode') as 'light' | 'dark')
+        : DEFAULT_MODE,
+    locale: normalizePortableAppPreference('locale', readAppValue('locale'), resolvedShelf),
+    syncFurthest: normalizePortableAppPreference(
+      'syncFurthest',
+      readAppValue('syncFurthest'),
+      resolvedShelf,
+    ),
+    libraryShelf: resolvedShelf,
+    librarySort: normalizePortableAppPreference(
+      'librarySort',
+      readAppValue('librarySort'),
+      resolvedShelf,
+    ),
+    libraryAuthor: normalizePortableAppPreference(
+      'libraryAuthor',
+      readAppValue('libraryAuthor'),
+      resolvedShelf,
+    ),
+    librarySeries: normalizePortableAppPreference(
+      'librarySeries',
+      readAppValue('librarySeries'),
+      resolvedShelf,
+    ),
+    libraryView: normalizePortableAppPreference(
+      'libraryView',
+      readAppValue('libraryView'),
+      resolvedShelf,
+    ),
+    libraryDownloadedOnly: normalizePortableAppPreference(
+      'libraryDownloadedOnly',
+      readAppValue('libraryDownloadedOnly'),
+      resolvedShelf,
+    ),
+    libraryHideCompleted: normalizePortableAppPreference(
+      'libraryHideCompleted',
+      readAppValue('libraryHideCompleted'),
+      resolvedShelf,
+    ),
+  };
+  return { reader, app };
+}
+
+export function parseBackupPreferences(value: unknown): BackupPreferences | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  let reader: Appearance | undefined;
+  if (Object.hasOwn(record, 'reader')) {
+    const rawReader = record.reader;
+    if (rawReader && typeof rawReader === 'object' && !Array.isArray(rawReader)) {
+      reader = parseAppearance(JSON.stringify(rawReader));
+    }
+  }
+  let app: BackupAppPreferences | undefined;
+  if (Object.hasOwn(record, 'app')) {
+    const rawApp = record.app;
+    if (rawApp && typeof rawApp === 'object' && !Array.isArray(rawApp)) {
+      const appRecord = rawApp as Record<string, unknown>;
+      const resolvedShelf = Object.hasOwn(appRecord, 'libraryShelf')
+        ? normalizePortableShelf(appRecord.libraryShelf)
+        : 'all';
+      const parsedApp: BackupAppPreferences = {};
+      let hasAnyAppKey = false;
+      for (const key of PORTABLE_APP_PREFERENCE_KEYS) {
+        if (!Object.hasOwn(appRecord, key) || appRecord[key] === undefined) continue;
+        parsedApp[key] = normalizePortableAppPreference(key, appRecord[key], resolvedShelf);
+        hasAnyAppKey = true;
+      }
+      if (hasAnyAppKey) {
+        app = parsedApp;
+      }
+    }
+  }
+  if (!reader && !app) return undefined;
+  return {
+    ...(reader ? { reader } : {}),
+    ...(app ? { app } : {}),
+  };
+}
+
+export function buildPortablePreferencesUpdates(
+  preferences: BackupPreferences | undefined,
+): Map<string, string> {
+  const updates = new Map<string, string>();
+  if (!preferences) return updates;
+  if (preferences.reader) {
+    updates.set(
+      APPEARANCE_PREFERENCE_KEY,
+      serializeAppearance(parseAppearance(JSON.stringify(preferences.reader))),
+    );
+  }
+  if (preferences.app) {
+    const appRecord = preferences.app;
+    const resolvedShelf = Object.hasOwn(appRecord, 'libraryShelf')
+      ? normalizePortableShelf(appRecord.libraryShelf)
+      : 'all';
+    for (const key of PORTABLE_APP_PREFERENCE_KEYS) {
+      if (!Object.hasOwn(appRecord, key) || appRecord[key] === undefined) continue;
+      const storageKey = key === 'locale' ? LOCALE_PREFERENCE_KEY : key;
+      updates.set(storageKey, normalizePortableAppPreference(key, appRecord[key], resolvedShelf));
+    }
+  }
+  return updates;
+}
+
+export function resolvePortablePreferencesRestore(
+  preferences: BackupPreferences | undefined,
+  wantsPreferences: boolean,
+): {
+  updates: Map<string, string>;
+  hasUpdates: boolean;
+  outcomeFields: {
+    restoredPreferences?: boolean;
+    restoredReaderPreferences?: boolean;
+    restoredAppPreferences?: boolean;
+  };
+} {
+  const updates = wantsPreferences
+    ? buildPortablePreferencesUpdates(preferences)
+    : new Map<string, string>();
+  if (updates.size === 0) {
+    return { updates, hasUpdates: false, outcomeFields: {} };
+  }
+  const restoredReaderPreferences = updates.has(APPEARANCE_PREFERENCE_KEY);
+  const restoredAppPreferences = [...updates.keys()].some(
+    (key) => key !== APPEARANCE_PREFERENCE_KEY,
+  );
+  return {
+    updates,
+    hasUpdates: true,
+    outcomeFields: {
+      restoredPreferences: true,
+      restoredReaderPreferences,
+      restoredAppPreferences,
+    },
+  };
+}
+
+export async function buildStartupRecoveryBackupJson(params: {
+  savedServer: { id: string; baseUrl: string } | null;
+  savedBooks: readonly BookNoteMetadata[];
+  notePreferences: ReadonlyMap<string, string> | Record<string, string> | null;
+  bindingAndPortablePreferences: ReadonlyMap<string, string> | null;
+  readingStates: ReadonlyMap<string, PortableReadingState> | null;
+  loadAllReadingStates?: () => Promise<ReadonlyMap<string, PortableReadingState> | null>;
+  recoverableStartupNotes: readonly ReadingNotesBookBackup[] | null;
+  fallbackAppPreferences: Partial<BackupAppPreferences>;
+  bindingPreferenceKey: string;
+  parseServerIdentityBinding: (
+    raw: string,
+    serverId?: string,
+  ) => {
+    serverId: string;
+    accountKey: string | null;
+    libraryFingerprint: string;
+    corrupted?: boolean;
+  } | null;
+}): Promise<string | null> {
+  const {
+    savedServer,
+    savedBooks,
+    notePreferences,
+    bindingAndPortablePreferences,
+    readingStates,
+    loadAllReadingStates,
+    recoverableStartupNotes,
+    fallbackAppPreferences,
+    bindingPreferenceKey,
+    parseServerIdentityBinding,
+  } = params;
+  const backupPreferences = collectBackupPreferences(
+    bindingAndPortablePreferences ?? {},
+    fallbackAppPreferences,
+  );
+  let items =
+    notePreferences || readingStates
+      ? collectLibraryReadingNotes(
+          notePreferences ?? {},
+          savedBooks,
+          savedServer?.id,
+          readingStates ?? undefined,
+        )
+      : [...(recoverableStartupNotes ?? [])];
+  if (items.length === 0 && (notePreferences || loadAllReadingStates)) {
+    const allReadingStates = loadAllReadingStates ? await loadAllReadingStates() : null;
+    items = collectLibraryReadingNotes(
+      notePreferences ?? {},
+      savedBooks,
+      undefined,
+      allReadingStates ?? undefined,
+    );
+  }
+  if (items.length === 0 && !backupPreferences) return null;
+  const bindingRaw = bindingAndPortablePreferences?.get(bindingPreferenceKey);
+  let parsedBinding =
+    savedServer && bindingRaw !== undefined
+      ? parseServerIdentityBinding(bindingRaw, savedServer.id)
+      : null;
+  if (!parsedBinding && !savedServer && bindingRaw !== undefined) {
+    const candidateNamespaces = [
+      ...new Set(
+        items
+          .map((item) => parseBookIdCoordinates(item.bookId)?.namespace ?? null)
+          .filter((namespace): namespace is string => Boolean(namespace)),
+      ),
+    ];
+    const unverifiedBinding = parseServerIdentityBinding(bindingRaw);
+    if (
+      unverifiedBinding &&
+      !unverifiedBinding.corrupted &&
+      (candidateNamespaces.length === 0 || candidateNamespaces.includes(unverifiedBinding.serverId))
+    ) {
+      parsedBinding = unverifiedBinding;
+    }
+  }
+  const identity =
+    parsedBinding &&
+    !parsedBinding.corrupted &&
+    (parsedBinding.accountKey || parsedBinding.libraryFingerprint.trim())
+      ? {
+          accountKey: parsedBinding.accountKey,
+          libraryFingerprint: parsedBinding.libraryFingerprint,
+        }
+      : undefined;
+  const serverBinding = await createReadingNotesServerBinding(
+    savedServer?.baseUrl ?? 'https://turnleaf.local',
+    identity,
+  );
+  return serializeReadingNotesBackup(items, serverBinding, undefined, backupPreferences);
+}
+
 export function serializeReadingNotesBackup(
   books: readonly ReadingNotesBookBackup[],
   serverFingerprintOrBinding: string | ReadingNotesServerBinding,
   exportedAt = new Date().toISOString(),
+  preferences?: BackupPreferences,
 ): string {
   const binding: ReadingNotesServerBinding =
     typeof serverFingerprintOrBinding === 'string'
@@ -455,6 +828,7 @@ export function serializeReadingNotesBackup(
     throw new Error(t('notesBackup.error.invalidServerFingerprint'));
   }
 
+  const normalizedPreferences = parseBackupPreferences(preferences);
   const payload: ReadingNotesBackup = {
     format: 'turnleaf-reading-notes',
     version: NOTES_BACKUP_VERSION,
@@ -463,6 +837,7 @@ export function serializeReadingNotesBackup(
     ...(binding.originFingerprint ? { originFingerprint: binding.originFingerprint } : {}),
     exportedAt,
     books: [...books],
+    ...(normalizedPreferences ? { preferences: normalizedPreferences } : {}),
   };
   const serialized = `${JSON.stringify(payload, null, 2)}\n`;
   if (serialized.length > MAX_BACKUP_CHARACTERS) {
@@ -486,7 +861,10 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
   const root = parsed as Record<string, unknown>;
   if (
     root.format !== 'turnleaf-reading-notes' ||
-    (root.version !== 2 && root.version !== 3 && root.version !== NOTES_BACKUP_VERSION)
+    (root.version !== 2 &&
+      root.version !== 3 &&
+      root.version !== 4 &&
+      root.version !== NOTES_BACKUP_VERSION)
   ) {
     throw new Error(t('notesBackup.error.unsupportedFormat'));
   }
@@ -576,6 +954,10 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
     );
   }
 
+  const preferences = Object.hasOwn(root, 'preferences')
+    ? parseBackupPreferences(root.preferences)
+    : undefined;
+
   return {
     format: 'turnleaf-reading-notes',
     version: root.version,
@@ -587,6 +969,7 @@ export function parseReadingNotesBackup(raw: string): ReadingNotesBackup {
         ? root.exportedAt
         : new Date().toISOString(),
     books: [...byId.values()],
+    ...(preferences ? { preferences } : {}),
   };
 }
 

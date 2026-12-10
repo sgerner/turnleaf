@@ -970,4 +970,20 @@ export const ja: PartialMessages = {
   'continuity.detail.downloadsOther': 'ダウンロード {count} 件',
   'continuity.detail.pendingSyncOne': '未同期 {count} 件',
   'continuity.detail.pendingSyncOther': '未同期 {count} 件',
+  'notesBackup.scopeHeading': 'バックアップと復元の対象',
+  'notesBackup.scopeNotesLabel': '読書メモと進捗',
+  'notesBackup.scopeNotesHint': 'しおり、ハイライト、メモ、読書位置',
+  'notesBackup.scopePreferencesLabel': 'リーダーとアプリの設定',
+  'notesBackup.scopePreferencesHint': '文字・ハードウェア設定、テーマ、言語、ライブラリ表示',
+  'notesBackup.restoredPreferencesOnly': 'リーダー設定とアプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました（未同期 {skipped} 件をスキップ）。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました（未同期 {skipped} 件をスキップ）。',
+  'notesBackup.summaryPreferencesIncluded': 'リーダー設定とアプリ設定を復元しました。',
+  'notesBackup.summaryPreferencesOnlyHeading': 'リーダーとアプリの設定を復元しました',
 };

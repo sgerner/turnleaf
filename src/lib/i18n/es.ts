@@ -975,4 +975,23 @@ export const es: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} descargas',
   'continuity.detail.pendingSyncOne': '{count} sincronización pendiente',
   'continuity.detail.pendingSyncOther': '{count} sincronizaciones pendientes',
+  'notesBackup.scopeHeading': 'Incluir en copia y restauración',
+  'notesBackup.scopeNotesLabel': 'Notas de lectura y progreso',
+  'notesBackup.scopeNotesHint': 'Marcadores, resaltados, anotaciones y posiciones',
+  'notesBackup.scopePreferencesLabel': 'Preferencias del lector y de la app',
+  'notesBackup.scopePreferencesHint':
+    'Tipografía y ajustes de hardware, tema, idioma, vista de biblioteca',
+  'notesBackup.restoredPreferencesOnly':
+    'Se restauraron los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    'Se restauró {count} libro, los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    'Se restauraron {count} libros, los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    'Se restauró {count} libro, los ajustes del lector y las preferencias de la app ({skipped} sin sincronizar omitidos).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    'Se restauraron {count} libros, los ajustes del lector y las preferencias de la app ({skipped} sin sincronizar omitidos).',
+  'notesBackup.summaryPreferencesIncluded':
+    'Ajustes del lector y preferencias de la app restaurados.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Preferencias del lector y de la app restauradas',
 };
