@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   bookActionsLabel,
-  continueReadingLabel,
+  continueReadingDescription,
   downloadProgressLabel,
   downloadProgressValueText,
   openBookLabel,
@@ -196,8 +196,9 @@ describe('book accessibility labels', () => {
     );
   });
 
-  it('formats comma-separated continue-reading labels for online, offline, and download-to-resume states', () => {
-    const inProgress = makeBook({
+  it('formats supplemental continue-reading descriptions only for non-visible status cues', () => {
+    const downloaded = makeBook({
+      id: 'primary:10:101',
       title: 'Foundation',
       author: 'Isaac Asimov',
       series: 'Foundation',
@@ -205,7 +206,8 @@ describe('book accessibility labels', () => {
       pages: 100,
       pagesRead: 40,
     });
-    const offlineNextVolume = makeBook({
+    const notDownloaded = makeBook({
+      id: 'primary:10:102',
       title: 'Second Foundation',
       author: 'Isaac Asimov',
       series: 'Foundation',
@@ -213,32 +215,84 @@ describe('book accessibility labels', () => {
       pages: 100,
       pagesRead: 0,
     });
+    const removedDownloaded = makeBook({
+      ...downloaded,
+      id: 'primary:10:103',
+      remoteAvailable: false,
+    });
+    const removedRemote = makeBook({
+      ...notDownloaded,
+      id: 'primary:10:104',
+      remoteAvailable: false,
+    });
+    const outdatedDownload = makeBook({
+      ...downloaded,
+      id: 'primary:10:105',
+      downloadOutdated: true,
+    });
 
+    expect(continueReadingDescription(downloaded)).toBe('downloaded for offline reading');
+    expect(continueReadingDescription(notDownloaded)).toBeUndefined();
     expect(
-      continueReadingLabel(inProgress, {
-        eyebrow: 'Continue reading',
-      }),
-    ).toBe(
-      'Continue reading, Foundation, by Isaac Asimov, downloaded for offline reading, 40% complete',
-    );
-
-    expect(
-      continueReadingLabel(offlineNextVolume, {
-        eyebrow: 'Continue reading · Next volume',
-        unavailableOffline: true,
-      }),
-    ).toBe(
-      'Continue reading, Next volume, Second Foundation, by Isaac Asimov, Foundation, Unavailable offline',
-    );
-
-    expect(
-      continueReadingLabel(offlineNextVolume, {
-        eyebrow: 'Continue reading · Next in list',
+      continueReadingDescription(notDownloaded, {
         downloadToResume: true,
       }),
-    ).toBe(
-      'Continue reading, Next in list, Second Foundation, by Isaac Asimov, Foundation, Download to resume',
+    ).toBeUndefined();
+    expect(
+      continueReadingDescription(notDownloaded, {
+        unavailableOffline: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      continueReadingDescription(downloaded, {
+        unavailableOffline: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      continueReadingDescription(downloaded, {
+        downloadToResume: true,
+      }),
+    ).toBeUndefined();
+
+    expect(continueReadingDescription(removedDownloaded)).toBe(
+      'downloaded for offline reading, removed from server',
     );
+    expect(
+      continueReadingDescription(removedRemote, {
+        unavailableOffline: true,
+      }),
+    ).toBe('removed from server');
+    expect(continueReadingDescription(outdatedDownload)).toBe(
+      'downloaded for offline reading, update available',
+    );
+
+    expect(
+      continueReadingDescription(notDownloaded, {
+        downloadToResume: true,
+        downloadingBookId: notDownloaded.id,
+        downloadPercent: null,
+      }),
+    ).toBe('download in progress');
+    expect(
+      continueReadingDescription(notDownloaded, {
+        downloadToResume: true,
+        downloadingBookId: notDownloaded.id,
+        downloadPercent: 64,
+      }),
+    ).toBe('64% downloaded');
+    expect(
+      continueReadingDescription(notDownloaded, {
+        downloadToResume: true,
+        downloadingBookId: 'other:1:1',
+        downloadPercent: 64,
+      }),
+    ).toBeUndefined();
+    expect(
+      continueReadingDescription(outdatedDownload, {
+        downloadingBookId: outdatedDownload.id,
+        downloadPercent: 45,
+      }),
+    ).toBe('downloaded for offline reading, update available, 45% downloaded');
   });
 
   it('includes formatted megabyte and kilobyte file sizes in openBookLabel and bookActionsLabel', () => {
