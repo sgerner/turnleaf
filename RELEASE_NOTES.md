@@ -4,6 +4,7 @@
 
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
+- feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
