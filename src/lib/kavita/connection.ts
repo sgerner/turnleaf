@@ -360,6 +360,73 @@ export function createRotatedServerId(previousId: string): string {
   return candidate === previousId ? `${candidate}_next` : candidate;
 }
 
+function formatLibraryTypeKey(type: KavitaLibrary['type']): string {
+  return String(type ?? 'unknown');
+}
+
+function hasIncompatibleLibraryTypes(
+  bookLibraries: readonly KavitaLibrary[],
+  previousById: ReadonlyMap<number, string>,
+): boolean {
+  let sharedCount = 0;
+  for (const library of bookLibraries) {
+    const previousType = previousById.get(library.id);
+    if (previousType === undefined) continue;
+    if (previousType !== formatLibraryTypeKey(library.type)) return true;
+    sharedCount += 1;
+  }
+  return sharedCount === 0;
+}
+
+function parseStructuralLibrariesFromFingerprint(fingerprint: string): Map<number, string> | null {
+  if (!fingerprint.trim()) return null;
+  const parts = fingerprint.split('|');
+  const previousById = new Map<number, string>();
+  for (const part of parts) {
+    const match = /^(-?\d+):(-?\d+|unknown):/.exec(part);
+    if (!match) {
+      if (previousById.size === 0) return null;
+      continue;
+    }
+    const id = Number(match[1]);
+    const typeRaw = match[2]!;
+    if (!Number.isSafeInteger(id)) return null;
+    if (typeRaw !== 'unknown' && !Number.isSafeInteger(Number(typeRaw))) return null;
+    const existingType = previousById.get(id);
+    if (existingType !== undefined && existingType !== typeRaw) return null;
+    previousById.set(id, typeRaw);
+  }
+  return previousById.size > 0 ? previousById : null;
+}
+
+export function hasIncompatibleLibraryFingerprint(
+  bookLibraries: readonly KavitaLibrary[],
+  previousFingerprint: string,
+): boolean {
+  const previousById = parseStructuralLibrariesFromFingerprint(previousFingerprint);
+  if (!previousById) {
+    return createLibraryFingerprint(bookLibraries) !== previousFingerprint;
+  }
+  return hasIncompatibleLibraryTypes(bookLibraries, previousById);
+}
+
+export function hasOnlyLibraryRenamesOrAdditions(
+  previousLibraries: readonly KavitaLibrary[],
+  nextLibraries: readonly KavitaLibrary[],
+): boolean {
+  if (previousLibraries.length === 0 || nextLibraries.length === 0) return false;
+  const nextById = new Map<number, string>();
+  for (const library of nextLibraries) {
+    const typeKey = formatLibraryTypeKey(library.type);
+    const existingType = nextById.get(library.id);
+    if (existingType !== undefined && existingType !== typeKey) return false;
+    nextById.set(library.id, typeKey);
+  }
+  return previousLibraries.every(
+    (library) => nextById.get(library.id) === formatLibraryTypeKey(library.type),
+  );
+}
+
 export function hasIncompatibleLibraries(
   existingBooks: readonly Pick<BookRecord, 'libraryId'>[],
   bookLibraries: readonly KavitaLibrary[],
@@ -367,16 +434,9 @@ export function hasIncompatibleLibraries(
 ): boolean {
   if (previousLibraries && previousLibraries.length > 0) {
     const previousById = new Map(
-      previousLibraries.map((library) => [library.id, formatLibrarySignature(library)]),
+      previousLibraries.map((library) => [library.id, formatLibraryTypeKey(library.type)]),
     );
-    let sharedCount = 0;
-    for (const library of bookLibraries) {
-      const previousSignature = previousById.get(library.id);
-      if (previousSignature === undefined) continue;
-      if (previousSignature !== formatLibrarySignature(library)) return true;
-      sharedCount += 1;
-    }
-    if (sharedCount === 0) return true;
+    if (hasIncompatibleLibraryTypes(bookLibraries, previousById)) return true;
   }
   if (existingBooks.length > 0) {
     const nextIds = new Set(bookLibraries.map((library) => library.id));
@@ -628,7 +688,10 @@ export function evaluateServerContinuity(input: ContinuityDecisionInput): Contin
       (input.existingBooks.length === 0 &&
         !gateCorrupted &&
         Boolean(input.previousPendingGate?.libraryFingerprint) &&
-        libraryFingerprint !== input.previousPendingGate?.libraryFingerprint));
+        hasIncompatibleLibraryFingerprint(
+          input.bookLibraries,
+          input.previousPendingGate!.libraryFingerprint,
+        )));
 
   const expectedAccountKey =
     !gateCorrupted && !bindingCorrupted
