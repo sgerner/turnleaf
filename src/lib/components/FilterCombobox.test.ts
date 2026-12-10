@@ -397,8 +397,9 @@ describe('FilterCombobox', () => {
       expect(popup.classList.contains('overflow-y-auto')).toBe(true);
 
       const maxHeightPx = Number.parseFloat(popup.style.maxHeight);
-      expect(maxHeightPx).toBeGreaterThanOrEqual(192);
-      expect(maxHeightPx).toBeLessThanOrEqual(280 - 56 - 8);
+      expect(popup.getAttribute('data-placement')).toBe('bottom');
+      // Measured spaceBelow is 280 - 156 - 8 = 116px (stage is unscrollable)
+      expect(maxHeightPx).toBe(116);
     } finally {
       document.documentElement.style.fontSize = originalFontSize;
       Object.defineProperty(window, 'visualViewport', {
@@ -452,7 +453,95 @@ describe('FilterCombobox', () => {
       expect(empty.classList.contains('overflow-y-auto')).toBe(true);
       const emptyMaxHeight = Number.parseFloat(empty.style.maxHeight);
       expect(emptyMaxHeight).toBeGreaterThan(0);
-      expect(emptyMaxHeight).toBeLessThanOrEqual(68);
+      expect(emptyMaxHeight).toBeLessThanOrEqual(48);
+    } finally {
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        value: originalVisualViewport,
+      });
+    }
+  });
+
+  it('picks the roomier side and caps height to measured space on an unscrollable constrained viewport while keeping Clear focus', () => {
+    const { stage } = mountCombobox();
+    const input = stage.querySelector<HTMLInputElement>('#test-author-combobox')!;
+    const wrapper = stage.querySelector<HTMLElement>('[data-total-options]')!;
+    const originalVisualViewport = window.visualViewport;
+
+    // Unscrollable stage (scrollHeight === clientHeight === 130)
+    Object.defineProperty(stage, 'scrollHeight', { configurable: true, value: 130 });
+    Object.defineProperty(stage, 'clientHeight', { configurable: true, value: 130 });
+    stage.scrollTop = 0;
+
+    let inputTop = 48; // spaceAbove = 40px, spaceBelow = 30px (neither meets 96px minimum)
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 130,
+      left: 0,
+      right: 390,
+      width: 390,
+      height: 130,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(input, 'getBoundingClientRect').mockImplementation(() => ({
+      top: inputTop,
+      bottom: inputTop + 44,
+      left: 16,
+      right: 374,
+      width: 358,
+      height: 44,
+      x: 16,
+      y: inputTop,
+      toJSON: () => ({}),
+    }));
+    const resizeListeners = new Set<() => void>();
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: {
+        offsetTop: 0,
+        height: 130,
+        addEventListener: vi.fn((type: string, fn: () => void) => {
+          if (type === 'resize') resizeListeners.add(fn);
+        }),
+        removeEventListener: vi.fn((type: string, fn: () => void) => {
+          if (type === 'resize') resizeListeners.delete(fn);
+        }),
+      },
+    });
+
+    try {
+      flushSync(() => {
+        input.click();
+        input.value = 'Author 2';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      const popup = stage.querySelector<HTMLElement>('[data-combobox-popup]')!;
+      expect(popup.getAttribute('data-placement')).toBe('top');
+      expect(Number.parseFloat(popup.style.maxHeight)).toBe(40);
+      expect(stage.scrollTop).toBe(0);
+
+      // Clear focus behavior stays intact when constrained
+      const clearBtn = stage.querySelector<HTMLButtonElement>('button[aria-label^="Clear "]')!;
+      expect(clearBtn).not.toBeNull();
+      flushSync(() => {
+        wrapper.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: clearBtn }),
+        );
+      });
+      expect(input.getAttribute('aria-expanded')).toBe('true');
+      expect(input.value).toBe('Author 2');
+      expect(clearBtn.isConnected).toBe(true);
+
+      // Flipping geometry so below is roomier (spaceAbove = 30px, spaceBelow = 40px)
+      inputTop = 38;
+      flushSync(() => {
+        for (const listener of resizeListeners) listener();
+      });
+      expect(popup.getAttribute('data-placement')).toBe('bottom');
+      expect(Number.parseFloat(popup.style.maxHeight)).toBe(40);
     } finally {
       Object.defineProperty(window, 'visualViewport', {
         configurable: true,

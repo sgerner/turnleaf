@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(library): cap FilterCombobox height to measured space on roomier side
 - fix(library): bound FilterCombobox height and preserve Clear focus
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps

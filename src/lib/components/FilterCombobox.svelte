@@ -278,16 +278,12 @@
       }
     }
 
-    if (
-      spaceBelow < preferredMaxPx &&
-      spaceAbove > spaceBelow &&
-      (spaceAbove >= minPopupPx || spaceBelow === 0)
-    ) {
+    if (spaceBelow < preferredMaxPx && spaceAbove > spaceBelow) {
       popupPlacement = 'top';
       popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceAbove));
     } else {
       popupPlacement = 'bottom';
-      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, Math.max(spaceBelow, minPopupPx)));
+      popupMaxHeight = Math.floor(Math.min(preferredMaxPx, spaceBelow));
     }
   }
 
