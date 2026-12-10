@@ -17,6 +17,9 @@ Kavita supports user-created auth keys through the `x-api-key` header. Turnleaf 
 - `POST /api/Reader/progress`: save `ProgressDto`.
 - `GET /api/Image/series-cover`: cover retrieval.
 - `GET /api/Search/search`: server search.
+- `POST /api/want-to-read/v2`: paginated Want to Read series retrieval.
+- `POST /api/want-to-read/add-series`: add series to Want to Read (`{ seriesIds: number[] }`).
+- `POST /api/want-to-read/remove-series`: remove series from Want to Read (`{ seriesIds: number[] }`).
 
 ## Progress caveat
 

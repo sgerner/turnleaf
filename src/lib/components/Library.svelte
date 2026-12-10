@@ -146,6 +146,7 @@
     emptyServerShelves,
     getServerShelves,
     saveServerShelves,
+    updateWantToReadSeries,
     writersOfBook,
     type ServerShelvesSnapshot,
     type ServerShelvesUpdate,
@@ -819,6 +820,7 @@
   let shelvesLoaded = $state(false);
   let shelvesSnapshotSynced = false;
   const effectiveShelves = $derived(localAccessBlocked ? emptyServerShelves() : shelvesSnapshot);
+  const wantToReadSeriesIds = $derived(new SvelteSet(effectiveShelves.wantToReadSeriesIds));
   let displayableBooks = $derived(
     localAccessBlocked
       ? []
@@ -1461,13 +1463,15 @@
   let confirmSubmitting = $state(false);
   let markingDone = $state(false);
   let removingBook = $state(false);
+  let updatingWantToRead = $state(false);
+  let wantToReadPendingAction = $state<'add' | 'remove' | null>(null);
   let actionMenuError = $state('');
   let libraryConfirmDialog = $state<HTMLElement | null>(null);
   let libraryConfirmRef = $state<{ requestCancel: () => void } | null>(null);
   let libraryConfirmSequence = 0;
   let actionMenuSequence = 0;
   let settingsSequence = 0;
-  const actionMenuBusy = $derived(markingDone || removingBook);
+  const actionMenuBusy = $derived(markingDone || removingBook || updatingWantToRead);
   const libraryConfirmBusy = $derived(
     confirmSubmitting ||
       markingDone ||
@@ -9803,6 +9807,148 @@
     await open(book, { preferFurthest: true, handoff });
   }
 
+  async function toggleWantToReadFromMenu(book: BookRecord): Promise<void> {
+    if (
+      actionMenuBusy ||
+      offline ||
+      serverTransferBlocked ||
+      localAccessBlocked ||
+      book.remoteAvailable === false
+    ) {
+      return;
+    }
+    const initiatingGeneration = connectionGeneration;
+    const targetServerId = activeServer.id;
+    const targetCredentialRef = activeServer.credentialRef;
+    if (book.serverId !== targetServerId) return;
+    const trigger = activeElement();
+    const initiatingMenuId = actionMenuSequence;
+    const nextInWantToRead = !wantToReadSeriesIds.has(book.seriesId);
+    const isMultiBookSeries = (shelfCatalog.bookCountBySeriesId.get(book.seriesId) ?? 0) > 1;
+    const seriesLabel = book.series?.trim() || book.title;
+    actionMenuError = '';
+    updatingWantToRead = true;
+    wantToReadPendingAction = nextInWantToRead ? 'add' : 'remove';
+
+    const restoreTriggerFocus = async (): Promise<void> => {
+      await tick();
+      if (
+        trigger?.isConnected &&
+        !(trigger instanceof HTMLButtonElement && trigger.disabled) &&
+        !libraryConfirm
+      ) {
+        trigger.focus();
+      }
+    };
+
+    try {
+      const wtrClient = new KavitaClient(activeServer.baseUrl, activeApiKey, ensureClientTransport);
+      if (nextInWantToRead) {
+        await wtrClient.addSeriesToWantToRead(book.seriesId, mountDestroyController.signal);
+      } else {
+        await wtrClient.removeSeriesFromWantToRead(book.seriesId, mountDestroyController.signal);
+      }
+    } catch (cause) {
+      if (
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(initiatingGeneration, targetServerId, targetCredentialRef)
+      ) {
+        return;
+      }
+      if (actionMenuBook && actionMenuSequence === initiatingMenuId) {
+        actionMenuError = formatConnectionUpdateError(
+          cause,
+          'bookActions.wantToReadOffline',
+          'bookActions.wantToReadFailed',
+        );
+        await restoreTriggerFocus();
+      }
+      return;
+    } finally {
+      updatingWantToRead = false;
+      wantToReadPendingAction = null;
+    }
+
+    if (
+      destroyed ||
+      localAccessBlocked ||
+      !isCurrentConnection(initiatingGeneration, targetServerId, targetCredentialRef)
+    ) {
+      return;
+    }
+
+    let savedSnapshot: ServerShelvesSnapshot;
+    try {
+      const baseline =
+        shelvesSnapshotSynced && activeServer.id === targetServerId
+          ? shelvesSnapshot
+          : await getServerShelves(targetServerId).catch(() => null);
+      if (
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(initiatingGeneration, targetServerId, targetCredentialRef)
+      ) {
+        return;
+      }
+      const saved = await updateWantToReadSeries(
+        targetServerId,
+        book.seriesId,
+        nextInWantToRead,
+        baseline,
+      );
+      savedSnapshot = saved.snapshot;
+    } catch {
+      if (
+        destroyed ||
+        localAccessBlocked ||
+        !isCurrentConnection(initiatingGeneration, targetServerId, targetCredentialRef)
+      ) {
+        return;
+      }
+      if (actionMenuBook && actionMenuSequence === initiatingMenuId) {
+        actionMenuError = t('library.msg.storageError');
+        await restoreTriggerFocus();
+      }
+      return;
+    }
+
+    if (
+      destroyed ||
+      localAccessBlocked ||
+      !isCurrentConnection(initiatingGeneration, targetServerId, targetCredentialRef)
+    ) {
+      return;
+    }
+
+    shelvesSnapshot = savedSnapshot;
+    shelvesLoaded = true;
+    shelvesSnapshotSynced = true;
+
+    if (
+      !nextInWantToRead &&
+      activeShelf === 'want-to-read' &&
+      deriveShelfCatalog(savedSnapshot, displayableBooks).wantToReadBookCount === 0
+    ) {
+      activeShelf = 'all';
+      void setPreference('libraryShelf', 'all');
+      resetResultsScroll();
+    }
+
+    const statusTarget = isMultiBookSeries ? seriesLabel : book.title;
+    message = nextInWantToRead
+      ? t('library.msg.addedToWantToRead', { title: statusTarget })
+      : t('library.msg.removedFromWantToRead', { title: statusTarget });
+
+    if (
+      actionMenuBook?.id === book.id &&
+      actionMenuSequence === initiatingMenuId &&
+      libraryConfirm === null
+    ) {
+      closeMenu(true);
+    }
+  }
+
   async function closeReader(): Promise<void> {
     if (!reading) return;
     abortReaderSyncControllers();
@@ -13368,8 +13514,11 @@
       </div>
     {/snippet}
 
-    {#snippet coverBadges(book: BookRecord, badgeClass: string)}
-      {#if book.remoteAvailable === false || (book.downloadPath && book.downloadOutdated)}
+    {#snippet coverBadges(book: BookRecord, badgeClass: string, stackedBadgeClass: string)}
+      {@const showWarning =
+        book.remoteAvailable === false || Boolean(book.downloadPath && book.downloadOutdated)}
+      {@const showDownload = !showWarning && Boolean(book.downloadPath)}
+      {#if showWarning}
         <span class="badge-icon preset-filled-warning-500 {badgeClass}">
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
             <path
@@ -13383,11 +13532,24 @@
               : t('library.updateAvailable')}
           </span>
         </span>
-      {:else if book.downloadPath}
+      {:else if showDownload}
         <span aria-hidden="true" class="badge-icon preset-filled-primary-600-400 {badgeClass}">
           <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
             <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
           </svg>
+        </span>
+      {/if}
+      {#if wantToReadSeriesIds.has(book.seriesId)}
+        <span
+          class="badge-icon preset-filled-secondary-600-400 {showWarning || showDownload
+            ? stackedBadgeClass
+            : badgeClass}"
+          data-want-to-read-badge
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4">
+            <path fill="currentColor" d="M17 3H7a2 2 0 0 0-2 2v16l7-3 7 3V5a2 2 0 0 0-2-2Z" />
+          </svg>
+          <span class="sr-only">{t('library.shelfWantToRead')}</span>
         </span>
       {/if}
     {/snippet}
@@ -14506,7 +14668,11 @@
                             alt=""
                           />
                         {/if}
-                        {@render coverBadges(book, 'absolute left-1 top-1 h-6 w-6 p-0')}
+                        {@render coverBadges(
+                          book,
+                          'absolute left-1 top-1 h-6 w-6 p-0',
+                          'absolute left-1 top-8 h-6 w-6 p-0',
+                        )}
                       </div>
                       <div class="library-list-card-body min-w-0 flex-1">
                         <h2
@@ -14605,7 +14771,11 @@
                           alt=""
                         />
                       {/if}
-                      {@render coverBadges(book, 'absolute left-2 top-2 h-7 w-7 p-0 shadow-md')}
+                      {@render coverBadges(
+                        book,
+                        'absolute left-2 top-2 h-7 w-7 p-0 shadow-md',
+                        'absolute left-2 top-10 h-7 w-7 p-0 shadow-md',
+                      )}
                       {#if downloadingBookId === book.id}
                         <span
                           class="badge-icon preset-filled-primary-600-400 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
@@ -14709,6 +14879,9 @@
   {@const actionMenuSeries = distinctBookSeries(book)}
   {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
   {@const actionMenuFileSize = formatBookFileSize(book, getResolvedLocale())}
+  {@const actionMenuInWantToRead = wantToReadSeriesIds.has(book.seriesId)}
+  {@const actionMenuSeriesScopedWantToRead =
+    (shelfCatalog.bookCountBySeriesId.get(book.seriesId) ?? 0) > 1}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -14792,6 +14965,16 @@
     {:else if actionMenuBook.downloadPath && actionMenuBook.downloadOutdated}
       <p class="mb-4 break-words rounded-md p-2.5 text-xs preset-tonal-warning">
         {t('bookActions.outdatedWarning')}
+      </p>
+    {/if}
+
+    {#if offline && actionMenuBook.remoteAvailable !== false}
+      <p
+        id="book-actions-offline-note"
+        class="mb-4 break-words rounded-md p-2.5 text-xs preset-tonal-surface"
+        role="status"
+      >
+        {t('bookActions.wantToReadOffline')}
       </p>
     {/if}
 
@@ -14880,6 +15063,55 @@
           <span>{t('bookActions.downloadForOffline')}</span>
         </button>
       {/if}
+      <button
+        class="btn btn-multiline min-h-11 preset-tonal-secondary justify-start text-left"
+        type="button"
+        data-book-action-want-to-read
+        aria-busy={updatingWantToRead ? 'true' : undefined}
+        aria-describedby={offline && actionMenuBook.remoteAvailable !== false
+          ? 'book-actions-offline-note'
+          : undefined}
+        disabled={actionMenuBusy ||
+          offline ||
+          serverTransferBlocked ||
+          actionMenuBook.remoteAvailable === false}
+        onclick={() => {
+          if (actionMenuBusy) return;
+          const targetBook = actionMenuBook;
+          if (targetBook) void toggleWantToReadFromMenu(targetBook);
+        }}
+      >
+        {#if actionMenuInWantToRead}
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M17 11v6.97l-5-2.14-5 2.14V5h6V3H7a2 2 0 0 0-2 2v16l7-3 7 3V11h-2Zm4-4h-6V5h6v2Z"
+            />
+          </svg>
+        {:else}
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M17 11v6.97l-5-2.14-5 2.14V5h6V3H7a2 2 0 0 0-2 2v16l7-3 7 3V11h-2Zm4-4h-2v2h-2V7h-2V5h2V3h2v2h2v2Z"
+            />
+          </svg>
+        {/if}
+        <span>
+          {#if updatingWantToRead}
+            {wantToReadPendingAction === 'remove'
+              ? t('bookActions.removingFromWantToRead')
+              : t('bookActions.addingToWantToRead')}
+          {:else if actionMenuInWantToRead}
+            {actionMenuSeriesScopedWantToRead
+              ? t('bookActions.removeSeriesFromWantToRead')
+              : t('bookActions.removeFromWantToRead')}
+          {:else}
+            {actionMenuSeriesScopedWantToRead
+              ? t('bookActions.addSeriesToWantToRead')
+              : t('bookActions.addToWantToRead')}
+          {/if}
+        </span>
+      </button>
       {#if actionMenuBook.syncProgress === false}
         <p class="px-2 text-sm">{t('bookActions.savedOnThisDevice')}</p>
       {:else}
