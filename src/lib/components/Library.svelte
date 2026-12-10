@@ -350,7 +350,7 @@
   } from '../themes/themes';
   import {
     bookActionsLabel,
-    continueReadingLabel,
+    continueReadingDescription,
     distinctBookSeries,
     downloadProgressLabel,
     downloadProgressValueText,
@@ -14047,8 +14047,7 @@
               : continueSelection.source === 'next-volume' && continueUnread
                 ? 'library.continueReadingNextVolume'
                 : 'library.continueReading'}
-        {@const continueAriaLabel = continueReadingLabel(continueBook, {
-          eyebrow: t(continueEyebrowKey),
+        {@const continueDescription = continueReadingDescription(continueBook, {
           unavailableOffline: continueUnavailableOffline,
           downloadToResume: !continueUnavailableOffline && !continueBook.downloadPath,
           downloadingBookId,
@@ -14063,7 +14062,7 @@
             class="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-4 rounded-lg p-1 text-left enabled:cursor-pointer disabled:cursor-not-allowed disabled:!opacity-85 sm:gap-5"
             type="button"
             data-continue-reading
-            aria-label={continueAriaLabel}
+            aria-describedby={continueDescription ? 'continue-reading-status' : undefined}
             disabled={continueOpenDisabled}
             onclick={() => {
               if (!continueOpenDisabled) {
@@ -14107,7 +14106,7 @@
                 {continueBook.title}
               </span>
               <span data-continue-author class="mt-0.5 block truncate text-sm text-surface-700-300">
-                {continueBook.author ?? t('library.unknownAuthor')}
+                {continueBook.author?.trim() || t('library.unknownAuthor')}
               </span>
               {#if continueSeries}
                 <span
@@ -14133,6 +14132,9 @@
               </span>
             </span>
           </button>
+          {#if continueDescription}
+            <span id="continue-reading-status" class="sr-only">{continueDescription}</span>
+          {/if}
           <button
             class="btn btn-sm preset-tonal-tertiary h-11 w-11 shrink-0 !p-0 shadow-md"
             type="button"

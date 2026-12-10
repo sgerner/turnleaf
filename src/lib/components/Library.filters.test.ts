@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { Network } from '@capacitor/network';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as DatabaseModule from '../database/database';
@@ -1579,7 +1580,7 @@ describe('Library filter preference persistence', () => {
       expect(target.scrollTop).toBe(120);
       expect(document.activeElement).toBe(authorInput);
 
-      // Tabbing from input to Clear closes listbox and resets draftQuery
+      // Tabbing from input to Clear keeps listbox open, preserves draftQuery, and keeps Clear mounted until activated
       authorInput.value = 'Author 01';
       flushSync(() => {
         authorInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1592,6 +1593,13 @@ describe('Library filter preference persistence', () => {
         authorInput.dispatchEvent(
           new FocusEvent('focusout', { bubbles: true, relatedTarget: clearBtn }),
         );
+      });
+      expect(authorInput.getAttribute('aria-expanded')).toBe('true');
+      expect(authorInput.value).toBe('Author 01');
+      expect(clearBtn.isConnected).toBe(true);
+
+      flushSync(() => {
+        clearBtn.click();
       });
       expect(authorInput.getAttribute('aria-expanded')).toBe('false');
       expect(authorInput.value).toBe('');
@@ -1632,7 +1640,7 @@ describe('Library filter preference persistence', () => {
     }
   });
 
-  it('renders phrasing-only continue banner with comma-separated label and enabled offline Book Actions, and focuses sibling filter chips on removal', async () => {
+  it('renders phrasing-only continue banner with native visible label and enabled offline Book Actions, and focuses sibling filter chips on removal', async () => {
     const completedVol1: BookRecord = {
       ...downloadedInProgress,
       id: 'server:50:1',
@@ -1697,9 +1705,16 @@ describe('Library filter preference persistence', () => {
       expect(continueBtn).not.toBeNull();
       expect(continueBtn.disabled).toBe(true);
       expect(continueBtn.querySelector('h2, p, div')).toBeNull();
-      expect(continueBtn.getAttribute('aria-label')).toBe(
-        'Continue reading, Next volume, Foundation and Empire, by Isaac Asimov, Foundation Saga, Unavailable offline',
-      );
+      expect(continueBtn.hasAttribute('aria-label')).toBe(false);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+      const continueText = continueBtn.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      expect(continueText).toContain('Continue reading · Next volume');
+      expect(continueText).toContain('· Unavailable offline');
+      expect(continueText).toContain('Foundation and Empire');
+      expect(continueText).toContain('Isaac Asimov');
+      expect(continueText).toContain('Foundation Saga');
+      expect(continueText).toContain('0%');
       expect(continueActionsBtn).not.toBeNull();
       expect(continueActionsBtn.disabled).toBe(false);
 
@@ -1751,6 +1766,174 @@ describe('Library filter preference persistence', () => {
       expect(chipIds()).toEqual([]);
       expect(document.activeElement).toBe(target.querySelector('#library-results'));
     } finally {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
+    }
+  });
+
+  it('derives Continue reading accessible name from visible text and wires aria-describedby only for supplemental status cues', async () => {
+    const visibleAccessibleName = (button: HTMLButtonElement): string => {
+      const clone = button.cloneNode(true) as HTMLElement;
+      for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) {
+        hidden.remove();
+      }
+      return clone.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    };
+
+    const assertVisibleLabelInName = (button: HTMLButtonElement, expectedSegments: string[]) => {
+      expect(button.hasAttribute('aria-label')).toBe(false);
+      const computedName = visibleAccessibleName(button);
+      for (const segment of expectedSegments) {
+        expect(computedName).toContain(segment);
+      }
+      return computedName;
+    };
+
+    const originalOnLine = navigator.onLine;
+    const networkGetStatus = vi.mocked(Network.getStatus);
+    try {
+      // 1. Downloaded in-progress book: native visible name + aria-describedby for offline availability
+      await reconcileBooks(server.id, [downloadedInProgress]);
+      await mountLibrary();
+      let continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn).not.toBeNull();
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Alpha Downloaded Reading',
+        'Ada Lovelace',
+        'Computing',
+        '40%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading',
+      );
+
+      // 2. Downloaded book with blank/whitespace author, 0% rounded progress, and removed-from-server status
+      const blankAuthorRemoved: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:71:1',
+        seriesId: 71,
+        title: 'Anonymous Monograph',
+        author: '   ',
+        series: null,
+        pages: 1000,
+        pagesRead: 1,
+        remoteAvailable: false,
+        lastReadAt: '2026-04-02T00:00:00.000Z',
+      };
+      await reconcileBooks(server.id, [blankAuthorRemoved]);
+      await reconcileBooks(server.id, []);
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Anonymous Monograph',
+        'Unknown author',
+        '0%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading, removed from server',
+      );
+
+      // 3. Downloaded book with outdated download status
+      const outdatedBook: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:72:1',
+        seriesId: 72,
+        title: 'Revised Edition',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        downloadedBytes: 2048,
+        remoteFileSize: 4096,
+        downloadOutdated: true,
+        remoteAvailable: true,
+        lastReadAt: '2026-04-03T00:00:00.000Z',
+      };
+      await reconcileBooks(server.id, [outdatedBook]);
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Revised Edition',
+        'Ursula K. Le Guin',
+        'Hainish Cycle',
+        '40%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading, update available',
+      );
+
+      // 4. Online not-downloaded next-volume with null author and 0% progress: no aria-describedby
+      const completedVol1: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:73:1',
+        seriesId: 73,
+        volumeId: 1,
+        chapterId: 1,
+        title: 'Volume One',
+        author: null,
+        series: 'Archive Series',
+        pages: 100,
+        pagesRead: 100,
+        lastReadAt: '2026-04-04T00:00:00.000Z',
+      };
+      const remoteVol2NullAuthor: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:73:2',
+        seriesId: 73,
+        volumeId: 2,
+        chapterId: 2,
+        title: 'Volume Two',
+        author: null,
+        series: 'Archive Series',
+        pages: 120,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+      };
+      await reconcileBooks(server.id, [completedVol1, remoteVol2NullAuthor]);
+      networkGetStatus.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify([]), { status: 500 })),
+      );
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn.disabled).toBe(false);
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading · Next volume',
+        '· Download to resume',
+        'Volume Two',
+        'Unknown author',
+        'Archive Series',
+        '0%',
+      ]);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+
+      // 5. Offline-unavailable next-volume (disabled): native visible name and no aria-describedby
+      networkGetStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn.disabled).toBe(true);
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading · Next volume',
+        '· Unavailable offline',
+        'Volume Two',
+        'Unknown author',
+        'Archive Series',
+        '0%',
+      ]);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      networkGetStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
     }
   });

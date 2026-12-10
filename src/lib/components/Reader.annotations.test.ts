@@ -1278,4 +1278,278 @@ describe('Reader sortable chapter notes panel and structured exports', () => {
     expect(ch3Cards).toHaveLength(1);
     expect(ch3Cards[0]!.textContent).toContain('Chapter 3: Departure');
   });
+
+  it('sets aria-current="location" only on current-page bookmark location buttons and keeps polite filter status live regions mounted in #reader-bookmarks and #reader-annotations', async () => {
+    const savedBookmarks = [
+      {
+        id: 'epubcfi(/6/2!/4/2/1:0)|ch1.xhtml',
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        href: 'ch1.xhtml',
+        chapter: 'Chapter 1: Arrival',
+        excerpt: 'Harbor mist lifted at dawn.',
+        percentage: 0.15,
+        label: 'Dawn arrival',
+        savedAt: '2026-04-01T10:00:00.000Z',
+      },
+      {
+        id: 'epubcfi(/6/4!/4/4/1:0)|ch2.xhtml',
+        cfi: 'epubcfi(/6/4!/4/4/1:0)',
+        href: 'ch2.xhtml',
+        chapter: 'Chapter 2: Lanterns',
+        excerpt: 'Lanterns swayed above the wet pier.',
+        percentage: 0.45,
+        label: 'Lantern pier',
+        savedAt: '2026-04-02T10:00:00.000Z',
+      },
+    ];
+    const savedAnnotations = [
+      {
+        id: 'ann-ch1',
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:24)',
+        excerpt: 'Harbor mist lifted at dawn.',
+        note: 'Opening motif',
+        createdAt: '2026-04-01T11:00:00.000Z',
+        href: 'ch1.xhtml',
+        chapter: 'Chapter 1: Arrival',
+        percentage: 0.16,
+      },
+      {
+        id: 'ann-ch2',
+        cfi: 'epubcfi(/6/4!/4/4,/1:0,/1:26)',
+        excerpt: 'Lanterns swayed above the wet pier.',
+        note: '',
+        createdAt: '2026-04-02T11:00:00.000Z',
+        href: 'ch2.xhtml',
+        chapter: 'Chapter 2: Lanterns',
+        percentage: 0.46,
+      },
+    ];
+
+    mocks.getPreferencesMock.mockResolvedValue(
+      new Map([
+        ['readerBookmarks:book-a11y-status', JSON.stringify(savedBookmarks)],
+        ['readerAnnotations:book-a11y-status', JSON.stringify(savedAnnotations)],
+      ]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:test-book',
+        bookId: 'book-a11y-status',
+        title: 'Harbor Chronicles',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await settle();
+
+    // Relocate to Chapter 2 so only the second bookmark is on the current page
+    mocks.getHandlers()!.onRelocated(
+      {
+        cfi: 'epubcfi(/6/4!/4/4/1:0)',
+        endCfi: 'epubcfi(/6/4!/4/8/1:0)',
+        href: 'ch2.xhtml',
+        xpath: null,
+        percentage: 0.45,
+        spineIndex: 1,
+        pageIndex: 1,
+        pageCount: 6,
+      },
+      'page',
+    );
+    await settle();
+
+    target
+      .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+      .click();
+    await settle();
+
+    // Open Bookmarks panel
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+
+    const bookmarksDialog = target.querySelector<HTMLElement>('#reader-bookmarks')!;
+    expect(bookmarksDialog).not.toBeNull();
+
+    // 1. Verify aria-current="location" is set only on current-page bookmark location buttons
+    const locationButtons = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLButtonElement>(
+        'button[data-reader-focus="bookmark-location"]',
+      ),
+    );
+    expect(locationButtons).toHaveLength(2);
+    expect(locationButtons[0]!.getAttribute('aria-current')).toBeNull();
+    expect(locationButtons[1]!.getAttribute('aria-current')).toBe('location');
+
+    // Entering and canceling inline rename restores aria-current="location"
+    const renameCurrentBtn = bookmarksDialog.querySelector<HTMLButtonElement>(
+      `button[data-reader-focus="bookmark-rename"][data-reader-focus-id="${savedBookmarks[1]!.id}"]`,
+    )!;
+    renameCurrentBtn.click();
+    await settle();
+    expect(
+      bookmarksDialog.querySelector(
+        `button[data-reader-focus="bookmark-location"][data-reader-focus-id="${savedBookmarks[1]!.id}"]`,
+      ),
+    ).toBeNull();
+    const cancelRenameBtn = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Cancel')!;
+    cancelRenameBtn.click();
+    await settle();
+    expect(
+      bookmarksDialog
+        .querySelector<HTMLButtonElement>(
+          `button[data-reader-focus="bookmark-location"][data-reader-focus-id="${savedBookmarks[1]!.id}"]`,
+        )!
+        .getAttribute('aria-current'),
+    ).toBe('location');
+
+    // 2. Verify persistent polite filter status region in #reader-bookmarks
+    const bookmarkFilterStatus = bookmarksDialog.querySelector<HTMLElement>(
+      'p[role="status"][aria-live="polite"]',
+    )!;
+    expect(bookmarkFilterStatus).not.toBeNull();
+    expect(bookmarkFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(bookmarkFilterStatus.textContent?.trim()).toBe('');
+
+    const bookmarkSearchInput = bookmarksDialog.querySelector<HTMLInputElement>(
+      '#reader-bookmarks-search',
+    )!;
+    changeValue(bookmarkSearchInput, 'Lantern');
+    await settle();
+    expect(bookmarksDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]')).toBe(
+      bookmarkFilterStatus,
+    );
+    expect(bookmarkFilterStatus.classList.contains('sr-only')).toBe(false);
+    expect(bookmarkFilterStatus.textContent?.trim()).toBe('1 of 2 shown');
+
+    // Zero-match filter announces count + noMatches while keeping visible empty-state <p>
+    changeValue(bookmarkSearchInput, 'nonexistent-bookmark-query');
+    await settle();
+    expect(bookmarksDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]')).toBe(
+      bookmarkFilterStatus,
+    );
+    expect(bookmarkFilterStatus.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '0 of 2 shown No bookmarks match your filters.',
+    );
+    const visibleBookmarkEmpty = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLParagraphElement>('p'),
+    ).find(
+      (p) =>
+        p !== bookmarkFilterStatus && p.textContent?.trim() === 'No bookmarks match your filters.',
+    );
+    expect(visibleBookmarkEmpty).toBeDefined();
+
+    // Clear filters via button keeps the live region mounted (.sr-only) and announces restored count
+    const clearBookmarkFiltersBtn = Array.from(
+      bookmarksDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Clear filters')!;
+    clearBookmarkFiltersBtn.click();
+    await settle();
+    expect(bookmarksDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]')).toBe(
+      bookmarkFilterStatus,
+    );
+    expect(bookmarkFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(bookmarkFilterStatus.textContent?.trim()).toBe('2 of 2 shown');
+
+    // Manual input reset also announces restored count in the same live region
+    changeValue(bookmarkSearchInput, 'Dawn');
+    await settle();
+    expect(bookmarkFilterStatus.textContent?.trim()).toBe('1 of 2 shown');
+    changeValue(bookmarkSearchInput, '');
+    await settle();
+    expect(bookmarkFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(bookmarkFilterStatus.textContent?.trim()).toBe('2 of 2 shown');
+
+    // Closing and reopening #reader-bookmarks resets the filter-announcement flag
+    bookmarksDialog
+      .querySelector<HTMLButtonElement>('button[aria-label="Close bookmarks and history"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-bookmarks"]')!.click();
+    await settle();
+    const reopenedBookmarkStatus = target
+      .querySelector<HTMLElement>('#reader-bookmarks')!
+      .querySelector<HTMLElement>('p[role="status"][aria-live="polite"]')!;
+    expect(reopenedBookmarkStatus.classList.contains('sr-only')).toBe(true);
+    expect(reopenedBookmarkStatus.textContent?.trim()).toBe('');
+
+    // 3. Open Annotations panel and verify persistent polite filter status region
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const annotationsDialog = target.querySelector<HTMLElement>('#reader-annotations')!;
+    expect(annotationsDialog).not.toBeNull();
+
+    const annotationFilterStatus = annotationsDialog.querySelector<HTMLElement>(
+      'p[role="status"][aria-live="polite"]',
+    )!;
+    expect(annotationFilterStatus).not.toBeNull();
+    expect(annotationFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(annotationFilterStatus.textContent?.trim()).toBe('');
+
+    const annotationSearchInput = annotationsDialog.querySelector<HTMLInputElement>(
+      '#reader-annotations-search',
+    )!;
+    changeValue(annotationSearchInput, 'Opening motif');
+    await settle();
+    expect(
+      annotationsDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]'),
+    ).toBe(annotationFilterStatus);
+    expect(annotationFilterStatus.classList.contains('sr-only')).toBe(false);
+    expect(annotationFilterStatus.textContent?.trim()).toBe('1 of 2 shown');
+
+    // Zero-match filter announces count + noMatches while keeping visible empty-state <p>
+    changeValue(annotationSearchInput, 'nonexistent-annotation-query');
+    await settle();
+    expect(
+      annotationsDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]'),
+    ).toBe(annotationFilterStatus);
+    expect(annotationFilterStatus.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '0 of 2 shown No highlights match your filters.',
+    );
+    const visibleAnnotationEmpty = Array.from(
+      annotationsDialog.querySelectorAll<HTMLParagraphElement>('p'),
+    ).find(
+      (p) =>
+        p !== annotationFilterStatus &&
+        p.textContent?.trim() === 'No highlights match your filters.',
+    );
+    expect(visibleAnnotationEmpty).toBeDefined();
+
+    // Clear filters via button keeps live region mounted (.sr-only) and announces restored count
+    const clearAnnotationFiltersBtn = Array.from(
+      annotationsDialog.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.trim() === 'Clear filters')!;
+    clearAnnotationFiltersBtn.click();
+    await settle();
+    expect(
+      annotationsDialog.querySelector<HTMLElement>('p[role="status"][aria-live="polite"]'),
+    ).toBe(annotationFilterStatus);
+    expect(annotationFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(annotationFilterStatus.textContent?.trim()).toBe('2 of 2 shown');
+
+    // Manual input reset also announces restored count
+    changeValue(annotationSearchInput, 'Lantern');
+    await settle();
+    expect(annotationFilterStatus.textContent?.trim()).toBe('1 of 2 shown');
+    changeValue(annotationSearchInput, '');
+    await settle();
+    expect(annotationFilterStatus.classList.contains('sr-only')).toBe(true);
+    expect(annotationFilterStatus.textContent?.trim()).toBe('2 of 2 shown');
+
+    // Closing and reopening #reader-annotations resets the filter-announcement flag
+    annotationsDialog
+      .querySelector<HTMLButtonElement>('button[aria-label="Close highlights and notes"]')!
+      .click();
+    await settle();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-annotations"]')!.click();
+    await settle();
+    const reopenedAnnotationStatus = target
+      .querySelector<HTMLElement>('#reader-annotations')!
+      .querySelector<HTMLElement>('p[role="status"][aria-live="polite"]')!;
+    expect(reopenedAnnotationStatus.classList.contains('sr-only')).toBe(true);
+    expect(reopenedAnnotationStatus.textContent?.trim()).toBe('');
+  });
 });
