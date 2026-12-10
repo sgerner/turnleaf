@@ -406,6 +406,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     document.documentElement.removeAttribute('style');
     resetHandlers();
     visiblePassagesMock.mockReturnValue([]);
+    scrollContinuousMock.mockReturnValue(true);
     if (typeof Element.prototype.animate !== 'function') {
       Element.prototype.animate = (() => {
         const anim = {
@@ -667,6 +668,122 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       ['scroll-page-up', { repeat: false }],
       ['scroll-page-down', { repeat: false }],
       ['scroll-page-up', { repeat: false }],
+      ['scroll-start', { repeat: false }],
+      ['scroll-end', { repeat: false }],
+    ]);
+  });
+
+  it('falls back to chapter turns on non-repeating directional scroll keys at boundaries while ignoring repeats, Home, and End', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+    scrollContinuousMock.mockReturnValue(false);
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:scrolled-boundary-book',
+        bookId: 'book-scrolled-boundary',
+        title: 'Scrolled Boundary Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const iframeKeyboardHandler = openSessionMock.mock.calls[0]?.[8] as
+      ((event: KeyboardEvent) => void) | undefined;
+    expect(typeof iframeKeyboardHandler).toBe('function');
+
+    // Non-repeating forward directional keys fall back to next chapter turn
+    for (const init of [{ key: 'ArrowDown' }, { key: 'PageDown' }, { key: ' ' }]) {
+      nextSessionMock.mockClear();
+      previousSessionMock.mockClear();
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(nextSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(previousSessionMock).not.toHaveBeenCalled();
+    }
+
+    // Non-repeating backward directional keys fall back to previous chapter turn
+    for (const init of [{ key: 'ArrowUp' }, { key: 'PageUp' }, { key: ' ', shiftKey: true }]) {
+      nextSessionMock.mockClear();
+      previousSessionMock.mockClear();
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      await vi.waitFor(() => {
+        expect(previousSessionMock).toHaveBeenCalledTimes(1);
+      });
+      expect(nextSessionMock).not.toHaveBeenCalled();
+    }
+
+    // Iframe-forwarded non-repeating directional key also falls back to chapter turn
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    const iframeArrowDown = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      bubbles: true,
+      cancelable: true,
+    });
+    iframeKeyboardHandler!(iframeArrowDown);
+    expect(iframeArrowDown.defaultPrevented).toBe(true);
+    await vi.waitFor(() => {
+      expect(nextSessionMock).toHaveBeenCalledTimes(1);
+    });
+    expect(previousSessionMock).not.toHaveBeenCalled();
+
+    // Repeated directional keys stop at chapter boundaries without turning
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    scrollContinuousMock.mockClear();
+    for (const init of [
+      { key: 'ArrowDown', repeat: true },
+      { key: 'ArrowUp', repeat: true },
+      { key: 'PageDown', repeat: true },
+      { key: 'PageUp', repeat: true },
+      { key: ' ', repeat: true },
+      { key: ' ', shiftKey: true, repeat: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
+    const iframeArrowUpRepeat = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    iframeKeyboardHandler!(iframeArrowUpRepeat);
+    expect(iframeArrowUpRepeat.defaultPrevented).toBe(true);
+
+    // Home and End remain no-ops at boundaries without changing chapters
+    for (const init of [{ key: 'Home' }, { key: 'End' }]) {
+      const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+
+    await settle();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(scrollContinuousMock.mock.calls).toEqual([
+      ['scroll-line-down', { repeat: true }],
+      ['scroll-line-up', { repeat: true }],
+      ['scroll-page-down', { repeat: true }],
+      ['scroll-page-up', { repeat: true }],
+      ['scroll-page-down', { repeat: true }],
+      ['scroll-page-up', { repeat: true }],
+      ['scroll-line-up', { repeat: true }],
       ['scroll-start', { repeat: false }],
       ['scroll-end', { repeat: false }],
     ]);
@@ -8669,6 +8786,333 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('gates scrolled jump excursions by two viewport heights, spine change, or fallback turns while preserving jump flush commit', async () => {
+    vi.useFakeTimers();
+    const relocatedCalls: ReaderLocation[] = [];
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:scroll-jump-excursion',
+          bookId: 'book-scroll-jump-excursion',
+          title: 'Scroll Jump Excursion Book',
+          onBack: vi.fn(),
+          onRelocated: (loc) => relocatedCalls.push(loc),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(50);
+
+      let currentScrollTop = 100;
+      let scrollMetricsEnabled = true;
+      const activeInstance = sessionInstances[sessionInstances.length - 1]! as unknown as {
+        getScrollMetrics?: () => { scrollTop: number; viewportHeight: number } | null;
+      };
+      activeInstance.getScrollMetrics = () =>
+        scrollMetricsEnabled
+          ? {
+              scrollTop: currentScrollTop,
+              viewportHeight: 500,
+            }
+          : null;
+
+      // Initial reading location
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/2/1:0)', percentage: 0.1, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(1);
+
+      // 1. Explicit jump keeps Return controls within <= 2 viewport heights (1000px), then commits past threshold
+      currentScrollTop = 1000;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/20/1:0)', percentage: 0.4, spineIndex: 0 }),
+        'jump',
+      );
+      await tick();
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+      for (const delta of [300, 300, 300]) {
+        currentScrollTop += delta;
+        sessionHooks.onLocation?.(
+          makeLocation({
+            cfi: `epubcfi(/6/2!/4/${20 + currentScrollTop}/1:0)`,
+            percentage: 0.42,
+            spineIndex: 0,
+          }),
+          'page',
+        );
+        await vi.advanceTimersByTimeAsync(350);
+      }
+      expect(relocatedCalls).toHaveLength(1);
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+      currentScrollTop += 200;
+      sessionHooks.onLocation?.(
+        makeLocation({ cfi: 'epubcfi(/6/2!/4/40/1:0)', percentage: 0.48, spineIndex: 0 }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(2);
+      expect(relocatedCalls[1]?.cfi).toBe('epubcfi(/6/2!/4/40/1:0)');
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+
+      // 2. Spine change during a scrolled jump excursion commits immediately
+      currentScrollTop = 100;
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          percentage: 0.6,
+          href: 'ch2.xhtml',
+          spineIndex: 1,
+        }),
+        'jump',
+      );
+      await tick();
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+      currentScrollTop = 150;
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/6!/4/2/1:0)',
+          percentage: 0.75,
+          href: 'ch3.xhtml',
+          spineIndex: 2,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(3);
+      expect(relocatedCalls[2]?.cfi).toBe('epubcfi(/6/6!/4/2/1:0)');
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+
+      // 3. When scroll metrics are unavailable, jump excursions fall back to nextTurns > 2
+      scrollMetricsEnabled = false;
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/8!/4/2/1:0)',
+          percentage: 0.8,
+          href: 'ch4.xhtml',
+          spineIndex: 3,
+          pageIndex: 0,
+        }),
+        'jump',
+      );
+      await tick();
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/8!/4/4/1:0)',
+          percentage: 0.81,
+          href: 'ch4.xhtml',
+          spineIndex: 3,
+          pageIndex: 1,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/8!/4/6/1:0)',
+          percentage: 0.82,
+          href: 'ch4.xhtml',
+          spineIndex: 3,
+          pageIndex: 2,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(3);
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/8!/4/8/1:0)',
+          percentage: 0.83,
+          href: 'ch4.xhtml',
+          spineIndex: 3,
+          pageIndex: 3,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(4);
+      expect(relocatedCalls[3]?.cfi).toBe('epubcfi(/6/8!/4/8/1:0)');
+      expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
+
+      // 4. Short scroll after a jump preserves origin 'jump' so unmount flush still commits via commitPendingJumpExcursion
+      scrollMetricsEnabled = true;
+      currentScrollTop = 200;
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/10!/4/2/1:0)',
+          percentage: 0.9,
+          href: 'ch5.xhtml',
+          spineIndex: 4,
+        }),
+        'jump',
+      );
+      await tick();
+      currentScrollTop = 400;
+      sessionHooks.onLocation?.(
+        makeLocation({
+          cfi: 'epubcfi(/6/10!/4/6/1:0)',
+          percentage: 0.91,
+          href: 'ch5.xhtml',
+          spineIndex: 4,
+        }),
+        'page',
+      );
+      await vi.advanceTimersByTimeAsync(350);
+      expect(relocatedCalls).toHaveLength(4);
+
+      unmount(mounted);
+      mounted = null;
+      expect(relocatedCalls).toHaveLength(5);
+      expect(relocatedCalls[4]?.cfi).toBe('epubcfi(/6/10!/4/6/1:0)');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores horizontal swipes on top and bottom reveal bars in scrolled mode while suppressing top drag clicks and preserving upward footer swipes', async () => {
+    getPreferencesMock.mockResolvedValueOnce(
+      new Map([['appearance', serializeAppearance({ ...defaultAppearance, flow: 'scrolled' })]]),
+    );
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:scroll-reveal-swipes',
+        bookId: 'book-scroll-reveal-swipes',
+        title: 'Scroll Reveal Swipes Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(openSessionMock).toHaveBeenCalledOnce();
+    });
+
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+
+    const dispatchTouch = (
+      element: Element,
+      type: string,
+      touches: Array<{ identifier: number; clientX: number; clientY: number }>,
+      changedTouches: Array<{ identifier: number; clientX: number; clientY: number }> = touches,
+    ) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, { touches, changedTouches });
+      element.dispatchEvent(event);
+    };
+
+    const topReveal = target.querySelector<HTMLButtonElement>('.reader-top-reveal')!;
+    const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+    expect(topReveal).not.toBeNull();
+    expect(bottomReveal).not.toBeNull();
+
+    // Horizontal pointer swipe on top reveal does not turn pages and still suppresses trailing click
+    dispatchPointer(topReveal, 'pointerdown', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 240,
+      clientY: 20,
+    });
+    dispatchPointer(topReveal, 'pointermove', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 160,
+      clientY: 22,
+    });
+    dispatchPointer(topReveal, 'pointerup', {
+      pointerId: 1,
+      pointerType: 'touch',
+      clientX: 160,
+      clientY: 22,
+    });
+    topReveal.click();
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+
+    // Horizontal touch swipe on top reveal does not turn pages and still suppresses trailing click
+    dispatchTouch(topReveal, 'touchstart', [{ identifier: 2, clientX: 80, clientY: 20 }]);
+    dispatchTouch(topReveal, 'touchmove', [{ identifier: 2, clientX: 160, clientY: 22 }]);
+    dispatchTouch(topReveal, 'touchend', [], [{ identifier: 2, clientX: 160, clientY: 22 }]);
+    topReveal.click();
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(target.querySelector('[data-controls]')).toBeNull();
+
+    // Horizontal pointer swipe on bottom reveal does not turn pages
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 240,
+      clientY: 820,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 160,
+      clientY: 820,
+    });
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+
+    // Horizontal touch swipe on bottom reveal does not turn pages
+    dispatchTouch(bottomReveal, 'touchstart', [{ identifier: 4, clientX: 80, clientY: 820 }]);
+    dispatchTouch(bottomReveal, 'touchend', [], [{ identifier: 4, clientX: 160, clientY: 820 }]);
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+
+    // Upward swipe on bottom reveal still shows the footer in scrolled mode
+    expect(target.querySelector('footer.reader-bottom')).toBeNull();
+    dispatchPointer(bottomReveal, 'pointerdown', {
+      pointerId: 5,
+      pointerType: 'touch',
+      clientX: 180,
+      clientY: 830,
+    });
+    dispatchPointer(bottomReveal, 'pointermove', {
+      pointerId: 5,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    dispatchPointer(bottomReveal, 'pointerup', {
+      pointerId: 5,
+      pointerType: 'touch',
+      clientX: 182,
+      clientY: 790,
+    });
+    flushSync();
+    expect(target.querySelector('footer.reader-bottom')).not.toBeNull();
   });
 
   it('controls the non-interactive CSS dimming overlay from the appearance sheet and resets cleanly', async () => {
