@@ -929,7 +929,7 @@ export const ja: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
   'reader.imageViewer.captionAriaLabel': '挿絵のキャプション',
   'reader.imageViewer.keyboardHelp':
-    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
+    '挿絵キャンバスにフォーカスがあるときはプラス・マイナスキー、またはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
   'reader.imageViewer.illustrationAlt': '書籍の挿絵',
 
   // Book accessibility labels
