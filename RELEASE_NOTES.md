@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: include staged reading notes in startup recovery backup
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only

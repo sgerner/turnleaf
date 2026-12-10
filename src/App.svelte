@@ -730,25 +730,31 @@
     const canReadReadingStates =
       'getReadingStatesForServer' in database &&
       typeof database.getReadingStatesForServer === 'function';
-    if (!canReadPreferences && !canReadReadingStates) {
+    const canReadStagedNotes =
+      'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
+    if (!canReadPreferences && !canReadReadingStates && !canReadStagedNotes) {
       return;
     }
     try {
-      const [notePreferences, readingStates] = await Promise.all([
+      const [notePreferences, readingStates, stagedNotes] = await Promise.all([
         canReadPreferences
           ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
           : Promise.resolve(null),
         canReadReadingStates
           ? database.getReadingStatesForServer().catch(() => null)
           : Promise.resolve(null),
+        canReadStagedNotes
+          ? database.getStagedReadingNotes().catch(() => null)
+          : Promise.resolve(null),
       ]);
       const prefSize = notePreferences?.size ?? 0;
       const stateSize = readingStates?.size ?? 0;
+      const stagedCount = stagedNotes?.length ?? 0;
       if (
         destroyed ||
         !mounted ||
         generation !== loadGeneration ||
-        (prefSize === 0 && stateSize === 0)
+        (prefSize === 0 && stateSize === 0 && stagedCount === 0)
       ) {
         return;
       }
@@ -762,6 +768,7 @@
         [],
         undefined,
         readingStates ?? undefined,
+        stagedNotes ?? undefined,
       );
       recoverableStartupNotes = items.length > 0 ? items : null;
     } catch {
@@ -791,37 +798,54 @@
       const canReadReadingStates =
         'getReadingStatesForServer' in database &&
         typeof database.getReadingStatesForServer === 'function';
-      const [notePreferences, bindingPreferences, savedBooks, readingStates] = await Promise.all([
-        'getPreferencesByPrefix' in database &&
-        typeof database.getPreferencesByPrefix === 'function'
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-          : Promise.resolve(null),
-        getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
-        saved
-          ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
-          : Promise.resolve([]),
-        canReadReadingStates
-          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
-          : Promise.resolve(null),
-      ]);
+      const canReadStagedNotes =
+        'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
+      const [notePreferences, bindingPreferences, savedBooks, readingStates, stagedNotes] =
+        await Promise.all([
+          'getPreferencesByPrefix' in database &&
+          typeof database.getPreferencesByPrefix === 'function'
+            ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+            : Promise.resolve(null),
+          getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
+          saved
+            ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
+            : Promise.resolve([]),
+          canReadReadingStates
+            ? database.getReadingStatesForServer(saved?.id).catch(() => null)
+            : Promise.resolve(null),
+          canReadStagedNotes
+            ? database.getStagedReadingNotes(saved?.id).catch(() => null)
+            : Promise.resolve(null),
+        ]);
       let items =
-        notePreferences || readingStates
+        notePreferences || readingStates || stagedNotes
           ? collectLibraryReadingNotes(
               notePreferences ?? {},
               savedBooks,
               saved?.id,
               readingStates ?? undefined,
+              stagedNotes ?? undefined,
             )
           : (recoverableStartupNotes ?? []);
-      if (items.length === 0 && (notePreferences || canReadReadingStates)) {
-        const allReadingStates = canReadReadingStates
-          ? await database.getReadingStatesForServer().catch(() => null)
-          : null;
+      if (items.length === 0 && (notePreferences || canReadReadingStates || canReadStagedNotes)) {
+        const [allReadingStates, allStagedNotes] = await Promise.all([
+          canReadReadingStates
+            ? saved
+              ? database.getReadingStatesForServer().catch(() => null)
+              : Promise.resolve(readingStates)
+            : Promise.resolve(null),
+          canReadStagedNotes
+            ? saved
+              ? database.getStagedReadingNotes().catch(() => null)
+              : Promise.resolve(stagedNotes)
+            : Promise.resolve(null),
+        ]);
         items = collectLibraryReadingNotes(
           notePreferences ?? {},
           savedBooks,
           undefined,
           allReadingStates ?? undefined,
+          allStagedNotes ?? undefined,
         );
       }
       if (items.length === 0) {
