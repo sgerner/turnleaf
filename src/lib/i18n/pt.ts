@@ -736,8 +736,6 @@ export const pt: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Canhoto',
   'reader.appearance.tapZonesTopBottom': 'Topo e base',
   'reader.appearance.tapZonesDisabled': 'Apenas deslizar',
-  'reader.appearance.tapZonesPreviewNext': 'Próxima',
-  'reader.appearance.tapZonesPreviewPrevious': 'Anterior',
   'reader.appearance.tapZonesPreviewMenu': 'Menu',
   'reader.appearance.tapZonesPreviewSwipeHint': 'Deslize para virar páginas',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

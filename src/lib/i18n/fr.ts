@@ -742,8 +742,6 @@ export const fr: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Gaucher',
   'reader.appearance.tapZonesTopBottom': 'Haut et bas',
   'reader.appearance.tapZonesDisabled': 'Balayage uniquement',
-  'reader.appearance.tapZonesPreviewNext': 'Suivant',
-  'reader.appearance.tapZonesPreviewPrevious': 'Précédent',
   'reader.appearance.tapZonesPreviewMenu': 'Menu',
   'reader.appearance.tapZonesPreviewSwipeHint': 'Balayez pour tourner les pages',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

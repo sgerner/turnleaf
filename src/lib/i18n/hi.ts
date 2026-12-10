@@ -693,8 +693,6 @@ export const hi: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
   'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
   'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
-  'reader.appearance.tapZonesPreviewNext': 'अगला',
-  'reader.appearance.tapZonesPreviewPrevious': 'पिछला',
   'reader.appearance.tapZonesPreviewMenu': 'मेनू',
   'reader.appearance.tapZonesPreviewSwipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

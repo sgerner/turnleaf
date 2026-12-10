@@ -632,8 +632,6 @@ export const en = {
   'reader.appearance.tapZonesLeftHanded': 'Left-handed',
   'reader.appearance.tapZonesTopBottom': 'Top and bottom',
   'reader.appearance.tapZonesDisabled': 'Swipe only',
-  'reader.appearance.tapZonesPreviewNext': 'Next',
-  'reader.appearance.tapZonesPreviewPrevious': 'Previous',
   'reader.appearance.tapZonesPreviewMenu': 'Menu',
   'reader.appearance.tapZonesPreviewSwipeHint': 'Swipe to turn pages',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

@@ -8934,7 +8934,7 @@
                   <div class="tap-zones-preview-vertical">
                     <div class="tap-zones-preview-band is-previous">
                       <span class="tap-zones-preview-label">
-                        {t('reader.appearance.tapZonesPreviewPrevious')}
+                        {t('reader.search.previousMatch')}
                       </span>
                     </div>
                     <div class="tap-zones-preview-band is-menu">
@@ -8944,7 +8944,7 @@
                     </div>
                     <div class="tap-zones-preview-band is-next">
                       <span class="tap-zones-preview-label">
-                        {t('reader.appearance.tapZonesPreviewNext')}
+                        {t('reader.search.nextMatch')}
                       </span>
                     </div>
                   </div>
@@ -8952,7 +8952,7 @@
                   <div class="tap-zones-preview-horizontal" class:is-mirrored={tapZonesMirrored}>
                     <div class="tap-zones-preview-prev-strip">
                       <span class="tap-zones-preview-label">
-                        {t('reader.appearance.tapZonesPreviewPrevious')}
+                        {t('reader.search.previousMatch')}
                       </span>
                     </div>
                     <div class="tap-zones-preview-next-region">
@@ -8962,7 +8962,7 @@
                         </span>
                       </div>
                       <span class="tap-zones-preview-label tap-zones-preview-next-label">
-                        {t('reader.appearance.tapZonesPreviewNext')}
+                        {t('reader.search.nextMatch')}
                       </span>
                     </div>
                   </div>

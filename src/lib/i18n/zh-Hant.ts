@@ -627,8 +627,6 @@ export const zhHant: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': '左手習慣',
   'reader.appearance.tapZonesTopBottom': '上下分區',
   'reader.appearance.tapZonesDisabled': '僅滑動翻頁',
-  'reader.appearance.tapZonesPreviewNext': '下一頁',
-  'reader.appearance.tapZonesPreviewPrevious': '上一頁',
   'reader.appearance.tapZonesPreviewMenu': '選單',
   'reader.appearance.tapZonesPreviewSwipeHint': '滑動翻頁',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

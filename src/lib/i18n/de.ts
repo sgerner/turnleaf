@@ -747,8 +747,6 @@ export const de: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': 'Linkshändig',
   'reader.appearance.tapZonesTopBottom': 'Oben und unten',
   'reader.appearance.tapZonesDisabled': 'Nur Wischen',
-  'reader.appearance.tapZonesPreviewNext': 'Weiter',
-  'reader.appearance.tapZonesPreviewPrevious': 'Zurück',
   'reader.appearance.tapZonesPreviewMenu': 'Menü',
   'reader.appearance.tapZonesPreviewSwipeHint': 'Zum Umblättern wischen',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

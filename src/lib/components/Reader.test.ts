@@ -8707,18 +8707,29 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const tapZonesSelect = findSelectByLabel('Tap zones');
     expect(tapZonesSelect).not.toBeNull();
     expect(tapZonesSelect?.value).toBe('right-handed');
-    expect(
-      getAppearancePanel().querySelector('[data-tap-zones-preview="right-handed"]'),
-    ).not.toBeNull();
+    const rightHandedPreview = getAppearancePanel().querySelector(
+      '[data-tap-zones-preview="right-handed"]',
+    );
+    expect(rightHandedPreview).not.toBeNull();
+    expect(rightHandedPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
+    );
+    expect(rightHandedPreview?.textContent).toContain('Previous');
+    expect(rightHandedPreview?.textContent).toContain('Menu');
+    expect(rightHandedPreview?.textContent).toContain('Next');
 
     // Switch to Left-handed and verify preview, nav buttons, and margin taps
     tapZonesSelect!.value = 'left-handed';
     tapZonesSelect!.dispatchEvent(new Event('change', { bubbles: true }));
     flushSync();
 
-    expect(
-      getAppearancePanel().querySelector('[data-tap-zones-preview="left-handed"]'),
-    ).not.toBeNull();
+    const leftHandedPreview = getAppearancePanel().querySelector(
+      '[data-tap-zones-preview="left-handed"]',
+    );
+    expect(leftHandedPreview).not.toBeNull();
+    expect(leftHandedPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
+    );
     const tapNav = target.querySelector<HTMLElement>('nav.tap-zones')!;
     expect(tapNav.dataset.tapZones).toBe('left-handed');
     let tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');

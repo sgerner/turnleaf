@@ -655,8 +655,6 @@ export const zhHans: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': '左手习惯',
   'reader.appearance.tapZonesTopBottom': '上下分区',
   'reader.appearance.tapZonesDisabled': '仅滑动翻页',
-  'reader.appearance.tapZonesPreviewNext': '下一页',
-  'reader.appearance.tapZonesPreviewPrevious': '上一页',
   'reader.appearance.tapZonesPreviewMenu': '菜单',
   'reader.appearance.tapZonesPreviewSwipeHint': '滑动翻页',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':

@@ -726,8 +726,6 @@ export const ja: PartialMessages = {
   'reader.appearance.tapZonesLeftHanded': '左利き',
   'reader.appearance.tapZonesTopBottom': '上下',
   'reader.appearance.tapZonesDisabled': 'スワイプのみ',
-  'reader.appearance.tapZonesPreviewNext': '次へ',
-  'reader.appearance.tapZonesPreviewPrevious': '前へ',
   'reader.appearance.tapZonesPreviewMenu': 'メニュー',
   'reader.appearance.tapZonesPreviewSwipeHint': 'スワイプでページをめくる',
   'reader.appearance.tapZonesPreviewNextRightAriaLabel':
