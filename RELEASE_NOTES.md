@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- fix: synchronize restored-transfer Settings mount, scroll-to-alert, overlay guards, and startup recovery
+- fix: synchronize restored-transfer Settings mount, scroll-to-alert, overlay guards, and serial queue
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets

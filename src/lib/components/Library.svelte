@@ -1349,6 +1349,7 @@
   let pasteRestoreButton = $state<HTMLButtonElement | null>(null);
   const pendingRestoredTransferEvents: RestoredTransferEvent[] = [];
   let pendingRestoredTransferCount = $state(0);
+  let drainingRestoredTransferEvents = false;
   type NotesBackupSettingsSession = {
     sequence: number;
     serverId: string;
@@ -12554,36 +12555,40 @@
     scrollNotesBackupIntoView(true);
   }
 
-  function flushPendingRestoredTransferEvents(): void {
-    if (destroyed || hasRestoredTransferOverlayConflict()) return;
-    if (pendingRestoredTransferEvents.length === 0) {
-      pendingRestoredTransferCount = 0;
-      return;
-    }
-    const queued = pendingRestoredTransferEvents.splice(0, pendingRestoredTransferEvents.length);
-    pendingRestoredTransferCount = 0;
-    for (const queuedEvent of queued) {
-      if (destroyed) break;
-      if (
-        requiresSettingsForRestoredTransfer(queuedEvent) &&
-        hasRestoredTransferOverlayConflict()
-      ) {
-        pendingRestoredTransferEvents.push(queuedEvent);
+  async function drainPendingRestoredTransferEvents(): Promise<void> {
+    if (destroyed || drainingRestoredTransferEvents) return;
+    drainingRestoredTransferEvents = true;
+    try {
+      while (!destroyed && pendingRestoredTransferEvents.length > 0) {
+        const nextEvent = pendingRestoredTransferEvents[0];
+        if (!nextEvent) break;
+        if (
+          requiresSettingsForRestoredTransfer(nextEvent) &&
+          hasRestoredTransferOverlayConflict()
+        ) {
+          break;
+        }
+        pendingRestoredTransferEvents.shift();
         pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
-        continue;
+        await applyRestoredTransferEvent(nextEvent);
       }
-      void applyRestoredTransferEvent(queuedEvent);
+    } finally {
+      drainingRestoredTransferEvents = false;
+      pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
     }
   }
 
   function handleRestoredTransferEvent(event: RestoredTransferEvent): void {
     if (destroyed) return;
-    if (requiresSettingsForRestoredTransfer(event) && hasRestoredTransferOverlayConflict()) {
-      pendingRestoredTransferEvents.push(event);
-      pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
+    pendingRestoredTransferEvents.push(event);
+    pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
+    if (
+      drainingRestoredTransferEvents ||
+      (requiresSettingsForRestoredTransfer(event) && hasRestoredTransferOverlayConflict())
+    ) {
       return;
     }
-    void applyRestoredTransferEvent(event);
+    void drainPendingRestoredTransferEvents();
   }
 
   $effect(() => {
@@ -12591,7 +12596,7 @@
     const pendingCount = pendingRestoredTransferCount;
     if (destroyed || blocked || pendingCount === 0) return;
     untrack(() => {
-      flushPendingRestoredTransferEvents();
+      void drainPendingRestoredTransferEvents();
     });
   });
 

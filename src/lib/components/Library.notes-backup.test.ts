@@ -2382,4 +2382,121 @@ describe('Library Settings reading notes backup and native export', () => {
       restoredListeners.clear();
     }
   });
+
+  it('drains two restored Settings results queued behind the same overlay serially in arrival order and delivers both outcomes', async () => {
+    const server = makeServer('primary');
+    const book = makeBook(server.id);
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl);
+    const backupJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [],
+          annotations: [
+            {
+              id: 'ann-queued-serial-1',
+              cfi: 'epubcfi(/6/6!/4/2)',
+              excerpt: 'Queued serial highlight',
+              note: 'Queued serial note',
+              createdAt: '2026-10-02T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+      binding,
+    );
+
+    const stopCoordinator = startRestoredTransferListener();
+    try {
+      await vi.waitFor(() => {
+        expect(restoredListeners.size).toBe(1);
+      });
+
+      component = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'secret-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      let actionsBtn: HTMLButtonElement | null = null;
+      await vi.waitFor(() => {
+        actionsBtn = target.querySelector<HTMLButtonElement>('[data-book-actions]');
+        expect(actionsBtn).not.toBeNull();
+      });
+
+      // Open Book Actions dialog.
+      actionsBtn!.click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[aria-labelledby="book-actions-title"]')).not.toBeNull();
+      });
+
+      // Queue two Settings-requiring results behind the same overlay:
+      // 1) a restored JSON backup import, followed by
+      // 2) a restored export failure.
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: true,
+          data: { imported: true, content: backupJson, fileName: 'queued-serial.json' },
+        });
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'exportDocument',
+          success: false,
+          error: { message: 'Could not export document.' },
+        });
+      }
+      await tick();
+      await Promise.resolve();
+      await tick();
+      expect(target.querySelector('[aria-labelledby="library-settings-title"]')).toBeNull();
+
+      // Close Book Actions: the queue must drain serially in arrival order so the restore
+      // completes first and persists its notes, then the export failure alert is delivered
+      // without being wiped out or overlapping Settings mount/session state.
+      const closeActionsBtn = target.querySelector<HTMLButtonElement>(
+        '[aria-labelledby="book-actions-title"] [aria-label="Close book actions"]',
+      );
+      expect(closeActionsBtn).not.toBeNull();
+      closeActionsBtn!.click();
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('[aria-labelledby="book-actions-title"]')).toBeNull();
+        const dialog = target.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-title"]',
+        );
+        expect(dialog).not.toBeNull();
+        const backupSection = dialog?.querySelector<HTMLElement>(
+          '[aria-labelledby="library-settings-notes-backup-title"]',
+        );
+        expect(backupSection?.querySelector('p[role="alert"]')?.textContent).toContain(
+          'Could not save the exported file.',
+        );
+      });
+
+      const prefs = await getPreferences([annotationsPreferenceKey(book.id)]);
+      const savedAnnotations = prefs.get(annotationsPreferenceKey(book.id));
+      expect(savedAnnotations).toContain('ann-queued-serial-1');
+    } finally {
+      stopCoordinator();
+      resetRestoredTransferCoordinator();
+      restoredListeners.clear();
+    }
+  });
 });

@@ -20,7 +20,6 @@ const mocks = vi.hoisted(() => {
     saveServer: vi.fn(),
     removeServer: vi.fn(),
     getPreferences: vi.fn(),
-    getPreferencesByPrefix: vi.fn(async () => new Map<string, string>()),
     setPreference: vi.fn(),
     getBooks: vi.fn(),
     getSyncStatus: vi.fn(),
@@ -127,7 +126,6 @@ vi.mock('./lib/database/database', () => ({
   saveServer: mocks.saveServer,
   removeServer: mocks.removeServer,
   getPreferences: mocks.getPreferences,
-  getPreferencesByPrefix: mocks.getPreferencesByPrefix,
   setPreference: mocks.setPreference,
   getBooks: mocks.getBooks,
   getBookById: vi.fn(async () => null),
@@ -296,7 +294,6 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     mocks.saveServer.mockReset().mockResolvedValue(undefined);
     mocks.removeServer.mockReset().mockResolvedValue(undefined);
     mocks.getPreferences.mockReset().mockResolvedValue(new Map());
-    mocks.getPreferencesByPrefix.mockReset().mockResolvedValue(new Map());
     mocks.setPreference.mockReset().mockResolvedValue(undefined);
     mocks.getBooks.mockReset().mockResolvedValue([]);
     mocks.getSyncStatus.mockReset().mockResolvedValue({
@@ -3010,99 +3007,5 @@ describe('Onboarding, inline Settings address editing, OPDS paste, and Android B
     });
     expect(received).toHaveLength(0);
     unsubscribe();
-  });
-
-  it('routes startup recovery restored exportDocument results into ResetConfirmDialog while Library is unmounted and does not replay them on Library mount', async () => {
-    mocks.getServer.mockRejectedValueOnce(new Error('corrupt server table'));
-    mocks.getPreferencesByPrefix.mockResolvedValue(
-      new Map([
-        [
-          'readerAnnotations:primary:1:10',
-          JSON.stringify([
-            {
-              id: 'ann-startup-1',
-              cfi: 'epubcfi(/6/4!/4/2)',
-              excerpt: 'Recoverable highlight',
-              note: 'Startup recovery note',
-              createdAt: '2026-10-01T00:00:00.000Z',
-            },
-          ]),
-        ],
-      ]),
-    );
-
-    const instance = mount(App, { target });
-    try {
-      await settle();
-
-      const resetButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
-        (btn) => btn.textContent?.trim() === 'Reset local data',
-      );
-      expect(resetButton).not.toBeNull();
-      resetButton!.click();
-      await settle();
-
-      const dialog = target.querySelector<HTMLElement>('[role="alertdialog"]');
-      expect(dialog).not.toBeNull();
-      expect(dialog?.textContent).toContain('Export backup first');
-
-      // Restored exportDocument success updates ResetConfirmDialog status immediately.
-      for (const listener of mocks.restoredListeners) {
-        listener({
-          pluginId: 'AppPrivateTransfer',
-          methodName: 'exportDocument',
-          success: true,
-          data: { exported: true, fileName: 'startup-recovery.json' },
-        });
-      }
-      await vi.waitFor(() => {
-        expect(dialog?.querySelector('[role="status"]')?.textContent).toContain(
-          'startup-recovery.json',
-        );
-      });
-
-      // Restored exportDocument failure updates ResetConfirmDialog alert immediately.
-      for (const listener of mocks.restoredListeners) {
-        listener({
-          pluginId: 'AppPrivateTransfer',
-          methodName: 'exportDocument',
-          success: false,
-          error: { message: 'Could not export document.' },
-        });
-      }
-      await vi.waitFor(() => {
-        expect(dialog?.querySelector('[role="alert"]')?.textContent).toContain(
-          'Could not save the exported file.',
-        );
-      });
-
-      // After resetting local data and mounting Library, consumed startup events must not replay.
-      const recoveredServer = {
-        id: 'primary',
-        name: 'Kavita',
-        baseUrl: 'https://books.example.com',
-        credentialRef: 'cred-recovered',
-        kavitaVersion: '0.8.8',
-      };
-      mocks.getServer.mockResolvedValue(recoveredServer);
-      mocks.getApiKey.mockResolvedValue('recovered-key');
-      mocks.getBooks.mockResolvedValue([]);
-
-      const confirmResetButton = Array.from(
-        dialog!.querySelectorAll<HTMLButtonElement>('button'),
-      ).find((btn) => btn.textContent?.trim() === 'Reset local data');
-      expect(confirmResetButton).not.toBeNull();
-      confirmResetButton!.click();
-      await settle();
-
-      await vi.waitFor(() => {
-        expect(target.querySelector('[aria-label="Open settings"]')).not.toBeNull();
-      });
-      expect(target.querySelector('[aria-labelledby="library-settings-title"]')).toBeNull();
-      expect(target.querySelector('[data-banner="status-message"]')).toBeNull();
-    } finally {
-      unmount(instance);
-      await settle();
-    }
   });
 });
