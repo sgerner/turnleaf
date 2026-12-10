@@ -4049,9 +4049,13 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     expect([...disk.keys()]).toEqual([`books/${p1}.epub`]);
     expect(disk.get(`books/${p1}.epub`)).toEqual(primaryEpub);
     expect(attemptedWrites.some((path) => path.includes(s2))).toBe(false);
-    expect(
-      exportDiagnostics({ appVersion: '0.10.0', platform: 'ios', kavitaVersion: null }),
-    ).toContain('download-sibling-skipped');
+    const verifyEnospcDiagnostics = exportDiagnostics({
+      appVersion: '0.10.0',
+      platform: 'ios',
+      kavitaVersion: null,
+    });
+    expect(verifyEnospcDiagnostics).toContain('download-sibling-storage-full');
+    expect(verifyEnospcDiagnostics).not.toContain('download-sibling-skipped');
 
     // Case 2: Sibling 2 fails during publish rename with ENOSPC -> primary and already-published sibling 1 remain, sibling 2 & 3 partials cleaned up.
     clearDiagnostics();
@@ -4124,8 +4128,168 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     expect([...disk.keys()].sort()).toEqual([`books/${p2}.epub`, `books/${pubS1}.epub`].sort());
     expect(disk.get(`books/${p2}.epub`)).toEqual(primaryEpub);
     expect(disk.get(`books/${pubS1}.epub`)).toEqual(sibling1Epub);
-    expect(
-      exportDiagnostics({ appVersion: '0.10.0', platform: 'ios', kavitaVersion: null }),
-    ).toContain('download-sibling-skipped');
+    const publishEnospcDiagnostics = exportDiagnostics({
+      appVersion: '0.10.0',
+      platform: 'ios',
+      kavitaVersion: null,
+    });
+    expect(publishEnospcDiagnostics).toContain('download-sibling-storage-full');
+    expect(publishEnospcDiagnostics).not.toContain('download-sibling-skipped');
+
+    // Case 3: Sibling 1 fails during verify with an ordinary I/O error -> primary and sibling 2 succeed, download-sibling-skipped is recorded.
+    clearDiagnostics();
+    setupVirtualDisk();
+    const p3 = createTokenizedBookFileId('primary:12:703:1001');
+    const ordVerifyS1 = createTokenizedBookFileId('primary:12:703:1002');
+    const ordVerifyS2 = createTokenizedBookFileId('primary:12:703:1003');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      disk.set(path.replace(/^file:\/\//, ''), outerCbz);
+      return {} as never;
+    });
+    const baseWrite3 = vi.mocked(Filesystem.writeFile).getMockImplementation()!;
+    vi.mocked(Filesystem.writeFile).mockImplementation(async (req) => {
+      if (req.path.includes(ordVerifyS1)) {
+        disk.set(req.path, new Uint8Array([1, 2, 3]));
+        throw Object.assign(new Error('EIO: transient sibling write failure'), { code: 'EIO' });
+      }
+      return baseWrite3(req);
+    });
+
+    const verifyOrdinaryResult = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=703',
+      'secret',
+      p3,
+      undefined,
+      'https://books.example.com',
+      undefined,
+      undefined,
+      {
+        archiveTarget: {
+          fileName: 'Volume-01.epub',
+          expectedByteSize: primaryEpub.byteLength,
+          multiEpub: true,
+        },
+        siblingTargets: [
+          {
+            key: 'primary:12:703:1002',
+            bookId: ordVerifyS1,
+            archiveTarget: {
+              fileName: 'Volume-02.epub',
+              expectedByteSize: sibling1Epub.byteLength,
+              multiEpub: true,
+            },
+          },
+          {
+            key: 'primary:12:703:1003',
+            bookId: ordVerifyS2,
+            archiveTarget: {
+              fileName: 'Volume-03.epub',
+              expectedByteSize: sibling2Epub.byteLength,
+              multiEpub: true,
+            },
+          },
+        ],
+      },
+    );
+
+    expect(verifyOrdinaryResult.relativePath).toBe(`books/${p3}.epub`);
+    expect(verifyOrdinaryResult.siblings).toHaveLength(1);
+    expect(verifyOrdinaryResult.siblings?.[0]?.relativePath).toBe(`books/${ordVerifyS2}.epub`);
+    expect([...disk.keys()].sort()).toEqual(
+      [`books/${p3}.epub`, `books/${ordVerifyS2}.epub`].sort(),
+    );
+    expect(disk.get(`books/${p3}.epub`)).toEqual(primaryEpub);
+    expect(disk.get(`books/${ordVerifyS2}.epub`)).toEqual(sibling2Epub);
+    const verifyOrdinaryDiagnostics = exportDiagnostics({
+      appVersion: '0.10.0',
+      platform: 'ios',
+      kavitaVersion: null,
+    });
+    expect(verifyOrdinaryDiagnostics).toContain('download-sibling-skipped');
+    expect(verifyOrdinaryDiagnostics).not.toContain('download-sibling-storage-full');
+
+    // Case 4: Sibling 2 fails during publish rename with an ordinary I/O error -> primary, sibling 1, and sibling 3 succeed, download-sibling-skipped is recorded.
+    clearDiagnostics();
+    setupVirtualDisk();
+    const p4 = createTokenizedBookFileId('primary:12:704:1001');
+    const ordPubS1 = createTokenizedBookFileId('primary:12:704:1002');
+    const ordPubS2 = createTokenizedBookFileId('primary:12:704:1003');
+    const ordPubS3 = createTokenizedBookFileId('primary:12:704:1004');
+    vi.mocked(FileTransfer.downloadFile).mockImplementationOnce(async ({ path }) => {
+      disk.set(path.replace(/^file:\/\//, ''), outerCbz);
+      return {} as never;
+    });
+    const baseRename4 = vi.mocked(Filesystem.rename).getMockImplementation()!;
+    vi.mocked(Filesystem.rename).mockImplementation(async (req) => {
+      if (req.to.includes(ordPubS2)) {
+        throw Object.assign(new Error('EACCES: sibling rename failed'), { code: 'EACCES' });
+      }
+      return baseRename4(req);
+    });
+
+    const publishOrdinaryResult = await downloadEpub(
+      'https://books.example.com/api/Download/chapter?chapterId=704',
+      'secret',
+      p4,
+      undefined,
+      'https://books.example.com',
+      undefined,
+      undefined,
+      {
+        archiveTarget: {
+          fileName: 'Volume-01.epub',
+          expectedByteSize: primaryEpub.byteLength,
+          multiEpub: true,
+        },
+        siblingTargets: [
+          {
+            key: 'primary:12:704:1002',
+            bookId: ordPubS1,
+            archiveTarget: {
+              fileName: 'Volume-02.epub',
+              expectedByteSize: sibling1Epub.byteLength,
+              multiEpub: true,
+            },
+          },
+          {
+            key: 'primary:12:704:1003',
+            bookId: ordPubS2,
+            archiveTarget: {
+              fileName: 'Volume-03.epub',
+              expectedByteSize: sibling2Epub.byteLength,
+              multiEpub: true,
+            },
+          },
+          {
+            key: 'primary:12:704:1004',
+            bookId: ordPubS3,
+            archiveTarget: {
+              fileName: 'Volume-04.epub',
+              expectedByteSize: sibling3Epub.byteLength,
+              multiEpub: true,
+            },
+          },
+        ],
+      },
+    );
+
+    expect(publishOrdinaryResult.relativePath).toBe(`books/${p4}.epub`);
+    expect(publishOrdinaryResult.siblings?.map((entry) => entry.relativePath)).toEqual([
+      `books/${ordPubS1}.epub`,
+      `books/${ordPubS3}.epub`,
+    ]);
+    expect([...disk.keys()].sort()).toEqual(
+      [`books/${p4}.epub`, `books/${ordPubS1}.epub`, `books/${ordPubS3}.epub`].sort(),
+    );
+    expect(disk.get(`books/${p4}.epub`)).toEqual(primaryEpub);
+    expect(disk.get(`books/${ordPubS1}.epub`)).toEqual(sibling1Epub);
+    expect(disk.get(`books/${ordPubS3}.epub`)).toEqual(sibling3Epub);
+    const publishOrdinaryDiagnostics = exportDiagnostics({
+      appVersion: '0.10.0',
+      platform: 'ios',
+      kavitaVersion: null,
+    });
+    expect(publishOrdinaryDiagnostics).toContain('download-sibling-skipped');
+    expect(publishOrdinaryDiagnostics).not.toContain('download-sibling-storage-full');
   });
 });

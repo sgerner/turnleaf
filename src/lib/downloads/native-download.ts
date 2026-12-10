@@ -1191,7 +1191,9 @@ export async function downloadEpub(
                 recordDiagnostic({
                   category: 'download',
                   endpoint: EPUB_DOWNLOAD_ENDPOINT,
-                  detail: 'download-sibling-skipped',
+                  detail: siblingStorageFull
+                    ? 'download-sibling-storage-full'
+                    : 'download-sibling-skipped',
                 });
                 if (siblingStorageFull) {
                   break;
@@ -1225,14 +1227,16 @@ export async function downloadEpub(
               } catch (publishError) {
                 stagedExtractedPartials.delete(sibling.partialPath);
                 await deleteDataFileQuietly(sibling.partialPath);
-                recordDiagnostic({
-                  category: 'download',
-                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
-                  detail: 'download-sibling-skipped',
-                });
                 const siblingStorageFull =
                   (publishError instanceof EpubTransferError && publishError.storageFull) ||
                   isStorageFullError(publishError);
+                recordDiagnostic({
+                  category: 'download',
+                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
+                  detail: siblingStorageFull
+                    ? 'download-sibling-storage-full'
+                    : 'download-sibling-skipped',
+                });
                 if (siblingStorageFull) {
                   await cleanupStagedExtractedPartials();
                   break;
