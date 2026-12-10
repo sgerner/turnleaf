@@ -848,19 +848,6 @@ function loadStagedReadingNotesModule(): Promise<typeof StagedReadingNotesModule
   return stagedReadingNotesModulePromise;
 }
 
-function getStagedReconciliationDeps() {
-  return {
-    hasNonEmptyReaderPreferenceValue,
-    parseBookIdCoordinates,
-    extractNormalizedWorkIsbn,
-    extractNormalizedIsbn,
-    normalizeLineageText,
-    hasSameWorkIdentity,
-    hasConflictingChapterIdentity,
-    matchBookLineage,
-  };
-}
-
 function allocateStagedBookId(oldId: string, occupiedIds: Set<string>): string {
   const baseId = oldId.replace(/:(?:offline|staged)(?:-\d+)?$/, '');
   let candidate = `${baseId}:staged`;
@@ -873,86 +860,30 @@ function allocateStagedBookId(oldId: string, occupiedIds: Set<string>): string {
   return candidate;
 }
 
-interface StagedBookCandidate extends ExistingBookIdentity, LineageCandidate {
+interface StagedReconciliationCandidate extends ExistingBookIdentity, LineageCandidate {
+  exactLookupIds: readonly string[];
   hasSemanticMeta: boolean;
 }
 
-interface StagedNoteReconciliationPlan {
-  matchedTargetByStagedId: Map<string, string>;
-  displacedStagedMoves: Map<string, string>;
-}
-
-function planStagedNoteReconciliation(
-  serverId: string,
-  stagedPreferences: ReadonlyMap<string, string>,
-  existingIds: ReadonlySet<string>,
+function reconcileStagedCandidates(
+  candidates: readonly StagedReconciliationCandidate[],
   incomingBooks: readonly BookRecord[],
   unchangedActiveBooks: readonly LineageCandidate[],
   alreadyClaimedIncomingIds: ReadonlySet<string>,
   preserveMissing: boolean,
-): StagedNoteReconciliationPlan {
+  options: { passClaimedStagedIdsToLineage: boolean },
+): Map<string, string> {
   const matchedTargetByStagedId = new Map<string, string>();
-  const displacedStagedMoves = new Map<string, string>();
-  if (stagedPreferences.size === 0 || incomingBooks.length === 0) {
-    return { matchedTargetByStagedId, displacedStagedMoves };
-  }
-
-  const serverPrefix = `${serverId}:`;
-  const stagedIdsWithStudyData = new Set<string>();
-  for (const [key, value] of stagedPreferences) {
-    const matched = matchAnyReaderBookPreferenceKey(key);
-    if (
-      !matched ||
-      matched.prefix === 'readerReturnStack:' ||
-      matched.prefix === NOTE_META_PREFERENCE_PREFIX ||
-      !matched.bookId.startsWith(serverPrefix) ||
-      existingIds.has(matched.bookId) ||
-      /:offline(?:-\d+)?$/.test(matched.bookId)
-    ) {
-      continue;
-    }
-    if (hasNonEmptyReaderPreferenceValue(value)) {
-      stagedIdsWithStudyData.add(matched.bookId);
-    }
-  }
-  if (stagedIdsWithStudyData.size === 0) {
-    return { matchedTargetByStagedId, displacedStagedMoves };
-  }
-
-  const stagedCandidates: StagedBookCandidate[] = [];
-  for (const stagedId of stagedIdsWithStudyData) {
-    const coords = parseBookIdCoordinates(stagedId);
-    const meta = parseNoteMeta(stagedPreferences.get(`${NOTE_META_PREFERENCE_PREFIX}${stagedId}`));
-    const seriesId = meta?.seriesId ?? coords?.seriesId ?? 0;
-    const chapterId = meta?.chapterId ?? coords?.chapterId ?? 0;
-    const libraryId = meta?.libraryId ?? 0;
-    const fileId = meta?.fileId ?? coords?.fileId ?? null;
-    const fileName = meta?.fileName ?? null;
-    const chapterKey = meta?.chapterKey ?? null;
-    const rawTitle = meta?.title?.trim() ?? '';
-    const hasSemanticMeta = Boolean(
-      rawTitle && rawTitle !== stagedId && rawTitle !== `Book ${chapterId}`,
-    );
-    stagedCandidates.push({
-      id: stagedId,
-      libraryId,
-      seriesId,
-      chapterId,
-      fileId,
-      fileName,
-      title: hasSemanticMeta ? rawTitle : '',
-      author: meta?.author ?? null,
-      series: meta?.series ?? null,
-      chapterKey,
-      hasSemanticMeta,
-    });
+  if (candidates.length === 0 || incomingBooks.length === 0) {
+    return matchedTargetByStagedId;
   }
 
   const incomingById = new Map(incomingBooks.map((book) => [book.id, book]));
   const claimedStagedIds = new Set<string>();
   const claimedNewIds = new Set<string>(alreadyClaimedIncomingIds);
+  const claimedByStagedNewIds = new Set<string>();
 
-  const matchesStagedWork = (staged: StagedBookCandidate, book: BookRecord): boolean => {
+  const matchesStagedWork = (staged: StagedReconciliationCandidate, book: BookRecord): boolean => {
     if (book.syncProgress === false) {
       const stagedFileName = normalizeLineageText(staged.fileName);
       const bookFileName = normalizeLineageText(book.fileName);
@@ -964,16 +895,21 @@ function planStagedNoteReconciliation(
     return hasSameWorkIdentity(staged, book) && !hasConflictingChapterIdentity(staged, book);
   };
 
-  for (const staged of stagedCandidates) {
-    const exact = incomingById.get(staged.id);
-    if (exact && matchesStagedWork(staged, exact)) {
+  for (const staged of candidates) {
+    let exact: BookRecord | undefined;
+    for (const lookupId of staged.exactLookupIds) {
+      exact = incomingById.get(lookupId);
+      if (exact) break;
+    }
+    if (exact && !claimedByStagedNewIds.has(exact.id) && matchesStagedWork(staged, exact)) {
       claimedStagedIds.add(staged.id);
       claimedNewIds.add(exact.id);
+      claimedByStagedNewIds.add(exact.id);
       matchedTargetByStagedId.set(staged.id, exact.id);
     }
   }
 
-  for (const staged of stagedCandidates) {
+  for (const staged of candidates) {
     if (claimedStagedIds.has(staged.id)) continue;
     if (staged.fileId != null) {
       const fileMatches = incomingBooks.filter(
@@ -986,6 +922,7 @@ function planStagedNoteReconciliation(
         const matched = fileMatches[0]!;
         claimedStagedIds.add(staged.id);
         claimedNewIds.add(matched.id);
+        claimedByStagedNewIds.add(matched.id);
         matchedTargetByStagedId.set(staged.id, matched.id);
         continue;
       }
@@ -1009,6 +946,7 @@ function planStagedNoteReconciliation(
         const matched = narrowedCoordMatches[0]!;
         claimedStagedIds.add(staged.id);
         claimedNewIds.add(matched.id);
+        claimedByStagedNewIds.add(matched.id);
         matchedTargetByStagedId.set(staged.id, matched.id);
         continue;
       }
@@ -1026,38 +964,120 @@ function planStagedNoteReconciliation(
         const matched = isbnMatches[0]!;
         claimedStagedIds.add(staged.id);
         claimedNewIds.add(matched.id);
+        claimedByStagedNewIds.add(matched.id);
         matchedTargetByStagedId.set(staged.id, matched.id);
       }
     }
   }
 
   if (!preserveMissing) {
-    const semanticRemaining = stagedCandidates.filter(
+    const semanticRemaining = candidates.filter(
       (staged) => !claimedStagedIds.has(staged.id) && staged.hasSemanticMeta,
     );
     if (semanticRemaining.length > 0) {
       const lineage = matchBookLineage(
         semanticRemaining,
         [...unchangedActiveBooks, ...incomingBooks],
-        claimedStagedIds,
+        options.passClaimedStagedIdsToLineage ? claimedStagedIds : undefined,
         claimedNewIds,
         { allowUnsyncedBooks: true },
       );
       for (const [stagedId, targetId] of lineage.remapped) {
         claimedStagedIds.add(stagedId);
         claimedNewIds.add(targetId);
+        claimedByStagedNewIds.add(targetId);
         matchedTargetByStagedId.set(stagedId, targetId);
       }
     }
   }
 
-  const occupiedIds = new Set<string>([
-    ...existingIds,
-    ...incomingById.keys(),
-    ...stagedIdsWithStudyData,
-  ]);
+  return matchedTargetByStagedId;
+}
+
+interface StagedNoteReconciliationPlan {
+  matchedTargetByStagedId: Map<string, string>;
+  displacedStagedMoves: Map<string, string>;
+}
+
+function planStagedNoteReconciliation(
+  serverId: string,
+  stagedPreferences: ReadonlyMap<string, string>,
+  existingIds: ReadonlySet<string>,
+  incomingBooks: readonly BookRecord[],
+  unchangedActiveBooks: readonly LineageCandidate[],
+  alreadyClaimedIncomingIds: ReadonlySet<string>,
+  preserveMissing: boolean,
+): StagedNoteReconciliationPlan {
+  const displacedStagedMoves = new Map<string, string>();
+  if (stagedPreferences.size === 0 || incomingBooks.length === 0) {
+    return { matchedTargetByStagedId: new Map<string, string>(), displacedStagedMoves };
+  }
+
+  const serverPrefix = `${serverId}:`;
+  const stagedIdsWithStudyData = new Set<string>();
+  for (const [key, value] of stagedPreferences) {
+    const matched = matchAnyReaderBookPreferenceKey(key);
+    if (
+      !matched ||
+      matched.prefix === 'readerReturnStack:' ||
+      matched.prefix === NOTE_META_PREFERENCE_PREFIX ||
+      !matched.bookId.startsWith(serverPrefix) ||
+      existingIds.has(matched.bookId) ||
+      /:offline(?:-\d+)?$/.test(matched.bookId)
+    ) {
+      continue;
+    }
+    if (hasNonEmptyReaderPreferenceValue(value)) {
+      stagedIdsWithStudyData.add(matched.bookId);
+    }
+  }
+  if (stagedIdsWithStudyData.size === 0) {
+    return { matchedTargetByStagedId: new Map<string, string>(), displacedStagedMoves };
+  }
+
+  const stagedCandidates: StagedReconciliationCandidate[] = [];
+  for (const stagedId of stagedIdsWithStudyData) {
+    const coords = parseBookIdCoordinates(stagedId);
+    const meta = parseNoteMeta(stagedPreferences.get(`${NOTE_META_PREFERENCE_PREFIX}${stagedId}`));
+    const seriesId = meta?.seriesId ?? coords?.seriesId ?? 0;
+    const chapterId = meta?.chapterId ?? coords?.chapterId ?? 0;
+    const libraryId = meta?.libraryId ?? 0;
+    const fileId = meta?.fileId ?? coords?.fileId ?? null;
+    const fileName = meta?.fileName ?? null;
+    const chapterKey = meta?.chapterKey ?? null;
+    const rawTitle = meta?.title?.trim() ?? '';
+    const hasSemanticMeta = Boolean(
+      rawTitle && rawTitle !== stagedId && rawTitle !== `Book ${chapterId}`,
+    );
+    stagedCandidates.push({
+      id: stagedId,
+      exactLookupIds: [stagedId],
+      libraryId,
+      seriesId,
+      chapterId,
+      fileId,
+      fileName,
+      title: hasSemanticMeta ? rawTitle : '',
+      author: meta?.author ?? null,
+      series: meta?.series ?? null,
+      chapterKey,
+      hasSemanticMeta,
+    });
+  }
+
+  const matchedTargetByStagedId = reconcileStagedCandidates(
+    stagedCandidates,
+    incomingBooks,
+    unchangedActiveBooks,
+    alreadyClaimedIncomingIds,
+    preserveMissing,
+    { passClaimedStagedIdsToLineage: true },
+  );
+
+  const incomingIds = new Set(incomingBooks.map((book) => book.id));
+  const occupiedIds = new Set<string>([...existingIds, ...incomingIds, ...stagedIdsWithStudyData]);
   for (const staged of stagedCandidates) {
-    if (!claimedStagedIds.has(staged.id) && incomingById.has(staged.id)) {
+    if (!matchedTargetByStagedId.has(staged.id) && incomingIds.has(staged.id)) {
       displacedStagedMoves.set(staged.id, allocateStagedBookId(staged.id, occupiedIds));
     }
   }
@@ -4573,13 +4593,17 @@ export async function reconcileBooks(
       ]);
       const stagedTablePlan =
         stagedReadingNotesModule && stagedTableNotesForServer.length > 0
-          ? stagedReadingNotesModule.planStagedReadingNotesReconciliation(
-              stagedTableNotesForServer,
+          ? reconcileStagedCandidates(
+              stagedReadingNotesModule.buildStagedReadingNoteCandidates(stagedTableNotesForServer, {
+                hasNonEmptyReaderPreferenceValue,
+                parseBookIdCoordinates,
+                extractNormalizedWorkIsbn,
+              }),
               incomingList,
               unchangedActiveBooks,
               alreadyClaimedIncomingForStaged,
               preserveMissing,
-              getStagedReconciliationDeps(),
+              { passClaimedStagedIdsToLineage: false },
             )
           : new Map<string, string>();
 
@@ -6275,13 +6299,20 @@ export async function reconcileBooksInTransaction(
         ]);
         if (stagedTableNotesById.size > 0 && books.length > 0) {
           stagedReadingNotesModule = await loadStagedReadingNotesModule();
-          stagedTablePlan = stagedReadingNotesModule.planStagedReadingNotesReconciliation(
-            [...stagedTableNotesById.values()],
+          stagedTablePlan = reconcileStagedCandidates(
+            stagedReadingNotesModule.buildStagedReadingNoteCandidates(
+              [...stagedTableNotesById.values()],
+              {
+                hasNonEmptyReaderPreferenceValue,
+                parseBookIdCoordinates,
+                extractNormalizedWorkIsbn,
+              },
+            ),
             books,
             unchangedActiveBooks,
             alreadyClaimedIncomingForStaged,
             preserveMissing,
-            getStagedReconciliationDeps(),
+            { passClaimedStagedIdsToLineage: false },
           );
         }
         if (stagedPreferences.size > 0 && books.length > 0) {

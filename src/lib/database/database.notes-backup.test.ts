@@ -1368,3 +1368,185 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanClearedId)).toEqual(clearedBefore);
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
+
+it('prevents colliding staged sourceBookId rows from claiming the same incoming book in Stage 1', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+      stagedReadingNotes: {
+        'staged-1': {
+          stagedId: 'staged-1',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-first', label: 'First staged claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-01T00:00:00.000Z',
+        },
+        'staged-2': {
+          stagedId: 'staged-2',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20:staged',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-second', label: 'Second colliding claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-02T00:00:00.000Z',
+        },
+      },
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incoming: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Shared Coordinates Book',
+    author: 'Author One',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incoming]);
+
+  const prefs = await database.getPreferences([bookmarksPreferenceKey('primary:10:20')]);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-staged-first', label: 'First staged claim' }),
+  ]);
+
+  const remainingStaged = await database.getStagedReadingNotes('primary');
+  expect(remainingStaged).toHaveLength(1);
+  expect(remainingStaged[0]).toMatchObject({
+    stagedId: 'staged-2',
+    sourceBookId: 'primary:10:20:staged',
+  });
+  expect(JSON.parse(remainingStaged[0]!.bookmarksJson)).toEqual([
+    expect.objectContaining({ id: 'bm-staged-second', label: 'Second colliding claim' }),
+  ]);
+});
+
+it('displaces unmatched legacy staged preferences via displacedStagedMoves when an incoming book reuses the same ID for a different work', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {
+        [bookmarksPreferenceKey('primary:10:20')]: JSON.stringify([
+          { ...importedBookmark, id: 'bm-legacy-alpha', label: 'Legacy Alpha note' },
+        ]),
+        [noteMetaPreferenceKey('primary:10:20')]: JSON.stringify({
+          title: 'Alpha Chronicle',
+          author: 'Author Alpha',
+          series: null,
+        }),
+      },
+      stagedReadingNotes: {},
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incomingDifferentWork: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Beta Anthology',
+    author: 'Author Beta',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 180,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incomingDifferentWork]);
+
+  const prefs = await database.getPreferences([
+    bookmarksPreferenceKey('primary:10:20'),
+    noteMetaPreferenceKey('primary:10:20'),
+    bookmarksPreferenceKey('primary:10:20:staged'),
+    noteMetaPreferenceKey('primary:10:20:staged'),
+  ]);
+
+  expect(prefs.has(bookmarksPreferenceKey('primary:10:20'))).toBe(false);
+  expect(prefs.has(noteMetaPreferenceKey('primary:10:20'))).toBe(false);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20:staged')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-legacy-alpha', label: 'Legacy Alpha note' }),
+  ]);
+  expect(
+    JSON.parse(prefs.get(noteMetaPreferenceKey('primary:10:20:staged')) ?? '{}'),
+  ).toMatchObject({
+    title: 'Alpha Chronicle',
+    author: 'Author Alpha',
+  });
+});
