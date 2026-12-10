@@ -66,7 +66,10 @@ import {
   V17_READING_HISTORY_COLUMNS,
   V18_MIGRATION_VERSION,
   V18_SYNC_QUEUE_COLUMNS,
+  STAGED_READING_STATE_MIGRATION_VERSION,
   V19_MIGRATION_VERSION,
+  V20_MIGRATION_VERSION,
+  V20_STAGED_READING_NOTES_COLUMNS,
 } from './schema';
 
 const baseBook = createTestBook({
@@ -700,7 +703,7 @@ describe('native metadata transactions against SQLite', () => {
     const adapter = createSqliteTestAdapter(db);
     expect((await adapter.getVersion()).version).toBe(7);
     await migrateDatabase(adapter);
-    expect((await adapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
 
     expect(readBook(db, baseBook.id)).toMatchObject({
       download_path: baseBook.downloadPath,
@@ -1832,7 +1835,7 @@ describe('native metadata transactions against SQLite', () => {
       await adapter.execute('PRAGMA journal_mode = WAL;', false);
       await adapter.execute('PRAGMA foreign_keys = ON;', false);
       await migrateDatabase(adapter);
-      expect((await adapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+      expect((await adapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
       expect(state.database!.prepare('PRAGMA journal_mode').get()).toEqual({
         journal_mode: 'wal',
       });
@@ -2313,7 +2316,7 @@ describe('native metadata transactions against SQLite', () => {
       await adapter.open();
       await adapter.execute('PRAGMA journal_mode = WAL;', false);
       await adapter.execute('PRAGMA foreign_keys = ON;', false);
-      expect((await adapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+      expect((await adapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
 
       const reopenedDb = state.database!;
       const savedFingerprintRows = reopenedDb
@@ -2455,7 +2458,7 @@ describe('native metadata transactions against SQLite', () => {
           .all(),
       ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].map((series_id) => ({ series_id })));
       expect(reopenedDb.prepare('PRAGMA user_version').get()).toEqual({
-        user_version: V19_MIGRATION_VERSION,
+        user_version: V20_MIGRATION_VERSION,
       });
       expect(reopenedDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally {
@@ -2467,7 +2470,7 @@ describe('native metadata transactions against SQLite', () => {
   it('adds a server-scoped title index for ordered library reads', async () => {
     const { db, adapter } = await setupDatabase();
 
-    expect((await adapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
 
     const indexes = db.prepare("PRAGMA index_list('books')").all() as Array<{
       name: string;
@@ -3464,7 +3467,7 @@ describe('native metadata transactions against SQLite', () => {
   it('defines #330 v8, #328 v9, and #339 v10 books migrations sequentially', async () => {
     const { db } = await setupDatabase();
 
-    expect(migrations.at(-1)?.version).toBe(V19_MIGRATION_VERSION);
+    expect(migrations.at(-1)?.version).toBe(V20_MIGRATION_VERSION);
     const v8Statements = migrations.find((migration) => migration.version === 8)?.statements ?? '';
     const v9Statements = migrations.find((migration) => migration.version === 9)?.statements ?? '';
     const v10Statements =
@@ -3759,7 +3762,7 @@ describe('native metadata transactions against SQLite', () => {
     expect(prefs.get('readerBookmarks:primary:1:12')).toBe('[{"id":"bm-hyperion"}]');
     expect(prefs.get('readerAnnotations:primary:1:12')).toBe('[{"id":"ann-hyperion"}]');
 
-    expect((await adapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+    expect((await adapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
@@ -4233,7 +4236,7 @@ describe('idempotent v1-to-v16 SQLite schema upgrades and final column set', () 
       const adapter = createMigrationAdapter(db);
 
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V16_BOOK_COLUMNS]);
       expect(listIndexNames(db, 'books')).toEqual(
         expect.arrayContaining([
@@ -4245,7 +4248,7 @@ describe('idempotent v1-to-v16 SQLite schema upgrades and final column set', () 
 
       // Re-running migrateDatabase at v16 is a clean idempotent no-op.
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V16_BOOK_COLUMNS]);
       expect(readBook(db, 'srv_active:82:1406')).toMatchObject({
         download_path: 'books/legacy-vol3.epub',
@@ -4266,7 +4269,7 @@ describe('idempotent v1-to-v16 SQLite schema upgrades and final column set', () 
 
       await migrateDatabase(adapter);
 
-      expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
       expect(listColumnNames(db, 'books')).toEqual([...EXPECTED_FINAL_V16_BOOK_COLUMNS]);
       expect(listColumnNames(db, 'sync_queue')).toContain('revision');
       expect(listColumnNames(db, 'reading_state')).toContain('sync_revision');
@@ -4298,7 +4301,7 @@ describe('idempotent v1-to-v16 SQLite schema upgrades and final column set', () 
     const adapter = createMigrationAdapter(db);
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     const finalBookColumns = listColumnNames(db, 'books');
     expect(finalBookColumns).toHaveLength(EXPECTED_FINAL_V16_BOOK_COLUMNS.length);
     expect(new Set(finalBookColumns)).toEqual(new Set(EXPECTED_FINAL_V16_BOOK_COLUMNS));
@@ -4503,6 +4506,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     expect(BOOKMARK_METADATA_MIGRATION_VERSION).toBe(V17_MIGRATION_VERSION);
     expect(SYNC_CONFLICT_HOLD_MIGRATION_VERSION).toBe(V18_MIGRATION_VERSION);
     expect(STAGED_READING_NOTES_MIGRATION_VERSION).toBe(V19_MIGRATION_VERSION);
+    expect(STAGED_READING_STATE_MIGRATION_VERSION).toBe(V20_MIGRATION_VERSION);
     expect(migrations.map((migration) => migration.version)).toEqual([
       1,
       2,
@@ -4523,9 +4527,10 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       V17_MIGRATION_VERSION,
       V18_MIGRATION_VERSION,
       V19_MIGRATION_VERSION,
+      V20_MIGRATION_VERSION,
     ]);
     expect(migrations.map((migration) => migration.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     ]);
 
     const booksColumns = readTableColumnNames(target, 'books');
@@ -4611,7 +4616,11 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       'bookmarks_json',
       'annotations_json',
       'updated_at',
+      'reading_state_json',
     ]);
+    for (const col of V20_STAGED_READING_NOTES_COLUMNS) {
+      expect(readTableColumnNames(target, 'staged_reading_notes')).toContain(col.name);
+    }
 
     expect(readIndexNames(target, 'books')).toEqual([
       BOOKS_SERIES_SERVER_INDEX_NAME,
@@ -4877,7 +4886,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
 
   it('coordinates sequential migrations v1..v16 with has_cover_image exclusively in v14 and zero duplicate column additions', () => {
     expect(migrations.map((migration) => migration.version)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
     ]);
     expect({
       V8_MIGRATION_VERSION,
@@ -4892,6 +4901,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       V17_MIGRATION_VERSION,
       V18_MIGRATION_VERSION,
       V19_MIGRATION_VERSION,
+      V20_MIGRATION_VERSION,
     }).toEqual({
       V8_MIGRATION_VERSION: 8,
       V9_MIGRATION_VERSION: 9,
@@ -4905,6 +4915,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       V17_MIGRATION_VERSION: 17,
       V18_MIGRATION_VERSION: 18,
       V19_MIGRATION_VERSION: 19,
+      V20_MIGRATION_VERSION: 20,
     });
 
     const seenColumns = new Set<string>();
@@ -4937,7 +4948,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
 
     await migrateDatabase(adapter);
 
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(
       target
@@ -4962,7 +4973,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     );
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(
       readIndexNames(target, 'books').filter((name) => name === 'books_server_file_idx'),
@@ -4995,7 +5006,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       const userVersion = Number(
         (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
-      expect(userVersion).toBe(V19_MIGRATION_VERSION);
+      expect(userVersion).toBe(V20_MIGRATION_VERSION);
       const nonLegacyPrefQueries = firstRunQueries.filter(
         (sql) => !sql.includes('FROM preferences'),
       );
@@ -5009,6 +5020,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
           "PRAGMA table_info('bookmarks');",
           "PRAGMA table_info('reading_history');",
           "PRAGMA table_info('sync_queue');",
+          "PRAGMA table_info('staged_reading_notes');",
         ]);
       } else {
         expect(nonLegacyPrefQueries.some((sql) => sql.includes("PRAGMA table_info('books')"))).toBe(
@@ -5033,11 +5045,15 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
           "PRAGMA table_info('bookmarks');",
           "PRAGMA table_info('reading_history');",
           "PRAGMA table_info('sync_queue');",
+          "PRAGMA table_info('staged_reading_notes');",
         ]);
       } else if (startVersion < V18_MIGRATION_VERSION) {
-        expect(nonLegacyPrefQueries).toEqual(["PRAGMA table_info('sync_queue');"]);
+        expect(nonLegacyPrefQueries).toEqual([
+          "PRAGMA table_info('sync_queue');",
+          "PRAGMA table_info('staged_reading_notes');",
+        ]);
       } else {
-        expect(nonLegacyPrefQueries).toEqual([]);
+        expect(nonLegacyPrefQueries).toEqual(["PRAGMA table_info('staged_reading_notes');"]);
       }
 
       assertExactV16Schema(db);
@@ -5299,7 +5315,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     const retriedVersion = Number(
       (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
     );
-    expect(retriedVersion).toBe(V19_MIGRATION_VERSION);
+    expect(retriedVersion).toBe(V20_MIGRATION_VERSION);
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(listIndexNames(db, 'books')).toEqual(
       expect.arrayContaining([
@@ -5345,7 +5361,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     expect(readBook(target, 'primary:42:100')).toEqual(savedBook);
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(readTableColumnNames(db, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(readBook(db, 'primary:42:100')).toMatchObject(savedBook!);
   });
@@ -5535,7 +5551,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
       const userVersion = Number(
         (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
       );
-      expect(userVersion).toBe(V19_MIGRATION_VERSION);
+      expect(userVersion).toBe(V20_MIGRATION_VERSION);
       assertExactV16Schema(db, { allowOutOfOrderBookColumns: true });
       verify?.(db);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -5568,7 +5584,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
 
       expect(
         Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version),
-      ).toBe(V19_MIGRATION_VERSION);
+      ).toBe(V20_MIGRATION_VERSION);
       assertExactV16Schema(db);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     },
@@ -5665,7 +5681,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
         (state.database!.prepare('PRAGMA user_version').get() as { user_version: number })
           .user_version,
       ),
-    ).toBe(V19_MIGRATION_VERSION);
+    ).toBe(V20_MIGRATION_VERSION);
     assertExactV16Schema(state.database!);
 
     // Persist series fingerprints via delta reconcile before restart
@@ -5710,7 +5726,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     };
     await migrateDatabase(restartAdapter);
     expect(restartQueries).toEqual([]);
-    expect((await restartAdapter.getVersion()).version).toBe(V19_MIGRATION_VERSION);
+    expect((await restartAdapter.getVersion()).version).toBe(V20_MIGRATION_VERSION);
     assertExactV16Schema(state.database!);
 
     // Verify #328 v9 columns, v15 backfill, and v16 series_fingerprints all survived restart
@@ -5796,7 +5812,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     await migrateDatabase(flakyAdapter);
     expect(
       (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    ).toBe(V19_MIGRATION_VERSION);
+    ).toBe(V20_MIGRATION_VERSION);
     expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(readBook(target, 'primary:77:200')).toMatchObject({
       has_cover_image: null,
@@ -5838,7 +5854,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     await migrateDatabase(flakyAdapter);
     expect(
       (target.prepare('PRAGMA user_version').get() as { user_version: number }).user_version,
-    ).toBe(V19_MIGRATION_VERSION);
+    ).toBe(V20_MIGRATION_VERSION);
     expect(readTableColumnNames(target, 'sync_queue')).toEqual(EXPECTED_SYNC_QUEUE_COLUMNS);
     expect(readTableColumnNames(target, 'books')).toEqual(EXPECTED_FINAL_BOOK_COLUMNS);
     expect(target.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
@@ -5864,7 +5880,7 @@ describe('idempotent v16 schema upgrades, rollback, retry, and restart across ea
     expect(db.prepare('SELECT * FROM sync_queue').all()).toEqual(prior);
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(listColumnNames(db, 'sync_queue')).toEqual(
       expect.arrayContaining(['last_error_key', 'last_error_params']),
     );
@@ -5981,7 +5997,7 @@ describe('populated v11-to-v12 shelf migration', () => {
     ]);
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(listColumnNames(state.database!, 'books')).toContain('writers_json');
     expect(listIndexNames(state.database!, 'shelves')).toContain('shelves_server_kind_idx');
     expect(state.database!.prepare('SELECT cfi, pending_sync FROM reading_state').all()).toEqual([
@@ -6019,7 +6035,7 @@ describe('populated v11-to-v12 shelf migration', () => {
     await adapter.open();
 
     const reopenedDb = state.database!;
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
     expect(readBook(reopenedDb, 'primary:42:100')).toMatchObject({
       download_path: 'books/dune.epub',
       pages_read: 120,
@@ -6261,7 +6277,7 @@ describe('SQLite shelf query plans and diffed batched multi-row persistence', ()
     const { db, adapter } = await createMemorySqliteDatabase();
     activeDb = db;
 
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
 
     for (const sql of [
       GET_SERVER_LIBRARIES_SQL,
@@ -6777,7 +6793,7 @@ describe('SQLite shelf query plans and diffed batched multi-row persistence', ()
     );
 
     await migrateDatabase(adapter);
-    expect(await adapter.getVersion()).toEqual({ version: V19_MIGRATION_VERSION });
+    expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
 
     // Re-running migrateDatabase must be idempotent
     await migrateDatabase(adapter);
