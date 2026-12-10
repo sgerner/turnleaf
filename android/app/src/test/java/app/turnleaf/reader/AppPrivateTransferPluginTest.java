@@ -1245,13 +1245,28 @@ public class AppPrivateTransferPluginTest {
 
     @Test
     public void handlesSafMarkdownExportAndIgnoresPickerCancellation() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("cache-markdown").getCanonicalFile();
         AtomicInteger streamOpens = new AtomicInteger(0);
+        String cancelToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            "# Notes".getBytes(StandardCharsets.UTF_8),
+            null
+        );
+        File cancelSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            cancelToken,
+            null
+        );
+        assertTrue(cancelSpool.exists());
         AppPrivateTransferPlugin.ExportOutcome canceled =
-            AppPrivateTransferPlugin.completeMarkdownExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_CANCELED,
                 null,
+                cacheDir,
+                cancelToken,
                 "book-notes.md",
-                "# Notes",
+                AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN,
+                null,
                 () -> {
                     streamOpens.incrementAndGet();
                     return new ByteArrayOutputStream();
@@ -1260,45 +1275,84 @@ public class AppPrivateTransferPluginTest {
         assertFalse(canceled.exported);
         assertNull(canceled.fileName);
         assertEquals(0, streamOpens.get());
+        assertFalse(cancelSpool.exists());
 
         String markdown = "# Notes for Turnleaf\n\n> “A UTF-8 passage — chapter 1”\n";
+        byte[] markdownBytes = markdown.getBytes(StandardCharsets.UTF_8);
+        String exportToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            markdownBytes,
+            null
+        );
+        File exportSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            exportToken,
+            null
+        );
+        assertTrue(exportSpool.exists());
         ByteArrayOutputStream written = new ByteArrayOutputStream();
         AppPrivateTransferPlugin.ExportOutcome exported =
-            AppPrivateTransferPlugin.completeMarkdownExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_OK,
                 "content",
+                cacheDir,
+                exportToken,
                 "../turnleaf-notes",
-                markdown,
+                AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN,
+                null,
                 () -> written
             );
         assertTrue(exported.exported);
         assertEquals("-turnleaf-notes.md", exported.fileName);
         assertEquals(markdown, new String(written.toByteArray(), StandardCharsets.UTF_8));
+        assertFalse(exportSpool.exists());
         assertEquals(
             "notes.md",
-            AppPrivateTransferPlugin.sanitizeMarkdownFileName("notes.markdown")
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "notes.markdown",
+                AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN
+            )
         );
         assertEquals(
             120,
-            AppPrivateTransferPlugin.sanitizeMarkdownFileName("a".repeat(140) + ".md").length()
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "a".repeat(140) + ".md",
+                AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN
+            ).length()
         );
 
+        String rejectedToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            markdownBytes,
+            null
+        );
+        File rejectedSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            rejectedToken,
+            null
+        );
+        assertTrue(rejectedSpool.exists());
         try {
-            AppPrivateTransferPlugin.completeMarkdownExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_OK,
                 "file",
+                cacheDir,
+                rejectedToken,
                 "notes.md",
-                markdown,
+                AppPrivateTransferPlugin.ExportDocumentFormat.MARKDOWN,
+                null,
                 () -> new ByteArrayOutputStream()
             );
             fail("Expected file:// URI scheme to be rejected for SAF export");
         } catch (AppPrivateTransferPlugin.TransferException error) {
             assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+            assertFalse(rejectedSpool.exists());
         }
     }
 
     @Test
     public void handlesSafJsonAndMarkdownDocumentExportAndSanitizesExtensions() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("cache-json").getCanonicalFile();
         assertEquals(
             AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
             AppPrivateTransferPlugin.resolveExportDocumentFormat(
@@ -1334,31 +1388,60 @@ public class AppPrivateTransferPluginTest {
         );
 
         String jsonPayload = "{\"format\":\"turnleaf-reading-notes\",\"version\":3,\"books\":[]}\n";
+        String jsonToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            jsonPayload.getBytes(StandardCharsets.UTF_8),
+            null
+        );
+        File jsonSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            jsonToken,
+            null
+        );
+        assertTrue(jsonSpool.exists());
         ByteArrayOutputStream writtenJson = new ByteArrayOutputStream();
         AppPrivateTransferPlugin.ExportOutcome exportedJson =
-            AppPrivateTransferPlugin.completeDocumentExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_OK,
                 "content",
+                cacheDir,
+                jsonToken,
                 "../turnleaf-reading-notes",
                 AppPrivateTransferPlugin.ExportDocumentFormat.JSON,
-                jsonPayload,
+                null,
                 () -> writtenJson
             );
         assertTrue(exportedJson.exported);
         assertEquals("-turnleaf-reading-notes.json", exportedJson.fileName);
         assertEquals("application/json", AppPrivateTransferPlugin.ExportDocumentFormat.JSON.mimeType);
         assertEquals(jsonPayload, new String(writtenJson.toByteArray(), StandardCharsets.UTF_8));
+        assertFalse(jsonSpool.exists());
     }
 
     @Test
     public void handlesSafPlainTextExportAndIgnoresPickerCancellation() throws Exception {
+        File cacheDir = temporaryFolder.newFolder("cache-text").getCanonicalFile();
         AtomicInteger streamOpens = new AtomicInteger(0);
+        String cancelToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            "Turnleaf diagnostics\n".getBytes(StandardCharsets.UTF_8),
+            null
+        );
+        File cancelSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            cancelToken,
+            null
+        );
+        assertTrue(cancelSpool.exists());
         AppPrivateTransferPlugin.ExportOutcome canceled =
-            AppPrivateTransferPlugin.completeTextExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_CANCELED,
                 null,
+                cacheDir,
+                cancelToken,
                 "turnleaf-diagnostics.txt",
-                "Turnleaf diagnostics\n",
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT,
+                null,
                 () -> {
                     streamOpens.incrementAndGet();
                     return new ByteArrayOutputStream();
@@ -1367,45 +1450,86 @@ public class AppPrivateTransferPluginTest {
         assertFalse(canceled.exported);
         assertNull(canceled.fileName);
         assertEquals(0, streamOpens.get());
+        assertFalse(cancelSpool.exists());
 
         String diagnostics =
             "Turnleaf diagnostics\nPlatform: android\n\n2026-12-06T00:00:00.000Z startup endpoint=local/filesystem detail=namespace-file-cleanup-failed\n";
+        byte[] diagnosticsBytes = diagnostics.getBytes(StandardCharsets.UTF_8);
+        String exportToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            diagnosticsBytes,
+            null
+        );
+        File exportSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            exportToken,
+            null
+        );
+        assertTrue(exportSpool.exists());
         ByteArrayOutputStream written = new ByteArrayOutputStream();
         AppPrivateTransferPlugin.ExportOutcome exported =
-            AppPrivateTransferPlugin.completeTextExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_OK,
                 "content",
+                cacheDir,
+                exportToken,
                 "../turnleaf-diagnostics",
-                diagnostics,
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT,
+                null,
                 () -> written
             );
         assertTrue(exported.exported);
         assertEquals("-turnleaf-diagnostics.txt", exported.fileName);
         assertEquals(diagnostics, new String(written.toByteArray(), StandardCharsets.UTF_8));
+        assertFalse(exportSpool.exists());
         assertEquals(
             "diagnostics.txt",
-            AppPrivateTransferPlugin.sanitizeTextFileName("diagnostics.text")
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "diagnostics.text",
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT
+            )
         );
         assertEquals(
             "diagnostics.txt",
-            AppPrivateTransferPlugin.sanitizeTextFileName("   ...   ")
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "   ...   ",
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT
+            )
         );
         assertEquals(
             120,
-            AppPrivateTransferPlugin.sanitizeTextFileName("a".repeat(140) + ".txt").length()
+            AppPrivateTransferPlugin.sanitizeExportFileName(
+                "a".repeat(140) + ".txt",
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT
+            ).length()
         );
 
+        String rejectedToken = AppPrivateTransferPlugin.stageExportSpool(
+            cacheDir,
+            diagnosticsBytes,
+            null
+        );
+        File rejectedSpool = AppPrivateTransferPlugin.resolveExportSpoolFile(
+            cacheDir,
+            rejectedToken,
+            null
+        );
+        assertTrue(rejectedSpool.exists());
         try {
-            AppPrivateTransferPlugin.completeTextExport(
+            AppPrivateTransferPlugin.completeSpoolDocumentExport(
                 Activity.RESULT_OK,
                 "file",
+                cacheDir,
+                rejectedToken,
                 "turnleaf-diagnostics.txt",
-                diagnostics,
+                AppPrivateTransferPlugin.ExportDocumentFormat.TEXT,
+                null,
                 () -> new ByteArrayOutputStream()
             );
             fail("Expected file:// URI scheme to be rejected for SAF text export");
         } catch (AppPrivateTransferPlugin.TransferException error) {
             assertEquals(AppPrivateTransferPlugin.CODE_INVALID_PARAMETERS, error.code);
+            assertFalse(rejectedSpool.exists());
         }
     }
 
