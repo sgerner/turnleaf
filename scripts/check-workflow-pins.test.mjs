@@ -36,11 +36,11 @@ const scriptPath = resolve(scriptDir, 'check-workflow-pins.mjs');
 const workflowsDir = resolve(scriptDir, '..', '.github', 'workflows');
 
 describe('workflow SHA pin verification', () => {
-  it('passes on all repository workflows with 58 pinned uses steps', async () => {
+  it('passes on all repository workflows with 64 pinned uses steps', async () => {
     const result = await checkWorkflowPins();
     expect(result.ok).toBe(true);
     expect(result.workflowCount).toBe(5);
-    expect(result.checkedCount).toBe(58);
+    expect(result.checkedCount).toBe(64);
     expect(result.violations).toEqual([]);
   });
 
@@ -133,11 +133,48 @@ describe('workflow SHA pin verification', () => {
     expect(ciWorkflow).toContain(
       "!(github.event.action == 'edited' && !github.event.changes.base.ref.from)",
     );
-    expect(ciWorkflow).toContain("needs.web-and-android-checks.result == 'success'");
-    expect(ciWorkflow).toContain("needs.web-and-android-checks.outputs.ios_changed == 'true'");
+    expect(ciWorkflow).toContain("needs.web-checks.result == 'success'");
+    expect(ciWorkflow).toContain("needs.web-checks.outputs.ios_changed == 'true'");
+    expect(ciWorkflow).toContain("needs.android-checks.result == 'success'");
     expect(ciWorkflow).toContain('run: npm run ios:check');
     expect(ciWorkflow).toContain('ci-gate:');
     expect(ciWorkflow).toContain("if: always() && github.event.action != 'closed'");
+
+    const webChecksSection = ciWorkflow.slice(
+      ciWorkflow.indexOf('  web-checks:'),
+      ciWorkflow.indexOf('  ios-manifest-check:'),
+    );
+    expect(webChecksSection).not.toContain('actions/setup-java');
+    expect(webChecksSection).not.toContain('gradle/actions/wrapper-validation');
+    expect(webChecksSection).not.toContain('android-actions/setup-android');
+    expect(webChecksSection.indexOf('run: npm ci')).toBeLessThan(
+      webChecksSection.indexOf('run: npm run verify'),
+    );
+
+    const iosManifestSection = ciWorkflow.slice(
+      ciWorkflow.indexOf('  ios-manifest-check:'),
+      ciWorkflow.indexOf('  android-checks:'),
+    );
+    expect(iosManifestSection).toContain('needs: web-checks');
+
+    const androidChecksSection = ciWorkflow.slice(
+      ciWorkflow.indexOf('  android-checks:'),
+      ciWorkflow.indexOf('  ios-simulator-build:'),
+    );
+    expect(androidChecksSection).toContain('needs: web-checks');
+
+    const iosSimulatorSection = ciWorkflow.slice(
+      ciWorkflow.indexOf('  ios-simulator-build:'),
+      ciWorkflow.indexOf('  android-emulator-smoke:'),
+    );
+    expect(iosSimulatorSection).toContain('needs: web-checks');
+
+    const androidSmokeSection = ciWorkflow.slice(
+      ciWorkflow.indexOf('  android-emulator-smoke:'),
+      ciWorkflow.indexOf('  ci-gate:'),
+    );
+    expect(androidSmokeSection).toContain('needs: android-checks');
+    expect(androidSmokeSection).toContain('name: android-debug-apk');
 
     expect(codeqlWorkflow).toContain('- edited');
     expect(codeqlWorkflow).toContain('- closed');
@@ -285,6 +322,8 @@ describe('workflow SHA pin verification', () => {
           GITHUB_EVENT_ACTION: 'synchronize',
           BASE_REF_FROM: '',
           WEB_CHECKS_RESULT: 'success',
+          IOS_MANIFEST_RESULT: 'success',
+          ANDROID_CHECKS_RESULT: 'success',
           ANDROID_SMOKE_RESULT: 'success',
           IOS_SIMULATOR_RESULT: 'skipped',
           IOS_CHANGED: 'false',
@@ -296,6 +335,8 @@ describe('workflow SHA pin verification', () => {
     expect(execCiSync({ IOS_CHANGED: 'true', IOS_SIMULATOR_RESULT: 'skipped' }).status).toBe(1);
     expect(execCiSync({ IOS_CHANGED: 'true', IOS_SIMULATOR_RESULT: 'success' }).status).toBe(0);
     expect(execCiSync({ WEB_CHECKS_RESULT: 'failure' }).status).toBe(1);
+    expect(execCiSync({ IOS_MANIFEST_RESULT: 'failure' }).status).toBe(1);
+    expect(execCiSync({ ANDROID_CHECKS_RESULT: 'failure' }).status).toBe(1);
     expect(execCiSync({ ANDROID_SMOKE_RESULT: 'cancelled' }).status).toBe(1);
     expect(
       execCiSync({
@@ -355,11 +396,19 @@ describe('workflow SHA pin verification', () => {
         maxWaitEnvKey: 'CI_GATE_MAX_WAIT_MS',
         skippedEnv: {
           WEB_CHECKS_RESULT: 'skipped',
+          IOS_MANIFEST_RESULT: 'skipped',
+          ANDROID_CHECKS_RESULT: 'skipped',
           ANDROID_SMOKE_RESULT: 'skipped',
           IOS_SIMULATOR_RESULT: 'skipped',
           IOS_CHANGED: '',
         },
-        upstreamJobs: ['web-and-android-checks', 'ios-simulator-build', 'android-emulator-smoke'],
+        upstreamJobs: [
+          'web-checks',
+          'ios-manifest-check',
+          'android-checks',
+          'ios-simulator-build',
+          'android-emulator-smoke',
+        ],
       },
       {
         workflowFile: 'dependency-review.yml',
@@ -1278,7 +1327,7 @@ describe('workflow SHA pin verification', () => {
       const checkoutMatches = content.match(/uses:\s*actions\/checkout@/g) ?? [];
       totalCheckouts += checkoutMatches.length;
     }
-    expect(totalCheckouts).toBe(9);
+    expect(totalCheckouts).toBe(11);
 
     // Rejects write-all, read-all, root write scopes, root actions: read, omitted job permissions, and persisted credentials
     const badSecurityYaml = [
