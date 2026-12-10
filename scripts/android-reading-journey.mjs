@@ -25,6 +25,10 @@ export const secondaryTitle = 'Zz Pending EPUB';
 export const mixedFormatSeriesTitle = 'Mixed Format Collected Editions';
 export const mixedFormatVolumeOneTitle = 'Mixed Format Volume 1';
 export const mixedFormatVolumeTwoTitle = 'Mixed Format Volume 2';
+export const multiEpubSeriesTitle = 'Multi-EPUB Collected Editions';
+export const multiEpubChapterTitle = 'Multi-EPUB Omnibus';
+export const multiEpubPrimaryFileName = 'Volume-01.epub';
+export const multiEpubSiblingFileName = 'Volume-02.epub';
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -116,7 +120,7 @@ function makeStoredZip(entries) {
   return Buffer.concat([...localParts, centralDirectory, endOfCentralDirectory]);
 }
 
-export function createJourneyEpub(hostileBaseUrl) {
+export function createJourneyEpub(hostileBaseUrl, bookTitle = 'Sample Lorem Ipsum') {
   const sampleFont = readSampleWoff2Font();
   const sampleWav = Buffer.alloc(44 + 800, 0x80);
   sampleWav.write('RIFF', 0, 'ascii');
@@ -144,7 +148,7 @@ export function createJourneyEpub(hostileBaseUrl) {
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="pub-id">urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-sample</dc:identifier>
-    <dc:title>Sample Lorem Ipsum</dc:title>
+    <dc:title>${bookTitle}</dc:title>
     <dc:language>en</dc:language>
     <dc:creator>Turnleaf</dc:creator>
     <meta property="dcterms:modified">2026-09-01T00:00:00Z</meta>
@@ -410,6 +414,7 @@ export async function startFixture({
   sameOriginRedirects = true,
   gateDownloads = false,
   mixedFormatSeries = false,
+  multiEpubSeries = false,
 } = {}) {
   const uploads = [];
   let downloads = 0;
@@ -432,11 +437,14 @@ export async function startFixture({
   let holdDownloads = gateDownloads;
   let secondaryBook = false;
   let includeMixedFormatSeries = Boolean(mixedFormatSeries);
+  let includeMultiEpubSeries = Boolean(multiEpubSeries);
   let chapterTitle = title;
   let includeExtraChapter = false;
   let seriesMetadata = { summary: '', writers: [] };
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
+  let multiEpubSibling = Buffer.alloc(0);
+  let multiEpubCbz = Buffer.alloc(0);
   const seriesCreatedUtc = '2026-09-01T00:00:00Z';
   const extraChapterTitle = 'Field Notes Appendix';
   const offlineRequests = [];
@@ -563,6 +571,21 @@ export async function startFixture({
                       },
                     ]
                   : []),
+                ...(includeMultiEpubSeries
+                  ? [
+                      {
+                        id: 4,
+                        libraryId: 1,
+                        name: multiEpubSeriesTitle,
+                        format: 3,
+                        pages: 4,
+                        pagesRead: 0,
+                        created: seriesCreatedUtc,
+                        latestReadDate: '0001-01-01T00:00:00',
+                        lastChapterAddedUtc: seriesCreatedUtc,
+                      },
+                    ]
+                  : []),
               ];
         break;
       }
@@ -571,6 +594,7 @@ export async function startFixture({
         const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
         const isSecondary = secondaryBook && seriesId === 2;
         const isMixedFormat = includeMixedFormatSeries && seriesId === 3;
+        const isMultiEpub = includeMultiEpubSeries && seriesId === 4;
         body = isSecondary
           ? {
               volumes: [
@@ -665,70 +689,111 @@ export async function startFixture({
                   },
                 ],
               }
-            : (() => {
-                const volumes = [
-                  {
-                    id: 1,
-                    number: 1,
-                    minNumber: 1,
-                    chapters: [
-                      {
-                        id: 1,
-                        volumeId: 1,
-                        minNumber: 1,
-                        sortOrder: 1,
-                        title: chapterTitle,
-                        titleName: chapterTitle,
-                        pages: 2,
-                        pagesRead: volumeOnePagesRead,
-                        format: 3,
-                        files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
-                      },
-                    ],
-                  },
-                  {
-                    id: 2,
-                    number: 2,
-                    minNumber: 2,
-                    chapters: [
-                      {
-                        id: 2,
-                        volumeId: 2,
-                        minNumber: 2,
-                        sortOrder: 2,
-                        title: volumeTwoTitle,
-                        titleName: volumeTwoTitle,
-                        pages: 2,
-                        pagesRead: volumeTwoPagesRead,
-                        format: 3,
-                        files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
-                      },
-                    ],
-                  },
-                ];
-                if (includeExtraChapter) {
-                  volumes.push({
-                    id: 3,
-                    number: 3,
-                    minNumber: 3,
-                    chapters: [
-                      {
-                        id: 3,
-                        volumeId: 3,
-                        minNumber: 3,
-                        sortOrder: 3,
-                        title: extraChapterTitle,
-                        titleName: extraChapterTitle,
-                        pages: 2,
-                        pagesRead: 0,
-                        format: 3,
-                        files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
-                      },
-                    ],
-                  });
+            : isMultiEpub
+              ? {
+                  volumes: [
+                    {
+                      id: 6,
+                      number: 1,
+                      minNumber: 1,
+                      chapters: [
+                        {
+                          id: 6,
+                          volumeId: 6,
+                          minNumber: 1,
+                          sortOrder: 1,
+                          title: multiEpubChapterTitle,
+                          titleName: multiEpubChapterTitle,
+                          pages: 4,
+                          pagesRead: 0,
+                          format: 3,
+                          files: [
+                            {
+                              id: 7,
+                              format: 3,
+                              extension: '.epub',
+                              pages: 2,
+                              bytes: epub.length,
+                              filePath: `/books/MultiEpub/${multiEpubPrimaryFileName}`,
+                            },
+                            {
+                              id: 8,
+                              format: 3,
+                              extension: '.epub',
+                              pages: 2,
+                              bytes: multiEpubSibling.length,
+                              filePath: `/books/MultiEpub/${multiEpubSiblingFileName}`,
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
                 }
-                return { volumes };
-              })();
+              : (() => {
+                  const volumes = [
+                    {
+                      id: 1,
+                      number: 1,
+                      minNumber: 1,
+                      chapters: [
+                        {
+                          id: 1,
+                          volumeId: 1,
+                          minNumber: 1,
+                          sortOrder: 1,
+                          title: chapterTitle,
+                          titleName: chapterTitle,
+                          pages: 2,
+                          pagesRead: volumeOnePagesRead,
+                          format: 3,
+                          files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                        },
+                      ],
+                    },
+                    {
+                      id: 2,
+                      number: 2,
+                      minNumber: 2,
+                      chapters: [
+                        {
+                          id: 2,
+                          volumeId: 2,
+                          minNumber: 2,
+                          sortOrder: 2,
+                          title: volumeTwoTitle,
+                          titleName: volumeTwoTitle,
+                          pages: 2,
+                          pagesRead: volumeTwoPagesRead,
+                          format: 3,
+                          files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
+                        },
+                      ],
+                    },
+                  ];
+                  if (includeExtraChapter) {
+                    volumes.push({
+                      id: 3,
+                      number: 3,
+                      minNumber: 3,
+                      chapters: [
+                        {
+                          id: 3,
+                          volumeId: 3,
+                          minNumber: 3,
+                          sortOrder: 3,
+                          title: extraChapterTitle,
+                          titleName: extraChapterTitle,
+                          pages: 2,
+                          pagesRead: 0,
+                          format: 3,
+                          files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
+                        },
+                      ],
+                    });
+                  }
+                  return { volumes };
+                })();
         break;
       }
       case '/api/Series/metadata': {
@@ -741,7 +806,8 @@ export async function startFixture({
         if (
           seriesId !== 1 &&
           !(secondaryBook && seriesId === 2) &&
-          !(includeMixedFormatSeries && seriesId === 3)
+          !(includeMixedFormatSeries && seriesId === 3) &&
+          !(includeMultiEpubSeries && seriesId === 4)
         ) {
           response.writeHead(404).end();
           return;
@@ -797,7 +863,16 @@ export async function startFixture({
           })
           .end(coverPng);
         return;
-      case '/api/Download/chapter':
+      case '/api/Download/chapter': {
+        const requestedChapterId = Number.parseInt(
+          requestUrl.searchParams.get('chapterId') ?? '',
+          10,
+        );
+        const isMultiEpubDownload = includeMultiEpubSeries && requestedChapterId === 6;
+        const downloadPayload = isMultiEpubDownload ? multiEpubCbz : epub;
+        const downloadContentType = isMultiEpubDownload
+          ? 'application/zip'
+          : 'application/epub+zip';
         if (redirectCrossOrigin) {
           downloadRedirects += 1;
           response
@@ -809,12 +884,12 @@ export async function startFixture({
         }
         if (holdDownloads) {
           gatedDownloads += 1;
-          const prefixLength = Math.min(64, Math.max(1, Math.floor(epub.length / 4)));
+          const prefixLength = Math.min(64, Math.max(1, Math.floor(downloadPayload.length / 4)));
           response.writeHead(200, {
-            'Content-Type': 'application/epub+zip',
-            'Content-Length': epub.length,
+            'Content-Type': downloadContentType,
+            'Content-Length': downloadPayload.length,
           });
-          response.write(epub.subarray(0, prefixLength));
+          response.write(downloadPayload.subarray(0, prefixLength));
           await new Promise((resolveGate) => {
             let nextByteOffset = prefixLength;
             let finished = false;
@@ -823,8 +898,8 @@ export async function startFixture({
                 finish(true);
                 return;
               }
-              if (nextByteOffset < epub.length - 1) {
-                response.write(epub.subarray(nextByteOffset, nextByteOffset + 1));
+              if (nextByteOffset < downloadPayload.length - 1) {
+                response.write(downloadPayload.subarray(nextByteOffset, nextByteOffset + 1));
                 nextByteOffset += 1;
               }
             }, 1_000);
@@ -849,7 +924,7 @@ export async function startFixture({
                 }
               } else if (!response.writableEnded) {
                 downloads += 1;
-                response.end(epub.subarray(nextByteOffset));
+                response.end(downloadPayload.subarray(nextByteOffset));
               }
               resolveGate();
             }
@@ -863,7 +938,9 @@ export async function startFixture({
           sameOriginDownloadRedirects += 1;
           response
             .writeHead(302, {
-              Location: '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+              Location: isMultiEpubDownload
+                ? '/cdn/MultiEpub%20[Ch.6].cbz?edition={abc-123}'
+                : '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
             })
             .end();
           return;
@@ -871,11 +948,12 @@ export async function startFixture({
         downloads += 1;
         response
           .writeHead(200, {
-            'Content-Type': 'application/epub+zip',
-            'Content-Length': epub.length,
+            'Content-Type': downloadContentType,
+            'Content-Length': downloadPayload.length,
           })
-          .end(epub);
+          .end(downloadPayload);
         return;
+      }
       case '/cdn/Book%20[Vol.1].epub':
         if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
           notFoundPaths.push(`${path}${requestUrl.search}`);
@@ -889,6 +967,20 @@ export async function startFixture({
             'Content-Length': epub.length,
           })
           .end(epub);
+        return;
+      case '/cdn/MultiEpub%20[Ch.6].cbz':
+        if (!includeMultiEpubSeries || requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
+          return;
+        }
+        downloads += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Length': multiEpubCbz.length,
+          })
+          .end(multiEpubCbz);
         return;
       case '/api/Reader/get-progress': {
         const requestedChapterId = Number.parseInt(
@@ -906,6 +998,14 @@ export async function startFixture({
             seriesId: 3,
             volumeId: requestedChapterId,
             chapterId: requestedChapterId,
+            pageNum: 0,
+          };
+        } else if (includeMultiEpubSeries && requestedChapterId === 6) {
+          body = {
+            libraryId: 1,
+            seriesId: 4,
+            volumeId: 6,
+            chapterId: 6,
             pageNum: 0,
           };
         } else if (Number.isFinite(requestedChapterId) && requestedChapterId > 0) {
@@ -942,6 +1042,14 @@ export async function startFixture({
   await once(server, 'listening');
   const port = server.address().port;
   epub = createJourneyEpub(`http://127.0.0.1:${port}/hostile`);
+  multiEpubSibling = createJourneyEpub(
+    `http://127.0.0.1:${port}/hostile`,
+    'Sample Lorem Ipsum Sibling',
+  );
+  multiEpubCbz = makeStoredZip([
+    [multiEpubPrimaryFileName, epub],
+    [multiEpubSiblingFileName, multiEpubSibling],
+  ]);
   return {
     port,
     foreignPort,
@@ -1009,6 +1117,9 @@ export async function startFixture({
     },
     setMixedFormatSeries(enabled) {
       includeMixedFormatSeries = Boolean(enabled);
+    },
+    setMultiEpubSeries(enabled) {
+      includeMultiEpubSeries = Boolean(enabled);
     },
     releaseDownloads() {
       for (const gate of [...pendingDownloadGates]) gate.release();
@@ -2503,6 +2614,49 @@ async function run() {
         `Expected persisted series_fingerprints rows for series 1 (pages_read=2) and series 2 (pages_read=0) after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
       );
     }
+
+    // Verify multi-EPUB CBZ chapter download extracts and opens the primary EPUB while staging its sibling.
+    fixture.setMultiEpubSeries(true);
+    const downloadsBeforeMultiEpub = fixture.downloads;
+    await waitFor('refresh library for multi-EPUB CBZ series', () =>
+      web.evaluate(click('[aria-label="Refresh library"]')),
+    );
+    const multiEpubPrimaryOpenSelector = `[aria-label^="Open ${multiEpubChapterTitle} (Volume-01)"]`;
+    await waitFor(
+      'multi-EPUB primary book card settled',
+      async () =>
+        fixture.inFlightRequests === 0 &&
+        (await web.evaluate(
+          `Boolean(document.querySelector(${JSON.stringify(multiEpubPrimaryOpenSelector)}))`,
+        )),
+    );
+    await waitFor('open multi-EPUB primary book from CBZ archive', () =>
+      web.evaluate(click(multiEpubPrimaryOpenSelector)),
+    );
+    await waitFor('multi-EPUB primary chapter 1 opened', () => web.evaluate(settledChapter(1)));
+    await waitFor('multi-EPUB primary chapter 1 isolated', () => web.evaluate(chapterIsolated(1)));
+    await waitFor('multi-EPUB primary chapter 1 styled', () => web.evaluate(styledChapter(1)));
+    if (fixture.downloads <= downloadsBeforeMultiEpub) {
+      throw new Error('Expected multi-EPUB CBZ chapter transfer to complete.');
+    }
+    await waitFor('return to library after opening multi-EPUB primary', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor('multi-EPUB primary and sibling persisted as downloaded in SQLite', async () => {
+      const books = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+        database: 'turnleaf',
+        statement: 'SELECT file_id, download_path, download_status FROM books WHERE series_id = 4 AND chapter_id = 6 ORDER BY file_id ASC',
+        values: [],
+      })`);
+      const rows = Array.isArray(books?.values) ? books.values : [];
+      return (
+        rows.length === 2 &&
+        rows.every((row) => Boolean(row.download_path) && row.download_status === 'available')
+      );
+    });
+
     assertNoHostileRequests(fixture, 'completing reconnect sync');
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {

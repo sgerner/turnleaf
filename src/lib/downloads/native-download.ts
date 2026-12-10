@@ -255,17 +255,27 @@ interface ChunkedEpubFileWriter {
 function createChunkedEpubFileWriter(path: string, signal?: AbortSignal): ChunkedEpubFileWriter {
   let buffer: Uint8Array | null = null;
   let bufferedLength = 0;
+  let attemptedDiskWrite = false;
   let wroteFirstChunk = false;
   let totalWritten = 0;
 
   const flushSlice = async (slice: Uint8Array): Promise<void> => {
     throwIfAborted(signal);
     const data = encodeChunkBase64(slice);
-    if (!wroteFirstChunk) {
-      await writeDataFile(path, data);
-      wroteFirstChunk = true;
-    } else {
-      await Filesystem.appendFile({ path, directory: Directory.Data, data });
+    try {
+      if (!wroteFirstChunk) {
+        attemptedDiskWrite = true;
+        await writeDataFile(path, data);
+        wroteFirstChunk = true;
+      } else {
+        await Filesystem.appendFile({ path, directory: Directory.Data, data });
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (isStorageFullError(error)) {
+        throw new EpubTransferError(undefined, false, false, false, true);
+      }
+      throw error;
     }
     totalWritten += slice.byteLength;
   };
@@ -302,7 +312,7 @@ function createChunkedEpubFileWriter(path: string, signal?: AbortSignal): Chunke
       buffer = null;
       return totalWritten;
     },
-    hasWrittenToDisk: () => wroteFirstChunk,
+    hasWrittenToDisk: () => attemptedDiskWrite,
   };
 }
 
@@ -1175,7 +1185,18 @@ export async function downloadEpub(
                 ) {
                   continue;
                 }
-                throw siblingError;
+                const storageFull =
+                  (siblingError instanceof EpubTransferError && siblingError.storageFull) ||
+                  isStorageFullError(siblingError);
+                recordDiagnostic({
+                  category: 'download',
+                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
+                  detail: storageFull ? 'download-storage' : 'download-transfer',
+                });
+                if (storageFull) {
+                  break;
+                }
+                continue;
               }
             }
 
@@ -1196,19 +1217,27 @@ export async function downloadEpub(
             await renameDataPath(verified.primary.partialPath, finalPath);
             stagedExtractedPartials.delete(verified.primary.partialPath);
             const publishedSiblings: DownloadedSiblingBookFile[] = [];
-            try {
-              for (const sibling of verified.siblings) {
+            for (const sibling of verified.siblings) {
+              try {
                 await renameDataPath(sibling.partialPath, sibling.finalPath);
                 stagedExtractedPartials.delete(sibling.partialPath);
                 publishedSiblings.push({ ...sibling.file, key: sibling.key });
+              } catch (siblingError) {
+                stagedExtractedPartials.delete(sibling.partialPath);
+                await deleteDataFileQuietly(sibling.partialPath);
+                const storageFull =
+                  (siblingError instanceof EpubTransferError && siblingError.storageFull) ||
+                  isStorageFullError(siblingError);
+                recordDiagnostic({
+                  category: 'download',
+                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
+                  detail: storageFull ? 'download-storage' : 'download-transfer',
+                });
+                if (storageFull) {
+                  await cleanupStagedExtractedPartials();
+                  break;
+                }
               }
-            } catch (publishError) {
-              await Promise.all([
-                deleteDataFileQuietly(finalPath),
-                ...publishedSiblings.map((sibling) => deleteDataFileQuietly(sibling.relativePath)),
-                cleanupStagedExtractedPartials(),
-              ]);
-              throw publishError;
             }
             await deleteDataFileQuietly(path);
             return {
