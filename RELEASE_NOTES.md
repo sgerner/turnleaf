@@ -3,6 +3,14 @@
 ## Unreleased
 
 - fix: unify startup recovery shell and themed reset confirmation
+- fix(library): cap FilterCombobox height to measured space on roomier side
+- perf(downloads): use bounded range reads for conflict TOC
+- fix(a11y): use native button text with aria-describedby for Continue reading
+- fix(a11y): add bookmark aria-current and persistent filter status live regions
+- fix: gate scrolled jump excursions and ignore reveal bar swipes in continuous scroll
+- fix(reader): fall back to chapter turns at scroll boundaries
+- refactor(reader): reuse teardownRendition inside ReaderSession.destroy
+- refactor(android): remove dead pre-spool export code and migrate tests
 - feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
