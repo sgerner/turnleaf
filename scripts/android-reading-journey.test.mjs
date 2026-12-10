@@ -1607,5 +1607,42 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
       { headers: { 'x-api-key': 'turnleaf-ci-only' } },
     );
     expect(await clearedRes.json()).toMatchObject({ chapterId: 1, pageNum: 0 });
+
+    fixture.setNextProgressUploadStatus(503);
+    const failedUploadRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 1,
+        bookScrollId: '//body/p[1]',
+      }),
+    });
+    expect(failedUploadRes.status).toBe(503);
+    expect(fixture.uploads).toHaveLength(0);
+
+    const nextUploadRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 1,
+        bookScrollId: '//body/p[1]',
+      }),
+    });
+    expect(nextUploadRes.status).toBe(200);
+    expect(fixture.uploads).toHaveLength(1);
   });
 });

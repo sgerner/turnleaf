@@ -2480,4 +2480,300 @@ describe('Library Settings reading notes backup and native export', () => {
     });
     expect(target.querySelector('[aria-labelledby="conflict-title"]')).toBeNull();
   });
+
+  it('releases the restore barrier and resumes startup sync when a buffered importJsonDocument restore fails', async () => {
+    const server = makeServer('primary');
+    const book = makeBook(server.id);
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '/body/p[4]', 0.15, 1, 'Chapter 1');
+
+    const progressUploads: unknown[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/Reader/progress')) {
+        progressUploads.push(init?.body ? JSON.parse(String(init.body)) : {});
+        return new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/Library/libraries')) {
+        return new Response(JSON.stringify([{ id: 1, name: 'Books', type: 2 }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/Series/all-v2')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+
+    const stopCoordinator = startRestoredTransferListener();
+    try {
+      await vi.waitFor(() => {
+        expect(restoredListeners.size).toBe(1);
+      });
+      for (const listener of restoredListeners) {
+        listener({
+          pluginId: 'AppPrivateTransfer',
+          methodName: 'importJsonDocument',
+          success: true,
+          data: {
+            imported: true,
+            content: '{not-valid-json',
+            fileName: 'corrupt-backup.json',
+          },
+        });
+      }
+
+      component = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'secret-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(progressUploads).toHaveLength(1);
+      });
+      const state = await getReadingState(book.id);
+      expect(state?.pendingSync).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      stopCoordinator();
+      resetRestoredTransferCoordinator();
+      restoredListeners.clear();
+      vi.mocked(Network.getStatus).mockResolvedValue({
+        connected: false,
+        connectionType: 'none',
+      });
+    }
+  });
+
+  it('resumes sync after backup restore and surfaces a fresh held conflict without reusing stale pre-restore conflict data', async () => {
+    const server = makeServer('primary');
+    const book = makeBook(server.id);
+    await saveServer(server);
+    await reconcileBooks(server.id, [book]);
+    await saveLocalProgress(book, 'epubcfi(/6/4!/4/2)', '/body/p[4]', 0.15, 1, 'Chapter 1');
+
+    const queuedState = await getReadingState(book.id);
+    expect(queuedState?.pendingSync).toBe(true);
+    await markSyncConflictHold(
+      book.id,
+      {
+        remote: {
+          libraryId: 1,
+          seriesId: 1,
+          volumeId: 10,
+          chapterId: 100,
+          pageNum: 120,
+          bookScrollId: '/body/p[120]',
+          lastModifiedUtc: '2026-10-02T00:00:00.000Z',
+        },
+        baselinePageNum: null,
+        baselineXpath: null,
+        baselineUpdatedAt: null,
+      },
+      queuedState!.syncRevision ?? 1,
+      queuedState!.localUpdatedAt,
+    );
+
+    const newerUpdatedAt = new Date(Date.parse(queuedState!.localUpdatedAt) + 10_000).toISOString();
+    const conflictBackupBinding = await createReadingNotesServerBinding(server.baseUrl);
+    const backupJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [],
+          annotations: [],
+          readingState: {
+            cfi: 'epubcfi(/6/12!/4/2)',
+            xpath: '/body/p[60]',
+            percentage: 0.6,
+            chapterLabel: 'Chapter 6',
+            localUpdatedAt: newerUpdatedAt,
+          },
+        },
+      ],
+      conflictBackupBinding,
+    );
+
+    let failNextProgressUpload = false;
+    const postRestoreRemoteTimestamp = new Date(Date.now() + 120_000).toISOString();
+    let remoteProgressResponse = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 10,
+      chapterId: 100,
+      pageNum: 0,
+      bookScrollId: null as string | null,
+      lastModifiedUtc: '2026-10-01T00:00:00.000Z',
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/Reader/progress')) {
+        if (failNextProgressUpload) {
+          failNextProgressUpload = false;
+          return new Response('{}', {
+            status: 503,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/Reader/get-progress')) {
+        return new Response(JSON.stringify(remoteProgressResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/Library/libraries')) {
+        return new Response(JSON.stringify([{ id: 1, name: 'Books', type: 2 }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/Series/all-v2')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    vi.mocked(Network.getStatus).mockResolvedValue({
+      connected: true,
+      connectionType: 'wifi',
+    });
+    const networkListeners: Array<(status: ConnectionStatus) => void> = [];
+    vi.mocked(Network.addListener).mockImplementation(async (_eventName, listener) => {
+      networkListeners.push(listener as (status: ConnectionStatus) => void);
+      return { remove: vi.fn(async () => {}) };
+    });
+
+    try {
+      component = mount(Library, {
+        target,
+        props: {
+          server,
+          apiKey: 'secret-key',
+          theme: 'fennec',
+          mode: 'dark',
+          onThemeChange: vi.fn(),
+          onModeChange: vi.fn(),
+          onApiKeyChange: vi.fn(),
+          onServerDeleted: vi.fn(),
+          onServerChange: vi.fn(),
+        },
+      });
+
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-sync-conflict-banner]')).not.toBeNull();
+      });
+
+      target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')?.click();
+      await flushUi();
+      const settingsDialog = target.querySelector<HTMLElement>(
+        '[aria-labelledby="library-settings-title"]',
+      );
+      expect(settingsDialog).not.toBeNull();
+
+      findButton(settingsDialog!, 'Paste JSON backup')?.click();
+      await flushUi();
+      const textarea = settingsDialog!.querySelector<HTMLTextAreaElement>(
+        '#settings-notes-paste-input',
+      );
+      textarea!.value = backupJson;
+      textarea!.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushUi();
+
+      findButton(settingsDialog!, 'Restore pasted JSON')?.click();
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-purpose="restore-summary-card"]')).not.toBeNull();
+      });
+      expect(target.querySelector('[data-sync-conflict-banner]')).toBeNull();
+
+      target.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')?.click();
+      await flushUi();
+
+      // Queue new local progress after restore and simulate an ambiguous upload failure followed
+      // by a distinct divergent remote update.
+      await saveLocalProgress(book, 'epubcfi(/6/14!/4/2)', '/body/p[70]', 0.7, 2, 'Chapter 7');
+      failNextProgressUpload = true;
+      remoteProgressResponse = {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 10,
+        chapterId: 100,
+        pageNum: 150,
+        bookScrollId: '/body/p[150]',
+        lastModifiedUtc: postRestoreRemoteTimestamp,
+      };
+
+      // Trigger reconnect sync (first attempt leaves intent on 503, second reconciles to hold).
+      for (const listener of networkListeners) {
+        listener({ connected: false, connectionType: 'none' });
+      }
+      await flushUi();
+      for (const listener of networkListeners) {
+        listener({ connected: true, connectionType: 'wifi' });
+      }
+      await vi.waitFor(() => {
+        const retryBtn = [...target.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Retry sync',
+        );
+        if (retryBtn && !retryBtn.disabled) {
+          retryBtn.click();
+        }
+        expect(target.querySelector('[data-sync-conflict-banner]')).not.toBeNull();
+      });
+
+      const status = await getSyncStatus(server.id);
+      expect(status.conflictCount).toBe(1);
+      expect(status.conflicts[0]?.remote?.bookScrollId).toBe('/body/p[150]');
+      expect(status.conflicts[0]?.remote?.lastModifiedUtc).toBe(postRestoreRemoteTimestamp);
+      expect(status.conflicts[0]?.remote?.bookScrollId).not.toBe('/body/p[120]');
+    } finally {
+      fetchSpy.mockRestore();
+      vi.mocked(Network.getStatus).mockResolvedValue({
+        connected: false,
+        connectionType: 'none',
+      });
+      vi.mocked(Network.addListener).mockImplementation(async () => ({
+        remove: vi.fn(async () => {}),
+      }));
+    }
+  });
 });

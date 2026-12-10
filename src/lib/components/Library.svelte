@@ -3581,7 +3581,7 @@
     cleanups.push(async () => {
       restoredTransferSubscription();
     });
-    await restoredTransferSubscription.drained;
+    await restoredTransferSubscription.drained.catch(() => undefined);
     if (destroyed || !isCurrentConnection(mountGeneration, mountServerId, mountCredentialRef)) {
       initialRefreshPending = false;
       if (!refreshWork) refreshing = false;

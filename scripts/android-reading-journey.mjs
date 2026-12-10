@@ -437,6 +437,7 @@ export async function startFixture({
   let includeExtraChapter = false;
   let seriesMetadata = { summary: '', writers: [] };
   const remoteProgressOverrides = new Map();
+  let nextProgressUploadFailureStatus = null;
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
   const seriesCreatedUtc = '2026-09-01T00:00:00Z';
@@ -926,6 +927,14 @@ export async function startFixture({
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
+        if (nextProgressUploadFailureStatus !== null) {
+          const status = nextProgressUploadFailureStatus;
+          nextProgressUploadFailureStatus = null;
+          response
+            .writeHead(status, { 'Content-Type': 'application/json' })
+            .end(JSON.stringify({}));
+          return;
+        }
         try {
           uploads.push(JSON.parse(json));
           body = {};
@@ -1035,6 +1044,9 @@ export async function startFixture({
       } else {
         remoteProgressOverrides.set(chapterId, progress);
       }
+    },
+    setNextProgressUploadStatus(status) {
+      nextProgressUploadFailureStatus = status == null ? null : Number(status);
     },
     close() {
       for (const gate of [...pendingDownloadGates]) gate.abort();
@@ -2397,15 +2409,16 @@ async function run() {
       return false;
     });
     const conflictRemoteTimestamp = new Date(
-      Date.parse(String(queuedConflictRow.local_updated_at)) + 500,
+      Math.max(Date.now(), Date.parse(String(queuedConflictRow.local_updated_at))) + 60_000,
     ).toISOString();
+    fixture.setNextProgressUploadStatus(503);
     fixture.setRemoteProgressOverride(1, {
       libraryId: 1,
       seriesId: 1,
       volumeId: 1,
       chapterId: 1,
       pageNum: 1,
-      bookScrollId: '//body/p[2]',
+      bookScrollId: '//body/p[99]',
       lastModifiedUtc: conflictRemoteTimestamp,
     });
     fixture.setOffline(false);
@@ -2420,8 +2433,29 @@ async function run() {
       const hasBanner = await web.evaluate(
         "Boolean(document.querySelector('[data-sync-conflict-banner]'))",
       );
-      if (hasBanner) return true;
-      await web.evaluate(click('[aria-label="Refresh library"]'));
+      if (hasBanner) {
+        const res = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT conflict_hold, conflict_remote_json FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(res?.values) ? res.values[0] : null;
+        if (Number(row?.conflict_hold) === 1 && typeof row?.conflict_remote_json === 'string') {
+          const parsedRemote = JSON.parse(row.conflict_remote_json);
+          if (
+            parsedRemote?.bookScrollId === '//body/p[99]' &&
+            parsedRemote?.lastModifiedUtc === conflictRemoteTimestamp
+          ) {
+            return true;
+          }
+        }
+      }
+      await web.evaluate(`(() => {
+        const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Retry sync');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`);
       return false;
     });
     const uploadsBeforeConflictRestore = fixture.uploads.length;
@@ -2502,7 +2536,194 @@ async function run() {
         `Expected zero stale progress uploads after restoring backup over held conflict, got ${fixture.uploads.length - uploadsBeforeConflictRestore}.`,
       );
     }
+
+    // Verify sync resumes after the backup restore and a subsequent divergent remote update
+    // produces a fresh held conflict banner without reusing stale pre-restore conflict data.
+    disabledNetwork = true;
+    await adb('shell', 'svc', 'data', 'disable');
+    await adb('shell', 'svc', 'wifi', 'disable');
+    let prevPostRestoreOfflineReqCount = -1;
+    await waitFor('disconnected state before post-restore held-conflict check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        prevPostRestoreOfflineReqCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const settled = currentReqCount === prevPostRestoreOfflineReqCount;
+      prevPostRestoreOfflineReqCount = currentReqCount;
+      return settled;
+    });
+    fixture.setOffline(true);
+    await waitFor('open downloaded book offline after restore for subsequent conflict check', () =>
+      web.evaluate(
+        click(`[aria-label^="Open ${title}, ${seriesTitle}, downloaded for offline reading"]`),
+      ),
+    );
+    await waitFor('settled Chapter 1 before post-restore offline turn', () =>
+      web.evaluate(settledChapter(1)),
+    );
+    await turnUntilChapter(web, 2);
+    await waitFor('settled Chapter 2 offline turn after restore', () =>
+      web.evaluate(settledChapter(2)),
+    );
+    const postRestoreQueuedRow = await waitFor(
+      'queued offline progress row in SQLite after restore',
+      async () => {
+        const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT sq.book_id, rs.local_updated_at FROM sync_queue sq INNER JOIN reading_state rs ON rs.book_id = sq.book_id WHERE sq.book_id = ? AND rs.pending_sync = 1',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(result?.values) ? result.values[0] : null;
+        return row?.local_updated_at ? row : false;
+      },
+    );
+    await waitFor('return to library for post-restore held-conflict check', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    const postRestoreConflictRemoteTimestamp = new Date(
+      Math.max(
+        Date.now(),
+        Date.parse(String(postRestoreQueuedRow.local_updated_at)),
+        Date.parse(conflictRemoteTimestamp),
+      ) + 60_000,
+    ).toISOString();
+    fixture.setNextProgressUploadStatus(503);
+    fixture.setRemoteProgressOverride(1, {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 1,
+      bookScrollId: '//body/p[100]',
+      lastModifiedUtc: postRestoreConflictRemoteTimestamp,
+    });
+    fixture.setOffline(false);
+    await adb('shell', 'svc', 'wifi', 'enable');
+    await adb('shell', 'svc', 'data', 'enable');
+    disabledNetwork = false;
+    await waitFor('reconnected state for post-restore held-conflict check', async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      return status?.connected === true && fixture.inFlightRequests === 0;
+    });
+    await waitFor('fresh post-restore held sync conflict banner visible in library', async () => {
+      const hasBanner = await web.evaluate(
+        "Boolean(document.querySelector('[data-sync-conflict-banner]'))",
+      );
+      if (hasBanner) {
+        const res = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT conflict_hold, conflict_remote_json FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`);
+        const row = Array.isArray(res?.values) ? res.values[0] : null;
+        if (Number(row?.conflict_hold) === 1 && typeof row?.conflict_remote_json === 'string') {
+          const parsedRemote = JSON.parse(row.conflict_remote_json);
+          if (
+            parsedRemote?.bookScrollId === '//body/p[100]' &&
+            parsedRemote?.lastModifiedUtc === postRestoreConflictRemoteTimestamp
+          ) {
+            return true;
+          }
+          throw new Error(
+            `Expected fresh post-restore conflict remote payload (//body/p[100]), got ${row.conflict_remote_json}`,
+          );
+        }
+      }
+      await web.evaluate(`(() => {
+        const btn = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Retry sync');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`);
+      return false;
+    });
+
+    // Clear the post-restore conflict back to Chapter 1 before continuing to the secondary book.
     fixture.setRemoteProgressOverride(1, null);
+    await waitFor('open settings to clear post-restore held conflict', () =>
+      web.evaluate(click('[aria-label="Open settings"]')),
+    );
+    await waitFor('expand Paste JSON backup panel to clear post-restore conflict', () =>
+      web.evaluate(`(() => {
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Paste JSON backup');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    const cleanupRestoreTimestamp = new Date(
+      Math.max(
+        Date.now(),
+        Date.parse(String(postRestoreQueuedRow.local_updated_at)),
+        Date.parse(conflictRestoreTimestamp),
+      ) + 2_000,
+    ).toISOString();
+    primaryBackupBook.readingState = {
+      cfi: chapterOneBookmark.cfi,
+      xpath: null,
+      percentage: Number(chapterOneBookmark.percentage) || 0,
+      ...(chapterOneBookmark.chapter ? { chapterLabel: chapterOneBookmark.chapter } : {}),
+      localUpdatedAt: cleanupRestoreTimestamp,
+    };
+    const cleanupRestoreJson = JSON.stringify(capturedBackup);
+    await waitFor('submit pasted backup restore to clear post-restore conflict', () =>
+      web.evaluate(`(() => {
+        const textarea = document.querySelector('#settings-notes-paste-input');
+        if (!textarea) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(textarea, ${JSON.stringify(cleanupRestoreJson)});
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore pasted JSON');
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      })()`),
+    );
+    await waitFor('post-restore conflict cleared in SQLite', async () => {
+      const hasSummary = await web.evaluate(
+        'Boolean(document.querySelector(\'[data-purpose="restore-summary-card"]\'))',
+      );
+      if (!hasSummary) return false;
+      const [queueRes, stateRes] = await Promise.all([
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT book_id FROM sync_queue WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+        web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT cfi, local_updated_at, pending_sync FROM reading_state WHERE book_id = ?',
+          values: [${JSON.stringify(primaryBackupBook.bookId)}],
+        })`),
+      ]);
+      const queueRows = Array.isArray(queueRes?.values) ? queueRes.values : [];
+      const stateRow = Array.isArray(stateRes?.values) ? stateRes.values[0] : null;
+      return (
+        queueRows.length === 0 &&
+        Number(stateRow?.pending_sync) === 0 &&
+        stateRow?.local_updated_at === cleanupRestoreTimestamp &&
+        stateRow?.cfi === primaryBackupBook.readingState.cfi
+      );
+    });
+    await waitFor('close settings after clearing post-restore conflict', () =>
+      web.evaluate(click('button[aria-label="Close settings"]')),
+    );
+    await waitFor('post-restore conflict banner cleared', () =>
+      web.evaluate(
+        "!document.querySelector('#library-settings-title') && !document.querySelector('[data-sync-conflict-banner]')",
+      ),
+    );
     fixture.setSecondaryBook(true);
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),

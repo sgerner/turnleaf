@@ -129,11 +129,16 @@ function drainBufferedEvents(
     if (activeSubscriber !== subscriber) return Promise.resolve();
     const event = pending[index];
     if (!event) continue;
-    const result = subscriber(event);
+    let result: void | Promise<void>;
+    try {
+      result = subscriber(event);
+    } catch {
+      continue;
+    }
     if (isPromiseLike(result)) {
-      return Promise.resolve(result).then(() =>
-        drainBufferedEvents(pending, subscriber, index + 1),
-      );
+      return Promise.resolve(result)
+        .catch(() => undefined)
+        .then(() => drainBufferedEvents(pending, subscriber, index + 1));
     }
   }
   return Promise.resolve();
@@ -143,7 +148,11 @@ function handleRestoredListenerEvent(rawEvent: RestoredListenerEvent): void {
   const parsed = parseRestoredTransferEvent(rawEvent);
   if (!parsed) return;
   if (activeSubscriber) {
-    void activeSubscriber(parsed);
+    try {
+      void Promise.resolve(activeSubscriber(parsed)).catch(() => undefined);
+    } catch {
+      // Keep the restored-transfer coordinator active if a subscriber throws synchronously.
+    }
     return;
   }
   bufferedEvents.push(parsed);

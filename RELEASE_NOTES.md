@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: harden restore drain barrier and trigger real held conflicts in Android journey
 - fix: gate sync on backup restore and clear stale conflicts
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps

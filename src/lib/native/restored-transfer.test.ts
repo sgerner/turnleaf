@@ -276,4 +276,50 @@ describe('restored-transfer coordinator', () => {
 
     stop();
   });
+
+  it('always resolves drained and continues draining when a buffered subscriber throws or rejects', async () => {
+    const stop = startRestoredTransferListener();
+    await vi.waitFor(() => {
+      expect(appMocks.listeners.size).toBe(1);
+    });
+
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'importJsonDocument',
+        success: true,
+        data: { imported: true, content: '{"books":[]}', fileName: 'sync-throw.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'async-reject.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportText',
+        success: true,
+        data: { exported: true, fileName: 'after-errors.txt' },
+      });
+    }
+
+    const visited: string[] = [];
+    const subscription = subscribeRestoredTransfer((event) => {
+      visited.push(event.methodName);
+      if (event.methodName === 'importJsonDocument') {
+        throw new Error('sync boom');
+      }
+      if (event.methodName === 'exportDocument') {
+        return Promise.reject(new Error('async boom'));
+      }
+      return undefined;
+    });
+
+    await expect(subscription.drained).resolves.toBeUndefined();
+    expect(visited).toEqual(['importJsonDocument', 'exportDocument', 'exportText']);
+
+    subscription();
+    stop();
+  });
 });
