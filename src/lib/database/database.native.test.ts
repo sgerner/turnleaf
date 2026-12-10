@@ -5,7 +5,7 @@ import { createTestBook, testServer } from './fixtures/test-records';
 import { migrations, STUDY_STORAGE_MIGRATION_VERSION, V12_MIGRATION_VERSION } from './schema';
 
 const mocks = vi.hoisted(() => {
-  let databaseVersion = 19;
+  let databaseVersion = 20;
   let nativePlatform = true;
   let platform: 'android' | 'ios' | 'web' = 'android';
   function defaultPragmaRows(statement: string): Record<string, unknown>[] {
@@ -59,7 +59,7 @@ const mocks = vi.hoisted(() => {
     getPlatform: () => platform,
     isNativePlatform: () => nativePlatform,
     reset() {
-      databaseVersion = 19;
+      databaseVersion = 20;
       nativePlatform = true;
       platform = 'android';
       vi.clearAllMocks();
@@ -1324,12 +1324,13 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     "PRAGMA index_list('books');",
     "PRAGMA table_info('bookmarks');",
     "PRAGMA table_info('reading_history');",
+    "PRAGMA table_info('staged_reading_notes');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(19);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(20);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   const migrationCalls = mocks.db.execute.mock.calls.slice(1);
-  expect(migrationCalls).toHaveLength(18);
-  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(18).fill(true));
+  expect(migrationCalls).toHaveLength(19);
+  expect(migrationCalls.map(([, transaction]) => transaction)).toEqual(Array(19).fill(true));
   expect(migrationCalls.map(([sql]) => sql)).toEqual([
     expect.stringContaining('CREATE TABLE IF NOT EXISTS server_config'),
     expect.stringContaining('ALTER TABLE books ADD COLUMN pages'),
@@ -1349,6 +1350,7 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     expect.stringContaining('ALTER TABLE bookmarks ADD COLUMN chapter_title'),
     expect.stringContaining('ALTER TABLE sync_queue ADD COLUMN conflict_hold'),
     expect.stringContaining('CREATE TABLE IF NOT EXISTS staged_reading_notes'),
+    expect.stringContaining('ALTER TABLE staged_reading_notes ADD COLUMN reading_state_json'),
   ]);
   expect(migrationCalls.map(([sql]) => sql.trim().split('\n').at(-1))).toEqual([
     'PRAGMA user_version = 1;',
@@ -1369,6 +1371,7 @@ it('records v1-to-v11 migrations and commits v12 in one transactional executeSet
     'PRAGMA user_version = 17;',
     'PRAGMA user_version = 18;',
     'PRAGMA user_version = 19;',
+    'PRAGMA user_version = 20;',
   ]);
   const v12Tasks = mocks.executeSet.mock.calls[0]?.[0] ?? [];
   expect(v12Tasks.map((task) => task.statement)).toEqual([
@@ -1461,7 +1464,7 @@ it('upgrades a v13 database with migrations v14..v16 and maps has_cover_image in
   await openDatabase();
 
   expect(mocks.executeSet).not.toHaveBeenCalled();
-  expect(mocks.db.execute).toHaveBeenCalledTimes(7);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(8);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -1491,6 +1494,11 @@ it('upgrades a v13 database with migrations v14..v16 and maps has_cover_image in
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     7,
     expect.stringContaining('PRAGMA user_version = 19;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    8,
+    expect.stringContaining('PRAGMA user_version = 20;'),
     true,
   );
 
@@ -1637,6 +1645,7 @@ it('configures WAL, synchronous mode, and busy timeout outside transactions befo
     ["PRAGMA index_list('books');"],
     ["PRAGMA table_info('bookmarks');"],
     ["PRAGMA table_info('reading_history');"],
+    ["PRAGMA table_info('staged_reading_notes');"],
   ]);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(events.slice(0, 6)).toEqual([
@@ -1874,7 +1883,7 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips already-exi
     'PRAGMA user_version = 11;',
     'PRAGMA user_version = 12;',
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(10);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(11);
   const [v8Call, v9Call, v10Call, , v14Call, , v16Call] = mocks.db.execute.mock.calls;
   const [v8Statement = '', v8Tx] = v8Call ?? [];
   const [v9Statement = '', v9Tx] = v9Call ?? [];
@@ -2042,6 +2051,8 @@ it('gates concurrent openDatabase, reads, and writes until resetLocalDatabase fi
     'query:SELECT id FROM books',
     'query:SELECT id FROM server_config',
     'migrate',
+    "query:PRAGMA table_info('staged_reading_notes');",
+    'migrate',
     'write',
     'query:SELECT key, value FROM preferences WHERE key IN (?)',
   ]);
@@ -2149,7 +2160,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(setupEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   setupDelete.release();
   await Promise.all([setupReset, gatedAfterSetupOpen]);
-  expect(setupEvents.slice(-18)).toEqual([
+  expect(setupEvents.slice(-20)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
@@ -2167,6 +2178,8 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     'migrate:ok',
     'migrate:ok',
     expect.stringContaining('query:SELECT key, value FROM preferences'),
+    'migrate:ok',
+    "query:PRAGMA table_info('staged_reading_notes');",
     'migrate:ok',
   ]);
 
@@ -2219,7 +2232,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
   expect(migrateEvents.slice(-3)).toEqual(['close', 'closeConnection', 'deleteDatabase:start']);
   migrateDelete.release();
   await Promise.all([concurrentReset, gatedOpen]);
-  expect(migrateEvents.slice(-18)).toEqual([
+  expect(migrateEvents.slice(-20)).toEqual([
     'query:PRAGMA busy_timeout = 5000;',
     "query:PRAGMA table_info('books');",
     'migrate:ok',
@@ -2238,6 +2251,8 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     'migrate:ok',
     expect.stringContaining('query:SELECT key, value FROM preferences'),
     'migrate:ok',
+    "query:PRAGMA table_info('staged_reading_notes');",
+    'migrate:ok',
   ]);
 
   // Case 3: In-flight openDatabase() that resolves as reset begins reopens instead of returning deleted handle.
@@ -2252,7 +2267,7 @@ it('cleans up partially opened connections and avoids returning deleted handles 
     executeSet: vi.fn(async (tasks: capSQLiteSet[]) => ({ changes: { changes: tasks.length } })),
     getVersion: vi.fn(async () => {
       await onVersion?.();
-      return { version: 19 };
+      return { version: 20 };
     }),
     open: vi.fn(async () => undefined),
     query: vi.fn(async (statement: string) => ({ values: mocks.defaultPragmaRows(statement) })),
@@ -2314,7 +2329,7 @@ it('serializes resetLocalDatabase and new-generation opens/writes through one li
     }),
     getVersion: vi.fn(async () => {
       events.push(`${label}:getVersion`);
-      return { version: 19 };
+      return { version: 20 };
     }),
     open: vi.fn(async () => void events.push(`${label}:open`)),
     query: vi.fn<
@@ -2594,7 +2609,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
           pauseVersionGate.markEntered();
           await pauseVersionGate.gate;
         }
-        return { version: 19 };
+        return { version: 20 };
       }),
       open: vi.fn(async () => undefined),
       query: vi.fn<
@@ -2824,7 +2839,7 @@ it('holds pre-reset non-preference writes awaiting the old database across reset
     mocks.db.getVersion.mockImplementationOnce(async () => {
       sharedOldOpen.markEntered();
       await sharedOldOpen.gate;
-      return { version: 19 };
+      return { version: 20 };
     });
     mocks.db.run.mockImplementation(async (statement: string, values?: unknown[]) => {
       if (statement.includes('INSERT INTO server_config') && Array.isArray(values)) {
@@ -3031,7 +3046,7 @@ it('keeps deferred open continuations isolated across reset without mutating the
   mocks.db.getVersion.mockImplementationOnce(
     () =>
       new Promise<{ version: number }>((resolve) => {
-        resolveGetVersion = () => resolve({ version: 19 });
+        resolveGetVersion = () => resolve({ version: 20 });
       }),
   );
   mocks.db.open
@@ -3268,8 +3283,9 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
     "PRAGMA table_info('bookmarks');",
     "PRAGMA table_info('reading_history');",
     expect.stringContaining('FROM preferences'),
+    "PRAGMA table_info('staged_reading_notes');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(11);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(12);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -3323,6 +3339,11 @@ it('checks PRAGMA table_info before ALTER TABLE ADD COLUMN and skips pre-existin
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     11,
     expect.stringContaining('PRAGMA user_version = 19;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    12,
+    expect.stringContaining('PRAGMA user_version = 20;'),
     true,
   );
 });
@@ -3393,7 +3414,13 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
         { cid: 8, name: 'excerpt', type: 'TEXT' },
       ],
     })
-    .mockResolvedValueOnce({ values: [] });
+    .mockResolvedValueOnce({ values: [] })
+    .mockResolvedValueOnce({
+      values: [
+        { cid: 0, name: 'staged_id', type: 'TEXT' },
+        { cid: 15, name: 'reading_state_json', type: 'TEXT' },
+      ],
+    });
 
   await openDatabase();
 
@@ -3412,8 +3439,9 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
     "PRAGMA table_info('bookmarks');",
     "PRAGMA table_info('reading_history');",
     expect.stringContaining('FROM preferences'),
+    "PRAGMA table_info('staged_reading_notes');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(11);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(12);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(2, 'PRAGMA user_version = 8;', true);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
@@ -3447,6 +3475,7 @@ it('skips all ALTER TABLE ADD COLUMN statements and advances user_version when v
     expect.stringContaining('PRAGMA user_version = 19;'),
     true,
   );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(12, 'PRAGMA user_version = 20;', true);
 });
 
 it('upgrades v15 to v16 transactionally and retries cleanly if the v16 execute call fails', async () => {
@@ -3478,8 +3507,9 @@ it('upgrades v15 to v16 transactionally and retries cleanly if the v16 execute c
     "PRAGMA table_info('reading_history');",
     "PRAGMA table_info('sync_queue');",
     expect.stringContaining('FROM preferences'),
+    "PRAGMA table_info('staged_reading_notes');",
   ]);
-  expect(mocks.db.execute).toHaveBeenCalledTimes(5);
+  expect(mocks.db.execute).toHaveBeenCalledTimes(6);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(1, 'PRAGMA synchronous = NORMAL;', false);
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     2,
@@ -3499,6 +3529,11 @@ it('upgrades v15 to v16 transactionally and retries cleanly if the v16 execute c
   expect(mocks.db.execute).toHaveBeenNthCalledWith(
     5,
     expect.stringContaining('PRAGMA user_version = 19;'),
+    true,
+  );
+  expect(mocks.db.execute).toHaveBeenNthCalledWith(
+    6,
+    expect.stringContaining('PRAGMA user_version = 20;'),
     true,
   );
 });

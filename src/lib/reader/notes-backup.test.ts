@@ -1449,4 +1449,79 @@ describe('reading notes backup', () => {
       normalizeSpy.mockRestore();
     }
   });
+
+  it('exports pending staged reading positions (position-only and note-plus-position) in serialized backup JSON', () => {
+    const exported = collectLibraryReadingNotes(new Map(), [], 'srv_a', new Map(), [
+      {
+        stagedId: 'staged-pos-only',
+        serverId: 'srv_a',
+        sourceBookId: 'srv_a:10:100',
+        title: 'Position Only Staged Book',
+        author: 'Author One',
+        series: 'Series One',
+        bookmarksJson: '[]',
+        annotationsJson: '[]',
+        readingStateJson: JSON.stringify({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          xpath: '/body/p[12]',
+          percentage: 0.42,
+          chapterLabel: 'Chapter 4',
+          localUpdatedAt: '2026-11-20T10:00:00.000Z',
+        }),
+      },
+      {
+        stagedId: 'staged-notes-and-pos',
+        serverId: 'srv_a',
+        sourceBookId: 'srv_a:11:110',
+        title: 'Notes And Position Staged Book',
+        author: 'Author Two',
+        series: null,
+        bookmarksJson: JSON.stringify([
+          {
+            id: 'bm-staged-1',
+            cfi: 'epubcfi(/6/6!/4/2)',
+            href: 'ch2.xhtml',
+            percentage: 0.25,
+            label: 'Staged Bookmark',
+            savedAt: '2026-11-19T08:00:00.000Z',
+          },
+        ]),
+        annotationsJson: '[]',
+        readingStateJson: JSON.stringify({
+          cfi: 'epubcfi(/6/8!/4/6/1:0)',
+          xpath: null,
+          percentage: 0.68,
+          chapterLabel: 'Chapter 7',
+          localUpdatedAt: '2026-11-21T11:30:00.000Z',
+        }),
+      },
+    ]);
+
+    const serialized = serializeReadingNotesBackup(exported, 'a'.repeat(64));
+    const parsed = parseReadingNotesBackup(serialized);
+    expect(parsed.books).toHaveLength(2);
+    expect(parsed.books.find((book) => book.bookId === 'srv_a:10:100')).toMatchObject({
+      title: 'Position Only Staged Book',
+      bookmarks: [],
+      annotations: [],
+      readingState: {
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        xpath: '/body/p[12]',
+        percentage: 0.42,
+        chapterLabel: 'Chapter 4',
+        localUpdatedAt: '2026-11-20T10:00:00.000Z',
+      },
+    });
+    expect(parsed.books.find((book) => book.bookId === 'srv_a:11:110')).toMatchObject({
+      title: 'Notes And Position Staged Book',
+      bookmarks: [expect.objectContaining({ id: 'bm-staged-1', label: 'Staged Bookmark' })],
+      readingState: {
+        cfi: 'epubcfi(/6/8!/4/6/1:0)',
+        xpath: null,
+        percentage: 0.68,
+        chapterLabel: 'Chapter 7',
+        localUpdatedAt: '2026-11-21T11:30:00.000Z',
+      },
+    });
+  });
 });
