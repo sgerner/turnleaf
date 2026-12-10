@@ -414,9 +414,11 @@
   let annotationSearchQuery = $state('');
   let annotationChapterFilter = $state('');
   let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
+  let annotationFilterStatusActive = $state(false);
   let bookmarkSortOrder = $state<AnnotationSortOrder>('reading');
   let bookmarkSearchQuery = $state('');
   let bookmarkChapterFilter = $state('');
+  let bookmarkFilterStatusActive = $state(false);
   const annotationDrafts = new SvelteMap<string, string>();
   let bookmarksScrollTop = $state(0);
   let bookmarksViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
@@ -599,15 +601,13 @@
   let location = $state<ReaderLocation | null>(null);
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
-  type ActiveExcursion =
-    | { origin: 'jump' }
-    | {
-        origin: 'link';
-        spineIndex: number;
-        pageTurns: number;
-        scrollDistancePx?: number;
-        lastScrollTop?: number | null;
-      };
+  type ActiveExcursion = {
+    origin: 'jump' | 'link';
+    spineIndex: number;
+    pageTurns: number;
+    scrollDistancePx?: number;
+    lastScrollTop?: number | null;
+  };
 
   const SCROLL_SETTLE_DEBOUNCE_MS = 300;
   let scrollSettleTimer: number | null = null;
@@ -850,13 +850,14 @@
     return fromSession ?? null;
   }
 
-  function createLinkExcursion(
+  function createExcursion(
+    origin: 'jump' | 'link',
     spineIndex: number,
     activeSession: ReaderSession | null = session,
   ): ActiveExcursion {
     const metrics = readCurrentScrollMetrics(activeSession);
     return {
-      origin: 'link',
+      origin,
       spineIndex,
       pageTurns: 0,
       scrollDistancePx: 0,
@@ -1037,7 +1038,7 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = createLinkExcursion(resolvedNext.spineIndex, nextSession);
+              activeExcursion = createExcursion('link', resolvedNext.spineIndex, nextSession);
             }
           }
           return;
@@ -1113,10 +1114,7 @@
               if (origin === 'link' && returnTarget) {
                 linkReturnTargets.set(originKey, returnTarget);
               }
-              activeExcursion =
-                origin === 'jump'
-                  ? { origin: 'jump' }
-                  : createLinkExcursion(next.spineIndex, nextSession);
+              activeExcursion = createExcursion(origin, next.spineIndex, nextSession);
               if (!existingReturnOrigin) {
                 setReturnStack(pushReturnLocation(returnStack, originTarget));
               }
@@ -1134,20 +1132,14 @@
               return;
             }
             commitLocationProgress(resolvedNext, nextSession);
-          } else if (activeExcursion?.origin === 'jump') {
+          } else if (activeExcursion?.origin === 'jump' && !isScrolled) {
             clearExcursionReturnStack(nextSession);
-            if (isScrolled) {
-              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
-              return;
-            }
             commitLocationProgress(resolvedNext, nextSession);
           } else {
+            const excursionOrigin = activeExcursion?.origin ?? 'link';
             const baseSpineIndex =
-              activeExcursion?.origin === 'link'
-                ? activeExcursion.spineIndex
-                : (previous?.spineIndex ?? resolvedNext.spineIndex);
-            const previousTurns =
-              activeExcursion?.origin === 'link' ? activeExcursion.pageTurns : 0;
+              activeExcursion?.spineIndex ?? previous?.spineIndex ?? resolvedNext.spineIndex;
+            const previousTurns = activeExcursion?.pageTurns ?? 0;
             const movedPage =
               !previous ||
               previous.cfi !== resolvedNext.cfi ||
@@ -1162,23 +1154,17 @@
                 return;
               }
               if (scrollMetrics && scrollMetrics.viewportHeight > 0) {
-                const prevScrollTop =
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null;
+                const prevScrollTop = activeExcursion?.lastScrollTop ?? null;
                 const deltaPx =
                   prevScrollTop !== null ? Math.abs(scrollMetrics.scrollTop - prevScrollTop) : 0;
-                const nextScrollDistancePx =
-                  (activeExcursion?.origin === 'link'
-                    ? (activeExcursion.scrollDistancePx ?? 0)
-                    : 0) + deltaPx;
+                const nextScrollDistancePx = (activeExcursion?.scrollDistancePx ?? 0) + deltaPx;
                 if (nextScrollDistancePx > scrollMetrics.viewportHeight * 2) {
                   clearExcursionReturnStack(nextSession);
                   scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
                   return;
                 }
                 activeExcursion = {
-                  origin: 'link',
+                  origin: excursionOrigin,
                   spineIndex: baseSpineIndex,
                   pageTurns: previousTurns,
                   scrollDistancePx: nextScrollDistancePx,
@@ -1193,15 +1179,11 @@
                 return;
               }
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
-                scrollDistancePx:
-                  activeExcursion?.origin === 'link' ? (activeExcursion.scrollDistancePx ?? 0) : 0,
-                lastScrollTop:
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null,
+                scrollDistancePx: activeExcursion?.scrollDistancePx ?? 0,
+                lastScrollTop: activeExcursion?.lastScrollTop ?? null,
               };
               scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
               return;
@@ -1211,7 +1193,7 @@
               commitLocationProgress(resolvedNext, nextSession);
             } else {
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
               };
@@ -1336,7 +1318,7 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = createLinkExcursion(currentLocation.spineIndex, nextSession);
+            activeExcursion = createExcursion('link', currentLocation.spineIndex, nextSession);
           }
         }
       } else {
@@ -1434,11 +1416,29 @@
     if (nextBookId === activeBookId) return;
     activeBookId = nextBookId;
     includeBookmarksInExport = false;
+    bookmarkFilterStatusActive = false;
+    annotationFilterStatusActive = false;
     bookmarkExportMessage = '';
     bookmarkExportFallback = '';
     exportMessage = '';
     exportFallback = '';
     void syncReaderPreferencesForBook(nextBookId);
+  });
+
+  $effect(() => {
+    if (!bookmarksVisible) {
+      bookmarkFilterStatusActive = false;
+    } else if (bookmarkFiltersActive) {
+      bookmarkFilterStatusActive = true;
+    }
+  });
+
+  $effect(() => {
+    if (!annotationsVisible) {
+      annotationFilterStatusActive = false;
+    } else if (annotationFiltersActive) {
+      annotationFilterStatusActive = true;
+    }
   });
 
   $effect(() => {
@@ -4860,7 +4860,7 @@
       return;
     }
     const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
-    activeExcursion = topOrigin === 'jump' ? { origin: 'jump' } : createLinkExcursion(spineIndex);
+    activeExcursion = createExcursion(topOrigin, spineIndex);
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -7629,7 +7629,13 @@
       action === 'scroll-start' ||
       action === 'scroll-end'
     ) {
-      session?.scrollContinuous?.(action, { repeat: event.repeat });
+      const scrolled = session?.scrollContinuous?.(action, { repeat: event.repeat }) ?? false;
+      if (scrolled || event.repeat) return;
+      if (action === 'scroll-line-down' || action === 'scroll-page-down') {
+        void turn('next');
+      } else if (action === 'scroll-line-up' || action === 'scroll-page-up') {
+        void turn('previous');
+      }
       return;
     }
     if (event.repeat) return;
@@ -7786,6 +7792,7 @@
     bottomPointerSwipe = null;
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const deltaX = event.clientX - state.x;
     const deltaY = event.clientY - state.y;
     const action = resolveReaderSwipeAction(
@@ -7851,7 +7858,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }
@@ -7898,6 +7906,7 @@
     }
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const action = resolveReaderSwipeAction(
       deltaX,
       deltaY,
@@ -7968,7 +7977,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }
@@ -9433,14 +9443,32 @@
                       </select>
                     </label>
                   </div>
-                  {#if bookmarkFiltersActive}
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <p class="break-words text-xs" role="status">
+                  <div
+                    class={bookmarkFiltersActive
+                      ? 'flex flex-wrap items-center justify-between gap-2'
+                      : 'contents'}
+                  >
+                    <p
+                      class={bookmarkFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {#if bookmarkFiltersActive}
                         {t('reader.annotations.filteredCount', {
                           visible: filteredBookmarks.length,
                           total: bookmarks.length,
                         })}
-                      </p>
+                        {#if filteredBookmarks.length === 0}
+                          <span class="sr-only">{` ${t('reader.bookmarks.noMatches')}`}</span>
+                        {/if}
+                      {:else if bookmarkFilterStatusActive}
+                        {t('reader.annotations.filteredCount', {
+                          visible: bookmarks.length,
+                          total: bookmarks.length,
+                        })}
+                      {/if}
+                    </p>
+                    {#if bookmarkFiltersActive}
                       <button
                         class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
@@ -9448,8 +9476,8 @@
                       >
                         {t('reader.annotations.clearFilters')}
                       </button>
-                    </div>
-                  {/if}
+                    {/if}
+                  </div>
                 </div>
                 {#if filteredBookmarks.length === 0}
                   <p class="mt-3 text-sm">{t('reader.bookmarks.noMatches')}</p>
@@ -9521,6 +9549,7 @@
                               <button
                                 class="btn btn-multiline preset-tonal-surface min-w-0 flex-1 flex-col items-stretch justify-start gap-1 whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left"
                                 type="button"
+                                aria-current={isCurrentPageBookmark ? 'location' : undefined}
                                 data-reader-focus="bookmark-location"
                                 data-reader-focus-id={bookmark.id}
                                 onclick={() => void returnToLocation(bookmark)}
@@ -9868,14 +9897,32 @@
                     </select>
                   </label>
                 </div>
-                {#if annotationFiltersActive}
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <p class="break-words text-xs" role="status">
+                <div
+                  class={annotationFiltersActive
+                    ? 'flex flex-wrap items-center justify-between gap-2'
+                    : 'contents'}
+                >
+                  <p
+                    class={annotationFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {#if annotationFiltersActive}
                       {t('reader.annotations.filteredCount', {
                         visible: filteredAnnotations.length,
                         total: annotations.length,
                       })}
-                    </p>
+                      {#if filteredAnnotations.length === 0}
+                        <span class="sr-only">{` ${t('reader.annotations.noMatches')}`}</span>
+                      {/if}
+                    {:else if annotationFilterStatusActive}
+                      {t('reader.annotations.filteredCount', {
+                        visible: annotations.length,
+                        total: annotations.length,
+                      })}
+                    {/if}
+                  </p>
+                  {#if annotationFiltersActive}
                     <button
                       class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                       type="button"
@@ -9883,8 +9930,8 @@
                     >
                       {t('reader.annotations.clearFilters')}
                     </button>
-                  </div>
-                {/if}
+                  {/if}
+                </div>
               </div>
               {#if filteredAnnotations.length === 0}
                 <p class="mt-3 break-words text-sm">
