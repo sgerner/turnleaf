@@ -883,7 +883,7 @@ export const hi: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
   'reader.imageViewer.captionAriaLabel': 'चित्र विवरण',
   'reader.imageViewer.keyboardHelp':
-    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+    'ज़ूम करने के लिए चित्र क्षेत्र पर फ़ोकस होने पर प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
   'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
 
   // Book accessibility labels

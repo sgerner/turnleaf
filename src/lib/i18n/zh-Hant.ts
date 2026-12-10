@@ -804,7 +804,7 @@ export const zhHant: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '互動式插圖畫布',
   'reader.imageViewer.captionAriaLabel': '插圖說明',
   'reader.imageViewer.keyboardHelp':
-    '使用加減鍵或工具列按鈕縮放，放大後使用方向鍵、平移按鈕或拖曳平移，按 Escape 關閉。',
+    '插圖畫布取得焦點時可使用加減鍵，或使用工具列按鈕縮放，放大後使用方向鍵、平移按鈕或拖曳平移，按 Escape 關閉。',
   'reader.imageViewer.illustrationAlt': '書籍插圖',
 
   // Book accessibility labels
