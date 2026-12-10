@@ -584,15 +584,13 @@
   let location = $state<ReaderLocation | null>(null);
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
-  type ActiveExcursion =
-    | { origin: 'jump' }
-    | {
-        origin: 'link';
-        spineIndex: number;
-        pageTurns: number;
-        scrollDistancePx?: number;
-        lastScrollTop?: number | null;
-      };
+  type ActiveExcursion = {
+    origin: 'jump' | 'link';
+    spineIndex: number;
+    pageTurns: number;
+    scrollDistancePx?: number;
+    lastScrollTop?: number | null;
+  };
 
   const SCROLL_SETTLE_DEBOUNCE_MS = 300;
   let scrollSettleTimer: number | null = null;
@@ -832,13 +830,14 @@
     return fromSession ?? null;
   }
 
-  function createLinkExcursion(
+  function createExcursion(
+    origin: 'jump' | 'link',
     spineIndex: number,
     activeSession: ReaderSession | null = session,
   ): ActiveExcursion {
     const metrics = readCurrentScrollMetrics(activeSession);
     return {
-      origin: 'link',
+      origin,
       spineIndex,
       pageTurns: 0,
       scrollDistancePx: 0,
@@ -1019,7 +1018,7 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = createLinkExcursion(resolvedNext.spineIndex, nextSession);
+              activeExcursion = createExcursion('link', resolvedNext.spineIndex, nextSession);
             }
           }
           return;
@@ -1095,10 +1094,7 @@
               if (origin === 'link' && returnTarget) {
                 linkReturnTargets.set(originKey, returnTarget);
               }
-              activeExcursion =
-                origin === 'jump'
-                  ? { origin: 'jump' }
-                  : createLinkExcursion(next.spineIndex, nextSession);
+              activeExcursion = createExcursion(origin, next.spineIndex, nextSession);
               if (!existingReturnOrigin) {
                 setReturnStack(pushReturnLocation(returnStack, originTarget));
               }
@@ -1116,20 +1112,14 @@
               return;
             }
             commitLocationProgress(resolvedNext, nextSession);
-          } else if (activeExcursion?.origin === 'jump') {
+          } else if (activeExcursion?.origin === 'jump' && !isScrolled) {
             clearExcursionReturnStack(nextSession);
-            if (isScrolled) {
-              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
-              return;
-            }
             commitLocationProgress(resolvedNext, nextSession);
           } else {
+            const excursionOrigin = activeExcursion?.origin ?? 'link';
             const baseSpineIndex =
-              activeExcursion?.origin === 'link'
-                ? activeExcursion.spineIndex
-                : (previous?.spineIndex ?? resolvedNext.spineIndex);
-            const previousTurns =
-              activeExcursion?.origin === 'link' ? activeExcursion.pageTurns : 0;
+              activeExcursion?.spineIndex ?? previous?.spineIndex ?? resolvedNext.spineIndex;
+            const previousTurns = activeExcursion?.pageTurns ?? 0;
             const movedPage =
               !previous ||
               previous.cfi !== resolvedNext.cfi ||
@@ -1144,23 +1134,17 @@
                 return;
               }
               if (scrollMetrics && scrollMetrics.viewportHeight > 0) {
-                const prevScrollTop =
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null;
+                const prevScrollTop = activeExcursion?.lastScrollTop ?? null;
                 const deltaPx =
                   prevScrollTop !== null ? Math.abs(scrollMetrics.scrollTop - prevScrollTop) : 0;
-                const nextScrollDistancePx =
-                  (activeExcursion?.origin === 'link'
-                    ? (activeExcursion.scrollDistancePx ?? 0)
-                    : 0) + deltaPx;
+                const nextScrollDistancePx = (activeExcursion?.scrollDistancePx ?? 0) + deltaPx;
                 if (nextScrollDistancePx > scrollMetrics.viewportHeight * 2) {
                   clearExcursionReturnStack(nextSession);
                   scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
                   return;
                 }
                 activeExcursion = {
-                  origin: 'link',
+                  origin: excursionOrigin,
                   spineIndex: baseSpineIndex,
                   pageTurns: previousTurns,
                   scrollDistancePx: nextScrollDistancePx,
@@ -1175,15 +1159,11 @@
                 return;
               }
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
-                scrollDistancePx:
-                  activeExcursion?.origin === 'link' ? (activeExcursion.scrollDistancePx ?? 0) : 0,
-                lastScrollTop:
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null,
+                scrollDistancePx: activeExcursion?.scrollDistancePx ?? 0,
+                lastScrollTop: activeExcursion?.lastScrollTop ?? null,
               };
               scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
               return;
@@ -1193,7 +1173,7 @@
               commitLocationProgress(resolvedNext, nextSession);
             } else {
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
               };
@@ -1318,7 +1298,7 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = createLinkExcursion(currentLocation.spineIndex, nextSession);
+            activeExcursion = createExcursion('link', currentLocation.spineIndex, nextSession);
           }
         }
       } else {
@@ -4826,7 +4806,7 @@
       return;
     }
     const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
-    activeExcursion = topOrigin === 'jump' ? { origin: 'jump' } : createLinkExcursion(spineIndex);
+    activeExcursion = createExcursion(topOrigin, spineIndex);
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -7747,6 +7727,7 @@
     bottomPointerSwipe = null;
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const deltaX = event.clientX - state.x;
     const deltaY = event.clientY - state.y;
     const action = resolveReaderSwipeAction(
@@ -7812,7 +7793,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }
@@ -7859,6 +7841,7 @@
     }
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const action = resolveReaderSwipeAction(
       deltaX,
       deltaY,
@@ -7929,7 +7912,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }

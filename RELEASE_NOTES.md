@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: gate scrolled jump excursions and ignore reveal bar swipes in continuous scroll
 - fix(android): correct reading journey backup restore and revised-chapter steps
 - fix: ignore offline rows when building book archive targets
 - fix(kavita): keep mixed-format chapter progress local only
