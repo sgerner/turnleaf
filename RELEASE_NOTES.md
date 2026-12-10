@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add online Want to Read toggle and cover badge
 - feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
