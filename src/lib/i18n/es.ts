@@ -942,7 +942,7 @@ export const es: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
   'reader.imageViewer.captionAriaLabel': 'Pie de ilustración',
   'reader.imageViewer.keyboardHelp':
-    'Usa más y menos o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
+    'Usa más y menos cuando el lienzo de ilustración tenga el foco o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
   'reader.imageViewer.illustrationAlt': 'Ilustración del libro',
 
   // Book accessibility labels
