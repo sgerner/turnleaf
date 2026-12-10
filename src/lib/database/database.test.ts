@@ -4728,3 +4728,90 @@ it('persists browser sync_queue conflict holds across progress writes, completio
   expect((await getSyncStatus(testServer.id)).conflictCount).toBe(0);
   expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBeUndefined();
 });
+
+it('applies markSyncConflictHold across newer local revisions when baseline matches and rejects when baseline changed', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  await saveServer(testServer);
+  const heldBook = createTestBook({
+    id: 'server:56:502',
+    serverId: testServer.id,
+    libraryId: 1,
+    seriesId: 56,
+    volumeId: 56,
+    chapterId: 502,
+    title: 'Baseline Guarded Hold Book',
+    pages: 100,
+    pagesRead: 10,
+  });
+  await reconcileBooks(testServer.id, [heldBook]);
+  await saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: 1,
+      seriesId: 56,
+      volumeId: 56,
+      chapterId: 502,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await getPendingSync(testServer.id))[0]!;
+
+  // A newer local page turn advances sync_queue.revision while keeping server baseline at page 10
+  await saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+  const rev2 = (await getPendingSync(testServer.id))[0]!;
+  expect(rev2.revision).toBeGreaterThan(rev1.revision);
+
+  const remoteConflict = {
+    libraryId: 1,
+    seriesId: 56,
+    volumeId: 56,
+    chapterId: 502,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+  };
+
+  // Hold observed for rev1 applies to rev2 because reading_state.server_* still matches page 10
+  expect(
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteConflict,
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      rev1.revision,
+      rev1.updatedAt,
+    ),
+  ).toBe(true);
+  expect((await getSyncStatus(testServer.id)).conflictCount).toBe(1);
+
+  // Concurrent resolution updates reading_state.server_* to page 80; stale hold against page 10 must be rejected
+  const currentState = (await getReadingState(heldBook.id))!;
+  expect(await acknowledgeConflictBaseline(heldBook, remoteConflict, currentState)).toBe(true);
+  expect((await getSyncStatus(testServer.id)).conflictCount).toBe(0);
+
+  expect(
+    await markSyncConflictHold(
+      heldBook.id,
+      {
+        remote: remoteConflict,
+        baselinePageNum: 10,
+        baselineXpath: '//body/p[10]',
+        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+      },
+      rev1.revision,
+      rev1.updatedAt,
+    ),
+  ).toBe(false);
+  expect((await getSyncStatus(testServer.id)).conflictCount).toBe(0);
+  expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBeUndefined();
+});

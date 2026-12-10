@@ -7835,8 +7835,19 @@ const localOnlyReadingStateUpsertStatement = `INSERT INTO reading_state
   local_updated_at=excluded.local_updated_at,pending_sync=0,
   sync_revision=reading_state.sync_revision+1`;
 
-const syncQueueHoldMatchesSql =
-  'sync_queue.conflict_hold=1 AND EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS sync_queue.conflict_baseline_page_num AND rs.server_xpath IS sync_queue.conflict_baseline_xpath AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at)';
+function readingStateBaselineMatchesSql(
+  pageNumExpr: string,
+  xpathExpr: string,
+  updatedAtExpr: string,
+): string {
+  return `EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS ${pageNumExpr} AND rs.server_xpath IS ${xpathExpr} AND rs.server_updated_at IS ${updatedAtExpr})`;
+}
+
+const syncQueueHoldMatchesSql = `sync_queue.conflict_hold=1 AND ${readingStateBaselineMatchesSql(
+  'sync_queue.conflict_baseline_page_num',
+  'sync_queue.conflict_baseline_xpath',
+  'sync_queue.conflict_baseline_updated_at',
+)}`;
 
 const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
@@ -9568,7 +9579,24 @@ export async function markSyncConflictHold(
   if (!Capacitor.isNativePlatform()) {
     return updateBrowserReadingStateSlice((state) => {
       const row = state.syncQueue[bookId];
-      if (!row || row.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) {
+      const readingState = state.readingState[bookId];
+      if (
+        !row ||
+        !readingState ||
+        !(
+          row.revision > expectedRevision ||
+          (row.revision === expectedRevision && row.updatedAt === expectedUpdatedAt)
+        ) ||
+        !conflictHoldMatchesBaseline(
+          {
+            conflictHold: true,
+            conflictBaselinePageNum: hold.baselinePageNum,
+            conflictBaselineXpath: hold.baselineXpath,
+            conflictBaselineUpdatedAt: hold.baselineUpdatedAt,
+          },
+          readingState,
+        )
+      ) {
         return false;
       }
       row.conflictHold = true;
@@ -9590,15 +9618,20 @@ export async function markSyncConflictHold(
         SET conflict_hold=1, conflict_remote_json=?,
           conflict_baseline_page_num=?, conflict_baseline_xpath=?, conflict_baseline_updated_at=?,
           last_error=NULL, last_error_key=NULL, last_error_params=NULL
-        WHERE book_id=? AND updated_at=? AND revision=?`,
+        WHERE book_id=? AND (revision>? OR (revision=? AND updated_at=?))
+          AND ${readingStateBaselineMatchesSql('?', '?', '?')}`,
       [
         remoteJson,
         hold.baselinePageNum,
         hold.baselineXpath,
         hold.baselineUpdatedAt,
         bookId,
-        expectedUpdatedAt,
         expectedRevision,
+        expectedRevision,
+        expectedUpdatedAt,
+        hold.baselinePageNum,
+        hold.baselineXpath,
+        hold.baselineUpdatedAt,
       ],
     );
     return (result.changes?.changes ?? 0) > 0;
