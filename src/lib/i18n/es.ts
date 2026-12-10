@@ -95,6 +95,7 @@ export const es: PartialMessages = {
   'common.dismiss': 'Descartar',
   'common.retry': 'Reintentar',
   'common.back': 'Volver',
+  'common.system': 'Sistema',
   'common.light': 'Claro',
   'common.dark': 'Oscuro',
   'common.eink': 'Tinta electrónica',

@@ -17,6 +17,7 @@ import {
   type ReaderColumns,
   type ReaderFlow,
   type ReadingMode,
+  type ResolvedReadingMode,
 } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -19850,18 +19851,26 @@ export class ReaderSession {
   }
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const resolvedMode: ResolvedReadingMode =
+      mode === 'light' || mode === 'dark'
+        ? mode
+        : typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark';
     const root = document.documentElement;
     const theme = root.dataset.theme ?? '';
-    const cacheKey = `${mode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
+    const cacheKey = `${resolvedMode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
     const cached = this.paletteCache.get(cacheKey);
     if (cached) return cached;
     const computed = getComputedStyle(root);
     const readToken = (token: string) => computed.getPropertyValue(token);
-    const resolved = resolveReaderPalette(mode, readToken, {
+    const resolved = resolveReaderPalette(resolvedMode, readToken, {
       eink: theme === 'eink',
     });
     this.paletteCache.set(cacheKey, resolved);
-    if (mode === 'dark') {
+    if (resolvedMode === 'dark') {
       const lightKey = `light\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
       if (!this.paletteCache.has(lightKey)) {
         this.paletteCache.set(

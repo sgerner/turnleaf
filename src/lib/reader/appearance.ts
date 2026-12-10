@@ -1,4 +1,5 @@
-export type ReadingMode = 'light' | 'dark';
+export type ResolvedReadingMode = 'light' | 'dark';
+export type ReadingMode = 'system' | ResolvedReadingMode;
 export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
 export type ReaderFlow = 'paginated' | 'scrolled';
 export type ReaderColumns = 'auto' | 'single' | 'two';
@@ -120,7 +121,10 @@ export function parseAppearance(value: string): Appearance {
   }
   const parsed = raw as Record<string, unknown>;
   const rawMode = readOwnField(parsed, 'mode');
-  const mode: ReadingMode = rawMode === 'dark' ? 'dark' : 'light';
+  const mode: ReadingMode =
+    rawMode === 'dark' || rawMode === 'light' || rawMode === 'system'
+      ? rawMode
+      : defaultAppearance.mode;
   const rawFlow = readOwnField(parsed, 'flow');
   const flow: ReaderFlow = rawFlow === 'scrolled' ? 'scrolled' : 'paginated';
   const rawColumns = readOwnField(parsed, 'columns');

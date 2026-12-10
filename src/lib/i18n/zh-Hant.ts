@@ -70,6 +70,7 @@ export const zhHant: PartialMessages = {
   'common.dismiss': '關閉',
   'common.retry': '重試',
   'common.back': '返回',
+  'common.system': '系統',
   'common.light': '淺色',
   'common.dark': '深色',
   'common.eink': '電子紙',

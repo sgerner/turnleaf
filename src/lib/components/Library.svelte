@@ -335,6 +335,7 @@
     skeletonThemes,
     themeSwatches,
     type SkeletonTheme,
+    type UiModePreference,
   } from '../themes/themes';
   import {
     bookActionsLabel,
@@ -467,14 +468,14 @@
     onRetrySavedCredential?: () => void;
     onEnterSavedCredential?: () => void;
     theme: string;
-    mode: 'light' | 'dark';
+    mode: UiModePreference;
     initialBooks?: BookRecord[] | undefined;
     initialPreferences?: ReadonlyMap<string, string> | undefined;
     initialShelves?: ServerShelvesSnapshot | undefined;
     initialNetworkStatus?: ConnectionStatus | null | undefined;
     initialNetworkHandoff?: StartupNetworkHandoff | undefined;
     onThemeChange: (theme: SkeletonTheme) => void;
-    onModeChange: (mode: 'light' | 'dark') => void;
+    onModeChange: (mode: UiModePreference) => void;
     onApiKeyChange: (apiKey: string) => void;
     onServerChange: (server: ServerConfig, apiKey: string) => void;
     onServerDeleted: () => void;
@@ -1384,7 +1385,7 @@
             : formatUpdateCheckError(updateCheckState.reason, updateCheckState.httpStatus),
   );
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
-  let pendingMode = $derived<'light' | 'dark'>(mode);
+  let pendingMode = $derived<UiModePreference>(mode);
   let pendingAutoSync = $state(false);
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
@@ -12577,7 +12578,7 @@
     await setPreference('uiTheme', next);
   }
 
-  async function updateMode(next: 'light' | 'dark'): Promise<void> {
+  async function updateMode(next: UiModePreference): Promise<void> {
     pendingMode = next;
     onModeChange(next);
     await setPreference('uiMode', next);
@@ -15155,7 +15156,23 @@
       <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.appearanceDescription')}
       </p>
-      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <button
+          class="btn btn-multiline min-h-11 {pendingMode === 'system'
+            ? 'preset-filled-primary-700-300'
+            : 'preset-tonal-surface'}"
+          type="button"
+          aria-pressed={pendingMode === 'system'}
+          onclick={() => void updateMode('system')}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+            <path
+              fill="currentColor"
+              d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 0 1 0-16v16z"
+            />
+          </svg>
+          {t('common.system')}
+        </button>
         <button
           class="btn btn-multiline min-h-11 {pendingMode === 'light'
             ? 'preset-filled-primary-700-300'

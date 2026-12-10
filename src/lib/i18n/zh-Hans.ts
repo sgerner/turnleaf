@@ -85,6 +85,7 @@ export const zhHans: PartialMessages = {
   'common.dismiss': '关闭',
   'common.retry': '重试',
   'common.back': '返回',
+  'common.system': '系统',
   'common.light': '浅色',
   'common.dark': '深色',
   'common.eink': '墨水屏',

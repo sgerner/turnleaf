@@ -99,6 +99,7 @@ export const fr: PartialMessages = {
   'common.dismiss': 'Ignorer',
   'common.retry': 'Réessayer',
   'common.back': 'Retour',
+  'common.system': 'Système',
   'common.light': 'Clair',
   'common.dark': 'Sombre',
   'common.eink': 'Encre électronique',

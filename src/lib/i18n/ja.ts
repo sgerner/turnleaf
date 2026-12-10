@@ -93,6 +93,7 @@ export const ja: PartialMessages = {
   'common.dismiss': '閉じる',
   'common.retry': '再試行',
   'common.back': '戻る',
+  'common.system': 'システム',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
   'common.eink': '電子ペーパー',
