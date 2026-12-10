@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
 - feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
