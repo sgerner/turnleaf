@@ -89,6 +89,17 @@
   import FilterCombobox from './FilterCombobox.svelte';
   import { sanitizeSynopsisToPlainText } from './book-synopsis';
   import { resolveContinueReading } from '../library/continue-reading';
+  import {
+    DEFAULT_READING_STATUS_FILTER,
+    hasReadingProgress,
+    hidesCompletedBooks,
+    LEGACY_HIDE_COMPLETED_PREFERENCE_KEY,
+    matchesReadingStatusFilter,
+    READING_STATUS_FILTER_OPTIONS,
+    READING_STATUS_PREFERENCE_KEY,
+    resolveReadingStatusPreference,
+    type ReadingStatusFilter,
+  } from '../library/reading-status';
   import { normalizeLibrarySearch } from './library-search';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
@@ -876,7 +887,7 @@
     return t('library.msg.refreshFailed', { savedBooks });
   });
   let downloadedOnly = $state(false);
-  let hideCompleted = $state(true);
+  let readingStatus = $state<ReadingStatusFilter>(DEFAULT_READING_STATUS_FILTER);
   let activeShelf = $state('all');
   let queryTerms = $derived(normalizeLibrarySearch(query).split(' ').filter(Boolean));
   let sortOrder = $state<LibrarySortOrder>('title');
@@ -894,7 +905,7 @@
     Boolean(query.trim()) ||
       activeShelf !== 'all' ||
       downloadedOnly ||
-      hideCompleted ||
+      readingStatus !== 'all' ||
       advancedFiltersActive,
   );
   const MAX_INLINE_SHELVES = 5;
@@ -1026,14 +1037,10 @@
   });
   const matchingBooks = $derived(
     shelfBooks.filter((book) => {
-      const completed =
-        book.pages > 0 &&
-        book.pagesRead >= book.pages &&
-        !(book.pages === 1 && Boolean(book.hasActiveLocator));
       return (
         queryTerms.every((term) => searchableText.get(book.id)?.includes(term)) &&
         (!downloadedOnly || Boolean(book.downloadPath)) &&
-        (!hideCompleted || !completed)
+        matchesReadingStatusFilter(book, readingStatus)
       );
     }),
   );
@@ -1112,8 +1119,22 @@
       (authorFilter ? 1 : 0) +
       (seriesFilter ? 1 : 0) +
       (downloadedOnly ? 1 : 0) +
-      (hideCompleted ? 1 : 0),
+      (readingStatus !== 'all' ? 1 : 0),
   );
+  function readingStatusLabelFor(filter: ReadingStatusFilter): string {
+    switch (filter) {
+      case 'not-completed':
+        return t('library.readingStatusNotCompleted');
+      case 'all':
+        return t('library.readingStatusAll');
+      case 'unread':
+        return t('library.readingStatusUnread');
+      case 'in-progress':
+        return t('library.readingStatusInProgress');
+      case 'completed':
+        return t('library.readingStatusCompleted');
+    }
+  }
   const activeFilterSummaryNames = $derived.by(() => {
     const names: string[] = [];
     if (activeShelf !== 'all') {
@@ -1128,8 +1149,8 @@
     if (downloadedOnly) {
       names.push(t('library.downloadedOnly'));
     }
-    if (hideCompleted) {
-      names.push(t('library.hideCompleted'));
+    if (readingStatus !== 'all') {
+      names.push(t('library.chipReadingStatus', { status: readingStatusLabelFor(readingStatus) }));
     }
     return names;
   });
@@ -1636,11 +1657,7 @@
   const cachedBookSynopses = new Map<string, string>();
 
   function hasBookReadingProgress(book: BookRecord): boolean {
-    return (
-      book.pagesRead > 0 ||
-      Boolean(book.hasActiveLocator) ||
-      (typeof book.localPercentage === 'number' && book.localPercentage > 0)
-    );
+    return hasReadingProgress(book);
   }
 
   function progressOf(book: BookRecord): number {
@@ -1876,10 +1893,15 @@
     resetResultsScroll();
   }
 
-  function toggleHideCompleted(): void {
-    hideCompleted = !hideCompleted;
-    void setPreference('libraryHideCompleted', String(hideCompleted));
+  function selectReadingStatus(next: ReadingStatusFilter): void {
+    readingStatus = next;
+    void setPreference(READING_STATUS_PREFERENCE_KEY, readingStatus);
     resetResultsScroll();
+  }
+
+  function handleReadingStatusChange(event: Event): void {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    selectReadingStatus(resolveReadingStatusPreference(value).filter);
   }
 
   function setSortOrder(next: LibrarySortOrder): void {
@@ -1923,12 +1945,12 @@
   function clearNarrowingFilters(event?: MouseEvent): void {
     const hadFocus = Boolean(event && document.activeElement === event.currentTarget);
     downloadedOnly = false;
-    hideCompleted = false;
+    readingStatus = 'all';
     authorFilter = '';
     seriesFilter = '';
     openCombobox = null;
     void setPreference('libraryDownloadedOnly', 'false');
-    void setPreference('libraryHideCompleted', 'false');
+    void setPreference(READING_STATUS_PREFERENCE_KEY, 'all');
     void setPreference('libraryAuthor', '');
     void setPreference('librarySeries', '');
     resetResultsScroll();
@@ -1940,14 +1962,14 @@
     query = '';
     activeShelf = 'all';
     downloadedOnly = false;
-    hideCompleted = false;
+    readingStatus = 'all';
     authorFilter = '';
     seriesFilter = '';
     sortOrder = 'title';
     openCombobox = null;
     void setPreference('libraryShelf', 'all');
     void setPreference('libraryDownloadedOnly', 'false');
-    void setPreference('libraryHideCompleted', 'false');
+    void setPreference(READING_STATUS_PREFERENCE_KEY, 'all');
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
@@ -3330,7 +3352,8 @@
               'librarySeries',
               'libraryView',
               'libraryDownloadedOnly',
-              'libraryHideCompleted',
+              READING_STATUS_PREFERENCE_KEY,
+              LEGACY_HIDE_COMPLETED_PREFERENCE_KEY,
               STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
               PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
               SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
@@ -3483,7 +3506,14 @@
     }
     pendingAutoSync = (preferences.get('syncFurthest') ?? 'true') === 'true';
     downloadedOnly = parseBooleanPreference(preferences.get('libraryDownloadedOnly'), false);
-    hideCompleted = parseBooleanPreference(preferences.get('libraryHideCompleted'), true);
+    const resolvedReadingStatus = resolveReadingStatusPreference(
+      preferences.get(READING_STATUS_PREFERENCE_KEY),
+      preferences.get(LEGACY_HIDE_COMPLETED_PREFERENCE_KEY),
+    );
+    readingStatus = resolvedReadingStatus.filter;
+    if (resolvedReadingStatus.migrated) {
+      void setPreference(READING_STATUS_PREFERENCE_KEY, resolvedReadingStatus.filter);
+    }
     activeShelf = parseShelfPreference(preferences.get('libraryShelf'));
     sortOrder = parseSortOrder(preferences.get('librarySort') ?? null, activeShelf);
     authorFilter = preferences.get('libraryAuthor')?.trim() ?? '';
@@ -7923,17 +7953,18 @@
   function markDoneDescription(book: BookRecord): string {
     const currentPercent = Math.round(progressOf(book));
     const localOnly = book.syncProgress === false;
+    const willHideCompleted = hidesCompletedBooks(readingStatus);
     if (currentPercent > 0 && currentPercent < 100) {
       if (localOnly) {
         return t(
-          hideCompleted
+          willHideCompleted
             ? 'library.confirm.markDoneLocalReplaceProgressHideOn'
             : 'library.confirm.markDoneLocalReplaceProgressHideOff',
           { percent: currentPercent },
         );
       }
       return t(
-        hideCompleted
+        willHideCompleted
           ? 'library.confirm.markDoneReplaceProgressHideOn'
           : 'library.confirm.markDoneReplaceProgressHideOff',
         { percent: currentPercent },
@@ -7941,13 +7972,13 @@
     }
     if (localOnly) {
       return t(
-        hideCompleted
+        willHideCompleted
           ? 'library.confirm.markDoneLocalOverwriteProgressHideOn'
           : 'library.confirm.markDoneLocalOverwriteProgressHideOff',
       );
     }
     return t(
-      hideCompleted
+      willHideCompleted
         ? 'library.confirm.markDoneOverwriteProgressHideOn'
         : 'library.confirm.markDoneOverwriteProgressHideOff',
     );
@@ -11814,7 +11845,8 @@
       librarySeries: seriesFilter,
       libraryView: viewMode,
       libraryDownloadedOnly: String(downloadedOnly),
-      libraryHideCompleted: String(hideCompleted),
+      libraryReadingStatus: readingStatus,
+      libraryHideCompleted: String(hidesCompletedBooks(readingStatus)),
     });
   }
 
@@ -11869,8 +11901,14 @@
     if (typeof app.libraryDownloadedOnly === 'string') {
       downloadedOnly = parseBooleanPreference(app.libraryDownloadedOnly, false);
     }
-    if (typeof app.libraryHideCompleted === 'string') {
-      hideCompleted = parseBooleanPreference(app.libraryHideCompleted, true);
+    if (
+      typeof app.libraryReadingStatus === 'string' ||
+      typeof app.libraryHideCompleted === 'string'
+    ) {
+      readingStatus = resolveReadingStatusPreference(
+        app.libraryReadingStatus,
+        app.libraryHideCompleted,
+      ).filter;
     }
   }
 
@@ -13857,7 +13895,7 @@
           aria-label={t('library.filtersAriaLabel')}
         >
           <button
-            class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {downloadedOnly
+            class="btn btn-sm btn-multiline min-h-11 shrink-0 px-3 py-1.5 !text-xs sm:!text-sm {downloadedOnly
               ? 'preset-filled-primary-700-300'
               : 'preset-filled-tertiary-100-900'}"
             type="button"
@@ -13875,28 +13913,27 @@
             <span class="sm:hidden">{t('library.downloadedShort')}</span>
             <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
           </button>
-          <button
-            class="btn btn-sm btn-multiline min-h-11 flex-1 basis-auto px-3 py-1.5 !text-xs sm:flex-initial sm:!text-sm {hideCompleted
-              ? 'preset-filled-primary-700-300'
-              : 'preset-filled-tertiary-100-900'}"
-            type="button"
-            data-pressed-indicator
-            aria-pressed={hideCompleted}
-            onclick={toggleHideCompleted}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-              {#if hideCompleted}
-                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-              {:else}
-                <path
-                  fill="currentColor"
-                  d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"
-                />
-              {/if}
-            </svg>
-            <span class="sm:hidden">{t('library.hideDoneShort')}</span>
-            <span class="hidden sm:inline">{t('library.hideCompleted')}</span>
-          </button>
+          <div class="flex min-w-[7.5rem] flex-1 basis-0 sm:min-w-0 sm:flex-initial sm:basis-auto">
+            <label class="sr-only" for="library-reading-status-filter">
+              {t('library.readingStatus')}
+            </label>
+            <select
+              id="library-reading-status-filter"
+              data-reading-status-filter
+              class="select min-h-11 w-full min-w-0 truncate px-2.5 py-1.5 !text-xs font-medium sm:w-auto sm:px-3 sm:!text-sm {readingStatus !==
+              'all'
+                ? 'preset-filled-primary-700-300'
+                : 'preset-filled-tertiary-100-900'}"
+              value={readingStatus}
+              onchange={handleReadingStatusChange}
+            >
+              {#each READING_STATUS_FILTER_OPTIONS as option (option)}
+                <option value={option}>
+                  {t('library.chipReadingStatus', { status: readingStatusLabelFor(option) })}
+                </option>
+              {/each}
+            </select>
+          </div>
           <button
             class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible ||
             advancedFiltersActive
@@ -14628,7 +14665,7 @@
                 {t('library.showAllBooks')}
               </button>
             {/if}
-            {#if downloadedOnly || hideCompleted || authorFilter || seriesFilter}
+            {#if downloadedOnly || readingStatus !== 'all' || authorFilter || seriesFilter}
               <button
                 class="btn preset-tonal-surface min-h-11 h-auto !whitespace-normal"
                 type="button"

@@ -138,6 +138,7 @@
     'librarySeries',
     'libraryView',
     'libraryDownloadedOnly',
+    'libraryReadingStatus',
     'libraryHideCompleted',
   ] as const;
 
@@ -886,12 +887,9 @@
     const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
-      const { PORTABLE_STORAGE_PREFERENCE_KEYS } = await preloadNotesBackup();
-      const extraRepairPreferenceKeys = PORTABLE_STORAGE_PREFERENCE_KEYS.filter(
-        (key) =>
-          key !== themePreferenceKey && key !== modePreferenceKey && key !== LOCALE_PREFERENCE_KEY,
-      );
-      const preservedExtras = await getPreferences(extraRepairPreferenceKeys).catch(() => null);
+      const { REPAIR_EXTRA_PREFERENCE_KEYS, restorePreservedRepairPreferences } =
+        await preloadNotesBackup();
+      const preservedExtras = await getPreferences(REPAIR_EXTRA_PREFERENCE_KEYS).catch(() => null);
       await resetLocalDatabase();
       clearBootLocaleCache();
       setupThemeOverride = preservedTheme;
@@ -906,22 +904,13 @@
         writeBootLocaleCache(preservedLocale);
       }
       if ('setPreference' in database && typeof database.setPreference === 'function') {
-        const restoreWrites: Array<Promise<unknown>> = [
-          database.setPreference(themePreferenceKey, preservedTheme).catch(() => {}),
-          database.setPreference(modePreferenceKey, preservedMode).catch(() => {}),
-          ...(preservedLocale
-            ? [database.setPreference(LOCALE_PREFERENCE_KEY, preservedLocale).catch(() => {})]
-            : []),
-        ];
-        if (preservedExtras) {
-          for (const key of extraRepairPreferenceKeys) {
-            const value = preservedExtras.get(key);
-            if (value !== undefined) {
-              restoreWrites.push(database.setPreference(key, value).catch(() => {}));
-            }
-          }
-        }
-        await Promise.all(restoreWrites);
+        await restorePreservedRepairPreferences(
+          database.setPreference,
+          preservedTheme,
+          preservedMode,
+          preservedLocale,
+          preservedExtras,
+        );
       }
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;

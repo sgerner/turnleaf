@@ -1515,6 +1515,7 @@ describe('reading notes backup', () => {
       ['librarySeries', 'Earthsea'],
       ['libraryView', 'list'],
       ['libraryDownloadedOnly', 'true'],
+      ['libraryReadingStatus', 'in-progress'],
       ['libraryHideCompleted', 'false'],
       // Sensitive / non-portable keys that must never appear in backup output
       ['staleCredentialRefs', '["cred_old"]'],
@@ -1540,6 +1541,7 @@ describe('reading notes backup', () => {
       librarySeries: 'Earthsea',
       libraryView: 'list',
       libraryDownloadedOnly: 'true',
+      libraryReadingStatus: 'in-progress',
       libraryHideCompleted: 'false',
     });
 
@@ -1607,6 +1609,7 @@ describe('reading notes backup', () => {
           librarySort: 'sequence',
           libraryView: 'carousel',
           libraryDownloadedOnly: 123,
+          libraryReadingStatus: 'bogus-status',
           libraryHideCompleted: null,
           serverIdentityBinding: 'injected',
           staleCredentialRefs: 'injected',
@@ -1637,6 +1640,7 @@ describe('reading notes backup', () => {
       librarySort: 'title',
       libraryView: 'grid',
       libraryDownloadedOnly: 'false',
+      libraryReadingStatus: 'not-completed',
       libraryHideCompleted: 'true',
     });
     expect(Object.hasOwn(parsed.preferences?.app ?? {}, 'serverIdentityBinding')).toBe(false);

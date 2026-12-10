@@ -38,6 +38,11 @@ import {
   type StoredReaderLocation,
 } from './bookmarks';
 import {
+  DEFAULT_READING_STATUS_FILTER,
+  isReadingStatusFilter,
+  resolveReadingStatusPreference,
+} from '../library/reading-status';
+import {
   ANNOTATIONS_PREFERENCE_PREFIX,
   BOOKMARKS_PREFERENCE_PREFIX,
   mergeNoteMetaPreferenceValue,
@@ -67,6 +72,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'librarySeries',
   'libraryView',
   'libraryDownloadedOnly',
+  'libraryReadingStatus',
   'libraryHideCompleted',
 ] as const;
 
@@ -76,6 +82,31 @@ export const PORTABLE_STORAGE_PREFERENCE_KEYS = [
   APPEARANCE_PREFERENCE_KEY,
   ...PORTABLE_APP_PREFERENCE_KEYS.map((key) => (key === 'locale' ? LOCALE_PREFERENCE_KEY : key)),
 ] as const;
+
+export const REPAIR_EXTRA_PREFERENCE_KEYS = PORTABLE_STORAGE_PREFERENCE_KEYS.filter(
+  (key) => key !== 'uiTheme' && key !== 'uiMode' && key !== LOCALE_PREFERENCE_KEY,
+);
+
+export async function restorePreservedRepairPreferences(
+  setPreference: (key: string, value: string) => Promise<void>,
+  theme: string,
+  mode: string,
+  locale: string | null | undefined,
+  extras: ReadonlyMap<string, string> | null,
+): Promise<void> {
+  const writes: Array<Promise<unknown>> = [
+    setPreference('uiTheme', theme).catch(() => {}),
+    setPreference('uiMode', mode).catch(() => {}),
+    ...(locale ? [setPreference(LOCALE_PREFERENCE_KEY, locale).catch(() => {})] : []),
+  ];
+  if (extras) {
+    for (const key of REPAIR_EXTRA_PREFERENCE_KEYS) {
+      const value = extras.get(key);
+      if (value !== undefined) writes.push(setPreference(key, value).catch(() => {}));
+    }
+  }
+  await Promise.all(writes);
+}
 
 export {
   ANNOTATIONS_PREFERENCE_PREFIX,
@@ -535,6 +566,8 @@ function normalizePortableAppPreference(
       return normalizePortableView(value);
     case 'libraryDownloadedOnly':
       return normalizePortableBooleanString(value, false);
+    case 'libraryReadingStatus':
+      return isReadingStatusFilter(value) ? value : DEFAULT_READING_STATUS_FILTER;
     case 'libraryHideCompleted':
       return normalizePortableBooleanString(value, true);
   }
@@ -605,6 +638,14 @@ export function collectBackupPreferences(
       readAppValue('libraryDownloadedOnly'),
       resolvedShelf,
     ),
+    libraryReadingStatus: resolveReadingStatusPreference(
+      typeof readAppValue('libraryReadingStatus') === 'string'
+        ? (readAppValue('libraryReadingStatus') as string)
+        : undefined,
+      typeof readAppValue('libraryHideCompleted') === 'string'
+        ? (readAppValue('libraryHideCompleted') as string)
+        : undefined,
+    ).filter,
     libraryHideCompleted: normalizePortableAppPreference(
       'libraryHideCompleted',
       readAppValue('libraryHideCompleted'),
