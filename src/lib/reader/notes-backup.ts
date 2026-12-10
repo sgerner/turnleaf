@@ -201,6 +201,7 @@ export interface StagedReadingNoteExportSource {
   fileId?: number | null;
   bookmarksJson: string;
   annotationsJson: string;
+  readingStateJson?: string | null;
 }
 
 export interface RemappedReadingNotesBackupResult {
@@ -317,7 +318,7 @@ export function bookIdsWithSavedNotes(
   );
 }
 
-function parsePortableReadingState(value: unknown): PortableReadingState | undefined {
+export function parsePortableReadingState(value: unknown): PortableReadingState | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   if (typeof record.cfi !== 'string') return undefined;
@@ -349,7 +350,7 @@ function parsePortableReadingState(value: unknown): PortableReadingState | undef
   };
 }
 
-function mergePortableReadingState(
+export function mergePortableReadingState(
   existing: PortableReadingState | undefined,
   incoming: PortableReadingState | undefined,
 ): PortableReadingState | undefined {
@@ -472,9 +473,17 @@ export function collectLibraryReadingNotes(
         staged.annotationsJson && staged.annotationsJson.trim() !== '[]'
           ? parseStoredAnnotations(staged.annotationsJson)
           : [];
+      let readingState: PortableReadingState | undefined;
+      if (staged.readingStateJson && staged.readingStateJson.trim()) {
+        try {
+          readingState = parsePortableReadingState(JSON.parse(staged.readingStateJson));
+        } catch {
+          readingState = undefined;
+        }
+      }
       const bookmarks = capBookmarks(parsedBookmarks);
       const annotations = capAnnotations(parsedAnnotations);
-      if (bookmarks.length === 0 && annotations.length === 0) continue;
+      if (bookmarks.length === 0 && annotations.length === 0 && !readingState) continue;
       const rawSourceId =
         staged.sourceBookId.trim() || `${staged.serverId}:staged:${staged.stagedId}`;
       const exportBookId = usedBookIds.has(rawSourceId)
@@ -489,6 +498,7 @@ export function collectLibraryReadingNotes(
         author: staged.author ?? null,
         series: staged.series ?? null,
         ...portableFields,
+        ...(readingState ? { readingState } : {}),
         bookmarks,
         annotations,
       });

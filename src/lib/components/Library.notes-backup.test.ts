@@ -2252,4 +2252,111 @@ describe('Library Settings reading notes backup and native export', () => {
       fontSize: 26,
     });
   });
+
+  it('matches already-synced persisted books directly instead of staging when Library.svelte holds only a partial in-memory book list', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+
+    const server = makeServer('primary');
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    const identityBinding = serializeServerIdentityBinding({
+      serverId: server.id,
+      accountKey: '7:alice',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+      libraries,
+      verifiedAt: '2026-11-05T08:00:00.000Z',
+    });
+    await saveServer(server, { serverIdentityBinding: identityBinding });
+
+    const hydratedBook = makeBook(server.id);
+    const persistedOnlyBook: BookRecord = {
+      ...makeBook(server.id),
+      id: `${server.id}:2:200:2000`,
+      seriesId: 2,
+      chapterId: 200,
+      fileId: 2000,
+      title: 'The Dispossessed',
+      author: 'Ursula K. Le Guin',
+      series: 'Hainish Cycle',
+      fileName: 'the-dispossessed.epub',
+      chapterKey: 'number:2',
+    };
+    await reconcileBooks(server.id, [hydratedBook, persistedOnlyBook]);
+
+    // Simulate Library.svelte only holding the first book in memory (partial hydration)
+    spyGetBooks.mockResolvedValue([hydratedBook]);
+
+    const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.textContent).toContain('The Left Hand of Darkness');
+    });
+    expect(target.textContent).not.toContain('The Dispossessed');
+
+    const binding = await createReadingNotesServerBinding(server.baseUrl, {
+      accountKey: '7:alice',
+      libraryFingerprint: createLibraryFingerprint(libraries),
+    });
+    const payload = serializeReadingNotesBackup(
+      [
+        {
+          bookId: persistedOnlyBook.id,
+          title: persistedOnlyBook.title,
+          author: persistedOnlyBook.author,
+          series: persistedOnlyBook.series,
+          chapterKey: persistedOnlyBook.chapterKey ?? null,
+          fileName: persistedOnlyBook.fileName ?? null,
+          readingState: {
+            cfi: 'epubcfi(/6/6!/4/12/1:0)',
+            xpath: '/body/p[12]',
+            percentage: 0.48,
+            chapterLabel: 'Chapter 5',
+            localUpdatedAt: '2026-11-22T14:00:00.000Z',
+          },
+          bookmarks: [
+            {
+              id: 'bm-dispossessed-1',
+              cfi: 'epubcfi(/6/6!/4/4)',
+              href: 'ch2.xhtml',
+              percentage: 0.2,
+              label: 'Anarres',
+              savedAt: '2026-11-22T13:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      binding,
+    );
+
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector('textarea')!;
+    textarea.value = payload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const backupSection = dialog.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    )!;
+    findButton(dialog, 'Restore pasted JSON')?.click();
+    await vi.waitFor(() => {
+      expect(backupSection.querySelector('[role="status"]')?.textContent).toContain('1 book');
+    });
+
+    // Must match persistedOnlyBook directly without staging it
+    expect(await actualDb.getStagedReadingNotes(server.id)).toEqual([]);
+    const restoredState = await actualDb.getReadingState(persistedOnlyBook.id);
+    expect(restoredState).toMatchObject({
+      cfi: 'epubcfi(/6/6!/4/12/1:0)',
+      percentage: 0.48,
+      chapterLabel: 'Chapter 5',
+      localUpdatedAt: '2026-11-22T14:00:00.000Z',
+    });
+    const restoredPrefs = await getPreferences([bookmarksPreferenceKey(persistedOnlyBook.id)]);
+    expect(
+      JSON.parse(restoredPrefs.get(bookmarksPreferenceKey(persistedOnlyBook.id)) ?? '[]'),
+    ).toEqual([expect.objectContaining({ id: 'bm-dispossessed-1', label: 'Anarres' })]);
+  });
 });
