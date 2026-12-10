@@ -52,6 +52,16 @@ import {
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
+import {
+  cloneFootnoteTargetIntoBody,
+  extractFootnoteLabel,
+  finalizeFootnoteFragment,
+  isFootnoteRefElement,
+  resolveFootnoteTargetElement,
+  stripFootnoteBacklinks,
+  type FootnoteAnchorRect,
+  type ReaderFootnotePopover,
+} from './footnotes';
 import { hasInteractiveReaderFocus } from './interactive-focus';
 import {
   parseCfiSpineIndex,
@@ -74,6 +84,7 @@ import {
 } from './toc';
 
 export type { TocItem } from './toc';
+export type { FootnoteAnchorRect, ReaderFootnotePopover } from './footnotes';
 
 export type ReaderDirection = 'ltr' | 'rtl';
 
@@ -7512,9 +7523,13 @@ export class ReaderSession {
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
+  private footnoteGeneration = 0;
+  private nextFootnotePopoverId = 0;
   private readonly handledIllustrationEvents = new WeakSet<Event>();
   private onIllustration:
     ((illustration: ReaderIllustration, opener: FocusableTarget | null) => void) | null = null;
+  private onFootnotePopover:
+    ((popover: ReaderFootnotePopover | null, opener: FocusableTarget | null) => void) | null = null;
 
   private onLocation:
     | ((
@@ -7537,6 +7552,8 @@ export class ReaderSession {
       this.lockedScrollTop = container.scrollTop;
       if (!this.isProgrammaticScrollAllowed()) {
         this.userScrolledSinceRelocation = true;
+        this.footnoteGeneration += 1;
+        this.onFootnotePopover?.(null, null);
       }
       return;
     }
@@ -7881,11 +7898,16 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
     onIllustration?: (illustration: ReaderIllustration, opener: FocusableTarget | null) => void,
     onContentFocusChange?: () => void,
+    onFootnotePopover?: (
+      popover: ReaderFootnotePopover | null,
+      opener: FocusableTarget | null,
+    ) => void,
   ): Promise<boolean> {
     try {
       this.assertSpineSanitizerReady();
       if (this.destroyed) return false;
       this.onIllustration = onIllustration ?? null;
+      this.onFootnotePopover = onFootnotePopover ?? null;
       this.viewportTarget = target;
       this.tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
       this.appearance = appearance;
@@ -10829,6 +10851,9 @@ export class ReaderSession {
     ])) {
       this.restoreLightPublisherSurfaces(doc);
     }
+    for (const doc of [...this.excludedPublisherFontDocs]) {
+      this.clearExcludedPublisherFontStyles(doc);
+    }
     if (this.epubContainer) {
       this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
       this.epubContainer = null;
@@ -10998,129 +11023,27 @@ export class ReaderSession {
     this.activeSearchAbort = null;
     this.clearActiveChapterSearch();
     this.resolveDestroyed?.();
-    this.stopRenditionQueue(this.rendition);
-    this.locationGeneration += 1;
-    this.activeNavigationGeneration = null;
-    this.synchronousNavigationDepth = 0;
     this.fontGeneration += 1;
-    this.activeReflowTokens.clear();
-    this.pendingPreReflowCaptures.clear();
-    this.reflowAnchorCfi = null;
-    this.renditionStarted = false;
-    this.pendingLayoutSync = false;
-    this.handlingResizedEvent = false;
-    this.pendingStageRecoveryPromise = null;
     this.illustrationGeneration += 1;
-    this.pendingReports.length = 0;
-    this.appliedLayoutState = null;
-    this.invalidateTextNodeCache();
+    this.footnoteGeneration += 1;
     this.pointerGesture = null;
     this.lastContentScrollAt = 0;
     this.onIllustration = null;
-    this.pendingPreviousRetry = null;
-    this.activeTurn = null;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    for (const abort of [...this.pendingViewWaits]) {
-      abort();
-    }
-    this.pendingViewWaits.clear();
-    for (const contents of [
-      ...new Set([...this.trackedContents, ...this.contentLinkStates.keys()]),
-    ]) {
-      this.cleanupContents(contents);
-    }
-    this.trackedContents.clear();
-    this.hardeningContents.clear();
-    this.contentCleanups.clear();
-    this.contentLinkStates.clear();
+    this.onFootnotePopover = null;
     this.layoutGeneration = 0;
     if (this.tapBoundsTarget && this.viewportClick) {
       this.tapBoundsTarget.removeEventListener('click', this.viewportClick);
     }
     this.tapBoundsTarget = null;
     this.viewportClick = null;
-    for (const doc of new Set([
-      ...this.savedLightInlineStyles.keys(),
-      ...this.lightSurfaceStates.keys(),
-    ])) {
-      this.restoreLightPublisherSurfaces(doc);
-    }
-    for (const doc of [...this.excludedPublisherFontDocs]) {
-      this.clearExcludedPublisherFontStyles(doc);
-    }
-    if (this.epubContainer) {
-      this.epubContainer.removeEventListener('scroll', this.handleContainerScroll);
-      this.epubContainer = null;
-    }
-    if (this.rendition && this.startedListener) this.rendition.off('started', this.startedListener);
-    if (this.rendition && this.relocated) this.rendition.off('relocated', this.relocated);
-    if (this.rendition && this.renderedListener) {
-      this.rendition.off('rendered', this.renderedListener);
-    }
-    if (this.rendition && this.displayedListener) {
-      this.rendition.off('displayed', this.displayedListener);
-    }
-    if (this.rendition && this.removedListener) this.rendition.off('removed', this.removedListener);
-    if (this.rendition && this.resizedListener) this.rendition.off('resized', this.resizedListener);
-    if (this.rendition && this.contentTouchStart)
-      this.rendition.off('touchstart', this.contentTouchStart);
-    if (this.rendition && this.contentTouchMove)
-      this.rendition.off('touchmove', this.contentTouchMove);
-    if (this.rendition && this.contentTouchEnd)
-      this.rendition.off('touchend', this.contentTouchEnd);
-    if (this.rendition && this.contentMouseDown)
-      this.rendition.off('mousedown', this.contentMouseDown);
-    if (this.rendition && this.contentMouseMove)
-      this.rendition.off('mousemove', this.contentMouseMove);
-    if (this.rendition && this.contentMouseUp) this.rendition.off('mouseup', this.contentMouseUp);
-    if (this.rendition && this.contentClick) this.rendition.off('click', this.contentClick);
-    if (this.keyboardNavigation || this.contentFocusChange) {
-      for (const doc of this.keydownDocuments) {
-        if (this.keyboardNavigation) {
-          doc.removeEventListener('keydown', this.keyboardNavigation);
-        }
-        if (this.contentFocusChange) {
-          doc.removeEventListener('focusin', this.contentFocusChange);
-          doc.removeEventListener('focusout', this.contentFocusChange);
-        }
-      }
-    }
-    this.keydownDocuments.clear();
-    for (const view of [...this.activeViews.keys()]) {
-      this.disposeHighlightView(view);
-    }
-    this.resizingViews.clear();
-    this.pendingSelectionCancels.clear();
-    this.deregisterRenditionSpineHooks();
-    try {
-      this.rendition?.destroy();
-    } catch {
-      // EPUB.js can throw when teardown precedes attachment of its view manager.
-      // Continue releasing application state and preserve the original open failure.
-    }
+    this.teardownRendition();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.viewportSize = null;
-    this.appliedStageSize = null;
-    this.appliedStageAxis = 'horizontal';
-    this.appliedStageColumns = defaultAppearance.columns;
-    this.pendingManagerResize = null;
     this.viewportTarget = null;
-    this.lockedScrollLeft = 0;
-    this.lockedScrollTop = 0;
-    this.userScrolledSinceRelocation = false;
-    this.displayOperationCount = 0;
-    this.enqueuingAwaitedDisplay = false;
-    this.currentDisplayOwnedBySession = null;
     this.resizeRevision = 0;
-    this.activeTargetOperations = 0;
     this.initialDisplayTarget = null;
     this.aligningFocusTarget = null;
-    this.unloadedHookRegistered = false;
-    this.rendition = null;
-    this.startedListener = null;
     this.relocated = null;
     this.applyRelocation = null;
     this.renderedListener = null;
@@ -11148,12 +11071,7 @@ export class ReaderSession {
     this.lastDisplayAborted = false;
     this.initialRestoreReportedCfi = null;
     this.suppressUserReportBindingCount = 0;
-    this.pendingLinkOperation = null;
     this.inResizeExecution = false;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    this.clearPendingUserNavigation(true);
     this.appearance = null;
     this.themeCss = '';
     this.appliedThemeKey = null;
@@ -11162,8 +11080,6 @@ export class ReaderSession {
     this.highlightsBySection.clear();
     this.unscopedHighlightCfis = [];
     this.searchHighlight = null;
-    this.reflowPending = false;
-    this.reflowAnchorCfi = null;
     const book = this.book as unknown as EpubBookLike;
     for (const section of [
       ...(this.spine?.sections ?? []),
@@ -13812,6 +13728,8 @@ export class ReaderSession {
     };
     const handleContentScroll = () => {
       this.lastContentScrollAt = Date.now();
+      this.footnoteGeneration += 1;
+      this.onFootnotePopover?.(null, null);
       if (!this.trackedContents.has(contents) || this.hardeningContents.has(contents)) return;
       const state = this.contentLinkStates.get(contents);
       if (state) {
@@ -17403,6 +17321,7 @@ export class ReaderSession {
     this.lastRestoreGeneration = this.locationGeneration;
     this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
@@ -17418,6 +17337,7 @@ export class ReaderSession {
     this.locationGeneration += 1;
     this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
@@ -17434,6 +17354,7 @@ export class ReaderSession {
   ): PendingNavigationOperation {
     this.cancelPendingSelections();
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     while (
       this.pendingNavigations.length > 0 &&
       this.pendingNavigations[0]!.completed &&
@@ -17560,6 +17481,299 @@ export class ReaderSession {
     };
   }
 
+  private computeLinkAnchorRect(
+    link: Element,
+    contents: Contents | undefined,
+  ): FootnoteAnchorRect | null {
+    const shell = this.tapBoundsTarget ?? this.viewportTarget;
+    if (!shell || typeof shell.getBoundingClientRect !== 'function') return null;
+    const shellRect = shell.getBoundingClientRect();
+
+    let linkRect: DOMRect | null = null;
+    if (typeof link.getBoundingClientRect === 'function') {
+      const candidate = link.getBoundingClientRect();
+      if (candidate.width > 0 || candidate.height > 0) {
+        linkRect = candidate;
+      }
+    }
+    if (!linkRect && typeof link.getClientRects === 'function') {
+      for (const rect of [...link.getClientRects()]) {
+        if (rect.width > 0 || rect.height > 0) {
+          linkRect = rect;
+          break;
+        }
+      }
+    }
+    if (!linkRect) return null;
+
+    const frame = contents?.window?.frameElement as HTMLElement | null | undefined;
+    let frameLeft = shellRect.left;
+    let frameTop = shellRect.top;
+    if (frame && typeof frame.getBoundingClientRect === 'function') {
+      const frameRect = frame.getBoundingClientRect();
+      frameLeft = frameRect.left;
+      frameTop = frameRect.top;
+      const container = (contents ? this.bindEpubContainer(contents) : null) ?? this.epubContainer;
+      if (container && typeof container.getBoundingClientRect === 'function') {
+        const containerRect = container.getBoundingClientRect();
+        const rawLeft = frameRect.left - containerRect.left;
+        const rawTop = frameRect.top - containerRect.top;
+        if (
+          container.scrollLeft !== 0 &&
+          Math.abs(rawLeft - (frame.offsetLeft || 0)) < VIEWPORT_RECT_EPSILON
+        ) {
+          frameLeft = containerRect.left + (frame.offsetLeft || 0) - container.scrollLeft;
+        }
+        if (
+          container.scrollTop !== 0 &&
+          Math.abs(rawTop - (frame.offsetTop || 0)) < VIEWPORT_RECT_EPSILON
+        ) {
+          frameTop = containerRect.top + (frame.offsetTop || 0) - container.scrollTop;
+        }
+      }
+    }
+
+    const left = frameLeft + linkRect.left - shellRect.left;
+    const top = frameTop + linkRect.top - shellRect.top;
+    const width = Math.max(0, linkRect.width);
+    const height = Math.max(0, linkRect.height);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    return {
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+    };
+  }
+
+  private async extractSanitizedFootnoteHtml(
+    targetElement: Element,
+    options: {
+      sourceLinkId?: string | undefined;
+      sourceSectionHref?: string | undefined;
+      targetSectionHref?: string | undefined;
+    },
+  ): Promise<{ html: string; text: string } | null> {
+    if (typeof document === 'undefined' || !document.implementation?.createHTMLDocument) {
+      return null;
+    }
+    const scratchDoc = document.implementation.createHTMLDocument('');
+    cloneFootnoteTargetIntoBody(targetElement, scratchDoc);
+    stripFootnoteBacklinks(scratchDoc.body, options);
+
+    const book = this.book as unknown as EpubBookLike;
+    const resources = book.resources;
+    const manifestAssets =
+      book.archived && resources
+        ? buildManifestAssetLookup(resources, resources.settings?.resolver)
+        : null;
+    const archiveSectionUrl =
+      manifestAssets && options.targetSectionHref
+        ? resolveArchiveUrl(options.targetSectionHref, '/')
+        : null;
+
+    await sanitizeEpubDocument(scratchDoc, this.stylesheetCache, undefined, {
+      fallbackLanguage: resolveBookPrimaryLanguage(book),
+      ...(manifestAssets && archiveSectionUrl
+        ? {
+            resolveAssetUrl: (reference: string) => {
+              const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
+              return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
+            },
+          }
+        : {}),
+    });
+
+    return finalizeFootnoteFragment(scratchDoc.body, (value, kind) =>
+      isSafeEpubReference(value, kind, scratchDoc.baseURI),
+    );
+  }
+
+  private proceedWithLinkNavigation(
+    details: {
+      originCfi: string;
+      originHref: string;
+      linkId: string;
+      linkCfi: string | null;
+      linkHref: string;
+      resolvedTarget: string;
+      targetSectionHref: string;
+      targetFragment: { decoded: string; raw: string } | null;
+    },
+    driveDisplay: boolean,
+  ): void {
+    if (this.destroyed) return;
+    this.cancelPendingSelections();
+    this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
+    this.reflowAnchorCfi = null;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.clearPendingUserNavigation(true);
+    if (driveDisplay) {
+      this.flushPendingViewportResize();
+    }
+    this.nextLinkOperationId += 1;
+    const operation: PendingLinkOperation = {
+      id: this.nextLinkOperationId,
+      generation: this.locationGeneration,
+      startCfi: details.originCfi,
+      destinationHref: details.linkHref,
+      resolvedTarget: details.resolvedTarget,
+      targetSectionHref: details.targetSectionHref,
+      targetFragment: details.targetFragment,
+      returnTarget: {
+        cfi: details.originCfi,
+        href: details.originHref,
+        ...(details.linkId ? { linkId: details.linkId } : {}),
+        ...(details.linkCfi ? { linkCfi: details.linkCfi } : {}),
+        ...(details.linkHref ? { linkHref: details.linkHref } : {}),
+      },
+      displayControlled: driveDisplay,
+      activeAttemptId: 1,
+      startedAttemptId: 0,
+      invokingAttemptId: 0,
+      settledAttemptId: 0,
+    };
+    this.pendingLinkOperation = operation;
+    if (driveDisplay) {
+      void this.executeLinkNavigation(operation, operation.activeAttemptId);
+    }
+  }
+
+  private async tryOpenFootnotePopover(
+    link: Element,
+    contents: Contents | undefined,
+    details: {
+      originCfi: string;
+      originHref: string;
+      linkId: string;
+      linkCfi: string | null;
+      linkHref: string;
+      resolvedTarget: string;
+      targetSectionHref: string;
+      targetFragment: { decoded: string; raw: string };
+    },
+    driveDisplay: boolean,
+    generation: number,
+  ): Promise<void> {
+    const fallbackToNavigation = () => {
+      if (this.destroyed || this.footnoteGeneration !== generation) return;
+      this.proceedWithLinkNavigation(details, driveDisplay);
+    };
+
+    const callback = this.onFootnotePopover;
+    if (!callback) {
+      fallbackToNavigation();
+      return;
+    }
+
+    const refHasSemantic = isFootnoteRefElement(link);
+    const sourceSectionHref = this.sectionHrefForContents(contents) ?? details.originHref;
+    const isSameSection =
+      Boolean(contents?.document) &&
+      this.canonicalizeLocationHref(sourceSectionHref) ===
+        this.canonicalizeLocationHref(details.targetSectionHref);
+
+    const anchor = this.computeLinkAnchorRect(link, contents);
+    if (!anchor) {
+      fallbackToNavigation();
+      return;
+    }
+
+    let extracted: { html: string; text: string } | null = null;
+    if (isSameSection && contents?.document) {
+      const fragmentEl = findFragmentElement(contents.document, details.targetFragment);
+      const targetEl = fragmentEl ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic) : null;
+      if (!targetEl) {
+        fallbackToNavigation();
+        return;
+      }
+      try {
+        extracted = await this.extractSanitizedFootnoteHtml(targetEl, {
+          sourceLinkId: details.linkId || undefined,
+          sourceSectionHref,
+          targetSectionHref: details.targetSectionHref,
+        });
+      } catch {
+        // Fall through to navigation fallback when sanitization fails.
+      }
+    } else {
+      const targetSection = this.findSpineSectionByHref(details.targetSectionHref);
+      if (!targetSection) {
+        fallbackToNavigation();
+        return;
+      }
+      const wasLoaded = Boolean(targetSection.contents || targetSection.document);
+      try {
+        if (!targetSection.document) {
+          if (typeof targetSection.load !== 'function' || typeof this.book.load !== 'function') {
+            fallbackToNavigation();
+            return;
+          }
+          const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+          await targetSection.load(request);
+        }
+        if (this.destroyed || this.footnoteGeneration !== generation) return;
+        const targetDoc = targetSection.document;
+        const fragmentEl = targetDoc
+          ? findFragmentElement(targetDoc, details.targetFragment)
+          : null;
+        const targetEl = fragmentEl
+          ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic)
+          : null;
+        if (!targetEl) {
+          fallbackToNavigation();
+          return;
+        }
+        extracted = await this.extractSanitizedFootnoteHtml(targetEl, {
+          sourceLinkId: details.linkId || undefined,
+          sourceSectionHref,
+          targetSectionHref: details.targetSectionHref,
+        });
+      } catch {
+        // Fall through to navigation fallback when cross-section load or sanitization fails.
+      } finally {
+        this.unloadTemporarySection(targetSection, wasLoaded);
+      }
+    }
+
+    if (this.destroyed || this.footnoteGeneration !== generation) return;
+    if (!extracted) {
+      fallbackToNavigation();
+      return;
+    }
+
+    this.nextFootnotePopoverId += 1;
+    const opener =
+      typeof (link as HTMLElement).focus === 'function' ? (link as FocusableTarget) : null;
+    const popover: ReaderFootnotePopover = {
+      id: this.nextFootnotePopoverId,
+      html: extracted.html,
+      label: extractFootnoteLabel(link),
+      anchor,
+      jump: () => {
+        if (this.destroyed) return;
+        this.proceedWithLinkNavigation(details, true);
+      },
+    };
+    this.onFootnotePopover?.(popover, opener);
+  }
+
+  private findSpineSectionByHref(targetSectionHref: string): SpineSection | null {
+    const canonicalTarget = this.canonicalizeLocationHref(targetSectionHref);
+    for (const section of this.getSpine().sections) {
+      if (this.canonicalizeLocationHref(section.href) === canonicalTarget) {
+        return section;
+      }
+    }
+    return null;
+  }
+
   private activateContentLink(
     link: Element,
     contents: Contents | undefined,
@@ -17593,44 +17807,65 @@ export class ReaderSession {
     const linkId = link.getAttribute('id')?.trim() ?? '';
     const { resolvedTarget, targetSectionHref } = this.resolveLinkDisplayTarget(linkHref, contents);
     const targetFragment = extractFragmentParts(linkHref) ?? extractFragmentParts(resolvedTarget);
-
-    this.cancelPendingSelections();
-    this.locationGeneration += 1;
-    this.illustrationGeneration += 1;
-    this.reflowAnchorCfi = null;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    this.clearPendingUserNavigation(true);
-    if (driveDisplay) {
-      this.flushPendingViewportResize();
-    }
-    this.nextLinkOperationId += 1;
-    const operation: PendingLinkOperation = {
-      id: this.nextLinkOperationId,
-      generation: this.locationGeneration,
-      startCfi: originCfi,
-      destinationHref: linkHref,
+    const details = {
+      originCfi,
+      originHref,
+      linkId,
+      linkCfi,
+      linkHref,
       resolvedTarget,
       targetSectionHref,
       targetFragment,
-      returnTarget: {
-        cfi: originCfi,
-        href: originHref,
-        ...(linkId ? { linkId } : {}),
-        ...(linkCfi ? { linkCfi } : {}),
-        ...(linkHref ? { linkHref } : {}),
-      },
-      displayControlled: driveDisplay,
-      activeAttemptId: 1,
-      startedAttemptId: 0,
-      invokingAttemptId: 0,
-      settledAttemptId: 0,
     };
-    this.pendingLinkOperation = operation;
-    if (driveDisplay) {
-      void this.executeLinkNavigation(operation, operation.activeAttemptId);
+
+    if (this.onFootnotePopover && targetFragment) {
+      const refHasSemantic = isFootnoteRefElement(link);
+      const sourceSectionHref = contentSectionHref ?? originHref;
+      const isSameSection =
+        Boolean(contents?.document) &&
+        this.canonicalizeLocationHref(sourceSectionHref) ===
+          this.canonicalizeLocationHref(targetSectionHref);
+
+      if (isSameSection && contents?.document) {
+        const fragmentEl = findFragmentElement(contents.document, targetFragment);
+        const targetEl = fragmentEl
+          ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic)
+          : null;
+        if (targetEl) {
+          this.footnoteGeneration += 1;
+          void this.tryOpenFootnotePopover(
+            link,
+            contents,
+            { ...details, targetFragment },
+            driveDisplay,
+            this.footnoteGeneration,
+          );
+          return;
+        }
+        this.proceedWithLinkNavigation(details, driveDisplay);
+        return;
+      }
+
+      const targetSection = this.findSpineSectionByHref(targetSectionHref);
+      const canInspectCrossSection = Boolean(
+        targetSection &&
+        (targetSection.document ||
+          (typeof targetSection.load === 'function' && typeof this.book.load === 'function')),
+      );
+      if (canInspectCrossSection) {
+        this.footnoteGeneration += 1;
+        void this.tryOpenFootnotePopover(
+          link,
+          contents,
+          { ...details, targetFragment },
+          driveDisplay,
+          this.footnoteGeneration,
+        );
+        return;
+      }
     }
+
+    this.proceedWithLinkNavigation(details, driveDisplay);
   }
 
   private async executeLinkNavigation(

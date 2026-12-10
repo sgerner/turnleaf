@@ -29,6 +29,7 @@
     type Appearance,
     type ReadingMode,
   } from '../reader/appearance';
+  import { computeFootnotePopoverLayout, type FootnoteViewportBounds } from '../reader/footnotes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
@@ -38,6 +39,7 @@
     resolveReaderSwipeAction,
     type ReaderAxis,
     type ReaderDirection,
+    type ReaderFootnotePopover,
     type ReaderIllustration,
     type ReaderLinkReturnTarget,
     type ReaderLocation,
@@ -329,6 +331,10 @@
   let errorPanelBody = $state<HTMLDivElement | null>(null);
   let activeIllustration = $state<ReaderIllustration | null>(null);
   let imageViewerDialog = $state<HTMLElement | null>(null);
+  let activeFootnote = $state.raw<ReaderFootnotePopover | null>(null);
+  let footnotePopoverElement = $state<HTMLElement | null>(null);
+  let footnotePopoverHeight = $state(0);
+  let footnoteOpener: FocusableTarget | null = null;
   let settingsOpener: HTMLElement | null = null;
   let tocOpener: HTMLElement | null = null;
   let bookmarksOpener: HTMLElement | null = null;
@@ -407,9 +413,11 @@
   let annotationSearchQuery = $state('');
   let annotationChapterFilter = $state('');
   let annotationNoteFilter = $state<AnnotationNoteFilter>('all');
+  let annotationFilterStatusActive = $state(false);
   let bookmarkSortOrder = $state<AnnotationSortOrder>('reading');
   let bookmarkSearchQuery = $state('');
   let bookmarkChapterFilter = $state('');
+  let bookmarkFilterStatusActive = $state(false);
   const annotationDrafts = new SvelteMap<string, string>();
   let bookmarksScrollTop = $state(0);
   let bookmarksViewportHeight = $state(PANEL_FALLBACK_VIEWPORT_HEIGHT_PX);
@@ -584,15 +592,13 @@
   let location = $state<ReaderLocation | null>(null);
   let sessionDirection = $state<ReaderDirection>('ltr');
   let sessionAxis = $state<ReaderAxis>('horizontal');
-  type ActiveExcursion =
-    | { origin: 'jump' }
-    | {
-        origin: 'link';
-        spineIndex: number;
-        pageTurns: number;
-        scrollDistancePx?: number;
-        lastScrollTop?: number | null;
-      };
+  type ActiveExcursion = {
+    origin: 'jump' | 'link';
+    spineIndex: number;
+    pageTurns: number;
+    scrollDistancePx?: number;
+    lastScrollTop?: number | null;
+  };
 
   const SCROLL_SETTLE_DEBOUNCE_MS = 300;
   let scrollSettleTimer: number | null = null;
@@ -832,13 +838,14 @@
     return fromSession ?? null;
   }
 
-  function createLinkExcursion(
+  function createExcursion(
+    origin: 'jump' | 'link',
     spineIndex: number,
     activeSession: ReaderSession | null = session,
   ): ActiveExcursion {
     const metrics = readCurrentScrollMetrics(activeSession);
     return {
-      origin: 'link',
+      origin,
       spineIndex,
       pageTurns: 0,
       scrollDistancePx: 0,
@@ -934,6 +941,9 @@
       (next, origin, returnTarget) => {
         if (destroyed || session !== nextSession) return;
         const previous = location;
+        if (previous?.cfi !== next.cfi || origin !== 'restore') {
+          dismissFootnotePopover(false);
+        }
         if (previous?.cfi !== next.cfi && !(origin === 'restore' && annotationsVisible)) {
           if (!hasSelectionDraft()) {
             selectedText = null;
@@ -1019,7 +1029,7 @@
             }
             reconcileReturnStackWithLocation(resolvedNext.cfi, resolvedNext.href);
             if (returnStack.length > 0 && activeExcursion === null) {
-              activeExcursion = createLinkExcursion(resolvedNext.spineIndex, nextSession);
+              activeExcursion = createExcursion('link', resolvedNext.spineIndex, nextSession);
             }
           }
           return;
@@ -1095,10 +1105,7 @@
               if (origin === 'link' && returnTarget) {
                 linkReturnTargets.set(originKey, returnTarget);
               }
-              activeExcursion =
-                origin === 'jump'
-                  ? { origin: 'jump' }
-                  : createLinkExcursion(next.spineIndex, nextSession);
+              activeExcursion = createExcursion(origin, next.spineIndex, nextSession);
               if (!existingReturnOrigin) {
                 setReturnStack(pushReturnLocation(returnStack, originTarget));
               }
@@ -1116,20 +1123,14 @@
               return;
             }
             commitLocationProgress(resolvedNext, nextSession);
-          } else if (activeExcursion?.origin === 'jump') {
+          } else if (activeExcursion?.origin === 'jump' && !isScrolled) {
             clearExcursionReturnStack(nextSession);
-            if (isScrolled) {
-              scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
-              return;
-            }
             commitLocationProgress(resolvedNext, nextSession);
           } else {
+            const excursionOrigin = activeExcursion?.origin ?? 'link';
             const baseSpineIndex =
-              activeExcursion?.origin === 'link'
-                ? activeExcursion.spineIndex
-                : (previous?.spineIndex ?? resolvedNext.spineIndex);
-            const previousTurns =
-              activeExcursion?.origin === 'link' ? activeExcursion.pageTurns : 0;
+              activeExcursion?.spineIndex ?? previous?.spineIndex ?? resolvedNext.spineIndex;
+            const previousTurns = activeExcursion?.pageTurns ?? 0;
             const movedPage =
               !previous ||
               previous.cfi !== resolvedNext.cfi ||
@@ -1144,23 +1145,17 @@
                 return;
               }
               if (scrollMetrics && scrollMetrics.viewportHeight > 0) {
-                const prevScrollTop =
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null;
+                const prevScrollTop = activeExcursion?.lastScrollTop ?? null;
                 const deltaPx =
                   prevScrollTop !== null ? Math.abs(scrollMetrics.scrollTop - prevScrollTop) : 0;
-                const nextScrollDistancePx =
-                  (activeExcursion?.origin === 'link'
-                    ? (activeExcursion.scrollDistancePx ?? 0)
-                    : 0) + deltaPx;
+                const nextScrollDistancePx = (activeExcursion?.scrollDistancePx ?? 0) + deltaPx;
                 if (nextScrollDistancePx > scrollMetrics.viewportHeight * 2) {
                   clearExcursionReturnStack(nextSession);
                   scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
                   return;
                 }
                 activeExcursion = {
-                  origin: 'link',
+                  origin: excursionOrigin,
                   spineIndex: baseSpineIndex,
                   pageTurns: previousTurns,
                   scrollDistancePx: nextScrollDistancePx,
@@ -1175,15 +1170,11 @@
                 return;
               }
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
-                scrollDistancePx:
-                  activeExcursion?.origin === 'link' ? (activeExcursion.scrollDistancePx ?? 0) : 0,
-                lastScrollTop:
-                  activeExcursion?.origin === 'link'
-                    ? (activeExcursion.lastScrollTop ?? null)
-                    : null,
+                scrollDistancePx: activeExcursion?.scrollDistancePx ?? 0,
+                lastScrollTop: activeExcursion?.lastScrollTop ?? null,
               };
               scheduleScrolledLocationCommit(resolvedNext, nextSession, false, true);
               return;
@@ -1193,7 +1184,7 @@
               commitLocationProgress(resolvedNext, nextSession);
             } else {
               activeExcursion = {
-                origin: 'link',
+                origin: excursionOrigin,
                 spineIndex: baseSpineIndex,
                 pageTurns: nextTurns,
               };
@@ -1223,6 +1214,7 @@
       (selection) => {
         if (destroyed) return;
         if (selection) {
+          dismissFootnotePopover(false);
           selectionMessage = '';
           if (!hasSelectionDraft()) {
             selectedText = selection;
@@ -1234,6 +1226,7 @@
       handleKeyboardNavigation,
       (illustration, opener) => openImageViewer(illustration, opener),
       handleFocusTransition,
+      (popover, opener) => handleFootnotePopover(popover, opener),
     );
     if (!destroyed && session === nextSession) {
       let adoptedInitialRemote = false;
@@ -1318,7 +1311,7 @@
         if (!adoptedInitialRemote) {
           reconcileReturnStackWithLocation(currentLocation.cfi, currentLocation.href);
           if (returnStack.length > 0 && activeExcursion === null) {
-            activeExcursion = createLinkExcursion(currentLocation.spineIndex, nextSession);
+            activeExcursion = createExcursion('link', currentLocation.spineIndex, nextSession);
           }
         }
       } else {
@@ -1415,12 +1408,31 @@
     const nextBookId = bookId;
     if (nextBookId === activeBookId) return;
     activeBookId = nextBookId;
+    dismissFootnotePopover(false);
     includeBookmarksInExport = false;
+    bookmarkFilterStatusActive = false;
+    annotationFilterStatusActive = false;
     bookmarkExportMessage = '';
     bookmarkExportFallback = '';
     exportMessage = '';
     exportFallback = '';
     void syncReaderPreferencesForBook(nextBookId);
+  });
+
+  $effect(() => {
+    if (!bookmarksVisible) {
+      bookmarkFilterStatusActive = false;
+    } else if (bookmarkFiltersActive) {
+      bookmarkFilterStatusActive = true;
+    }
+  });
+
+  $effect(() => {
+    if (!annotationsVisible) {
+      annotationFilterStatusActive = false;
+    } else if (annotationFiltersActive) {
+      annotationFilterStatusActive = true;
+    }
   });
 
   $effect(() => {
@@ -1947,6 +1959,7 @@
     if (activeIllustration && activeIllustration.src !== illustration.src) {
       revokeIllustrationUrl(activeIllustration);
     }
+    dismissFootnotePopover(false);
     pauseChromeHide();
     const openerDoc = opener?.ownerDocument ?? document;
     imageViewerOpener =
@@ -2011,6 +2024,7 @@
     restoreReturnControl = false,
   ): void {
     pauseChromeHide();
+    dismissFootnotePopover(false);
     blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     if (activeIllustration) {
@@ -2482,6 +2496,7 @@
 
   function closeOpenSubpanels(): void {
     flushPendingAppearance();
+    dismissFootnotePopover(false);
     blurIfFocusedInside(settingsPanel);
     blurIfFocusedInside(tocPanel);
     blurIfFocusedInside(bookmarksPanel);
@@ -2536,6 +2551,7 @@
     opener: HTMLElement | null = activeElement(),
   ): void {
     pauseChromeHide();
+    dismissFootnotePopover(false);
     blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
     if (activeIllustration) {
@@ -4826,7 +4842,7 @@
       return;
     }
     const topOrigin = excursionEntryOrigins.get(returnLocationKey(stack[0]!)) ?? 'link';
-    activeExcursion = topOrigin === 'jump' ? { origin: 'jump' } : createLinkExcursion(spineIndex);
+    activeExcursion = createExcursion(topOrigin, spineIndex);
   }
 
   function setReturnStack(next: StoredReturnLocation[]): void {
@@ -6987,9 +7003,168 @@
     await jumpToBookPercentage(parsed, true);
   }
 
+  function readFootnoteViewportBounds(): FootnoteViewportBounds {
+    const shellRect = readerShell?.getBoundingClientRect();
+    const width =
+      shellRect && shellRect.width > 0
+        ? shellRect.width
+        : typeof window !== 'undefined' && window.innerWidth > 0
+          ? window.innerWidth
+          : 390;
+    const height =
+      shellRect && shellRect.height > 0
+        ? shellRect.height
+        : typeof window !== 'undefined' && window.innerHeight > 0
+          ? window.innerHeight
+          : 700;
+    const viewportRect = viewport?.getBoundingClientRect();
+    if (
+      shellRect &&
+      shellRect.width > 0 &&
+      shellRect.height > 0 &&
+      viewportRect &&
+      viewportRect.width > 0 &&
+      viewportRect.height > 0
+    ) {
+      return {
+        width,
+        height,
+        insetTop: Math.max(8, viewportRect.top - shellRect.top),
+        insetRight: Math.max(12, shellRect.right - viewportRect.right),
+        insetBottom: Math.max(12, shellRect.bottom - viewportRect.bottom),
+        insetLeft: Math.max(12, viewportRect.left - shellRect.left),
+      };
+    }
+    return {
+      width,
+      height,
+      insetTop: 8,
+      insetRight: 12,
+      insetBottom: 12,
+      insetLeft: 12,
+    };
+  }
+
+  const footnoteLayout = $derived.by(() => {
+    if (!activeFootnote) return null;
+    return computeFootnotePopoverLayout(
+      activeFootnote.anchor,
+      readFootnoteViewportBounds(),
+      footnotePopoverHeight > 0 ? footnotePopoverHeight : undefined,
+    );
+  });
+
+  function mountSanitizedFootnoteHtml(
+    node: HTMLElement,
+    html: string,
+  ): {
+    update: (nextHtml: string) => void;
+  } {
+    const apply = (markup: string) => {
+      const parsed = new DOMParser().parseFromString(markup, 'text/html');
+      node.replaceChildren(
+        ...Array.from(parsed.body.childNodes, (child) => document.importNode(child, true)),
+      );
+    };
+    apply(html);
+    return {
+      update(nextHtml: string) {
+        apply(nextHtml);
+      },
+    };
+  }
+
+  function handleFootnotePopover(
+    popover: ReaderFootnotePopover | null,
+    opener: FocusableTarget | null,
+  ): void {
+    if (!popover) {
+      dismissFootnotePopover(false);
+      return;
+    }
+    if (destroyed || hasOpenReaderPanel()) return;
+    footnoteOpener = opener;
+    footnotePopoverHeight = 0;
+    activeFootnote = popover;
+    void tick().then(() => {
+      if (destroyed || activeFootnote?.id !== popover.id || !footnotePopoverElement) return;
+      const measured = footnotePopoverElement.getBoundingClientRect().height;
+      if (measured > 0) {
+        footnotePopoverHeight = measured;
+      }
+    });
+  }
+
+  function dismissFootnotePopover(restoreFocusToOpener = false): void {
+    if (!activeFootnote) return;
+    const shouldRestore =
+      restoreFocusToOpener && Boolean(footnotePopoverElement?.contains(document.activeElement));
+    const opener = footnoteOpener;
+    activeFootnote = null;
+    footnotePopoverHeight = 0;
+    footnoteOpener = null;
+    if (shouldRestore) {
+      restoreModalFocus(
+        opener,
+        () =>
+          viewport?.querySelector<HTMLElement>('iframe') ??
+          (controlsVisible ? readerToolbar : topRevealButton),
+      );
+    }
+  }
+
+  function jumpToActiveFootnote(): void {
+    const current = activeFootnote;
+    if (!current) return;
+    dismissFootnotePopover(false);
+    current.jump();
+  }
+
+  $effect(() => {
+    if (!activeFootnote) return;
+    if (hasOpenReaderPanel()) {
+      dismissFootnotePopover(false);
+      return;
+    }
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && footnotePopoverElement?.contains(target)) return;
+      dismissFootnotePopover(false);
+    };
+    const handleViewportScroll = () => {
+      dismissFootnotePopover(false);
+    };
+    const handleWindowResize = () => {
+      dismissFootnotePopover(false);
+    };
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('resize', handleWindowResize);
+    viewport?.addEventListener('scroll', handleViewportScroll, { capture: true, passive: true });
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' && footnotePopoverElement
+        ? new ResizeObserver(() => {
+            if (!footnotePopoverElement) return;
+            const measured = footnotePopoverElement.getBoundingClientRect().height;
+            if (measured > 0 && Math.abs(measured - footnotePopoverHeight) > 1) {
+              footnotePopoverHeight = measured;
+            }
+          })
+        : null;
+    if (footnotePopoverElement) {
+      resizeObserver?.observe(footnotePopoverElement);
+    }
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      window.removeEventListener('resize', handleWindowResize);
+      viewport?.removeEventListener('scroll', handleViewportScroll, true);
+      resizeObserver?.disconnect();
+    };
+  });
+
   async function turn(direction: 'next' | 'previous'): Promise<void> {
     const reader = session;
     if (!reader || Boolean(error)) return;
+    dismissFootnotePopover(false);
     linkReturnRevision += 1;
     awaitingPostDisplayRelocation = false;
     if (turnInFlight) {
@@ -7476,6 +7651,10 @@
       modal.close();
       return true;
     }
+    if (activeFootnote !== null) {
+      dismissFootnotePopover(true);
+      return true;
+    }
     if (selectedText !== null) {
       const restoreFrameFocus = selectedTextGroup?.contains(document.activeElement) ?? false;
       session?.clearTextSelection();
@@ -7590,7 +7769,13 @@
       action === 'scroll-start' ||
       action === 'scroll-end'
     ) {
-      session?.scrollContinuous?.(action, { repeat: event.repeat });
+      const scrolled = session?.scrollContinuous?.(action, { repeat: event.repeat }) ?? false;
+      if (scrolled || event.repeat) return;
+      if (action === 'scroll-line-down' || action === 'scroll-page-down') {
+        void turn('next');
+      } else if (action === 'scroll-line-up' || action === 'scroll-page-up') {
+        void turn('previous');
+      }
       return;
     }
     if (event.repeat) return;
@@ -7604,6 +7789,10 @@
 
   function handleReaderTap(zone: ReaderTapZone): void {
     if (destroyed || hasOpenReaderPanel()) return;
+    if (activeFootnote !== null) {
+      dismissFootnotePopover(false);
+      return;
+    }
     if (zone === 'center') {
       if (controlsVisible) hideControls();
       else showControls();
@@ -7747,6 +7936,7 @@
     bottomPointerSwipe = null;
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const deltaX = event.clientX - state.x;
     const deltaY = event.clientY - state.y;
     const action = resolveReaderSwipeAction(
@@ -7812,7 +8002,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }
@@ -7859,6 +8050,7 @@
     }
     if (event.type === 'pointercancel' || state.aborted || hasOpenReaderPanel()) return;
     if (state.pointerType === 'mouse' || selectedText !== null) return;
+    if (appearance.flow === 'scrolled') return;
     const action = resolveReaderSwipeAction(
       deltaX,
       deltaY,
@@ -7929,7 +8121,8 @@
       event.type === 'touchcancel' ||
       state.aborted ||
       hasOpenReaderPanel() ||
-      selectedText !== null
+      selectedText !== null ||
+      appearance.flow === 'scrolled'
     ) {
       return;
     }
@@ -9390,14 +9583,32 @@
                       </select>
                     </label>
                   </div>
-                  {#if bookmarkFiltersActive}
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <p class="break-words text-xs" role="status">
+                  <div
+                    class={bookmarkFiltersActive
+                      ? 'flex flex-wrap items-center justify-between gap-2'
+                      : 'contents'}
+                  >
+                    <p
+                      class={bookmarkFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                      role="status"
+                      aria-live="polite"
+                    >
+                      {#if bookmarkFiltersActive}
                         {t('reader.annotations.filteredCount', {
                           visible: filteredBookmarks.length,
                           total: bookmarks.length,
                         })}
-                      </p>
+                        {#if filteredBookmarks.length === 0}
+                          <span class="sr-only">{` ${t('reader.bookmarks.noMatches')}`}</span>
+                        {/if}
+                      {:else if bookmarkFilterStatusActive}
+                        {t('reader.annotations.filteredCount', {
+                          visible: bookmarks.length,
+                          total: bookmarks.length,
+                        })}
+                      {/if}
+                    </p>
+                    {#if bookmarkFiltersActive}
                       <button
                         class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                         type="button"
@@ -9405,8 +9616,8 @@
                       >
                         {t('reader.annotations.clearFilters')}
                       </button>
-                    </div>
-                  {/if}
+                    {/if}
+                  </div>
                 </div>
                 {#if filteredBookmarks.length === 0}
                   <p class="mt-3 text-sm">{t('reader.bookmarks.noMatches')}</p>
@@ -9478,6 +9689,7 @@
                               <button
                                 class="btn btn-multiline preset-tonal-surface min-w-0 flex-1 flex-col items-stretch justify-start gap-1 whitespace-normal [overflow-wrap:anywhere] px-2 py-1.5 text-left"
                                 type="button"
+                                aria-current={isCurrentPageBookmark ? 'location' : undefined}
                                 data-reader-focus="bookmark-location"
                                 data-reader-focus-id={bookmark.id}
                                 onclick={() => void returnToLocation(bookmark)}
@@ -9825,14 +10037,32 @@
                     </select>
                   </label>
                 </div>
-                {#if annotationFiltersActive}
-                  <div class="flex flex-wrap items-center justify-between gap-2">
-                    <p class="break-words text-xs" role="status">
+                <div
+                  class={annotationFiltersActive
+                    ? 'flex flex-wrap items-center justify-between gap-2'
+                    : 'contents'}
+                >
+                  <p
+                    class={annotationFiltersActive ? 'break-words text-xs' : 'sr-only'}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {#if annotationFiltersActive}
                       {t('reader.annotations.filteredCount', {
                         visible: filteredAnnotations.length,
                         total: annotations.length,
                       })}
-                    </p>
+                      {#if filteredAnnotations.length === 0}
+                        <span class="sr-only">{` ${t('reader.annotations.noMatches')}`}</span>
+                      {/if}
+                    {:else if annotationFilterStatusActive}
+                      {t('reader.annotations.filteredCount', {
+                        visible: annotations.length,
+                        total: annotations.length,
+                      })}
+                    {/if}
+                  </p>
+                  {#if annotationFiltersActive}
                     <button
                       class="btn btn-sm btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
                       type="button"
@@ -9840,8 +10070,8 @@
                     >
                       {t('reader.annotations.clearFilters')}
                     </button>
-                  </div>
-                {/if}
+                  {/if}
+                </div>
               </div>
               {#if filteredAnnotations.length === 0}
                 <p class="mt-3 break-words text-sm">
@@ -10228,6 +10458,45 @@
         </div>
       </div>
     </div>
+  {/if}
+
+  {#if activeFootnote && footnoteLayout}
+    <aside
+      bind:this={footnotePopoverElement}
+      class="reader-footnote-popover"
+      class:reader-footnote-popover-above={footnoteLayout.placement === 'above'}
+      data-placement={footnoteLayout.placement}
+      role="note"
+      aria-label={activeFootnote.label
+        ? t('reader.footnote.ariaLabel', { label: activeFootnote.label })
+        : t('reader.footnote.ariaLabelDefault')}
+      tabindex="-1"
+      style:left={`${footnoteLayout.left}px`}
+      style:top={`${footnoteLayout.top}px`}
+      style:width={`${footnoteLayout.width}px`}
+      style:max-height={`${footnoteLayout.maxHeight}px`}
+      style:--footnote-caret-left={`${footnoteLayout.caretLeft}px`}
+      transition:motionFade={{ duration: 120 }}
+    >
+      <div class="reader-footnote-caret" aria-hidden="true"></div>
+      <div class="reader-footnote-body" use:mountSanitizedFootnoteHtml={activeFootnote.html}></div>
+      <div class="reader-footnote-footer">
+        <button
+          type="button"
+          class="reader-footnote-action reader-footnote-jump"
+          onclick={jumpToActiveFootnote}
+        >
+          {t('reader.footnote.jumpToNote')}
+        </button>
+        <button
+          type="button"
+          class="reader-footnote-action reader-footnote-close"
+          onclick={() => dismissFootnotePopover(true)}
+        >
+          {t('reader.footnote.close')}
+        </button>
+      </div>
+    </aside>
   {/if}
 
   {#if activeIllustration}
@@ -11283,6 +11552,151 @@
   #reader-annotations :global(.label),
   #reader-bookmarks :global(.label) {
     min-width: 0;
+  }
+
+  .reader-footnote-popover {
+    position: absolute;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    border-radius: 0.75rem;
+    border: 1px solid color-mix(in oklab, var(--reader-text) 20%, transparent);
+    background: color-mix(in oklab, var(--reader-bar-bg) 94%, var(--reader-text) 6%);
+    color: var(--reader-text);
+    box-shadow: 0 12px 32px color-mix(in oklab, oklch(0 0 0) 28%, transparent);
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .reader-shell[data-mode='dark'] .reader-footnote-popover {
+    background: color-mix(in oklab, var(--reader-bar-bg) 90%, var(--reader-text) 10%);
+    border-color: color-mix(in oklab, var(--reader-text) 24%, transparent);
+    box-shadow: 0 16px 36px color-mix(in oklab, oklch(0 0 0) 65%, transparent);
+  }
+
+  :global([data-theme='eink']) .reader-footnote-popover {
+    background: var(--reader-background);
+    border-color: var(--reader-text);
+    box-shadow: none;
+  }
+
+  .reader-footnote-caret {
+    position: absolute;
+    left: calc(var(--footnote-caret-left, 24px) - 6px);
+    top: -7px;
+    width: 12px;
+    height: 12px;
+    background: inherit;
+    border-left: 1px solid color-mix(in oklab, var(--reader-text) 20%, transparent);
+    border-top: 1px solid color-mix(in oklab, var(--reader-text) 20%, transparent);
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+
+  .reader-shell[data-mode='dark'] .reader-footnote-caret {
+    border-left-color: color-mix(in oklab, var(--reader-text) 24%, transparent);
+    border-top-color: color-mix(in oklab, var(--reader-text) 24%, transparent);
+  }
+
+  :global([data-theme='eink']) .reader-footnote-caret {
+    border-left-color: var(--reader-text);
+    border-top-color: var(--reader-text);
+  }
+
+  .reader-footnote-popover-above .reader-footnote-caret {
+    top: auto;
+    bottom: -7px;
+    border-left: 0;
+    border-top: 0;
+    border-right: 1px solid color-mix(in oklab, var(--reader-text) 20%, transparent);
+    border-bottom: 1px solid color-mix(in oklab, var(--reader-text) 20%, transparent);
+  }
+
+  .reader-shell[data-mode='dark'] .reader-footnote-popover-above .reader-footnote-caret {
+    border-right-color: color-mix(in oklab, var(--reader-text) 24%, transparent);
+    border-bottom-color: color-mix(in oklab, var(--reader-text) 24%, transparent);
+  }
+
+  :global([data-theme='eink']) .reader-footnote-popover-above .reader-footnote-caret {
+    border-right-color: var(--reader-text);
+    border-bottom-color: var(--reader-text);
+  }
+
+  .reader-footnote-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding: 0.875rem 1rem 0.75rem;
+    font-family: 'Literata Variable', Georgia, Cambria, 'Times New Roman', serif;
+    font-size: 0.9375rem;
+    line-height: 1.5;
+    word-break: break-word;
+  }
+
+  .reader-footnote-body :global(p) {
+    margin: 0;
+  }
+
+  .reader-footnote-body :global(p + p) {
+    margin-top: 0.5rem;
+  }
+
+  .reader-footnote-body :global(.reader-footnote-inline-ref) {
+    text-decoration: underline;
+    text-decoration-style: dotted;
+    text-underline-offset: 2px;
+  }
+
+  .reader-footnote-footer {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.5rem 1rem 0.625rem;
+    border-top: 1px solid color-mix(in oklab, var(--reader-text) 14%, transparent);
+  }
+
+  .reader-footnote-action {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 0.25rem 0.125rem;
+    min-height: 2rem;
+    font-size: 0.8125rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    border-radius: 0.25rem;
+    transition: opacity 120ms ease;
+  }
+
+  .reader-footnote-action:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+
+  .reader-footnote-jump {
+    color: var(--color-primary-600, currentColor);
+  }
+
+  .reader-shell[data-mode='dark'] .reader-footnote-jump {
+    color: var(--color-primary-400, currentColor);
+  }
+
+  :global([data-theme='eink']) .reader-footnote-jump {
+    color: var(--reader-text);
+    text-decoration: underline;
+  }
+
+  .reader-footnote-close {
+    color: color-mix(in oklab, var(--reader-text) 72%, transparent);
+  }
+
+  .reader-footnote-close:hover {
+    color: var(--reader-text);
   }
 
   #reader-annotations :global(.select),
