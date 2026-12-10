@@ -839,7 +839,7 @@ export const en = {
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.captionAriaLabel': 'Illustration caption',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus when the illustration canvas has focus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels
