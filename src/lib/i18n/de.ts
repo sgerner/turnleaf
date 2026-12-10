@@ -369,6 +369,14 @@ export const de: PartialMessages = {
   'library.conflictChooseWhere': 'Wähle aus, wo du weiterlesen möchtest.',
   'library.reviewConflict': 'Konflikt prüfen',
   'library.conflictBadge': 'Konflikt',
+  'library.conflictChooseBook': 'Wählen Sie ein Buch aus, um seine Leseposition zu prüfen.',
+  'library.reviewConflictShort': 'Prüfen',
+  'library.reviewConflictForBook': 'Konflikt für {title} prüfen',
+  'library.conflictBadgeAriaLabel': 'Konflikt: {title} prüfen',
+  'library.msg.conflictReviewOffline':
+    'Der Kavita-Fortschritt konnte offline nicht geladen werden. Stellen Sie eine Verbindung zu Kavita her und versuchen Sie es erneut.',
+  'library.msg.conflictReviewFailed':
+    'Der Kavita-Fortschritt konnte derzeit nicht geladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
   'library.msg.syncConflictPaused':
     'Lesekonflikt hat die Synchronisierung pausiert. Prüfe den Konflikt, um auszuwählen, wo du weiterlesen möchtest.',
 
@@ -492,6 +500,7 @@ export const de: PartialMessages = {
     'Vom Server entfernt. Lokale Lesezeichen, Notizen und der Leseverlauf bleiben auf diesem Gerät gespeichert, und das Buch kann nicht erneut von Kavita heruntergeladen werden.',
   'bookActions.outdatedWarning':
     'Kavita hat ein aktualisiertes EPUB für dieses Buch. Deine aktuelle Offline-Kopie bleibt lesbar, bis du aktualisierst.',
+  'bookActions.conflictSummaryTitle': 'Lesekonflikt hat die Synchronisierung pausiert',
   'bookActions.openBook': 'Buch öffnen',
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
@@ -560,6 +569,8 @@ export const de: PartialMessages = {
   'conflict.section': 'Abschnitt {section}',
   'conflict.continueLocal': 'Von diesem Gerät fortsetzen',
   'conflict.continueKavita': 'Von Kavita fortsetzen',
+  'conflict.keepLocal': 'Position dieses Geräts behalten',
+  'conflict.useKavita': 'Position von Kavita verwenden',
   'conflict.savingChoice': 'Auswahl wird gespeichert…',
   'conflict.localChanged':
     'Die lokale Leseposition hat sich geändert. Schließe und öffne das Buch erneut, um neu zu wählen.',

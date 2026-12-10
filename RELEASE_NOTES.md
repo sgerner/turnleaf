@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: expand multi-conflict banner and add card review actions
+- perf(reader): use indexed attribute buckets and baseline font cache for excluded publisher fonts
 - feat: replace Hide completed toggle with reading status filter
 - fix(a11y): scope image viewer character shortcuts to focused stage
 - fix(android): correct reading journey backup restore and revised-chapter steps
