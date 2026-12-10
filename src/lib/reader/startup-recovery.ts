@@ -5,16 +5,35 @@ import {
   parseServerIdentityBinding,
   SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
 } from '../kavita/connection';
-import { exportTextDocument } from '../native/document-export';
+import type * as DocumentExportModule from '../native/document-export';
 import { parseBookIdCoordinates, READING_NOTE_PREFERENCE_PREFIXES } from './note-meta';
-import {
-  collectLibraryReadingNotes,
-  copyTextWithExecFallback,
-  createNotesExportFileName,
-  createReadingNotesServerBinding,
-  serializeReadingNotesBackup,
-  type ReadingNotesBookBackup,
-} from './notes-backup';
+import type * as NotesBackupModule from './notes-backup';
+import type { ReadingNotesBookBackup } from './notes-backup';
+
+let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
+let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
+
+function loadNotesBackup(): Promise<typeof NotesBackupModule> {
+  if (!notesBackupPromise) {
+    const loading = import('./notes-backup').catch((error: unknown) => {
+      if (notesBackupPromise === loading) notesBackupPromise = null;
+      throw error;
+    });
+    notesBackupPromise = loading;
+  }
+  return notesBackupPromise;
+}
+
+function loadDocumentExport(): Promise<typeof DocumentExportModule> {
+  if (!documentExportPromise) {
+    const loading = import('../native/document-export').catch((error: unknown) => {
+      if (documentExportPromise === loading) documentExportPromise = null;
+      throw error;
+    });
+    documentExportPromise = loading;
+  }
+  return documentExportPromise;
+}
 
 export interface StartupRecoveryBackupResult {
   statusMessage?: string | undefined;
@@ -50,6 +69,7 @@ export async function probeStartupRecoverableNotes(): Promise<ReadingNotesBookBa
     if (prefSize === 0 && stateSize === 0 && stagedCount === 0) {
       return null;
     }
+    const { collectLibraryReadingNotes } = await loadNotesBackup();
     const items = collectLibraryReadingNotes(
       notePreferences ?? {},
       [],
@@ -92,6 +112,13 @@ export async function executeStartupRecoveryBackup(options: {
           ? database.getStagedReadingNotes(saved?.id).catch(() => null)
           : Promise.resolve(null),
       ]);
+    const {
+      collectLibraryReadingNotes,
+      copyTextWithExecFallback,
+      createNotesExportFileName,
+      createReadingNotesServerBinding,
+      serializeReadingNotesBackup,
+    } = await loadNotesBackup();
     let items =
       notePreferences || readingStates || stagedNotes
         ? collectLibraryReadingNotes(
@@ -165,6 +192,7 @@ export async function executeStartupRecoveryBackup(options: {
       statusMessage = copied ? t('notesBackup.copied') : t('notesBackup.readFailed');
     } else {
       try {
+        const { exportTextDocument } = await loadDocumentExport();
         const outcome = await exportTextDocument({
           fileName: createNotesExportFileName('json'),
           content,
