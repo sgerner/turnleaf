@@ -140,6 +140,7 @@
     'libraryTag',
     'libraryView',
     'libraryDownloadedOnly',
+    'libraryReadingStatus',
     'libraryHideCompleted',
   ] as const;
 

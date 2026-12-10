@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
+import { Network } from '@capacitor/network';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as DatabaseModule from '../database/database';
 import {
   getPreferences,
   reconcileBooks,
+  saveLocalProgress,
   saveServer,
   setPreference,
   type BookRecord,
@@ -236,9 +238,9 @@ describe('Library filter preference persistence', () => {
     flushSync();
   }
 
-  function getFilterButtons(): {
+  function getFilterControls(): {
     downloadedButton: HTMLButtonElement;
-    hideCompletedButton: HTMLButtonElement;
+    readingStatusSelect: HTMLSelectElement;
   } {
     const group = target.querySelector('[role="group"][aria-label="Library filters"]');
     expect(group).not.toBeNull();
@@ -246,49 +248,138 @@ describe('Library filter preference persistence', () => {
     const downloadedButton = buttons.find((button) =>
       button.textContent?.includes('Downloaded Only'),
     );
-    const hideCompletedButton = buttons.find((button) =>
-      button.textContent?.includes('Hide completed'),
+    const readingStatusSelect = group!.querySelector<HTMLSelectElement>(
+      '#library-reading-status-filter',
     );
     expect(downloadedButton).toBeDefined();
-    expect(hideCompletedButton).toBeDefined();
+    expect(readingStatusSelect).not.toBeNull();
     return {
       downloadedButton: downloadedButton!,
-      hideCompletedButton: hideCompletedButton!,
+      readingStatusSelect: readingStatusSelect!,
     };
   }
 
-  it('uses false and true defaults when filter preferences are missing or invalid', async () => {
+  function setReadingStatusFilter(select: HTMLSelectElement, value: string): void {
+    select.value = value;
+    flushSync(() => {
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  it('uses false and not-completed defaults when filter preferences are missing or invalid', async () => {
     await mountLibrary();
 
-    let buttons = getFilterButtons();
-    expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
-    expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('true');
+    let controls = getFilterControls();
+    expect(controls.downloadedButton.getAttribute('aria-pressed')).toBe('false');
+    expect(controls.readingStatusSelect.value).toBe('not-completed');
+    expect(controls.readingStatusSelect.classList.contains('min-h-11')).toBe(true);
     expect(target.textContent).toContain('2 of 3 books');
 
     await setPreference('libraryDownloadedOnly', 'invalid');
-    await setPreference('libraryHideCompleted', 'unexpected');
+    await setPreference('libraryReadingStatus', 'unexpected');
     await mountLibrary();
 
-    buttons = getFilterButtons();
-    expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
-    expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('true');
+    controls = getFilterControls();
+    expect(controls.downloadedButton.getAttribute('aria-pressed')).toBe('false');
+    expect(controls.readingStatusSelect.value).toBe('not-completed');
     expect(target.textContent).toContain('2 of 3 books');
   });
 
-  it('persists button toggles across remounts while keeping continueBook and transient search intact', async () => {
+  it('filters all five reading statuses, migrates legacy libraryHideCompleted, and shows active status in empty state', async () => {
+    const singlePageInProgress: BookRecord = {
+      ...downloadedInProgress,
+      id: 'server:1:4',
+      seriesId: 4,
+      volumeId: 4,
+      chapterId: 4,
+      title: 'Delta Single-Page Reading',
+      author: 'Katherine Johnson',
+      series: 'Orbits',
+      pages: 1,
+      pagesRead: 1,
+      hasActiveLocator: true,
+      localPercentage: 0.45,
+      downloadPath: 'books/server-1-4.epub',
+      downloadStatus: 'available',
+    };
+
+    await reconcileBooks(server.id, [
+      downloadedInProgress,
+      remoteUnread,
+      downloadedCompleted,
+      singlePageInProgress,
+    ]);
+    await saveLocalProgress(singlePageInProgress, 'epubcfi(/6/2!/4/2)', null, 0.45);
+
+    // Legacy libraryHideCompleted='false' migrates to 'all' and persists libraryReadingStatus
+    await setPreference('libraryHideCompleted', 'false');
     await mountLibrary();
 
-    const { downloadedButton, hideCompletedButton } = getFilterButtons();
+    let { readingStatusSelect } = getFilterControls();
+    expect(readingStatusSelect.value).toBe('all');
+    expect(target.textContent).toContain('4 of 4 books');
+    expect((await getPreferences(['libraryReadingStatus'])).get('libraryReadingStatus')).toBe(
+      'all',
+    );
+
+    // Filter to Unread
+    setReadingStatusFilter(readingStatusSelect, 'unread');
+    expect(
+      [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
+    ).toEqual(['server:1:2']);
+
+    // Filter to In progress (includes single-page book with active locator)
+    setReadingStatusFilter(readingStatusSelect, 'in-progress');
+    expect(
+      [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
+    ).toEqual(['server:1:1', 'server:1:4']);
+
+    // Filter to Completed
+    setReadingStatusFilter(readingStatusSelect, 'completed');
+    expect(
+      [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
+    ).toEqual(['server:1:3']);
+
+    // Filter to Not completed
+    setReadingStatusFilter(readingStatusSelect, 'not-completed');
+    expect(
+      [...target.querySelectorAll('[data-book-id]')].map((el) => el.getAttribute('data-book-id')),
+    ).toEqual(['server:1:2', 'server:1:1', 'server:1:4']);
+
+    // Empty state names the active reading-status filter and resets to 'all' on clear
+    await reconcileBooks(server.id, [
+      downloadedInProgress,
+      remoteUnread,
+      { ...downloadedCompleted, pagesRead: 0, lastReadAt: null },
+    ]);
+    await setPreference('libraryReadingStatus', 'completed');
+    await mountLibrary();
+
+    expect(target.textContent).toContain('No books match active filters: Status: Completed.');
+    const clearBtn = [...target.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Clear filters'),
+    );
+    expect(clearBtn).toBeDefined();
+    flushSync(() => {
+      clearBtn!.click();
+    });
+    readingStatusSelect = getFilterControls().readingStatusSelect;
+    expect(readingStatusSelect.value).toBe('all');
+    expect(target.textContent).toContain('4 of 4 books');
+  });
+
+  it('persists toolbar filter selections across remounts while keeping continueBook and transient search intact', async () => {
+    await mountLibrary();
+
+    const { downloadedButton, readingStatusSelect } = getFilterControls();
     flushSync(() => {
       downloadedButton.click();
     });
     expect(downloadedButton.getAttribute('aria-pressed')).toBe('true');
     expect(target.textContent).toContain('1 of 3 books');
 
-    flushSync(() => {
-      hideCompletedButton.click();
-    });
-    expect(hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
+    setReadingStatusFilter(readingStatusSelect, 'all');
+    expect(readingStatusSelect.value).toBe('all');
     expect(target.textContent).toContain('2 of 3 books');
 
     const searchInput = target.querySelector<HTMLInputElement>('#library-search');
@@ -299,15 +390,15 @@ describe('Library filter preference persistence', () => {
     });
     expect(target.textContent).toContain('1 of 3 books');
 
-    const stored = await getPreferences(['libraryDownloadedOnly', 'libraryHideCompleted']);
+    const stored = await getPreferences(['libraryDownloadedOnly', 'libraryReadingStatus']);
     expect(stored.get('libraryDownloadedOnly')).toBe('true');
-    expect(stored.get('libraryHideCompleted')).toBe('false');
+    expect(stored.get('libraryReadingStatus')).toBe('all');
 
     await mountLibrary();
 
-    const remountedButtons = getFilterButtons();
-    expect(remountedButtons.downloadedButton.getAttribute('aria-pressed')).toBe('true');
-    expect(remountedButtons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
+    const remountedControls = getFilterControls();
+    expect(remountedControls.downloadedButton.getAttribute('aria-pressed')).toBe('true');
+    expect(remountedControls.readingStatusSelect.value).toBe('all');
     expect(target.querySelector<HTMLInputElement>('#library-search')?.value).toBe('');
     expect(target.textContent).toContain('2 of 3 books');
     expect(target.textContent).toContain('Continue reading');
@@ -316,7 +407,7 @@ describe('Library filter preference persistence', () => {
 
   it('persists clearFilters resets from both toolbar and empty-state buttons across remounts', async () => {
     await setPreference('libraryDownloadedOnly', 'true');
-    await setPreference('libraryHideCompleted', 'true');
+    await setPreference('libraryReadingStatus', 'not-completed');
     await mountLibrary();
 
     expect(target.textContent).toContain('1 of 3 books');
@@ -332,13 +423,13 @@ describe('Library filter preference persistence', () => {
 
     await mountLibrary();
 
-    let buttons = getFilterButtons();
-    expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
-    expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
+    let controls = getFilterControls();
+    expect(controls.downloadedButton.getAttribute('aria-pressed')).toBe('false');
+    expect(controls.readingStatusSelect.value).toBe('all');
     expect(target.textContent).toContain('3 of 3 books');
 
     await setPreference('libraryDownloadedOnly', 'true');
-    await setPreference('libraryHideCompleted', 'true');
+    await setPreference('libraryReadingStatus', 'not-completed');
     await mountLibrary();
 
     const searchInput = target.querySelector<HTMLInputElement>('#library-search');
@@ -362,9 +453,9 @@ describe('Library filter preference persistence', () => {
 
     await mountLibrary();
 
-    buttons = getFilterButtons();
-    expect(buttons.downloadedButton.getAttribute('aria-pressed')).toBe('false');
-    expect(buttons.hideCompletedButton.getAttribute('aria-pressed')).toBe('false');
+    controls = getFilterControls();
+    expect(controls.downloadedButton.getAttribute('aria-pressed')).toBe('false');
+    expect(controls.readingStatusSelect.value).toBe('all');
     expect(target.textContent).toContain('3 of 3 books');
   });
 
@@ -567,9 +658,9 @@ describe('Library filter preference persistence', () => {
     );
   });
 
-  it('facets author and series options by search, saved downloads, and completion', async () => {
+  it('facets author and series options by search, saved downloads, and reading status', async () => {
     await mountLibrary();
-    const { downloadedButton, hideCompletedButton } = getFilterButtons();
+    const { downloadedButton, readingStatusSelect } = getFilterControls();
     const filterToggle = target.querySelector<HTMLButtonElement>(
       'button[aria-controls="library-filter-panel"]',
     )!;
@@ -588,9 +679,12 @@ describe('Library filter preference persistence', () => {
     flushSync(() => downloadedButton.click());
     expect(optionCount('#library-author-filter')).toBe(1);
     expect(optionCount('#library-series-filter')).toBe(1);
-    flushSync(() => hideCompletedButton.click());
+    setReadingStatusFilter(readingStatusSelect, 'all');
     expect(optionCount('#library-author-filter')).toBe(2);
     expect(optionCount('#library-series-filter')).toBe(2);
+    setReadingStatusFilter(readingStatusSelect, 'completed');
+    expect(optionCount('#library-author-filter')).toBe(1);
+    expect(optionCount('#library-series-filter')).toBe(1);
 
     const search = target.querySelector<HTMLInputElement>('#library-search')!;
     search.value = 'Gamma';
@@ -947,7 +1041,7 @@ describe('Library filter preference persistence', () => {
     midpointActions.focus();
     expect(document.activeElement).toBe(midpointActions);
 
-    const { downloadedButton } = getFilterButtons();
+    const { downloadedButton } = getFilterControls();
     flushSync(() => {
       downloadedButton.click();
     });
@@ -1486,7 +1580,7 @@ describe('Library filter preference persistence', () => {
       expect(target.scrollTop).toBe(120);
       expect(document.activeElement).toBe(authorInput);
 
-      // Tabbing from input to Clear closes listbox and resets draftQuery
+      // Tabbing from input to Clear keeps listbox open, preserves draftQuery, and keeps Clear mounted until activated
       authorInput.value = 'Author 01';
       flushSync(() => {
         authorInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1499,6 +1593,13 @@ describe('Library filter preference persistence', () => {
         authorInput.dispatchEvent(
           new FocusEvent('focusout', { bubbles: true, relatedTarget: clearBtn }),
         );
+      });
+      expect(authorInput.getAttribute('aria-expanded')).toBe('true');
+      expect(authorInput.value).toBe('Author 01');
+      expect(clearBtn.isConnected).toBe(true);
+
+      flushSync(() => {
+        clearBtn.click();
       });
       expect(authorInput.getAttribute('aria-expanded')).toBe('false');
       expect(authorInput.value).toBe('');
@@ -1539,7 +1640,7 @@ describe('Library filter preference persistence', () => {
     }
   });
 
-  it('renders phrasing-only continue banner with comma-separated label and enabled offline Book Actions, and focuses sibling filter chips on removal', async () => {
+  it('renders phrasing-only continue banner with native visible label and enabled offline Book Actions, and focuses sibling filter chips on removal', async () => {
     const completedVol1: BookRecord = {
       ...downloadedInProgress,
       id: 'server:50:1',
@@ -1604,9 +1705,16 @@ describe('Library filter preference persistence', () => {
       expect(continueBtn).not.toBeNull();
       expect(continueBtn.disabled).toBe(true);
       expect(continueBtn.querySelector('h2, p, div')).toBeNull();
-      expect(continueBtn.getAttribute('aria-label')).toBe(
-        'Continue reading, Next volume, Foundation and Empire, by Isaac Asimov, Foundation Saga, Unavailable offline',
-      );
+      expect(continueBtn.hasAttribute('aria-label')).toBe(false);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+      const continueText = continueBtn.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+      expect(continueText).toContain('Continue reading · Next volume');
+      expect(continueText).toContain('· Unavailable offline');
+      expect(continueText).toContain('Foundation and Empire');
+      expect(continueText).toContain('Isaac Asimov');
+      expect(continueText).toContain('Foundation Saga');
+      expect(continueText).toContain('0%');
       expect(continueActionsBtn).not.toBeNull();
       expect(continueActionsBtn.disabled).toBe(false);
 
@@ -1816,5 +1924,173 @@ describe('Library filter preference persistence', () => {
     expect(
       target.querySelector<HTMLButtonElement>('[data-filter-chip="tag"]')?.textContent,
     ).toContain('Tag: Space Opera');
+  });
+
+  it('derives Continue reading accessible name from visible text and wires aria-describedby only for supplemental status cues', async () => {
+    const visibleAccessibleName = (button: HTMLButtonElement): string => {
+      const clone = button.cloneNode(true) as HTMLElement;
+      for (const hidden of clone.querySelectorAll('[aria-hidden="true"]')) {
+        hidden.remove();
+      }
+      return clone.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    };
+
+    const assertVisibleLabelInName = (button: HTMLButtonElement, expectedSegments: string[]) => {
+      expect(button.hasAttribute('aria-label')).toBe(false);
+      const computedName = visibleAccessibleName(button);
+      for (const segment of expectedSegments) {
+        expect(computedName).toContain(segment);
+      }
+      return computedName;
+    };
+
+    const originalOnLine = navigator.onLine;
+    const networkGetStatus = vi.mocked(Network.getStatus);
+    try {
+      // 1. Downloaded in-progress book: native visible name + aria-describedby for offline availability
+      await reconcileBooks(server.id, [downloadedInProgress]);
+      await mountLibrary();
+      let continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn).not.toBeNull();
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Alpha Downloaded Reading',
+        'Ada Lovelace',
+        'Computing',
+        '40%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading',
+      );
+
+      // 2. Downloaded book with blank/whitespace author, 0% rounded progress, and removed-from-server status
+      const blankAuthorRemoved: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:71:1',
+        seriesId: 71,
+        title: 'Anonymous Monograph',
+        author: '   ',
+        series: null,
+        pages: 1000,
+        pagesRead: 1,
+        remoteAvailable: false,
+        lastReadAt: '2026-04-02T00:00:00.000Z',
+      };
+      await reconcileBooks(server.id, [blankAuthorRemoved]);
+      await reconcileBooks(server.id, []);
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Anonymous Monograph',
+        'Unknown author',
+        '0%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading, removed from server',
+      );
+
+      // 3. Downloaded book with outdated download status
+      const outdatedBook: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:72:1',
+        seriesId: 72,
+        title: 'Revised Edition',
+        author: 'Ursula K. Le Guin',
+        series: 'Hainish Cycle',
+        downloadedBytes: 2048,
+        remoteFileSize: 4096,
+        downloadOutdated: true,
+        remoteAvailable: true,
+        lastReadAt: '2026-04-03T00:00:00.000Z',
+      };
+      await reconcileBooks(server.id, [outdatedBook]);
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading',
+        'Revised Edition',
+        'Ursula K. Le Guin',
+        'Hainish Cycle',
+        '40%',
+      ]);
+      expect(continueBtn.getAttribute('aria-describedby')).toBe('continue-reading-status');
+      expect(target.querySelector('#continue-reading-status')?.textContent?.trim()).toBe(
+        'downloaded for offline reading, update available',
+      );
+
+      // 4. Online not-downloaded next-volume with null author and 0% progress: no aria-describedby
+      const completedVol1: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:73:1',
+        seriesId: 73,
+        volumeId: 1,
+        chapterId: 1,
+        title: 'Volume One',
+        author: null,
+        series: 'Archive Series',
+        pages: 100,
+        pagesRead: 100,
+        lastReadAt: '2026-04-04T00:00:00.000Z',
+      };
+      const remoteVol2NullAuthor: BookRecord = {
+        ...downloadedInProgress,
+        id: 'server:73:2',
+        seriesId: 73,
+        volumeId: 2,
+        chapterId: 2,
+        title: 'Volume Two',
+        author: null,
+        series: 'Archive Series',
+        pages: 120,
+        pagesRead: 0,
+        lastReadAt: null,
+        downloadPath: null,
+        downloadStatus: 'none',
+      };
+      await reconcileBooks(server.id, [completedVol1, remoteVol2NullAuthor]);
+      networkGetStatus.mockResolvedValue({ connected: true, connectionType: 'wifi' });
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify([]), { status: 500 })),
+      );
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn.disabled).toBe(false);
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading · Next volume',
+        '· Download to resume',
+        'Volume Two',
+        'Unknown author',
+        'Archive Series',
+        '0%',
+      ]);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+
+      // 5. Offline-unavailable next-volume (disabled): native visible name and no aria-describedby
+      networkGetStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      await mountLibrary();
+      continueBtn = target.querySelector<HTMLButtonElement>('[data-continue-reading]')!;
+      expect(continueBtn.disabled).toBe(true);
+      assertVisibleLabelInName(continueBtn, [
+        'Continue reading · Next volume',
+        '· Unavailable offline',
+        'Volume Two',
+        'Unknown author',
+        'Archive Series',
+        '0%',
+      ]);
+      expect(continueBtn.hasAttribute('aria-describedby')).toBe(false);
+      expect(target.querySelector('#continue-reading-status')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      networkGetStatus.mockResolvedValue({ connected: false, connectionType: 'none' });
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
+    }
   });
 });

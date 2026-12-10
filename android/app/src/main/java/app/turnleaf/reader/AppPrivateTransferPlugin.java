@@ -353,15 +353,12 @@ public class AppPrivateTransferPlugin extends Plugin {
             CODE_INVALID_PARAMETERS,
             "Document picker did not return a content URI."
         ),
-        MARKDOWN_REQUIRED(CODE_INVALID_PARAMETERS, "Markdown content is required."),
         MARKDOWN_TOO_LARGE(CODE_INVALID_PARAMETERS, "Markdown export exceeds maximum size."),
-        JSON_REQUIRED(CODE_INVALID_PARAMETERS, "JSON content is required."),
         JSON_TOO_LARGE(CODE_INVALID_PARAMETERS, "JSON export exceeds maximum size."),
         JSON_IMPORT_TOO_LARGE(
             CODE_INVALID_PARAMETERS,
             "Selected JSON backup exceeds the 5 MiB limit."
         ),
-        TEXT_REQUIRED(CODE_INVALID_PARAMETERS, "Text content is required."),
         TEXT_TOO_LARGE(CODE_INVALID_PARAMETERS, "Text export exceeds maximum size."),
         TARGET_MUST_BE_PRIVATE(
             CODE_PERMISSION_DENIED,
@@ -1490,14 +1487,6 @@ public class AppPrivateTransferPlugin extends Plugin {
         return ExportDocumentFormat.MARKDOWN;
     }
 
-    static String sanitizeMarkdownFileName(String rawFileName) {
-        return sanitizeExportFileName(rawFileName, ExportDocumentFormat.MARKDOWN);
-    }
-
-    static String sanitizeTextFileName(String rawFileName) {
-        return sanitizeExportFileName(rawFileName, ExportDocumentFormat.TEXT);
-    }
-
     static String sanitizeExportFileName(String rawFileName, ExportDocumentFormat format) {
         ExportDocumentFormat targetFormat =
             format != null ? format : ExportDocumentFormat.MARKDOWN;
@@ -1550,99 +1539,6 @@ public class AppPrivateTransferPlugin extends Plugin {
     private static String truncateCodePointsSafe(String value, int maxCodePoints) {
         if (value.codePointCount(0, value.length()) <= maxCodePoints) return value;
         return value.substring(0, value.offsetByCodePoints(0, maxCodePoints));
-    }
-
-    static ExportOutcome completeMarkdownExport(
-        int resultCode,
-        String uriScheme,
-        String requestedFileName,
-        String content,
-        StreamSupplier outputOpener
-    ) throws TransferException {
-        return completeDocumentExport(
-            resultCode,
-            uriScheme,
-            requestedFileName,
-            ExportDocumentFormat.MARKDOWN,
-            content,
-            outputOpener
-        );
-    }
-
-    static ExportOutcome completeTextExport(
-        int resultCode,
-        String uriScheme,
-        String requestedFileName,
-        String content,
-        StreamSupplier outputOpener
-    ) throws TransferException {
-        return completeDocumentExport(
-            resultCode,
-            uriScheme,
-            requestedFileName,
-            ExportDocumentFormat.TEXT,
-            content,
-            outputOpener
-        );
-    }
-
-    static ExportOutcome completeDocumentExport(
-        int resultCode,
-        String uriScheme,
-        String requestedFileName,
-        ExportDocumentFormat format,
-        String content,
-        StreamSupplier outputOpener
-    ) throws TransferException {
-        ExportDocumentFormat targetFormat =
-            format != null ? format : ExportDocumentFormat.MARKDOWN;
-        TransferFailure requiredFailure = TransferFailure.MARKDOWN_REQUIRED;
-        TransferFailure tooLargeFailure = TransferFailure.MARKDOWN_TOO_LARGE;
-        TransferFailure writeFailure = TransferFailure.WRITE_DOCUMENT_FAILED;
-        if (targetFormat == ExportDocumentFormat.JSON) {
-            requiredFailure = TransferFailure.JSON_REQUIRED;
-            tooLargeFailure = TransferFailure.JSON_TOO_LARGE;
-            writeFailure = TransferFailure.WRITE_JSON_DOCUMENT_FAILED;
-        } else if (targetFormat == ExportDocumentFormat.TEXT) {
-            requiredFailure = TransferFailure.TEXT_REQUIRED;
-            tooLargeFailure = TransferFailure.TEXT_TOO_LARGE;
-            writeFailure = TransferFailure.WRITE_TEXT_DOCUMENT_FAILED;
-        }
-        if (resultCode == Activity.RESULT_CANCELED) {
-            return new ExportOutcome(false, null);
-        }
-        if (resultCode != Activity.RESULT_OK) {
-            throw new TransferException(TransferFailure.PICKER_FAILED);
-        }
-        if (uriScheme == null || !"content".equalsIgnoreCase(uriScheme)) {
-            throw new TransferException(TransferFailure.NON_CONTENT_URI);
-        }
-        if (content == null) {
-            throw new TransferException(requiredFailure);
-        }
-        byte[] utf8 = content.getBytes(StandardCharsets.UTF_8);
-        if (utf8.length > MAX_MARKDOWN_BYTES) {
-            throw new TransferException(tooLargeFailure);
-        }
-        if (outputOpener == null) {
-            throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
-        }
-        try (OutputStream stream = outputOpener.open()) {
-            if (stream == null) {
-                throw new TransferException(TransferFailure.OPEN_DOCUMENT_FAILED);
-            }
-            for (int offset = 0; offset < utf8.length; offset += MARKDOWN_WRITE_CHUNK_BYTES) {
-                int length = Math.min(MARKDOWN_WRITE_CHUNK_BYTES, utf8.length - offset);
-                stream.write(utf8, offset, length);
-            }
-            stream.flush();
-        } catch (IOException error) {
-            if (isStorageFullError(error)) {
-                throw new TransferException(TransferFailure.STORAGE_FULL);
-            }
-            throw new TransferException(writeFailure);
-        }
-        return new ExportOutcome(true, sanitizeExportFileName(requestedFileName, targetFormat));
     }
 
     static void pruneStaleExportSpools(File cacheDir, long nowMs, PosixFileOps posixOps) {
@@ -2552,10 +2448,6 @@ public class AppPrivateTransferPlugin extends Plugin {
             throw new TransferException(failure, status, null);
         }
         return destination;
-    }
-
-    static String originKey(ValidatedHttpUrl url) {
-        return url.originKey;
     }
 
     static boolean hasSensitiveAuthQuery(ValidatedHttpUrl url) {
