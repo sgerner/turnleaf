@@ -4,6 +4,8 @@
 
 - refactor(database): extract shared staged reconciliation helper
 
+- feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
+
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds
 
 - feat: expand multi-conflict banner and add card review actions
