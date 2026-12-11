@@ -3857,6 +3857,61 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       kavitaVersion: null,
     });
     expect(diagnosticsText).toContain('download-storage');
+
+    // Storage-full failure banner exposes Manage storage, Retry download, and Dismiss actions.
+    const failureBanner = target.querySelector<HTMLElement>('[data-banner="download-failure"]');
+    expect(failureBanner).toBeTruthy();
+    const manageStorageBtn = findButton(failureBanner!, 'Manage storage');
+    expect(manageStorageBtn).toBeTruthy();
+    expect(findButton(failureBanner!, 'Retry download')).toBeTruthy();
+    expect(findButton(failureBanner!, 'Dismiss')).toBeTruthy();
+
+    // Activating Manage storage opens Settings scrolled and focused on #library-settings-storage-title.
+    const scrollIntoViewSpy = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      manageStorageBtn!.focus();
+      manageStorageBtn!.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        const storageHeading = target.querySelector<HTMLElement>('#library-settings-storage-title');
+        expect(storageHeading).toBeTruthy();
+        expect(scrollIntoViewSpy).toHaveBeenCalled();
+        expect(document.activeElement).toBe(storageHeading);
+      });
+
+      const closeSettingsBtn = target.querySelector<HTMLButtonElement>(
+        'button[aria-label="Close settings"]',
+      );
+      expect(closeSettingsBtn).toBeTruthy();
+      closeSettingsBtn!.click();
+      flushSync();
+
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(manageStorageBtn);
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // Non-storage failure does not render Manage storage.
+    vi.mocked(AppPrivateTransfer.downloadFile).mockRejectedValueOnce({
+      code: 'OS-PLUG-FLTR-0011',
+      message: 'Could not write private target file.',
+    });
+    const retryBtn = findButton(failureBanner!, 'Retry download');
+    retryBtn!.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      const updatedBanner = target.querySelector<HTMLElement>('[data-banner="download-failure"]');
+      expect(updatedBanner?.textContent).toContain('The file transfer failed.');
+      expect(findButton(updatedBanner!, 'Manage storage')).toBeNull();
+      expect(findButton(updatedBanner!, 'Retry download')).toBeTruthy();
+      expect(findButton(updatedBanner!, 'Dismiss')).toBeTruthy();
+    });
   });
 
   it('displays persisted book sizes on cards, list rows, and BookActions, sorts by File size, and reports Downloaded storage, Cover cache, and Total local storage in Settings', async () => {

@@ -1421,6 +1421,7 @@
   });
   let downloadFailureBook = $state<BookRecord | null>(null);
   let downloadFailureMessage = $state('');
+  let downloadFailureStorageFull = $state(false);
   const activeDownloadBook = $derived(books.find((book) => book.id === downloadingBookId));
   let failedDownloadCleanupPath = $state<string | null>(null);
   let downloadNeedsRefresh = $state(false);
@@ -4822,6 +4823,7 @@
     actionMenuError = '';
     if (!deletingServer) libraryConfirm = null;
     downloadFailureBook = null;
+    downloadFailureStorageFull = false;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
     if (localEpubFiles !== null) {
@@ -6884,6 +6886,7 @@
       downloadNeedsRefresh = false;
       if (refreshedFailure?.downloadPath) {
         downloadFailureBook = null;
+        downloadFailureStorageFull = false;
         message = t('library.msg.bookReadyOffline', { title: refreshedFailure.title });
       } else {
         if (refreshedFailure) {
@@ -7675,6 +7678,7 @@
     downloadCardCancellable = !reading;
     downloadCommitting = false;
     downloadFailureBook = null;
+    downloadFailureStorageFull = false;
     failedDownloadCleanupPath = null;
     downloadNeedsRefresh = false;
     const downloadingMessage = t('library.msg.downloadingBook', { title: book.title });
@@ -8342,6 +8346,7 @@
         return null;
       }
 
+      let storageFullFailure = false;
       if (error instanceof EpubTransferError) {
         status = error.status;
         detail = error.storageFull
@@ -8355,6 +8360,7 @@
           markKavitaUnreachable();
         }
         if (error.storageFull) {
+          storageFullFailure = true;
           message = t('library.msg.downloadStorageFull');
         } else if (error.invalidUrl) {
           message = t('library.msg.downloadInvalidUrl');
@@ -8409,14 +8415,17 @@
         message = t('library.msg.downloadSaveFailed');
       }
       if (cleanupFailed) {
+        storageFullFailure = false;
         detail = 'download-storage-cleanup';
         message = t('library.msg.downloadCleanupFailed');
       } else if (downloadNeedsRefresh) {
+        storageFullFailure = false;
         detail = 'download-status-unconfirmed';
         message = t('library.msg.downloadStatusUnconfirmed');
       }
       recordDiagnostic({ category: 'download', endpoint: EPUB_DOWNLOAD_ENDPOINT, status, detail });
       message += ` ${t('library.msg.openSettingsForDiagnostics')}`;
+      downloadFailureStorageFull = storageFullFailure;
       downloadFailureMessage = message;
       message = '';
       downloadFailureBook = book;
@@ -11452,13 +11461,25 @@
     }
   }
 
-  function openSettings(): void {
+  function openSettings(focusTargetSelector?: string, opener?: HTMLElement | null): void {
     settingsSequence += 1;
     restoredExportError = '';
-    const active = activeElement();
+    const active = opener ?? activeElement();
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
     void refreshCoverCacheStorageBytes();
+    if (focusTargetSelector) {
+      focusModal(
+        () => settingsDialog,
+        (container) => {
+          const target = container.querySelector<HTMLElement>(focusTargetSelector);
+          if (!target) return null;
+          target.scrollIntoView?.({ block: 'start' });
+          return target;
+        },
+      );
+      return;
+    }
     focusModal(() => settingsDialog);
   }
 
@@ -14445,7 +14466,7 @@
             bind:this={settingsTriggerButton}
             class="btn btn-sm preset-tonal-surface h-11 w-11 !p-0"
             type="button"
-            onclick={openSettings}
+            onclick={() => openSettings()}
             aria-label={t('library.openSettingsAriaLabel')}
             title={t('library.settingsTitle')}
           >
@@ -15057,7 +15078,7 @@
           <button
             type="button"
             class="btn btn-sm min-h-11 preset-tonal-primary"
-            onclick={onEnterSavedCredential ?? openSettings}
+            onclick={() => (onEnterSavedCredential ? onEnterSavedCredential() : openSettings())}
           >
             {t('app.enterAuthKey')}
           </button>
@@ -15078,12 +15099,14 @@
       {/if}
       {#if downloadFailureBook}
         <div
-          class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3"
+          class="alert preset-tonal-surface mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl p-3.5"
           data-banner="download-failure"
           role="alert"
           transition:motionFade
         >
-          <p class="min-w-0 flex-1">{downloadFailureMessage}</p>
+          <p class="min-w-[min(100%,16rem)] flex-1 break-words [overflow-wrap:anywhere]">
+            {downloadFailureMessage}
+          </p>
           {#if failedDownloadCleanupPath}
             <button
               class="btn btn-sm preset-tonal-surface h-11 shrink-0"
@@ -15103,24 +15126,39 @@
               {t('library.refreshLibraryButton')}
             </button>
           {:else}
-            <button
-              class="btn btn-sm preset-tonal-surface h-11 shrink-0"
-              type="button"
-              onclick={() => void download(downloadFailureBook!)}
-              disabled={Boolean(downloadingBookId) ||
-                offline ||
-                serverTransferBlocked ||
-                downloadFailureBook.remoteAvailable === false}
-            >
-              {t('library.retryDownload')}
-            </button>
-            <button
-              class="btn btn-sm preset-tonal-surface h-11 shrink-0"
-              type="button"
-              onclick={() => (downloadFailureBook = null)}
-            >
-              {t('common.dismiss')}
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              {#if downloadFailureStorageFull}
+                <button
+                  class="btn btn-sm btn-multiline preset-filled-primary-700-300 min-h-11 shrink-0"
+                  type="button"
+                  onclick={(event) =>
+                    openSettings('#library-settings-storage-title', event.currentTarget)}
+                >
+                  {t('library.manageStorage')}
+                </button>
+              {/if}
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 shrink-0"
+                type="button"
+                onclick={() => void download(downloadFailureBook!)}
+                disabled={Boolean(downloadingBookId) ||
+                  offline ||
+                  serverTransferBlocked ||
+                  downloadFailureBook.remoteAvailable === false}
+              >
+                {t('library.retryDownload')}
+              </button>
+              <button
+                class="btn btn-sm preset-tonal-surface h-11 shrink-0"
+                type="button"
+                onclick={() => {
+                  downloadFailureBook = null;
+                  downloadFailureStorageFull = false;
+                }}
+              >
+                {t('common.dismiss')}
+              </button>
+            </div>
           {/if}
         </div>
       {/if}
@@ -16877,7 +16915,8 @@
     <section class="mt-7 min-w-0" aria-labelledby="library-settings-storage-title">
       <h3
         id="library-settings-storage-title"
-        class="break-words text-lg font-medium [overflow-wrap:anywhere]"
+        tabindex="-1"
+        class="break-words text-lg font-medium [overflow-wrap:anywhere] focus:outline-none"
       >
         {t('settings.storageTitle')}
       </h3>

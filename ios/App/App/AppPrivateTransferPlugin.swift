@@ -119,6 +119,45 @@ public final class AppPrivateTransferPlugin: CAPPlugin, CAPBridgedPlugin {
 }
 
 private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let storageFullErrorCode = "OS-PLUG-FLTR-0012"
+    private static let storageFullErrorMessage = "Insufficient storage space on device."
+
+    private static func isStorageFullErrno(_ code: Int32) -> Bool {
+        code == ENOSPC || code == EDQUOT
+    }
+
+    private static func isStorageFullError(_ error: Error) -> Bool {
+        var cursor: Error? = error
+        var depth = 0
+        while let current = cursor, depth < 8 {
+            if let posix = current as? POSIXError,
+               posix.code == .ENOSPC || posix.code == .EDQUOT
+            {
+                return true
+            }
+            if let cocoa = current as? CocoaError,
+               cocoa.code == .fileWriteOutOfSpace
+            {
+                return true
+            }
+            let nsError = current as NSError
+            if nsError.domain == NSPOSIXErrorDomain,
+               let posixErrno = Int32(exactly: nsError.code),
+               isStorageFullErrno(posixErrno)
+            {
+                return true
+            }
+            if nsError.domain == NSCocoaErrorDomain,
+               nsError.code == CocoaError.Code.fileWriteOutOfSpace.rawValue
+            {
+                return true
+            }
+            cursor = nsError.userInfo[NSUnderlyingErrorKey] as? Error
+            depth += 1
+        }
+        return false
+    }
+
     private let call: CAPPluginCall
     private let url: URL
     private let targetURL: URL
@@ -237,6 +276,10 @@ private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @u
                 mode_t(0o600)
             )
             guard descriptor >= 0 else {
+                let openErrno = errno
+                if Self.isStorageFullErrno(openErrno) {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(openErrno))
+                }
                 throw CocoaError(.fileWriteUnknown)
             }
             file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -245,7 +288,11 @@ private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @u
             completionHandler(.allow)
         } catch {
             completionHandler(.cancel)
-            finish(message: "Could not open private target file safely.", code: "OS-PLUG-FLTR-0006")
+            if Self.isStorageFullError(error) {
+                finish(message: Self.storageFullErrorMessage, code: Self.storageFullErrorCode)
+            } else {
+                finish(message: "Could not open private target file safely.", code: "OS-PLUG-FLTR-0006")
+            }
         }
     }
 
@@ -263,7 +310,11 @@ private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @u
             bytesWritten += chunkLength
             reportProgress(url: dataTask.originalRequest?.url?.absoluteString ?? url.absoluteString)
         } catch {
-            finish(message: "Could not write private target file.", code: "OS-PLUG-FLTR-0011")
+            if Self.isStorageFullError(error) {
+                finish(message: Self.storageFullErrorMessage, code: Self.storageFullErrorCode)
+            } else {
+                finish(message: "Could not write private target file.", code: "OS-PLUG-FLTR-0011")
+            }
             task?.cancel()
         }
     }
@@ -287,7 +338,11 @@ private final class BoundedPrivateDownload: NSObject, URLSessionDataDelegate, @u
             onFinish(self)
             session.finishTasksAndInvalidate()
         } catch {
-            finish(message: "Could not write private target file.", code: "OS-PLUG-FLTR-0011")
+            if Self.isStorageFullError(error) {
+                finish(message: Self.storageFullErrorMessage, code: Self.storageFullErrorCode)
+            } else {
+                finish(message: "Could not write private target file.", code: "OS-PLUG-FLTR-0011")
+            }
         }
     }
 

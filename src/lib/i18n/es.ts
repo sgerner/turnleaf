@@ -366,6 +366,7 @@ export const es: PartialMessages = {
   'library.openOffline': 'Abrir sin conexión',
   'library.downloadProgressFallback': 'Progreso de descarga del libro',
   'library.cleaningUp': 'Limpiando…',
+  'library.manageStorage': 'Gestionar almacenamiento',
   'library.retryCleanup': 'Reintentar limpieza',
   'library.retryDownload': 'Reintentar descarga',
   'library.syncFailedOne': '{count} actualización de progreso falló y sigue en cola.',

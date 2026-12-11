@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- fix(downloads): isolate sibling failures and wrap chunked storage errors
+- test(android): exercise download sibling failures and SAF picker return
+- fix: classify storage-full errors, isolate CBZ siblings, and link to Storage settings
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup

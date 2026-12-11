@@ -4108,7 +4108,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     expect(attemptedPaths.some((p) => p.includes(sibling1Id))).toBe(true);
     expect(attemptedPaths.some((p) => p.includes(sibling2Id))).toBe(false);
     expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
-      'detail=download-storage',
+      'detail=download-sibling-storage-full',
     );
   });
 
@@ -4228,7 +4228,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       [`books/${primaryId}.epub`, `books/${sibling2Id}.epub`].sort(),
     );
     expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
-      'detail=download-transfer',
+      'detail=download-sibling-skipped',
     );
   });
 
@@ -4381,7 +4381,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
       ].sort(),
     );
     expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
-      'detail=download-transfer',
+      'detail=download-sibling-skipped',
     );
 
     // Case 2: ENOSPC rename failure on sibling 2 preserves primary + sibling 1, stops sibling 3 rename, and cleans up partials
@@ -4398,7 +4398,7 @@ describe('local EPUB directory listing and bulk cleanup', () => {
     );
     expect(enospcCase.renameTargets.some((t) => t.includes(enospcCase.sibling3Id))).toBe(false);
     expect(exportDiagnostics({ appVersion: 'test', platform: 'android' })).toContain(
-      'detail=download-storage',
+      'detail=download-sibling-storage-full',
     );
   });
 });
