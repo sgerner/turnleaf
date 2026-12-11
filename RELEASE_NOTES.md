@@ -4,6 +4,8 @@
 
 - feat(reader): add cross-platform CSS screen dimming overlay in appearance sheet
 
+- feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
+
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds
 
 - feat: expand multi-conflict banner and add card review actions
