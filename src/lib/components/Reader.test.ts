@@ -9196,4 +9196,146 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       vi.useRealTimers();
     }
   });
+
+  it('configures tap-zone presets, updates assistive nav and margin taps, and hides the control in scroll mode', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:tap-zones-ui',
+        bookId: 'book-tap-zones-ui',
+        title: 'Tap Zones Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 800));
+    vi.spyOn(viewportEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(60, 0, 280, 800));
+
+    // Open Reading appearance dialog
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+
+    const getAppearancePanel = () => target.querySelector<HTMLElement>('#reader-appearance')!;
+    const findSelectByLabel = (text: string) =>
+      [...getAppearancePanel().querySelectorAll<HTMLLabelElement>('label')]
+        .find((label) => label.textContent?.includes(text))
+        ?.querySelector<HTMLSelectElement>('select') ?? null;
+
+    const tapZonesSelect = findSelectByLabel('Tap zones');
+    expect(tapZonesSelect).not.toBeNull();
+    expect(tapZonesSelect?.value).toBe('right-handed');
+    const rightHandedPreview = getAppearancePanel().querySelector(
+      '[data-tap-zones-preview="right-handed"]',
+    );
+    expect(rightHandedPreview).not.toBeNull();
+    expect(rightHandedPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
+    );
+    expect(rightHandedPreview?.textContent).toContain('Previous');
+    expect(rightHandedPreview?.textContent).toContain('Menu');
+    expect(rightHandedPreview?.textContent).toContain('Next');
+
+    // Switch to Left-handed and verify preview, nav buttons, and margin taps
+    tapZonesSelect!.value = 'left-handed';
+    tapZonesSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    const leftHandedPreview = getAppearancePanel().querySelector(
+      '[data-tap-zones-preview="left-handed"]',
+    );
+    expect(leftHandedPreview).not.toBeNull();
+    expect(leftHandedPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
+    );
+    const tapNav = target.querySelector<HTMLElement>('nav.tap-zones')!;
+    expect(tapNav.dataset.tapZones).toBe('left-handed');
+    let tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Next page');
+    expect(tapButtons[0]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowRight ArrowDown PageDown Space',
+    );
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[2]?.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowLeft ArrowUp PageUp Shift+Space',
+    );
+
+    // Close dialog and test margin clicks in left-handed mode (left margin -> next, right margin -> previous)
+    getAppearancePanel()
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    flushSync();
+
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 400, bubbles: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(1));
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 380, clientY: 400, bubbles: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(1));
+
+    // Reopen dialog, switch to Top and bottom
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const topBottomSelect = findSelectByLabel('Tap zones')!;
+    topBottomSelect.value = 'top-bottom';
+    topBottomSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(tapNav.dataset.tapZones).toBe('top-bottom');
+    expect(
+      getAppearancePanel().querySelector('[data-tap-zones-preview="top-bottom"]'),
+    ).not.toBeNull();
+    tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Next page');
+
+    // Switch to Swipe only (disabled): only controls toggle button renders in nav
+    topBottomSelect.value = 'disabled';
+    topBottomSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(tapNav.dataset.tapZones).toBe('disabled');
+    expect(
+      getAppearancePanel().querySelector('[data-tap-zones-preview="disabled"]'),
+    ).not.toBeNull();
+    tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons).toHaveLength(1);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Hide reading controls');
+
+    // Close dialog and confirm margin tap toggles controls instead of turning pages
+    getAppearancePanel()
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    flushSync();
+    nextSessionMock.mockClear();
+    previousSessionMock.mockClear();
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 400, bubbles: true }));
+    flushSync();
+    expect(nextSessionMock).not.toHaveBeenCalled();
+    expect(previousSessionMock).not.toHaveBeenCalled();
+    expect(tapNav.querySelector('button')?.getAttribute('aria-label')).toBe(
+      'Show reading controls',
+    );
+
+    // Reopen controls & appearance, switch to Continuous scroll, and verify Tap zones control & preview are hidden
+    tapNav.querySelector('button')!.click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const modeSelect = findSelectByLabel('Reading mode')!;
+    modeSelect.value = 'scrolled';
+    modeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    expect(findSelectByLabel('Tap zones')).toBeNull();
+    expect(getAppearancePanel().querySelector('[data-tap-zones-preview]')).toBeNull();
+  });
 });

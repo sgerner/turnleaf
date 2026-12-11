@@ -95,6 +95,7 @@ export const es: PartialMessages = {
   'common.dismiss': 'Descartar',
   'common.retry': 'Reintentar',
   'common.back': 'Volver',
+  'common.system': 'Sistema',
   'common.light': 'Claro',
   'common.dark': 'Oscuro',
   'common.eink': 'Tinta electrónica',
@@ -786,6 +787,21 @@ export const es: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automático',
   'reader.appearance.columnsSingle': 'Una columna',
   'reader.appearance.columnsTwo': 'Dos columnas',
+  'reader.appearance.tapZones': 'Zonas táctiles',
+  'reader.appearance.tapZonesRightHanded': 'Diestro',
+  'reader.appearance.tapZonesLeftHanded': 'Zurdo',
+  'reader.appearance.tapZonesTopBottom': 'Arriba y abajo',
+  'reader.appearance.tapZonesDisabled': 'Solo deslizar',
+  'reader.tapZones.menu': 'Menú',
+  'reader.tapZones.swipeHint': 'Desliza para pasar página',
+  'reader.tapZones.nextRight':
+    'Vista previa de zonas táctiles: izquierda para Anterior, centro superior para Menú, derecha y centro inferior para Siguiente',
+  'reader.tapZones.nextLeft':
+    'Vista previa de zonas táctiles: izquierda y centro inferior para Siguiente, centro superior para Menú, derecha para Anterior',
+  'reader.tapZones.topBottom':
+    'Vista previa de zonas táctiles: arriba para Anterior, centro para Menú, abajo para Siguiente',
+  'reader.tapZones.disabled':
+    'Vista previa de zonas táctiles: toca en cualquier lugar para Menú, desliza para pasar página',
   'reader.appearance.publisherStyles': 'Respetar formato editorial',
   'reader.appearance.hyphenation': 'Separación silábica',
   'reader.appearance.progressBar': 'Barra de progreso',
@@ -1042,4 +1058,23 @@ export const es: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} descargas',
   'continuity.detail.pendingSyncOne': '{count} sincronización pendiente',
   'continuity.detail.pendingSyncOther': '{count} sincronizaciones pendientes',
+  'notesBackup.scopeHeading': 'Incluir en copia y restauración',
+  'notesBackup.scopeNotesLabel': 'Notas de lectura y progreso',
+  'notesBackup.scopeNotesHint': 'Marcadores, resaltados, anotaciones y posiciones',
+  'notesBackup.scopePreferencesLabel': 'Preferencias del lector y de la app',
+  'notesBackup.scopePreferencesHint':
+    'Tipografía y ajustes de hardware, tema, idioma, vista de biblioteca',
+  'notesBackup.restoredPreferencesOnly':
+    'Se restauraron los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    'Se restauró {count} libro, los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    'Se restauraron {count} libros, los ajustes del lector y las preferencias de la app.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    'Se restauró {count} libro, los ajustes del lector y las preferencias de la app ({skipped} sin sincronizar omitidos).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    'Se restauraron {count} libros, los ajustes del lector y las preferencias de la app ({skipped} sin sincronizar omitidos).',
+  'notesBackup.summaryPreferencesIncluded':
+    'Ajustes del lector y preferencias de la app restaurados.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Preferencias del lector y de la app restauradas',
 };

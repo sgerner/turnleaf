@@ -29,6 +29,7 @@ export const multiEpubSeriesTitle = 'Multi-EPUB Collected Editions';
 export const multiEpubChapterTitle = 'Multi-EPUB Omnibus';
 export const multiEpubPrimaryFileName = 'Volume-01.epub';
 export const multiEpubSiblingFileName = 'Volume-02.epub';
+export const EXPECTED_BACKUP_VERSION = 5;
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -2068,7 +2069,7 @@ async function run() {
       }
       return true;
     })()`);
-    await waitFor('copy real v4 JSON backup before offline restore check', () =>
+    await waitFor('copy real v5 JSON backup before offline restore check', () =>
       web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
@@ -2078,7 +2079,7 @@ async function run() {
       })()`),
     );
     const capturedBackupJson = await waitFor(
-      'captured v4 backup JSON from Copy JSON backup',
+      'captured v5 backup JSON from Copy JSON backup',
       async () => {
         const value = await web.evaluate('window.__turnleafCapturedBackupJson');
         return typeof value === 'string' && value.length > 0 ? value : false;
@@ -2098,9 +2099,9 @@ async function run() {
       : null;
     // No page has been turned yet, so the backup holds the bookmark but no readingState; one is
     // added below from the Chapter 1 bookmark.
-    if (capturedBackup?.version !== 4 || !primaryBackupBook?.bookId) {
+    if (capturedBackup?.version !== EXPECTED_BACKUP_VERSION || !primaryBackupBook?.bookId) {
       throw new Error(
-        `Expected v4 backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
+        `Expected v${EXPECTED_BACKUP_VERSION} backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
       );
     }
     await waitFor('close settings before offline backup restore check', () =>
@@ -2110,7 +2111,7 @@ async function run() {
       web.evaluate("!document.querySelector('#library-settings-title')"),
     );
 
-    // Go offline, queue a real offline page turn in sync_queue, restore a newer v4 backup over it,
+    // Go offline, queue a real offline page turn in sync_queue, restore a newer v5 backup over it,
     // and verify reconnect sync sends zero stale uploads and preserves the restored position.
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
@@ -2263,7 +2264,7 @@ async function run() {
     });
     if (fixture.uploads.length !== uploadsBeforeBackupRestore) {
       throw new Error(
-        `Expected zero stale progress uploads after restoring a newer v4 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
+        `Expected zero stale progress uploads after restoring a newer v5 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
       );
     }
     const postReconnectStateRes = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({

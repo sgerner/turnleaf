@@ -87,6 +87,7 @@ export const hi: PartialMessages = {
   'common.dismiss': 'बंद करें',
   'common.retry': 'पुनः प्रयास करें',
   'common.back': 'वापस',
+  'common.system': 'सिस्टम',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
   'common.eink': 'ई-इंक',
@@ -749,6 +750,20 @@ export const hi: PartialMessages = {
   'reader.appearance.columnsAuto': 'स्वचालित',
   'reader.appearance.columnsSingle': 'एक कॉलम',
   'reader.appearance.columnsTwo': 'दो कॉलम',
+  'reader.appearance.tapZones': 'टैप क्षेत्र',
+  'reader.appearance.tapZonesRightHanded': 'दायाँ हाथ',
+  'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
+  'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
+  'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
+  'reader.tapZones.menu': 'मेनू',
+  'reader.tapZones.swipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
+  'reader.tapZones.nextRight':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए बाईं ओर, मेनू के लिए ऊपर बीच में, अगले पृष्ठ के लिए दाईं ओर और नीचे बीच में',
+  'reader.tapZones.nextLeft':
+    'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर और नीचे बीच में, मेनू के लिए ऊपर बीच में, पिछले पृष्ठ के लिए दाईं ओर',
+  'reader.tapZones.topBottom':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए ऊपर, मेनू के लिए बीच में, अगले पृष्ठ के लिए नीचे',
+  'reader.tapZones.disabled': 'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',
@@ -997,4 +1012,20 @@ export const hi: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} डाउनलोड्स',
   'continuity.detail.pendingSyncOne': '{count} लंबित सिंक',
   'continuity.detail.pendingSyncOther': '{count} लंबित सिंक अपडेट',
+  'notesBackup.scopeHeading': 'बैकअप और पुनर्स्थापना में शामिल करें',
+  'notesBackup.scopeNotesLabel': 'पठन नोट्स और प्रगति',
+  'notesBackup.scopeNotesHint': 'बुकमार्क, हाइलाइट, टिप्पणियां और स्थितियां',
+  'notesBackup.scopePreferencesLabel': 'रीडर और ऐप प्राथमिकताएं',
+  'notesBackup.scopePreferencesHint': 'टाइपोग्राफी और हार्डवेयर सेटिंग्स, थीम, भाषा, लाइब्रेरी दृश्य',
+  'notesBackup.restoredPreferencesOnly': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.summaryPreferencesIncluded': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित।',
+  'notesBackup.summaryPreferencesOnlyHeading': 'रीडर और ऐप प्राथमिकताएं पुनर्स्थापित',
 };
