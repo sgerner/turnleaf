@@ -1770,6 +1770,162 @@ describe('Library filter preference persistence', () => {
     }
   });
 
+  it('filters by Genre and Tag with cross-faceting, removable chips, search indexing, and book action pivot chips offline', async () => {
+    const sciFiBook: BookRecord = {
+      ...downloadedInProgress,
+      id: 'server:10:1',
+      seriesId: 10,
+      volumeId: 10,
+      chapterId: 1,
+      title: 'Hyperion',
+      author: 'Dan Simmons',
+      series: 'Hyperion Cantos',
+      genres: ['Sci-Fi', 'Adventure'],
+      tags: ['Space Opera', 'Hugo Winner'],
+      taxonomySynced: true,
+    };
+    const fantasyBook: BookRecord = {
+      ...remoteUnread,
+      id: 'server:20:2',
+      seriesId: 20,
+      volumeId: 20,
+      chapterId: 2,
+      title: 'The Name of the Wind',
+      author: 'Patrick Rothfuss',
+      series: 'Kingkiller Chronicle',
+      genres: ['Fantasy'],
+      tags: ['Magic'],
+      taxonomySynced: true,
+    };
+    const sciFiClassicBook: BookRecord = {
+      ...downloadedCompleted,
+      id: 'server:30:3',
+      seriesId: 30,
+      volumeId: 30,
+      chapterId: 3,
+      title: 'Dune',
+      author: 'Frank Herbert',
+      series: 'Dune Chronicles',
+      pages: 400,
+      pagesRead: 50,
+      genres: ['Sci-Fi'],
+      tags: ['Desert', 'Hugo Winner'],
+      taxonomySynced: true,
+    };
+
+    await reconcileBooks(server.id, [sciFiBook, fantasyBook, sciFiClassicBook]);
+    await mountLibrary();
+
+    const visibleIds = () =>
+      [...target.querySelectorAll('article[data-book-id]')].map((el) =>
+        el.getAttribute('data-book-id'),
+      );
+
+    expect(visibleIds()).toEqual(['server:1:1', 'server:30:3', 'server:10:1', 'server:20:2']);
+
+    // Search bar matches books by genre and tag names
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    flushSync(() => {
+      searchInput.value = 'Space Opera';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(visibleIds()).toEqual(['server:10:1']);
+
+    flushSync(() => {
+      searchInput.value = 'Fantasy';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(visibleIds()).toEqual(['server:20:2']);
+
+    flushSync(() => {
+      searchInput.value = '';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(visibleIds()).toEqual(['server:1:1', 'server:30:3', 'server:10:1', 'server:20:2']);
+
+    // Open More filters and verify Genre and Tag comboboxes cross-facet
+    const filterToggle = target.querySelector<HTMLButtonElement>(
+      'button[aria-controls="library-filter-panel"]',
+    )!;
+    flushSync(() => filterToggle.click());
+
+    const genreInput = target.querySelector<HTMLInputElement>('#library-genre-filter')!;
+    const tagInput = target.querySelector<HTMLInputElement>('#library-tag-filter')!;
+    expect(genreInput).not.toBeNull();
+    expect(tagInput).not.toBeNull();
+
+    // Select Genre: Sci-Fi -> filters grid and narrows Tag options to Sci-Fi tags only
+    flushSync(() => genreInput.click());
+    const sciFiOption = [
+      ...target.querySelectorAll<HTMLElement>('#library-genre-filter-listbox [role="option"]'),
+    ].find((el) => el.textContent?.trim() === 'Sci-Fi');
+    expect(sciFiOption).toBeDefined();
+    flushSync(() => sciFiOption!.click());
+
+    expect(visibleIds()).toEqual(['server:30:3', 'server:10:1']);
+    expect(
+      target.querySelector<HTMLButtonElement>('[data-filter-chip="genre"]')?.textContent,
+    ).toContain('Genre: Sci-Fi');
+
+    // Tag combobox only offers tags from Sci-Fi books (excludes 'Magic')
+    flushSync(() => tagInput.click());
+    const tagOptions = [
+      ...target.querySelectorAll<HTMLElement>('#library-tag-filter-listbox [role="option"]'),
+    ].map((el) => el.textContent?.trim());
+    expect(tagOptions).toContain('Space Opera');
+    expect(tagOptions).toContain('Desert');
+    expect(tagOptions).not.toContain('Magic');
+
+    // Select Tag: Space Opera -> narrows to Hyperion and shows both active chips
+    const spaceOperaOption = [
+      ...target.querySelectorAll<HTMLElement>('#library-tag-filter-listbox [role="option"]'),
+    ].find((el) => el.textContent?.trim() === 'Space Opera');
+    flushSync(() => spaceOperaOption!.click());
+
+    expect(visibleIds()).toEqual(['server:10:1']);
+    expect(
+      [...target.querySelectorAll<HTMLButtonElement>('[data-filter-chip]')].map((el) =>
+        el.getAttribute('data-filter-chip'),
+      ),
+    ).toEqual(['genre', 'tag']);
+
+    // Dismiss both chips
+    flushSync(() => {
+      target.querySelector<HTMLButtonElement>('[data-filter-chip="genre"]')!.click();
+    });
+    flushSync(() => {
+      target.querySelector<HTMLButtonElement>('[data-filter-chip="tag"]')!.click();
+    });
+    expect(visibleIds()).toEqual(['server:1:1', 'server:30:3', 'server:10:1', 'server:20:2']);
+
+    // Open book action modal on Hyperion and tap a tag chip to pivot filter and close modal
+    const hyperionCard = target.querySelector<HTMLElement>('[data-book-id="server:10:1"]')!;
+    flushSync(() => {
+      hyperionCard.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    });
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog).not.toBeNull();
+    const genrePivot = [
+      ...dialog.querySelectorAll<HTMLButtonElement>('[data-book-action-filter-genre]'),
+    ].find((btn) => btn.textContent?.trim() === 'Sci-Fi');
+    const tagPivot = [
+      ...dialog.querySelectorAll<HTMLButtonElement>('[data-book-action-filter-tag]'),
+    ].find((btn) => btn.textContent?.trim() === 'Space Opera');
+    expect(genrePivot).toBeDefined();
+    expect(tagPivot).toBeDefined();
+
+    flushSync(() => {
+      tagPivot!.click();
+    });
+    await tick();
+    await Promise.resolve();
+    expect(target.querySelector('[role="dialog"]')).toBeNull();
+    expect(visibleIds()).toEqual(['server:10:1']);
+    expect(
+      target.querySelector<HTMLButtonElement>('[data-filter-chip="tag"]')?.textContent,
+    ).toContain('Tag: Space Opera');
+  });
+
   it('derives Continue reading accessible name from visible text and wires aria-describedby only for supplemental status cues', async () => {
     const visibleAccessibleName = (button: HTMLButtonElement): string => {
       const clone = button.cloneNode(true) as HTMLElement;
