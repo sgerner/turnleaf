@@ -21,3 +21,6 @@ dev/kavita/data/*
 !dev/kavita/data/Books/
 dev/kavita/data/Books/*
 !dev/kavita/data/Books/lorem-ipsum.epub
+!dev/kavita/data/Books/sample-rtl.epub
+!dev/kavita/data/Books/sample-vertical-rl.epub
+!dev/kavita/data/Books/sample-mixed-chapter.cbz
