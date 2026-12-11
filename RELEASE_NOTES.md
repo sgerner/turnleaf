@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- refactor(database): extract shared staged reconciliation helper
 - fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
