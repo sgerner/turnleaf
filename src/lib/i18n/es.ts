@@ -704,6 +704,7 @@ export const es: PartialMessages = {
   'reader.highlight': 'Resaltar',
   'reader.addNote': 'Añadir nota',
   'reader.copyText': 'Copiar texto',
+  'reader.define': 'Definir',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} completado.',
   'reader.keyboardHelp':
     'Usa Izquierda, Arriba, Re Pág o Mayús+Espacio para la página anterior. Usa Derecha, Abajo, Av Pág o Espacio para la página siguiente. Pulsa Escape para cerrar un panel del lector o quitar la selección.',
@@ -814,6 +815,48 @@ export const es: PartialMessages = {
   'reader.appearance.keepAwake': 'Mantener la pantalla encendida al leer',
   'reader.appearance.volumeButtons': 'Pasar páginas con botones de volumen',
   'reader.appearance.invertHardwareButtons': 'Invertir botones físicos de página',
+  'dictionary.title': 'Diccionario',
+  'dictionary.loading': 'Buscando…',
+  'dictionary.consentBody':
+    'La búsqueda en línea envía la palabra seleccionada a {host}. Permite las búsquedas en línea o descarga un diccionario en los ajustes de texto para buscar sin conexión.',
+  'dictionary.allowOnline': 'Permitir búsquedas en línea',
+  'dictionary.notFound': 'No se encontró ninguna definición.',
+  'dictionary.notFoundOffline':
+    'No se encontró ninguna definición en el diccionario descargado. Activa las búsquedas en línea en los ajustes de texto para buscar también en línea.',
+  'dictionary.errorOffline':
+    'Conéctate a internet para buscarlo o descarga un diccionario en los ajustes de texto.',
+  'dictionary.errorFailed': 'No se pudo acceder al diccionario. Inténtalo más tarde.',
+  'dictionary.sourceOnline': 'En línea: {attribution} ({license})',
+  'dictionary.sourceOffline': 'Sin conexión: {attribution} ({license})',
+  'dictionary.settings.title': 'Diccionario',
+  'dictionary.settings.onlineLookup': 'Buscar palabras en línea',
+  'dictionary.settings.onlineNote':
+    'Desactivado hasta que lo permitas. Solo se envía la palabra buscada a {host}, un servicio de terceros.',
+  'dictionary.settings.attribution': 'Datos: {attribution}. Licencia: {license}.',
+  'dictionary.settings.offlineHeading': 'Diccionario sin conexión',
+  'dictionary.settings.notInstalled':
+    'No hay ningún diccionario descargado. Las búsquedas usan el diccionario en línea.',
+  'dictionary.settings.installed':
+    '{name}, {count} entradas. Se usa en lugar de las búsquedas en línea.',
+  'dictionary.settings.manifestUrl': 'Dirección de descarga del diccionario (URL del manifiesto)',
+  'dictionary.settings.download': 'Descargar diccionario',
+  'dictionary.settings.importFile': 'Importar archivo de diccionario',
+  'dictionary.settings.remove': 'Quitar diccionario',
+  'dictionary.settings.downloading': 'Descargando… {size}',
+  'dictionary.settings.importing': 'Importando… {count} entradas',
+  'dictionary.settings.installedMessage': 'Diccionario listo: {count} entradas.',
+  'dictionary.settings.removedMessage': 'Diccionario eliminado.',
+  'dictionary.settings.unavailable':
+    'Los diccionarios sin conexión no están disponibles en este dispositivo.',
+  'dictionary.settings.errorManifest':
+    'Esa dirección no apunta a un manifiesto de diccionario de Turnleaf.',
+  'dictionary.settings.errorFile': 'Ese archivo no es un diccionario de Turnleaf.',
+  'dictionary.settings.errorChecksum': 'La descarga está dañada. Inténtalo de nuevo.',
+  'dictionary.settings.errorTooLarge': 'Ese diccionario es demasiado grande.',
+  'dictionary.settings.errorNetwork':
+    'No se pudo descargar el diccionario. Comprueba la dirección y la conexión.',
+  'dictionary.settings.errorUnsupported':
+    'Este dispositivo no puede descomprimir diccionarios. Importa un archivo .jsonl sin comprimir.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Índice',

@@ -702,6 +702,7 @@ export const ja: PartialMessages = {
   'reader.highlight': 'ハイライト',
   'reader.addNote': 'メモを追加',
   'reader.copyText': 'テキストをコピー',
+  'reader.define': '辞書',
   'reader.liveLocation': '{section}、{page} / {total} ページ、{progress} 完了。',
   'reader.keyboardHelp':
     '左矢印・上矢印・Page Up・Shift+スペースで前のページへ、右矢印・下矢印・Page Down・スペースで次のページへ移動します。Escape で開いているパネルを閉じるかテキスト選択を解除します。',
@@ -807,6 +808,45 @@ export const ja: PartialMessages = {
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
   'reader.appearance.invertHardwareButtons': 'ハードウェアのページ送りボタンを反転',
+  'dictionary.title': '辞書',
+  'dictionary.loading': '検索中…',
+  'dictionary.consentBody':
+    'オンライン検索では、選択した単語が {host} に送信されます。オンライン検索を許可するか、テキスト設定で辞書をダウンロードしてオフラインで調べてください。',
+  'dictionary.allowOnline': 'オンライン検索を許可',
+  'dictionary.notFound': '定義が見つかりません。',
+  'dictionary.notFoundOffline':
+    'ダウンロードした辞書に定義がありません。オンラインでも調べるには、テキスト設定でオンライン検索をオンにしてください。',
+  'dictionary.errorOffline':
+    '調べるにはインターネットに接続するか、テキスト設定で辞書をダウンロードしてください。',
+  'dictionary.errorFailed': '辞書に接続できませんでした。後でもう一度お試しください。',
+  'dictionary.sourceOnline': 'オンライン: {attribution}（{license}）',
+  'dictionary.sourceOffline': 'オフライン: {attribution}（{license}）',
+  'dictionary.settings.title': '辞書',
+  'dictionary.settings.onlineLookup': '単語をオンラインで調べる',
+  'dictionary.settings.onlineNote':
+    '許可するまでオフです。調べた単語だけが第三者サービスの {host} に送信されます。',
+  'dictionary.settings.attribution': 'データ: {attribution}。ライセンス: {license}。',
+  'dictionary.settings.offlineHeading': 'オフライン辞書',
+  'dictionary.settings.notInstalled':
+    '辞書はダウンロードされていません。オンライン辞書を使います。',
+  'dictionary.settings.installed': '{name}（{count} 項目）。オンライン検索の代わりに使います。',
+  'dictionary.settings.manifestUrl': '辞書のダウンロード先（マニフェスト URL）',
+  'dictionary.settings.download': '辞書をダウンロード',
+  'dictionary.settings.importFile': '辞書ファイルを読み込む',
+  'dictionary.settings.remove': '辞書を削除',
+  'dictionary.settings.downloading': 'ダウンロード中… {size}',
+  'dictionary.settings.importing': '読み込み中… {count} 項目',
+  'dictionary.settings.installedMessage': '辞書の準備ができました（{count} 項目）。',
+  'dictionary.settings.removedMessage': '辞書を削除しました。',
+  'dictionary.settings.unavailable': 'このデバイスではオフライン辞書を利用できません。',
+  'dictionary.settings.errorManifest': 'このアドレスは Turnleaf の辞書マニフェストではありません。',
+  'dictionary.settings.errorFile': 'このファイルは Turnleaf の辞書ではありません。',
+  'dictionary.settings.errorChecksum': 'ダウンロードが破損しています。もう一度お試しください。',
+  'dictionary.settings.errorTooLarge': 'この辞書は大きすぎます。',
+  'dictionary.settings.errorNetwork':
+    '辞書をダウンロードできませんでした。アドレスと接続を確認してください。',
+  'dictionary.settings.errorUnsupported':
+    'このデバイスは圧縮された辞書を展開できません。代わりに非圧縮の .jsonl ファイルを読み込んでください。',
 
   // Reader contents (TOC) panel
   'reader.toc.title': '目次',

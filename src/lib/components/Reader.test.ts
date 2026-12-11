@@ -3,6 +3,7 @@
 import EpubCFI from 'epubjs/src/epubcfi';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DictionaryServiceModule from '../dictionary/dictionary-service';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as FilesystemModule from '@capacitor/filesystem';
 import {
@@ -321,6 +322,22 @@ vi.mock('../native/reader-chrome', () => ({
     setStatusBar: readerChromeSetStatusBarMock,
   },
 }));
+
+const dictionaryMocks = vi.hoisted(() => ({
+  defineTermMock: vi.fn(),
+  saveDictionarySettingsMock: vi.fn(async () => undefined),
+}));
+
+vi.mock('../dictionary/dictionary-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof DictionaryServiceModule>();
+  return {
+    ...actual,
+    defineTerm: dictionaryMocks.defineTermMock,
+    getDictionaryStore: async () => null,
+    loadDictionarySettings: async () => ({ ...actual.defaultDictionarySettings }),
+    saveDictionarySettings: dictionaryMocks.saveDictionarySettingsMock,
+  };
+});
 
 vi.mock('../native/keep-awake', () => ({
   KeepAwake: {
@@ -2720,6 +2737,90 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     // natural place (like the toolbar hide path, which refocuses the top reveal button).
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(reveal);
+  });
+
+  it('defines a selected word in a dialog after consent to the online lookup', async () => {
+    dictionaryMocks.defineTermMock
+      .mockResolvedValueOnce({ kind: 'needs-consent' })
+      .mockResolvedValueOnce({
+        kind: 'result',
+        result: {
+          term: 'fox',
+          meanings: [{ partOfSpeech: 'noun', senses: [{ definition: 'A small wild canine.' }] }],
+          source: 'online',
+          attribution: 'Wiktionary contributors, via the Free Dictionary API',
+          license: 'CC BY-SA 3.0',
+        },
+      });
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:define',
+        bookId: 'book-define',
+        title: 'Define',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+
+    sessionHooks.onSelection?.({ cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)', text: 'Foxes!' });
+    flushSync();
+    const defineButton = await vi.waitFor(() => {
+      const button = target.querySelector<HTMLButtonElement>('[data-reader-define]');
+      expect(button?.textContent?.trim()).toBe('Define');
+      return button!;
+    });
+    defineButton.click();
+    flushSync();
+
+    const dialog = await vi.waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#reader-dictionary');
+      expect(element?.textContent).toContain('dictionaryapi.dev');
+      return element!;
+    });
+    expect(dictionaryMocks.defineTermMock).toHaveBeenCalledWith(
+      'foxes',
+      expect.objectContaining({ store: null, signal: expect.any(AbortSignal) }),
+    );
+    dialog.querySelector<HTMLButtonElement>('[data-dictionary-allow-online]')!.click();
+    await vi.waitFor(() => {
+      expect(dictionaryMocks.saveDictionarySettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onlineLookup: true }),
+      );
+      expect(dialog.textContent).toContain('A small wild canine.');
+      expect(dialog.textContent).toContain('CC BY-SA 3.0');
+    });
+
+    const closeButton = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Close',
+    )!;
+    closeButton.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('#reader-dictionary')).toBeNull());
+  });
+
+  it('offers Define only for word-sized selections', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:define-long',
+        bookId: 'book-define-long',
+        title: 'Define',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    sessionHooks.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:40)',
+      text: 'A whole sentence is far too long to define here.',
+    });
+    flushSync();
+    await vi.waitFor(() => expect(target.querySelector('.reader-selection-banner')).not.toBeNull());
+    expect(target.querySelector('[data-reader-define]')).toBeNull();
   });
 
   it('drags the real neighbouring column live and slides taps and drags from the scrolled position', async () => {

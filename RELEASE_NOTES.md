@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(reader): define selected words with an online or downloaded dictionary
 - feat(reader): show the status bar with reader controls and a footer clock
 - feat(reader): add sepia reading mode
 - feat(reader): animate page turns and let pages follow a horizontal drag

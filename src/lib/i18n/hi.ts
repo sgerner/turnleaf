@@ -669,6 +669,7 @@ export const hi: PartialMessages = {
   'reader.highlight': 'हाइलाइट करें',
   'reader.addNote': 'नोट जोड़ें',
   'reader.copyText': 'टेक्स्ट कॉपी करें',
+  'reader.define': 'परिभाषा',
   'reader.liveLocation': '{section}, पृष्ठ {page} / {total}, {progress} पूर्ण।',
   'reader.keyboardHelp':
     'पिछले पृष्ठ के लिए बायां तीर, ऊपर तीर, Page Up या Shift+Space उपयोग करें। अगले पृष्ठ के लिए दायां तीर, नीचे तीर, Page Down या Space उपयोग करें। खुले पैनल को बंद करने या चयन हटाने के लिए Escape दबाएं।',
@@ -776,6 +777,43 @@ export const hi: PartialMessages = {
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',
   'reader.appearance.volumeButtons': 'वॉल्यूम बटन से पृष्ठ पलटें',
   'reader.appearance.invertHardwareButtons': 'हार्डवेयर पृष्ठ बटन उलटें',
+  'dictionary.title': 'शब्दकोश',
+  'dictionary.loading': 'खोजा जा रहा है…',
+  'dictionary.consentBody':
+    'ऑनलाइन खोज चुने गए शब्द को {host} पर भेजती है। ऑनलाइन खोज की अनुमति दें, या ऑफ़लाइन खोज के लिए टेक्स्ट सेटिंग में शब्दकोश डाउनलोड करें।',
+  'dictionary.allowOnline': 'ऑनलाइन खोज की अनुमति दें',
+  'dictionary.notFound': 'कोई परिभाषा नहीं मिली।',
+  'dictionary.notFoundOffline':
+    'डाउनलोड किए गए शब्दकोश में कोई परिभाषा नहीं मिली। ऑनलाइन भी खोजने के लिए टेक्स्ट सेटिंग में ऑनलाइन खोज चालू करें।',
+  'dictionary.errorOffline': 'इसे खोजने के लिए इंटरनेट से कनेक्ट करें, या टेक्स्ट सेटिंग में शब्दकोश डाउनलोड करें।',
+  'dictionary.errorFailed': 'शब्दकोश तक नहीं पहुँचा जा सका। बाद में फिर से कोशिश करें।',
+  'dictionary.sourceOnline': 'ऑनलाइन: {attribution} ({license})',
+  'dictionary.sourceOffline': 'ऑफ़लाइन: {attribution} ({license})',
+  'dictionary.settings.title': 'शब्दकोश',
+  'dictionary.settings.onlineLookup': 'शब्द ऑनलाइन खोजें',
+  'dictionary.settings.onlineNote':
+    'अनुमति देने तक बंद। केवल खोजा गया शब्द {host} (एक तृतीय-पक्ष सेवा) को भेजा जाता है।',
+  'dictionary.settings.attribution': 'डेटा: {attribution}। लाइसेंस: {license}।',
+  'dictionary.settings.offlineHeading': 'ऑफ़लाइन शब्दकोश',
+  'dictionary.settings.notInstalled':
+    'कोई शब्दकोश डाउनलोड नहीं है। खोज ऑनलाइन शब्दकोश का उपयोग करती है।',
+  'dictionary.settings.installed': '{name}, {count} प्रविष्टियाँ। ऑनलाइन खोज के बजाय उपयोग होता है।',
+  'dictionary.settings.manifestUrl': 'शब्दकोश डाउनलोड पता (मैनिफ़ेस्ट URL)',
+  'dictionary.settings.download': 'शब्दकोश डाउनलोड करें',
+  'dictionary.settings.importFile': 'शब्दकोश फ़ाइल आयात करें',
+  'dictionary.settings.remove': 'शब्दकोश हटाएँ',
+  'dictionary.settings.downloading': 'डाउनलोड हो रहा है… {size}',
+  'dictionary.settings.importing': 'आयात हो रहा है… {count} प्रविष्टियाँ',
+  'dictionary.settings.installedMessage': 'शब्दकोश तैयार: {count} प्रविष्टियाँ।',
+  'dictionary.settings.removedMessage': 'शब्दकोश हटा दिया गया।',
+  'dictionary.settings.unavailable': 'इस डिवाइस पर ऑफ़लाइन शब्दकोश उपलब्ध नहीं हैं।',
+  'dictionary.settings.errorManifest': 'यह पता किसी Turnleaf शब्दकोश मैनिफ़ेस्ट की ओर इशारा नहीं करता।',
+  'dictionary.settings.errorFile': 'यह फ़ाइल Turnleaf शब्दकोश नहीं है।',
+  'dictionary.settings.errorChecksum': 'डाउनलोड खराब हो गया। फिर से कोशिश करें।',
+  'dictionary.settings.errorTooLarge': 'यह शब्दकोश बहुत बड़ा है।',
+  'dictionary.settings.errorNetwork': 'शब्दकोश डाउनलोड नहीं हो सका। पता और कनेक्शन जाँचें।',
+  'dictionary.settings.errorUnsupported':
+    'यह डिवाइस संपीड़ित शब्दकोश नहीं खोल सकता। इसके बजाय असंपीड़ित .jsonl फ़ाइल आयात करें।',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'विषय-सूची',
