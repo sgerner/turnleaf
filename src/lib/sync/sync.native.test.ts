@@ -1313,3 +1313,209 @@ it('deletes unconfirmed upload receipts when reconcileBooks disables syncProgres
     pendingSync: false,
   });
 });
+
+it('reconciles superseded intents and in-flight local edits with baseline-guarded conflict holds on native SQLite', async () => {
+  const db = await import('../database/database');
+  const { KavitaClient } = await import('../kavita/client');
+  const { UNCONFIRMED_SYNC_FILE_PATH, flushProgress } = await import('./sync');
+  const { recordUnconfirmedUpload } = await import('./unconfirmed-uploads');
+
+  const heldBook = { ...book, pages: 100 };
+  await db.saveServer(server);
+  await db.reconcileBooks(server.id, [heldBook]);
+  await db.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await db.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await db.getPendingSync(server.id))[0]!;
+  await recordUnconfirmedUpload(server.id, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  // Path A: local edit to page 21 before reconnect reconciliation while Kavita holds page 80
+  await db.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  let getCount = 0;
+  let postCount = 0;
+  nativeEnv.httpRequest.mockImplementation(async (options: { method?: string; url?: string }) => {
+    if (options.method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+      getCount += 1;
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: {
+          libraryId: heldBook.libraryId,
+          seriesId: heldBook.seriesId,
+          volumeId: heldBook.volumeId,
+          chapterId: heldBook.chapterId,
+          pageNum: 80,
+          bookScrollId: '//body/p[80]',
+          lastModifiedUtc: '2026-09-01T02:00:00.000Z',
+        },
+      };
+    }
+    postCount += 1;
+    return { status: 200, headers: {}, url: options.url ?? '', data: '' };
+  });
+
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+  expect(getCount).toBe(1);
+  expect(postCount).toBe(0);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+  expect((await db.getSyncStatus(server.id)).conflictCount).toBe(1);
+
+  // Path B: reset to a fresh book, seed intent for page 20, turn to page 21 while getProgress is in flight
+  const inflightBook = {
+    ...book,
+    id: 'primary:1:11',
+    seriesId: 11,
+    volumeId: 11,
+    chapterId: 11,
+    pages: 100,
+  };
+  await db.reconcileBooks(server.id, [heldBook, inflightBook]);
+  await db.saveRemoteProgress(
+    inflightBook,
+    {
+      libraryId: inflightBook.libraryId,
+      seriesId: inflightBook.seriesId,
+      volumeId: inflightBook.volumeId,
+      chapterId: inflightBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await db.saveLocalProgress(inflightBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const inflightRev1 = (await db.getPendingSync(server.id)).find(
+    (item) => item.bookId === inflightBook.id,
+  )!;
+  await recordUnconfirmedUpload(server.id, inflightBook.id, {
+    status: 'intent',
+    revision: inflightRev1.revision,
+    updatedAt: inflightRev1.updatedAt,
+    payload: inflightRev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  getCount = 0;
+  postCount = 0;
+  nativeEnv.httpRequest.mockImplementation(async (options: { method?: string; url?: string }) => {
+    if (options.method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+      getCount += 1;
+      await db.saveLocalProgress(inflightBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+      return {
+        status: 200,
+        headers: {},
+        url: options.url,
+        data: {
+          libraryId: inflightBook.libraryId,
+          seriesId: inflightBook.seriesId,
+          volumeId: inflightBook.volumeId,
+          chapterId: inflightBook.chapterId,
+          pageNum: 80,
+          bookScrollId: '//body/p[80]',
+          lastModifiedUtc: '2026-09-01T02:00:00.000Z',
+        },
+      };
+    }
+    postCount += 1;
+    return { status: 200, headers: {}, url: options.url ?? '', data: '' };
+  });
+
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+  expect(getCount).toBe(1);
+  expect(postCount).toBe(0);
+  expect((await db.getSyncStatus(server.id)).conflictCount).toBe(2);
+  expect(existsSync(join(nativeEnv.dataDir, UNCONFIRMED_SYNC_FILE_PATH))).toBe(false);
+
+  // Superseded intent already accepted by Kavita: deletes stale intent and uploads newer page 21
+  const acceptedBook = {
+    ...book,
+    id: 'primary:1:12',
+    seriesId: 12,
+    volumeId: 12,
+    chapterId: 12,
+    pages: 100,
+  };
+  await db.reconcileBooks(server.id, [heldBook, inflightBook, acceptedBook]);
+  await db.saveRemoteProgress(
+    acceptedBook,
+    {
+      libraryId: acceptedBook.libraryId,
+      seriesId: acceptedBook.seriesId,
+      volumeId: acceptedBook.volumeId,
+      chapterId: acceptedBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await db.saveLocalProgress(acceptedBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const acceptedRev1 = (await db.getPendingSync(server.id)).find(
+    (item) => item.bookId === acceptedBook.id,
+  )!;
+  await recordUnconfirmedUpload(server.id, acceptedBook.id, {
+    status: 'intent',
+    revision: acceptedRev1.revision,
+    updatedAt: acceptedRev1.updatedAt,
+    payload: acceptedRev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+  await db.saveLocalProgress(acceptedBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  const postedPayloads: Array<{ pageNum?: number }> = [];
+  nativeEnv.httpRequest.mockImplementation(
+    async (options: { method?: string; url?: string; data?: { pageNum?: number } }) => {
+      if (options.method === 'GET' && options.url?.includes('/api/Reader/get-progress')) {
+        return {
+          status: 200,
+          headers: {},
+          url: options.url,
+          data: {
+            libraryId: acceptedBook.libraryId,
+            seriesId: acceptedBook.seriesId,
+            volumeId: acceptedBook.volumeId,
+            chapterId: acceptedBook.chapterId,
+            pageNum: 20,
+            bookScrollId: '//body/p[20]',
+            lastModifiedUtc: '2026-09-01T01:00:05.000Z',
+          },
+        };
+      }
+      postedPayloads.push(options.data ?? {});
+      return { status: 200, headers: {}, url: options.url ?? '', data: '' };
+    },
+  );
+
+  await expect(
+    flushProgress(new KavitaClient(server.baseUrl, 'native-key'), server.id),
+  ).resolves.toBeUndefined();
+  expect(postedPayloads).toEqual([expect.objectContaining({ pageNum: 21 })]);
+  expect((await db.getSyncStatus(server.id)).conflictCount).toBe(2);
+  expect(await db.getReadingState(acceptedBook.id)).toMatchObject({
+    serverPageNum: 21,
+    pendingSync: false,
+  });
+});

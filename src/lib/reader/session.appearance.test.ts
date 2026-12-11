@@ -1760,4 +1760,171 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
       session.destroy();
     }
   });
+
+  it('reuses cached baseline fonts across preset and mode switches without toggling TURNLEAF_STYLE_ID and strips bucket attributes on clear and destroy', async () => {
+    const frame = document.createElement('iframe');
+    document.body.appendChild(frame);
+    mountedFrames.push(frame);
+    const doc = frame.contentDocument!;
+    doc.open();
+    doc.write(`<!doctype html><html><head><style>
+      .chapter { font-family: 'Gill Sans', sans-serif; }
+      .callout { background-color: rgb(250, 250, 250); color: rgb(20, 20, 20); }
+    </style></head><body>
+      <section class="chapter">
+        <p id="prose">Intro with <code id="code-1">a()</code>, <code id="code-2">b()</code>, and <var id="var-1">x</var>.</p>
+        <div class="callout">
+          <h3 id="heading-1">Section Title</h3>
+          <h3 id="heading-2">Another Title</h3>
+        </div>
+      </section>
+    </body></html>`);
+    doc.close();
+
+    const contents = {
+      document: doc,
+      window: frame.contentWindow!,
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+
+    const session = new ReaderSession('bucket-cache.epub');
+    try {
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        { ...defaultAppearance, mode: 'light', publisherStyles: true, fontFamily: 'book' },
+        vi.fn(),
+        vi.fn(),
+      );
+      await mockRendition.runContentHooks(contents);
+
+      const excludedStyle = doc.getElementById(
+        'epubjs-inserted-css-turnleaf-excluded-fonts',
+      ) as HTMLStyleElement | null;
+      expect(excludedStyle).not.toBeNull();
+      expect(excludedStyle?.textContent).not.toContain(':nth-child(');
+      expect(excludedStyle?.textContent).toContain(':where([data-turnleaf-excluded-font="');
+
+      const taggedInitial = doc.querySelectorAll('[data-turnleaf-excluded-font]');
+      expect(taggedInitial.length).toBeGreaterThanOrEqual(4);
+      // Both <code> elements share the same bucket index, and both <h3> elements share the same bucket index.
+      expect(doc.getElementById('code-1')?.getAttribute('data-turnleaf-excluded-font')).toBe(
+        doc.getElementById('code-2')?.getAttribute('data-turnleaf-excluded-font'),
+      );
+      expect(doc.getElementById('heading-1')?.getAttribute('data-turnleaf-excluded-font')).toBe(
+        doc.getElementById('heading-2')?.getAttribute('data-turnleaf-excluded-font'),
+      );
+
+      // Spy on TURNLEAF_STYLE_ID disabled setter to ensure preset and light/dark switches perform zero stylesheet toggles.
+      const themeStyle = doc.getElementById('epubjs-inserted-css-turnleaf') as HTMLStyleElement;
+      const disabledDescriptor = Object.getOwnPropertyDescriptor(
+        HTMLStyleElement.prototype,
+        'disabled',
+      );
+      let themeDisabledWrites = 0;
+      let currentDisabled = themeStyle.disabled;
+      Object.defineProperty(themeStyle, 'disabled', {
+        configurable: true,
+        get: () => disabledDescriptor?.get?.call(themeStyle) ?? currentDisabled,
+        set: (value: boolean) => {
+          themeDisabledWrites += 1;
+          currentDisabled = value;
+          disabledDescriptor?.set?.call(themeStyle, value);
+        },
+      });
+
+      const resolveSpy = vi.spyOn(
+        session as unknown as { resolveExcludedPublisherFontCss: (d: Document) => string | null },
+        'resolveExcludedPublisherFontCss',
+      );
+
+      for (const preset of ['sans', 'accessible', 'dyslexic', 'book'] as const) {
+        session.applyAppearance({
+          ...defaultAppearance,
+          mode: 'light',
+          publisherStyles: true,
+          fontFamily: preset,
+        });
+      }
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'dark',
+        publisherStyles: true,
+        fontFamily: 'sans',
+      });
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'light',
+        publisherStyles: true,
+        fontFamily: 'book',
+      });
+
+      expect(themeDisabledWrites).toBe(0);
+      expect(resolveSpy).not.toHaveBeenCalled();
+
+      // Unrelated sibling insertion in body keeps baseline cache without re-resolving.
+      doc.body.insertBefore(doc.createElement('div'), doc.body.firstChild);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(themeDisabledWrites).toBe(0);
+
+      // Inserting a new excluded element invalidates cache and assigns its bucket attribute.
+      const newHeading = doc.createElement('h4');
+      newHeading.id = 'dynamic-heading';
+      newHeading.textContent = 'Dynamic Heading';
+      doc.querySelector('.chapter')!.appendChild(newHeading);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      expect(newHeading.getAttribute('data-turnleaf-excluded-font')).toBe(
+        doc.getElementById('heading-1')?.getAttribute('data-turnleaf-excluded-font'),
+      );
+
+      // Switching to 'publisher' clears all bucket attributes and removes the excluded style element.
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'light',
+        publisherStyles: true,
+        fontFamily: 'publisher',
+      });
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(doc.querySelectorAll('[data-turnleaf-excluded-font]')).toHaveLength(0);
+
+      // Re-enabling 'sans' restores bucket attributes; switching publisherStyles: false clears them again.
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'light',
+        publisherStyles: true,
+        fontFamily: 'sans',
+      });
+      expect(doc.querySelectorAll('[data-turnleaf-excluded-font]').length).toBeGreaterThanOrEqual(
+        5,
+      );
+
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'light',
+        publisherStyles: false,
+        fontFamily: 'sans',
+      });
+      expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+      expect(doc.querySelectorAll('[data-turnleaf-excluded-font]')).toHaveLength(0);
+
+      // Re-enabling publisherStyles: true restores bucket attributes; destroy() strips all of them.
+      session.applyAppearance({
+        ...defaultAppearance,
+        mode: 'light',
+        publisherStyles: true,
+        fontFamily: 'book',
+      });
+      expect(doc.querySelectorAll('[data-turnleaf-excluded-font]').length).toBeGreaterThanOrEqual(
+        5,
+      );
+    } finally {
+      session.destroy();
+    }
+    expect(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')).toBeNull();
+    expect(doc.querySelectorAll('[data-turnleaf-excluded-font]')).toHaveLength(0);
+  });
 });
