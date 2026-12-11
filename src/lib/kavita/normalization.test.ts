@@ -1402,50 +1402,77 @@ it('drops malformed cover metadata without copying raw values into diagnostics',
 });
 
 describe('normalizeSeriesMetadata', () => {
-  it('normalizes SeriesMetadataDto summary and writers while ignoring unrelated fields', () => {
+  it('normalizes SeriesMetadataDto summary, writers, genres, and tags while ignoring unrelated fields', () => {
     clearDiagnostics();
     const metadata = normalizeSeriesMetadata({
       id: 14,
       seriesId: 82,
       summary: '<p>Curated series synopsis from Kavita Web.</p>',
       writers: [{ id: 1, name: 'George Rawlinson' }, { name: 'Ursula K. Le Guin' }],
-      genres: [{ title: 'History' }],
+      genres: [
+        { id: 1, title: '  History ' },
+        { id: 2, title: 'history' },
+        { id: 3, title: '   ' },
+        { id: 4, title: 'Sci-Fi' },
+      ],
+      tags: [
+        { id: 10, title: 'Space Opera' },
+        { id: 11, title: ' space opera ' },
+        { id: 12, title: 'Classic' },
+      ],
       releaseYear: 1885,
     });
 
     expect(metadata).toEqual({
       summary: '<p>Curated series synopsis from Kavita Web.</p>',
       writers: [{ name: 'George Rawlinson' }, { name: 'Ursula K. Le Guin' }],
+      genres: ['History', 'Sci-Fi'],
+      tags: ['Space Opera', 'Classic'],
     });
     expect(getDiagnosticCount()).toBe(0);
   });
 
-  it('defaults omitted or null summary and writers without recording diagnostics', () => {
+  it('defaults omitted or null summary, writers, genres, and tags without recording diagnostics', () => {
     clearDiagnostics();
-    expect(normalizeSeriesMetadata({})).toEqual({ summary: '', writers: [] });
-    expect(normalizeSeriesMetadata({ summary: null, writers: null })).toEqual({
+    expect(normalizeSeriesMetadata({})).toEqual({
       summary: '',
       writers: [],
+      genres: [],
+      tags: [],
+    });
+    expect(
+      normalizeSeriesMetadata({ summary: null, writers: null, genres: null, tags: null }),
+    ).toEqual({
+      summary: '',
+      writers: [],
+      genres: [],
+      tags: [],
     });
     expect(getDiagnosticCount()).toBe(0);
   });
 
-  it('records sanitized validation diagnostics on malformed summary and writers without leaking values', () => {
+  it('records sanitized validation diagnostics on malformed summary, writers, genres, and tags without leaking values', () => {
     clearDiagnostics();
     const secret = 'PRIVATE-SERIES-METADATA-772';
-    const nonArrayWriters = normalizeSeriesMetadata({
+    const nonArrayFields = normalizeSeriesMetadata({
       summary: { secret },
       writers: secret,
+      genres: secret,
+      tags: { secret },
     });
-    expect(nonArrayWriters).toEqual({ summary: '', writers: [] });
+    expect(nonArrayFields).toEqual({ summary: '', writers: [], genres: [], tags: [] });
 
-    const mixedWriters = normalizeSeriesMetadata({
+    const mixedFields = normalizeSeriesMetadata({
       summary: 'Valid summary',
       writers: [{ name: 'Octavia E. Butler' }, { name: 42, secret }, secret, null],
+      genres: [{ title: 'Sci-Fi' }, { title: 99, secret }, secret, null],
+      tags: [{ title: 'Hugo Winner' }, { title: false, secret }, 123],
     });
-    expect(mixedWriters).toEqual({
+    expect(mixedFields).toEqual({
       summary: 'Valid summary',
       writers: [{ name: 'Octavia E. Butler' }],
+      genres: ['Sci-Fi'],
+      tags: ['Hugo Winner'],
     });
 
     const exported = exportDiagnostics({ appVersion: 'test', platform: 'web' });
@@ -1455,6 +1482,13 @@ describe('normalizeSeriesMetadata', () => {
     expect(exported).toContain('path=$.writers[1]');
     expect(exported).toContain('path=$.writers[2]');
     expect(exported).toContain('path=$.writers[3]');
+    expect(exported).toContain('path=$.genres');
+    expect(exported).toContain('path=$.genres[1]');
+    expect(exported).toContain('path=$.genres[2]');
+    expect(exported).toContain('path=$.genres[3]');
+    expect(exported).toContain('path=$.tags');
+    expect(exported).toContain('path=$.tags[1]');
+    expect(exported).toContain('path=$.tags[2]');
     expect(exported).not.toContain(secret);
   });
 
