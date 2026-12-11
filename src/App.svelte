@@ -733,25 +733,31 @@
     const canReadReadingStates =
       'getReadingStatesForServer' in database &&
       typeof database.getReadingStatesForServer === 'function';
-    if (!canReadPreferences && !canReadReadingStates) {
+    const canReadStagedNotes =
+      'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
+    if (!canReadPreferences && !canReadReadingStates && !canReadStagedNotes) {
       return;
     }
     try {
-      const [notePreferences, readingStates] = await Promise.all([
+      const [notePreferences, readingStates, stagedNotes] = await Promise.all([
         canReadPreferences
           ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
           : Promise.resolve(null),
         canReadReadingStates
           ? database.getReadingStatesForServer().catch(() => null)
           : Promise.resolve(null),
+        canReadStagedNotes
+          ? database.getStagedReadingNotes().catch(() => null)
+          : Promise.resolve(null),
       ]);
       const prefSize = notePreferences?.size ?? 0;
       const stateSize = readingStates?.size ?? 0;
+      const stagedCount = stagedNotes?.length ?? 0;
       if (
         destroyed ||
         !mounted ||
         generation !== loadGeneration ||
-        (prefSize === 0 && stateSize === 0)
+        (prefSize === 0 && stateSize === 0 && stagedCount === 0)
       ) {
         return;
       }
@@ -765,6 +771,7 @@
         [],
         undefined,
         readingStates ?? undefined,
+        stagedNotes ?? undefined,
       );
       recoverableStartupNotes = items.length > 0 ? items : null;
     } catch {
@@ -793,23 +800,33 @@
       const canReadReadingStates =
         'getReadingStatesForServer' in database &&
         typeof database.getReadingStatesForServer === 'function';
-      const [notePreferences, bindingAndPortablePreferences, savedBooks, readingStates] =
-        await Promise.all([
-          'getPreferencesByPrefix' in database &&
-          typeof database.getPreferencesByPrefix === 'function'
-            ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-            : Promise.resolve(null),
-          getPreferences([
-            SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-            ...PORTABLE_STORAGE_PREFERENCE_KEYS,
-          ]).catch(() => null),
-          saved
-            ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
-            : Promise.resolve([]),
-          canReadReadingStates
-            ? database.getReadingStatesForServer(saved?.id).catch(() => null)
-            : Promise.resolve(null),
-        ]);
+      const canReadStagedNotes =
+        'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
+      const [
+        notePreferences,
+        bindingAndPortablePreferences,
+        savedBooks,
+        readingStates,
+        stagedNotes,
+      ] = await Promise.all([
+        'getPreferencesByPrefix' in database &&
+        typeof database.getPreferencesByPrefix === 'function'
+          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
+          : Promise.resolve(null),
+        getPreferences([
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          ...PORTABLE_STORAGE_PREFERENCE_KEYS,
+        ]).catch(() => null),
+        saved
+          ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
+          : Promise.resolve([]),
+        canReadReadingStates
+          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
+          : Promise.resolve(null),
+        canReadStagedNotes
+          ? database.getStagedReadingNotes(saved?.id).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const content = await buildStartupRecoveryBackupJson({
         savedServer: saved,
         savedBooks,
@@ -819,6 +836,12 @@
         ...(canReadReadingStates
           ? {
               loadAllReadingStates: () => database.getReadingStatesForServer().catch(() => null),
+            }
+          : {}),
+        stagedNotes,
+        ...(canReadStagedNotes
+          ? {
+              loadAllStagedNotes: () => database.getStagedReadingNotes().catch(() => null),
             }
           : {}),
         recoverableStartupNotes,

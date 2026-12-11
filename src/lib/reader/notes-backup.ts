@@ -767,6 +767,8 @@ export async function buildStartupRecoveryBackupJson(params: {
   bindingAndPortablePreferences: ReadonlyMap<string, string> | null;
   readingStates: ReadonlyMap<string, PortableReadingState> | null;
   loadAllReadingStates?: () => Promise<ReadonlyMap<string, PortableReadingState> | null>;
+  stagedNotes?: readonly StagedReadingNoteExportSource[] | null;
+  loadAllStagedNotes?: () => Promise<readonly StagedReadingNoteExportSource[] | null>;
   recoverableStartupNotes: readonly ReadingNotesBookBackup[] | null;
   fallbackAppPreferences: Partial<BackupAppPreferences>;
   bindingPreferenceKey: string;
@@ -787,6 +789,8 @@ export async function buildStartupRecoveryBackupJson(params: {
     bindingAndPortablePreferences,
     readingStates,
     loadAllReadingStates,
+    stagedNotes,
+    loadAllStagedNotes,
     recoverableStartupNotes,
     fallbackAppPreferences,
     bindingPreferenceKey,
@@ -797,21 +801,34 @@ export async function buildStartupRecoveryBackupJson(params: {
     fallbackAppPreferences,
   );
   let items =
-    notePreferences || readingStates
+    notePreferences || readingStates || stagedNotes
       ? collectLibraryReadingNotes(
           notePreferences ?? {},
           savedBooks,
           savedServer?.id,
           readingStates ?? undefined,
+          stagedNotes ?? undefined,
         )
       : [...(recoverableStartupNotes ?? [])];
-  if (items.length === 0 && (notePreferences || loadAllReadingStates)) {
-    const allReadingStates = loadAllReadingStates ? await loadAllReadingStates() : null;
+  if (items.length === 0 && (notePreferences || loadAllReadingStates || loadAllStagedNotes)) {
+    const [allReadingStates, allStagedNotes] = await Promise.all([
+      loadAllReadingStates
+        ? savedServer
+          ? loadAllReadingStates()
+          : Promise.resolve(readingStates)
+        : Promise.resolve(null),
+      loadAllStagedNotes
+        ? savedServer
+          ? loadAllStagedNotes()
+          : Promise.resolve(stagedNotes ?? null)
+        : Promise.resolve(null),
+    ]);
     items = collectLibraryReadingNotes(
       notePreferences ?? {},
       savedBooks,
       undefined,
       allReadingStates ?? undefined,
+      allStagedNotes ?? undefined,
     );
   }
   if (items.length === 0 && !backupPreferences) return null;

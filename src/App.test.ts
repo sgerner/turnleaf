@@ -30,6 +30,7 @@ const {
   saveServerMock,
   getPreferencesMock,
   getPreferencesByPrefixMock,
+  getStagedReadingNotesMock,
   setPreferenceMock,
   setPreferencesMock,
   getBooksMock,
@@ -89,6 +90,7 @@ const {
     saveServerMock: vi.fn().mockResolvedValue(undefined),
     getPreferencesMock: vi.fn(),
     getPreferencesByPrefixMock: vi.fn().mockResolvedValue(new Map()),
+    getStagedReadingNotesMock: vi.fn().mockResolvedValue([]),
     setPreferenceMock: vi.fn(),
     setPreferencesMock: vi.fn(),
     getBooksMock: vi.fn(),
@@ -167,6 +169,7 @@ vi.mock('./lib/database/database', () => ({
   saveServer: saveServerMock,
   getPreferences: getPreferencesMock,
   getPreferencesByPrefix: getPreferencesByPrefixMock,
+  getStagedReadingNotes: getStagedReadingNotesMock,
   setPreference: setPreferenceMock,
   setPreferences: setPreferencesMock,
   getBooks: getBooksMock,
@@ -1364,6 +1367,248 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     }
   });
 
+  it('offers Export backup first and exports staged reading notes when only staged_reading_notes exist', async () => {
+    getServerMock.mockRejectedValue(new Error('corrupt server table'));
+    getPreferencesByPrefixMock.mockResolvedValue(new Map());
+    getStagedReadingNotesMock.mockResolvedValue([
+      {
+        stagedId: 'staged-1',
+        serverId: 'primary',
+        sourceBookId: 'primary:1:10',
+        title: 'Staged Novel',
+        author: 'A. Author',
+        series: 'Saga',
+        chapterKey: null,
+        fileName: 'staged-novel.epub',
+        libraryId: 1,
+        seriesId: 1,
+        chapterId: 10,
+        fileId: 100,
+        bookmarksJson: JSON.stringify([
+          {
+            id: 'bm-staged-1',
+            cfi: 'epubcfi(/6/2!/4/2)',
+            href: 'ch1.xhtml',
+            percentage: 0.25,
+            label: 'Staged bookmark',
+            savedAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+        annotationsJson: JSON.stringify([
+          {
+            id: 'ann-staged-1',
+            cfi: 'epubcfi(/6/4!/4/2)',
+            excerpt: 'Staged highlight',
+            note: 'Recover from staged table',
+            createdAt: '2026-10-01T00:00:00.000Z',
+          },
+        ]),
+        updatedAt: '2026-10-01T00:00:00.000Z',
+      },
+    ]);
+    const libraries = [{ id: 1, name: 'Books', type: 1 }];
+    getPreferencesMock.mockImplementation(async (keys: string[]) => {
+      const result = new Map<string, string>();
+      if (keys.includes(SERVER_IDENTITY_BINDING_PREFERENCE_KEY)) {
+        result.set(
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          serializeServerIdentityBinding({
+            serverId: 'primary',
+            accountKey: '7:reader',
+            libraryFingerprint: createLibraryFingerprint(libraries),
+            libraries,
+            verifiedAt: '2026-10-01T00:00:00.000Z',
+          }),
+        );
+      }
+      return result;
+    });
+    let exportedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlob = blob as Blob;
+      return 'blob:staged-backup';
+    });
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      mounted = mount(App, { target });
+
+      const findButton = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === label,
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findButton('Reset local data')).not.toBeNull();
+      });
+
+      await tick();
+      await Promise.resolve();
+      await tick();
+
+      findButton('Reset local data')?.click();
+      flushSync();
+
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain('Export backup first');
+
+      const exportFirstBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export backup first');
+      exportFirstBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledOnce();
+        expect(anchorClickSpy).toHaveBeenCalledOnce();
+        expect(dialog?.querySelector('[role="status"]')?.textContent).toContain(
+          'Downloaded reading notes JSON backup.',
+        );
+      });
+      expect(exportedBlob).not.toBeNull();
+      const exportedText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+        reader.readAsText(exportedBlob!);
+      });
+      const parsedExport = JSON.parse(exportedText) as {
+        accountFingerprint?: string;
+        books: Array<{
+          bookId: string;
+          title: string;
+          bookmarks: Array<{ label: string }>;
+          annotations: Array<{ excerpt: string }>;
+        }>;
+      };
+      expect(parsedExport.accountFingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(parsedExport.books).toHaveLength(1);
+      expect(parsedExport.books[0]?.bookId).toBe('primary:1:10');
+      expect(parsedExport.books[0]?.title).toBe('Staged Novel');
+      expect(parsedExport.books[0]?.bookmarks[0]?.label).toBe('Staged bookmark');
+      expect(parsedExport.books[0]?.annotations[0]?.excerpt).toBe('Staged highlight');
+      expect(resetLocalDatabaseMock).not.toHaveBeenCalled();
+
+      const confirmResetBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Reset local data');
+      confirmResetBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+      });
+    } finally {
+      getServerMock.mockResolvedValue(savedServer);
+      getPreferencesByPrefixMock.mockResolvedValue(new Map());
+      getStagedReadingNotesMock.mockReset().mockResolvedValue([]);
+      getPreferencesMock.mockResolvedValue(new Map());
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
+  it('falls back to server-agnostic staged reading notes when saved server has no matching notes during startup recovery export', async () => {
+    const otherServerStagedNote = {
+      stagedId: 'staged-other-1',
+      serverId: 'legacy-server',
+      sourceBookId: 'legacy-server:2:20',
+      title: 'Legacy Staged Book',
+      author: null,
+      series: null,
+      chapterKey: null,
+      fileName: null,
+      libraryId: 1,
+      seriesId: 2,
+      chapterId: 20,
+      fileId: null,
+      bookmarksJson: '[]',
+      annotationsJson: JSON.stringify([
+        {
+          id: 'ann-legacy-1',
+          cfi: 'epubcfi(/6/6!/4/2)',
+          excerpt: 'Legacy server highlight',
+          note: 'Saved under old server id',
+          createdAt: '2026-10-02T00:00:00.000Z',
+        },
+      ]),
+      updatedAt: '2026-10-02T00:00:00.000Z',
+    };
+    getServerMock
+      .mockRejectedValueOnce(new Error('temporary startup error'))
+      .mockResolvedValue(savedServer);
+    getPreferencesByPrefixMock.mockResolvedValue(new Map());
+    getBooksMock.mockResolvedValue([]);
+    getStagedReadingNotesMock.mockImplementation(async (serverId?: string) =>
+      serverId === undefined ? [otherServerStagedNote] : [],
+    );
+    let exportedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlob = blob as Blob;
+      return 'blob:fallback-staged-backup';
+    });
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      mounted = mount(App, { target });
+
+      const findButton = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === label,
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findButton('Reset local data')).not.toBeNull();
+      });
+
+      await tick();
+      await Promise.resolve();
+      await tick();
+
+      findButton('Reset local data')?.click();
+      flushSync();
+
+      const dialog = target.querySelector('[role="alertdialog"]');
+      expect(dialog).not.toBeNull();
+
+      const exportFirstBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export backup first');
+      exportFirstBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledOnce();
+        expect(anchorClickSpy).toHaveBeenCalledOnce();
+      });
+      expect(getStagedReadingNotesMock).toHaveBeenCalledWith(savedServer.id);
+      expect(getStagedReadingNotesMock).toHaveBeenCalledWith();
+      const exportedText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+        reader.readAsText(exportedBlob!);
+      });
+      const parsedExport = JSON.parse(exportedText) as {
+        books: Array<{ bookId: string; annotations: Array<{ excerpt: string }> }>;
+      };
+      expect(parsedExport.books).toHaveLength(1);
+      expect(parsedExport.books[0]?.bookId).toBe('legacy-server:2:20');
+      expect(parsedExport.books[0]?.annotations[0]?.excerpt).toBe('Legacy server highlight');
+    } finally {
+      getServerMock.mockReset().mockResolvedValue(savedServer);
+      getPreferencesByPrefixMock.mockResolvedValue(new Map());
+      getStagedReadingNotesMock.mockReset().mockResolvedValue([]);
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
   it('hydrates Library from a single concurrent startup pass and discards stale loadLocalData generations', async () => {
     let resolveSlowBooks!: (books: BookRecord[]) => void;
     const slowBooksPromise = new Promise<BookRecord[]>((res) => {

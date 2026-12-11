@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat: add v5 JSON backup preferences and preserve preferences in local recovery
+- fix: include staged reading notes in startup recovery backup
+
+## 0.12.0
 
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
