@@ -1077,7 +1077,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     );
     expect(outcome.matchedBookCount).toBe(2);
     expect(outcome.restoredPositionCount).toBe(1);
-    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 20 });
+    expect(native.database!.prepare('PRAGMA user_version').get()).toEqual({ user_version: 21 });
     expect(native.database!.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 
     const states = await database.getReadingStatesForServer('primary');
@@ -1935,7 +1935,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
   it('migrates v19 to v20 idempotently with PRAGMA foreign_keys = ON and cascades staged reading_state_json on server deletion', async () => {
     vi.resetModules();
     const { DatabaseSync } = await import('node:sqlite');
-    const { migrations, V19_MIGRATION_VERSION, V20_MIGRATION_VERSION } = await import('./schema');
+    const { migrations, V19_MIGRATION_VERSION, V21_MIGRATION_VERSION } = await import('./schema');
     const { createSqliteTestAdapter } = await import('./fixtures/sqlite-test-adapter');
     const { migrateDatabase } = await import('./database');
 
@@ -1972,7 +1972,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
 
       const adapter = createSqliteTestAdapter(db);
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
+      expect(await adapter.getVersion()).toEqual({ version: V21_MIGRATION_VERSION });
 
       const columns = (
         db.prepare("PRAGMA table_info('staged_reading_notes')").all() as Array<{ name: string }>
@@ -1982,7 +1982,7 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
       // Re-running migration from v19 when reading_state_json already exists must be idempotent
       db.exec(`PRAGMA user_version = ${V19_MIGRATION_VERSION};`);
       await migrateDatabase(adapter);
-      expect(await adapter.getVersion()).toEqual({ version: V20_MIGRATION_VERSION });
+      expect(await adapter.getVersion()).toEqual({ version: V21_MIGRATION_VERSION });
 
       // Store reading_state_json and verify ON DELETE CASCADE on server_config deletion
       db.prepare('UPDATE staged_reading_notes SET reading_state_json = ? WHERE staged_id = ?').run(

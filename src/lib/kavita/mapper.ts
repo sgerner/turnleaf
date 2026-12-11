@@ -167,6 +167,11 @@ function uniqueWriterNames(writers: readonly KavitaPerson[] | null | undefined):
   return [...new Set(writers.map((writer) => writer.name.trim()).filter(Boolean))];
 }
 
+function uniqueTaxonomyValues(values: readonly string[] | null | undefined): string[] {
+  if (!values || values.length === 0) return [];
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
 function isMappableEpubChapter(chapter: KavitaChapter): boolean {
   const multiFileChapter = Boolean(chapter.hasMultipleFiles) || chapter.files.length > 1;
   if (
@@ -181,24 +186,18 @@ function isMappableEpubChapter(chapter: KavitaChapter): boolean {
 }
 
 export function seriesDetailNeedsMetadata(detail: KavitaSeriesDetail): boolean {
-  const seen = new Set<number>();
-  const needsMetadata = (chapters: readonly KavitaChapter[] | undefined): boolean => {
+  const hasMappableEpub = (chapters: readonly KavitaChapter[] | undefined): boolean => {
     if (!chapters) return false;
     for (const chapter of chapters) {
-      if (seen.has(chapter.id)) continue;
-      if (!isMappableEpubChapter(chapter)) continue;
-      seen.add(chapter.id);
-      const hasWriters = chapter.writers.some((writer) => writer.name.trim().length > 0);
-      const hasSummary = chapter.summary.trim().length > 0;
-      if (!hasWriters || !hasSummary) return true;
+      if (isMappableEpubChapter(chapter)) return true;
     }
     return false;
   };
-  if (needsMetadata(detail.chapters)) return true;
-  if (needsMetadata(detail.specials)) return true;
-  if (needsMetadata(detail.storylineChapters)) return true;
+  if (hasMappableEpub(detail.chapters)) return true;
+  if (hasMappableEpub(detail.specials)) return true;
+  if (hasMappableEpub(detail.storylineChapters)) return true;
   for (const volume of detail.volumes ?? []) {
-    if (needsMetadata(volume.chapters)) return true;
+    if (hasMappableEpub(volume.chapters)) return true;
   }
   return false;
 }
@@ -450,6 +449,13 @@ function mapFileToBook(
     remoteAvailable: true,
   };
   if (writerNames.length > 0) book.writers = writerNames;
+  if (metadata != null) {
+    const genres = uniqueTaxonomyValues(metadata.genres);
+    const tags = uniqueTaxonomyValues(metadata.tags);
+    if (genres.length > 0) book.genres = genres;
+    if (tags.length > 0) book.tags = tags;
+    book.taxonomySynced = true;
+  }
   if (chapterKey) book.chapterKey = chapterKey;
   if (typeof series.hasCoverImage === 'boolean') {
     const hasSubCover =
