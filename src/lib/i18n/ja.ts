@@ -365,6 +365,14 @@ export const ja: PartialMessages = {
   'library.conflictChooseWhere': '続きから読む位置を選択してください。',
   'library.reviewConflict': '競合を確認',
   'library.conflictBadge': '競合',
+  'library.conflictChooseBook': '読書位置を確認する書籍を選択してください。',
+  'library.reviewConflictShort': '確認',
+  'library.reviewConflictForBook': '{title} の競合を確認',
+  'library.conflictBadgeAriaLabel': '競合: {title} を確認',
+  'library.msg.conflictReviewOffline':
+    'オフラインのため Kavita の進捗を読み込めませんでした。Kavita に接続してもう一度お試しください。',
+  'library.msg.conflictReviewFailed':
+    '現在 Kavita の進捗を読み込めませんでした。接続を確認してもう一度お試しください。',
   'library.msg.syncConflictPaused':
     '読書位置の競合により同期が一時停止されました。競合を確認して続きから読む位置を選択してください。',
 
@@ -484,6 +492,7 @@ export const ja: PartialMessages = {
     'サーバーから削除済みです。ローカルのしおり、メモ、読書履歴はこの端末に保存されたままですが、Kavita から再ダウンロードできません。',
   'bookActions.outdatedWarning':
     'Kavita にこの書籍の更新された EPUB があります。更新するまで現在のオフラインコピーを引き続き読めます。',
+  'bookActions.conflictSummaryTitle': '読書の競合により同期が一時停止されています',
   'bookActions.openBook': '書籍を開く',
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
@@ -562,6 +571,8 @@ export const ja: PartialMessages = {
   'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
+  'conflict.keepLocal': 'この端末の位置を保持',
+  'conflict.useKavita': 'Kavita の位置を使用',
   'conflict.savingChoice': '選択を保存中…',
   'conflict.localChanged':
     'ローカルの読書位置が変更されました。選び直すには書籍を閉じて開き直してください。',

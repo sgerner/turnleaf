@@ -375,6 +375,14 @@ export const fr: PartialMessages = {
   'library.conflictChooseWhere': 'Choisissez où continuer.',
   'library.reviewConflict': 'Examiner le conflit',
   'library.conflictBadge': 'Conflit',
+  'library.conflictChooseBook': 'Choisissez un livre pour vérifier sa position de lecture.',
+  'library.reviewConflictShort': 'Vérifier',
+  'library.reviewConflictForBook': 'Vérifier le conflit pour {title}',
+  'library.conflictBadgeAriaLabel': 'Conflit : vérifier {title}',
+  'library.msg.conflictReviewOffline':
+    'Impossible de charger la progression Kavita hors ligne. Connectez-vous à Kavita et réessayez.',
+  'library.msg.conflictReviewFailed':
+    'Impossible de charger la progression Kavita pour le moment. Vérifiez votre connexion et réessayez.',
   'library.msg.syncConflictPaused':
     'Un conflit de lecture a mis en pause la synchronisation. Examinez le conflit pour choisir où continuer.',
 
@@ -499,6 +507,7 @@ export const fr: PartialMessages = {
     'Retiré du serveur. Les marque-pages, notes et l’historique de lecture locaux restent enregistrés sur cet appareil, et il ne pourra plus être téléchargé depuis Kavita.',
   'bookActions.outdatedWarning':
     'Kavita dispose d’un EPUB mis à jour pour ce livre. Votre copie hors ligne actuelle reste lisible jusqu’à la mise à jour.',
+  'bookActions.conflictSummaryTitle': 'Un conflit de lecture a mis la synchronisation en pause',
   'bookActions.openBook': 'Ouvrir le livre',
   'bookActions.downloadAndOpen': 'Télécharger et ouvrir',
   'bookActions.updateDownload': 'Mettre à jour le téléchargement',
@@ -577,6 +586,8 @@ export const fr: PartialMessages = {
   'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continuer depuis cet appareil',
   'conflict.continueKavita': 'Continuer depuis Kavita',
+  'conflict.keepLocal': 'Conserver la position de cet appareil',
+  'conflict.useKavita': 'Utiliser la position de Kavita',
   'conflict.savingChoice': 'Enregistrement du choix…',
   'conflict.localChanged':
     'La position locale a changé. Fermez et rouvrez ce livre pour choisir à nouveau.',
