@@ -6,6 +6,8 @@
 - fix(library): avoid copying displaced offline downloadPath onto revised rows
 - test(android): extend reading journey script and fixtures for CBZ, conflicts, and RTL/vertical-rl
 
+## 0.12.0
+
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
 
