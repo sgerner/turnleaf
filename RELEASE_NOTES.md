@@ -5,6 +5,8 @@
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 
+- feat(library): persist genres and tags in SQLite with incremental backfill and filter panel
+
 - test(library): raise timeout for 10,000-book progressive sync test
 - feat(database): add schema v20 staged reading state and separate staged claims
 
