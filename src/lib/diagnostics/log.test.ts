@@ -91,6 +91,12 @@ describe('diagnostic log', () => {
       detail: 'download-invalid-url',
     });
 
+    recordDiagnostic({
+      category: 'startup',
+      endpoint: 'local/view',
+      detail: 'view-load-failed',
+    });
+
     const text = exportDiagnostics({
       appVersion: '0.3.4+23',
       platform: 'android',
@@ -98,6 +104,7 @@ describe('diagnostic log', () => {
     });
     expect(text).toContain('endpoint=/api/Series/v2');
     expect(text).toContain('download endpoint=/api/Download/chapter detail=download-invalid-url');
+    expect(text).toContain('startup endpoint=local/view detail=view-load-failed');
     expect(text).not.toContain('kavita_server');
     expect(text).toContain('status=200');
     expect(text).toContain('path=items[4].Name');

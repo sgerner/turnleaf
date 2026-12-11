@@ -203,6 +203,25 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"columns":null}').columns).toBe('auto');
     expect(parseAppearance('{"columns":2}').columns).toBe('auto');
   });
+
+  it('defaults screen dimming to 0, round trips valid values, and clamps out-of-range values to 0..0.75', () => {
+    expect(defaultAppearance.dimming).toBe(0);
+    expect(parseAppearance('{}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":0.4}').dimming).toBe(0.4);
+    expect(parseAppearance('{"dimming":0.75}').dimming).toBe(0.75);
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, dimming: 0.45 })).dimming,
+    ).toBe(0.45);
+    expect(parseAppearance('{"dimming":-0.25}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":0.95}').dimming).toBe(0.75);
+    expect(parseAppearance('{"dimming":2}').dimming).toBe(0.75);
+    expect(parseAppearance('{"dimming":"0.5"}').dimming).toBe(0.5);
+    expect(parseAppearance('{"dimming":""}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":null}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":"nan"}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":1e400}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":true}').dimming).toBe(0);
+  });
 });
 
 it('preserves paragraph indent and clamps it at two em', () => {
