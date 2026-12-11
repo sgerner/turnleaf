@@ -117,6 +117,23 @@ function mockLocationForSection(sectionIndex: number, cfi: string): Location {
   return { start: position, end: position } as unknown as Location;
 }
 
+// These fixtures supply layout measurements explicitly. Avoid the epub.js fallback
+// poll and visibility listener, which can schedule work after jsdom teardown.
+function createMeasuredContents(...args: ConstructorParameters<typeof Contents>): EpubContents {
+  const listeners = Contents.prototype as unknown as {
+    resizeListeners(): void;
+    visibilityListeners(): void;
+  };
+  const resize = vi.spyOn(listeners, 'resizeListeners').mockImplementation(() => {});
+  const visibility = vi.spyOn(listeners, 'visibilityListeners').mockImplementation(() => {});
+  try {
+    return new Contents(...args);
+  } finally {
+    resize.mockRestore();
+    visibility.mockRestore();
+  }
+}
+
 function createSectionContents(
   xhtml: string,
   index: number,
@@ -133,7 +150,12 @@ function createSectionContents(
   }
   const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
   try {
-    return new Contents(doc, doc.body, `/6/${(index + 1) * 2}[section-${index + 1}]`, index);
+    return createMeasuredContents(
+      doc,
+      doc.body,
+      `/6/${(index + 1) * 2}[section-${index + 1}]`,
+      index,
+    );
   } finally {
     rafSpy.mockRestore();
   }
@@ -3137,7 +3159,7 @@ describe('ReaderSession vertical layout and RTL vertical alignment', () => {
     }
 
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
-    const contents = new Contents(doc, doc.body, '/6/2[chapter-1]', 0);
+    const contents = createMeasuredContents(doc, doc.body, '/6/2[chapter-1]', 0);
     rafSpy.mockRestore();
     const columnsSpy = vi.spyOn(contents, 'columns');
 

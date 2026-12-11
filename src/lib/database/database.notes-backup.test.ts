@@ -1369,6 +1369,188 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
 
+it('prevents colliding staged sourceBookId rows from claiming the same incoming book in Stage 1', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+      stagedReadingNotes: {
+        'staged-1': {
+          stagedId: 'staged-1',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-first', label: 'First staged claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-01T00:00:00.000Z',
+        },
+        'staged-2': {
+          stagedId: 'staged-2',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20:staged',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-second', label: 'Second colliding claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-02T00:00:00.000Z',
+        },
+      },
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incoming: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Shared Coordinates Book',
+    author: 'Author One',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incoming]);
+
+  const prefs = await database.getPreferences([bookmarksPreferenceKey('primary:10:20')]);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-staged-first', label: 'First staged claim' }),
+  ]);
+
+  const remainingStaged = await database.getStagedReadingNotes('primary');
+  expect(remainingStaged).toHaveLength(1);
+  expect(remainingStaged[0]).toMatchObject({
+    stagedId: 'staged-2',
+    sourceBookId: 'primary:10:20:staged',
+  });
+  expect(JSON.parse(remainingStaged[0]!.bookmarksJson)).toEqual([
+    expect.objectContaining({ id: 'bm-staged-second', label: 'Second colliding claim' }),
+  ]);
+});
+
+it('displaces unmatched legacy staged preferences via displacedStagedMoves when an incoming book reuses the same ID for a different work', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {
+        [bookmarksPreferenceKey('primary:10:20')]: JSON.stringify([
+          { ...importedBookmark, id: 'bm-legacy-alpha', label: 'Legacy Alpha note' },
+        ]),
+        [noteMetaPreferenceKey('primary:10:20')]: JSON.stringify({
+          title: 'Alpha Chronicle',
+          author: 'Author Alpha',
+          series: null,
+        }),
+      },
+      stagedReadingNotes: {},
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incomingDifferentWork: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Beta Anthology',
+    author: 'Author Beta',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 180,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incomingDifferentWork]);
+
+  const prefs = await database.getPreferences([
+    bookmarksPreferenceKey('primary:10:20'),
+    noteMetaPreferenceKey('primary:10:20'),
+    bookmarksPreferenceKey('primary:10:20:staged'),
+    noteMetaPreferenceKey('primary:10:20:staged'),
+  ]);
+
+  expect(prefs.has(bookmarksPreferenceKey('primary:10:20'))).toBe(false);
+  expect(prefs.has(noteMetaPreferenceKey('primary:10:20'))).toBe(false);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20:staged')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-legacy-alpha', label: 'Legacy Alpha note' }),
+  ]);
+  expect(
+    JSON.parse(prefs.get(noteMetaPreferenceKey('primary:10:20:staged')) ?? '{}'),
+  ).toMatchObject({
+    title: 'Alpha Chronicle',
+    author: 'Author Alpha',
+  });
+});
+
 it('reads staged reading notes across servers when serverId is omitted and handles missing staged_reading_notes tables', async () => {
   const storage = new MemoryStorage();
   Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
@@ -1499,4 +1681,174 @@ it('reads staged reading notes across servers when serverId is omitted and handl
     },
   );
   expect(missingTableResult).toEqual([]);
+});
+it('restores v5 reader and app preferences atomically with book notes, respects restorePreferences: false, and supports preferences-only backups', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  const serverId = 'server';
+  const book: BookRecord = {
+    id: `${serverId}:1:10`,
+    serverId,
+    libraryId: 1,
+    seriesId: 1,
+    volumeId: 1,
+    chapterId: 10,
+    fileId: null,
+    title: 'Dune',
+    author: 'Frank Herbert',
+    series: 'Dune',
+    descriptionHtml: null,
+    chapterKey: null,
+    pages: 412,
+    pagesRead: 0,
+    format: 'epub',
+    createdAt: '2026-10-01T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+  const database = await import('./database');
+  await database.saveServer({
+    id: serverId,
+    displayName: 'Home Kavita',
+    baseUrl: 'https://kavita.example',
+    credentialRef: 'cred_server',
+    kavitaVersion: '0.8.0',
+    lastConnectedAt: '2026-10-01T00:00:00.000Z',
+  });
+  await database.reconcileBooks(serverId, [book]);
+  await database.setPreference('uiTheme', 'fennec');
+  await database.setPreference('libraryView', 'grid');
+
+  const { APPEARANCE_PREFERENCE_KEY, parseReadingNotesBackup, serializeReadingNotesBackup } =
+    await import('../reader/notes-backup');
+  const { defaultAppearance } = await import('../reader/appearance');
+
+  const customReader = {
+    ...defaultAppearance,
+    mode: 'dark' as const,
+    fontFamily: 'sans' as const,
+    fontSize: 24,
+    volumeButtons: true,
+    invertHardwareButtons: true,
+  };
+  const v5Backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'bm-1',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'chapter-1.xhtml',
+              percentage: 0.25,
+              label: 'Ch 1',
+              savedAt: '2026-10-01T00:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'a'.repeat(64),
+      '2026-12-10T00:00:00.000Z',
+      {
+        reader: customReader,
+        app: {
+          uiTheme: 'catppuccin',
+          uiMode: 'light',
+          locale: 'fr',
+          syncFurthest: 'false',
+          libraryView: 'list',
+          libraryDownloadedOnly: 'true',
+          libraryHideCompleted: 'false',
+        },
+      },
+    ),
+  );
+
+  // Opting out of preferences restores book notes without modifying existing local preferences.
+  const notesOnlyOutcome = await database.restoreReadingNotesBackupForCatalog(
+    v5Backup,
+    serverId,
+    () => true,
+    { restorePreferences: false },
+  );
+  expect(notesOnlyOutcome).toEqual({
+    matchedBookCount: 1,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+  });
+  const prefsAfterNotesOnly = await database.getPreferences([
+    'uiTheme',
+    'libraryView',
+    APPEARANCE_PREFERENCE_KEY,
+  ]);
+  expect(prefsAfterNotesOnly.get('uiTheme')).toBe('fennec');
+  expect(prefsAfterNotesOnly.get('libraryView')).toBe('grid');
+  expect(prefsAfterNotesOnly.get(APPEARANCE_PREFERENCE_KEY)).toBeUndefined();
+
+  // Default restore writes validated appearance and app preferences atomically.
+  const fullOutcome = await database.restoreReadingNotesBackupForCatalog(v5Backup, serverId);
+  expect(fullOutcome).toEqual({
+    matchedBookCount: 1,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+    restoredPreferences: true,
+    restoredReaderPreferences: true,
+    restoredAppPreferences: true,
+  });
+  const prefsAfterFull = await database.getPreferences([
+    APPEARANCE_PREFERENCE_KEY,
+    'uiTheme',
+    'uiMode',
+    'uiLocale',
+    'syncFurthest',
+    'libraryView',
+    'libraryDownloadedOnly',
+    'libraryHideCompleted',
+  ]);
+  expect(JSON.parse(prefsAfterFull.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toEqual(customReader);
+  expect(prefsAfterFull.get('uiTheme')).toBe('catppuccin');
+  expect(prefsAfterFull.get('uiMode')).toBe('light');
+  expect(prefsAfterFull.get('uiLocale')).toBe('fr');
+  expect(prefsAfterFull.get('syncFurthest')).toBe('false');
+  expect(prefsAfterFull.get('libraryView')).toBe('list');
+  expect(prefsAfterFull.get('libraryDownloadedOnly')).toBe('true');
+  expect(prefsAfterFull.get('libraryHideCompleted')).toBe('false');
+
+  // Preferences-only v5 backup (books: []) succeeds and updates preferences.
+  const prefsOnlyBackup = parseReadingNotesBackup(
+    serializeReadingNotesBackup([], 'b'.repeat(64), '2026-12-10T01:00:00.000Z', {
+      reader: { ...customReader, fontSize: 20 },
+      app: { uiTheme: 'eink', uiMode: 'dark' },
+    }),
+  );
+  const prefsOnlyOutcome = await database.restoreReadingNotesBackupForCatalog(
+    prefsOnlyBackup,
+    serverId,
+  );
+  expect(prefsOnlyOutcome).toEqual({
+    matchedBookCount: 0,
+    stagedBookCount: 0,
+    skippedBookCount: 0,
+    restoredPreferences: true,
+    restoredReaderPreferences: true,
+    restoredAppPreferences: true,
+  });
+  const prefsAfterPrefsOnly = await database.getPreferences([
+    APPEARANCE_PREFERENCE_KEY,
+    'uiTheme',
+    'uiMode',
+  ]);
+  expect(prefsAfterPrefsOnly.get('uiTheme')).toBe('eink');
+  expect(prefsAfterPrefsOnly.get('uiMode')).toBe('dark');
+  expect(JSON.parse(prefsAfterPrefsOnly.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toMatchObject({
+    fontSize: 20,
+  });
 });

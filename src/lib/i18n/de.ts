@@ -96,6 +96,7 @@ export const de: PartialMessages = {
   'common.dismiss': 'Schließen',
   'common.retry': 'Erneut versuchen',
   'common.back': 'Zurück',
+  'common.system': 'System',
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
   'common.eink': 'E-Ink',
@@ -126,6 +127,8 @@ export const de: PartialMessages = {
     'Turnleaf konnte lokale Daten nicht öffnen. Versuche es zuerst erneut; Zurücksetzen ist der letzte Ausweg und löscht Lesefortschritt und Einstellungen.',
   'app.error.databaseResetFailed':
     'Lokale Daten konnten nicht zurückgesetzt werden. Deine heruntergeladenen EPUB-Dateien wurden belassen; versuche es erneut oder installiere die App neu.',
+  'app.error.viewLoadFailed':
+    'Turnleaf konnte diesen Bildschirm nicht laden. Versuche es erneut oder lade die App neu.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Bücher',
@@ -497,6 +500,8 @@ export const de: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'Die gespeicherte Leseposition hat sich geändert. Synchronisiere erneut.',
   'library.msg.markedAsRead': '{title} als gelesen markiert.',
+  'library.msg.addedToWantToRead': '„{title}“ zu Möchte ich lesen hinzugefügt.',
+  'library.msg.removedFromWantToRead': '„{title}“ aus Möchte ich lesen entfernt.',
   'library.msg.removedAllOne':
     '{count} heruntergeladenes Buch entfernt. Kavita wurde nicht verändert.',
   'library.msg.removedAllOther':
@@ -529,6 +534,16 @@ export const de: PartialMessages = {
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
   'bookActions.downloadForOffline': 'Für Offline-Lesen herunterladen',
+  'bookActions.addToWantToRead': 'Zu Möchte ich lesen hinzufügen',
+  'bookActions.removeFromWantToRead': 'Aus Möchte ich lesen entfernen',
+  'bookActions.addSeriesToWantToRead': 'Reihe zu Möchte ich lesen hinzufügen',
+  'bookActions.removeSeriesFromWantToRead': 'Reihe aus Möchte ich lesen entfernen',
+  'bookActions.addingToWantToRead': 'Wird zu Möchte ich lesen hinzugefügt…',
+  'bookActions.removingFromWantToRead': 'Wird aus Möchte ich lesen entfernt…',
+  'bookActions.wantToReadOffline':
+    'Du bist offline. Verbinde dich, um Möchte ich lesen zu aktualisieren.',
+  'bookActions.wantToReadFailed':
+    'Möchte ich lesen konnte nicht aktualisiert werden. Erneut versuchen.',
   'bookActions.savedOnThisDevice':
     'Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird auf diesem Gerät gespeichert.',
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
@@ -759,6 +774,11 @@ export const de: PartialMessages = {
   'reader.appearance.title': 'Leseansicht',
   'reader.appearance.closeAriaLabel': 'Leseansicht schließen',
   'reader.appearance.colorModeAriaLabel': 'Lesefarbmodus',
+  'reader.appearance.screenDimming': 'Bildschirmabdunklung',
+  'reader.appearance.percent': '{value} %',
+  'reader.appearance.resetDimming': 'Zurücksetzen',
+  'reader.appearance.resetDimmingAriaLabel': 'Zurücksetzen der Bildschirmabdunklung',
+  'reader.appearance.screenDimmingHint': 'Dunkelt die Seitenüberlagerung auf allen Geräten ab',
   'reader.appearance.font': 'Schriftart',
   'reader.appearance.fontBook': 'Buch-Serifen',
   'reader.appearance.fontSans': 'Moderne Sans',
@@ -785,6 +805,21 @@ export const de: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automatisch',
   'reader.appearance.columnsSingle': 'Eine Spalte',
   'reader.appearance.columnsTwo': 'Zwei Spalten',
+  'reader.appearance.tapZones': 'Tippzonen',
+  'reader.appearance.tapZonesRightHanded': 'Rechtshändig',
+  'reader.appearance.tapZonesLeftHanded': 'Linkshändig',
+  'reader.appearance.tapZonesTopBottom': 'Oben und unten',
+  'reader.appearance.tapZonesDisabled': 'Nur Wischen',
+  'reader.tapZones.menu': 'Menü',
+  'reader.tapZones.swipeHint': 'Zum Umblättern wischen',
+  'reader.tapZones.nextRight':
+    'Vorschau der Tippzonen: links für Zurück, oben mittig für Menü, rechts und unten mittig für Weiter',
+  'reader.tapZones.nextLeft':
+    'Vorschau der Tippzonen: links und unten mittig für Weiter, oben mittig für Menü, rechts für Zurück',
+  'reader.tapZones.topBottom':
+    'Vorschau der Tippzonen: oben für Zurück, Mitte für Menü, unten für Weiter',
+  'reader.tapZones.disabled':
+    'Vorschau der Tippzonen: überall tippen für Menü, zum Umblättern wischen',
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',
@@ -1042,4 +1077,21 @@ export const de: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} heruntergeladene Dateien',
   'continuity.detail.pendingSyncOne': '{count} ausstehende Synchronisierung',
   'continuity.detail.pendingSyncOther': '{count} ausstehende Synchronisierungen',
+  'notesBackup.scopeHeading': 'In Backup & Wiederherstellung einschließen',
+  'notesBackup.scopeNotesLabel': 'Lesenotizen & Fortschritt',
+  'notesBackup.scopeNotesHint': 'Lesezeichen, Markierungen, Notizen und Positionen',
+  'notesBackup.scopePreferencesLabel': 'Reader- & App-Einstellungen',
+  'notesBackup.scopePreferencesHint':
+    'Typografie & Hardware-Einstellungen, Design, Sprache, Bibliotheksansicht',
+  'notesBackup.restoredPreferencesOnly': 'Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} Buch, Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} Bücher, Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} Buch, Reader- und App-Einstellungen wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} Bücher, Reader- und App-Einstellungen wiederhergestellt ({skipped} nicht synchronisiert übersprungen).',
+  'notesBackup.summaryPreferencesIncluded': 'Reader- und App-Einstellungen wiederhergestellt.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Reader- & App-Einstellungen wiederhergestellt',
 };

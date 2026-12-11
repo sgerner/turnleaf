@@ -2,6 +2,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FilterCombobox from './FilterCombobox.svelte';
+import * as LibrarySearchModule from './library-search';
 
 const mounted: Array<{ instance: Record<string, unknown>; host: HTMLElement }> = [];
 
@@ -548,5 +549,40 @@ describe('FilterCombobox', () => {
         value: originalVisualViewport,
       });
     }
+  });
+
+  it('caches normalized option strings so repeated keystrokes do not re-normalize options', () => {
+    const normalizeSpy = vi.spyOn(LibrarySearchModule, 'normalizeLibrarySearch');
+    const { stage } = mountCombobox();
+    const input = stage.querySelector<HTMLInputElement>('#test-author-combobox')!;
+
+    // Opening without typing does not normalize options
+    flushSync(() => input.click());
+    expect(normalizeSpy).not.toHaveBeenCalled();
+
+    // First keystroke normalizes the query + each of the 12 options once
+    flushSync(() => {
+      input.value = 'Auth';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const callsAfterFirstKeystroke = normalizeSpy.mock.calls.length;
+    expect(callsAfterFirstKeystroke).toBe(13);
+
+    // Subsequent keystrokes only normalize draftQuery (1 call per keystroke, 0 option re-normalizations)
+    normalizeSpy.mockClear();
+    flushSync(() => {
+      input.value = 'Author 1';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    flushSync(() => {
+      input.value = 'Author 10';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(normalizeSpy.mock.calls.map(([arg]) => arg)).toEqual(['Author 1', 'Author 10']);
+
+    const renderedLabels = [...stage.querySelectorAll<HTMLElement>('[role="option"]')].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(renderedLabels).toEqual(['Author 10']);
   });
 });

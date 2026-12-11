@@ -1,26 +1,29 @@
 <script module lang="ts">
-  import type ConfirmDialogComponentType from './lib/components/ConfirmDialog.svelte';
-  import type DiagnosticsPanelComponentType from './lib/components/DiagnosticsPanel.svelte';
   import type LibraryComponentType from './lib/components/Library.svelte';
   import type OnboardingComponentType from './lib/components/Onboarding.svelte';
-  import type * as DocumentExportModule from './lib/native/document-export';
-  import type * as NotesBackupModule from './lib/reader/notes-backup';
+  import type StartupRecoveryComponentType from './lib/components/StartupRecovery.svelte';
+  import type * as StartupRecoveryModule from './lib/components/StartupRecovery.svelte';
 
-  type ConfirmDialogModule = { default: typeof ConfirmDialogComponentType };
   type OnboardingModule = { default: typeof OnboardingComponentType };
   type LibraryModule = { default: typeof LibraryComponentType };
-  type DiagnosticsPanelModule = { default: typeof DiagnosticsPanelComponentType };
 
-  let cachedConfirmDialog: typeof ConfirmDialogComponentType | null = null;
-  let cachedOnboarding: typeof OnboardingComponentType | null = null;
-  let cachedLibrary: typeof LibraryComponentType | null = null;
-  let cachedDiagnosticsPanel: typeof DiagnosticsPanelComponentType | null = null;
-  let confirmDialogPromise: Promise<ConfirmDialogModule> | null = null;
-  let onboardingPromise: Promise<OnboardingModule> | null = null;
-  let libraryPromise: Promise<LibraryModule> | null = null;
-  let diagnosticsPanelPromise: Promise<DiagnosticsPanelModule> | null = null;
-  let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
-  let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
+  type LazySlot<T> = { cached: T | null; promise: Promise<{ default: T }> | null };
+
+  const onboardingSlot: LazySlot<typeof OnboardingComponentType> = {
+    cached: null,
+    promise: null,
+  };
+  const librarySlot: LazySlot<typeof LibraryComponentType> = {
+    cached: null,
+    promise: null,
+  };
+  const startupRecoverySlot: {
+    cached: typeof StartupRecoveryComponentType | null;
+    promise: Promise<typeof StartupRecoveryModule> | null;
+  } = {
+    cached: null,
+    promise: null,
+  };
 </script>
 
 <script lang="ts">
@@ -28,7 +31,7 @@
   import { Capacitor } from '@capacitor/core';
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
-  import { activeElement, focusViewEntry } from './lib/a11y/modal-focus';
+  import { focusViewEntry } from './lib/a11y/modal-focus';
   import { startRestoredTransferListener } from './lib/native/restored-transfer';
   import { motionFade } from './lib/a11y/motion';
   import TurnleafLogo from './lib/components/TurnleafLogo.svelte';
@@ -53,11 +56,7 @@
     type BookRecord,
     type ServerConfig,
   } from './lib/database/database';
-  import {
-    emptyServerShelves,
-    getServerShelves,
-    type ServerShelvesSnapshot,
-  } from './lib/database/shelves';
+  import type { ServerShelvesSnapshot } from './lib/database/shelves';
   import {
     clearBootLocaleCache,
     getLocalePreference,
@@ -82,7 +81,6 @@
     hasPendingCleanupWork,
     hasPendingServerIdentityGate,
     parsePendingCleanupJournal,
-    parseServerIdentityBinding,
     parseStaleCredentialRefs,
     PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
     PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
@@ -92,7 +90,6 @@
     STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
     type PendingCleanupJournal,
   } from './lib/kavita/connection';
-  import { parseBookIdCoordinates, READING_NOTE_PREFERENCE_PREFIXES } from './lib/reader/note-meta';
   import type { ReadingNotesBookBackup } from './lib/reader/notes-backup';
   import {
     createStartupNetworkHandoff,
@@ -107,16 +104,19 @@
     isNonEinkSkeletonTheme,
     isSkeletonTheme,
     loadTheme,
-    normalizeUiMode,
+    normalizeUiModePreference,
     readBootThemeCache,
     readLastColorThemeCache,
     resolveSystemUiMode,
+    resolveUiMode,
+    subscribeSystemUiMode,
     syncShellAppearanceChrome,
     writeBootThemeCache,
     writeLastColorThemeCache,
     type NonEinkSkeletonTheme,
     type SkeletonTheme,
     type UiMode,
+    type UiModePreference,
   } from './lib/themes/themes';
 
   const themePreferenceKey = 'uiTheme';
@@ -149,28 +149,20 @@
     initialMode,
   }: {
     initialTheme?: SkeletonTheme | undefined;
-    initialMode?: UiMode | undefined;
+    initialMode?: UiModePreference | undefined;
   } = $props();
 
-  function resolveInitialAppearance(): { theme: SkeletonTheme; mode: UiMode } {
+  function resolveInitialAppearance(): { theme: SkeletonTheme; mode: UiModePreference } {
     const cached = readBootThemeCache();
     if (cached) return { theme: cached.theme, mode: cached.mode };
     if (typeof document !== 'undefined') {
       const domTheme = document.documentElement.dataset.theme;
-      const domMode = document.documentElement.dataset.mode;
-      const hasMatchMedia =
-        typeof window !== 'undefined' && typeof window.matchMedia === 'function';
       return {
         theme: domTheme && isSkeletonTheme(domTheme) ? domTheme : DEFAULT_THEME,
-        mode:
-          domMode === 'light'
-            ? 'light'
-            : hasMatchMedia
-              ? resolveSystemUiMode()
-              : normalizeUiMode(domMode),
+        mode: 'system',
       };
     }
-    return { theme: DEFAULT_THEME, mode: resolveSystemUiMode() };
+    return { theme: DEFAULT_THEME, mode: 'system' };
   }
 
   function resolveInitialLastColorTheme(startTheme: SkeletonTheme): NonEinkSkeletonTheme {
@@ -185,142 +177,99 @@
     credentialRef: string;
     books: BookRecord[];
     preferences: ReadonlyMap<string, string>;
-    shelves: ServerShelvesSnapshot;
+    shelves: ServerShelvesSnapshot | undefined;
     networkStatus: ConnectionStatus | null;
     networkHandoff: StartupNetworkHandoff;
   };
 
-  let ConfirmDialogComponent = $state.raw<typeof ConfirmDialogComponentType | null>(
-    cachedConfirmDialog,
+  let OnboardingComponent = $state.raw<typeof OnboardingComponentType | null>(
+    onboardingSlot.cached,
   );
-  let OnboardingComponent = $state.raw<typeof OnboardingComponentType | null>(cachedOnboarding);
-  let LibraryComponent = $state.raw<typeof LibraryComponentType | null>(cachedLibrary);
-  let DiagnosticsPanelComponent = $state.raw<typeof DiagnosticsPanelComponentType | null>(
-    cachedDiagnosticsPanel,
+  let LibraryComponent = $state.raw<typeof LibraryComponentType | null>(librarySlot.cached);
+  let StartupRecoveryComponent = $state.raw<typeof StartupRecoveryComponentType | null>(
+    startupRecoverySlot.cached,
   );
   let viewLoadFailed = $state(false);
   let viewSwitchSequence = 0;
 
-  function preloadConfirmDialog(): Promise<ConfirmDialogModule> {
-    if (!confirmDialogPromise) {
-      const loading = import('./lib/components/ConfirmDialog.svelte')
+  function preloadComponent<T>(
+    slot: LazySlot<T>,
+    importer: () => Promise<{ default: T }>,
+    assign: (component: T) => void,
+  ): Promise<{ default: T }> {
+    if (!slot.promise) {
+      const loading = importer()
         .then((module) => {
-          cachedConfirmDialog = module.default;
-          ConfirmDialogComponent = module.default;
+          slot.cached = module.default;
+          assign(module.default);
           return module;
         })
         .catch((error: unknown) => {
-          if (confirmDialogPromise === loading) confirmDialogPromise = null;
+          if (slot.promise === loading) slot.promise = null;
           throw error;
         });
-      confirmDialogPromise = loading;
-    } else if (cachedConfirmDialog) {
-      ConfirmDialogComponent = cachedConfirmDialog;
+      slot.promise = loading;
+    } else if (slot.cached) {
+      assign(slot.cached);
     } else {
-      void confirmDialogPromise
+      void slot.promise
         .then((module) => {
-          ConfirmDialogComponent = module.default;
+          assign(module.default);
         })
         .catch(() => {});
     }
-    return confirmDialogPromise;
+    return slot.promise;
   }
 
   function preloadOnboarding(): Promise<OnboardingModule> {
-    if (!onboardingPromise) {
-      const loading = import('./lib/components/Onboarding.svelte')
-        .then((module) => {
-          cachedOnboarding = module.default;
-          OnboardingComponent = module.default;
-          return module;
-        })
-        .catch((error: unknown) => {
-          if (onboardingPromise === loading) onboardingPromise = null;
-          throw error;
-        });
-      onboardingPromise = loading;
-    } else if (cachedOnboarding) {
-      OnboardingComponent = cachedOnboarding;
-    } else {
-      void onboardingPromise
-        .then((module) => {
-          OnboardingComponent = module.default;
-        })
-        .catch(() => {});
-    }
-    return onboardingPromise;
+    return preloadComponent(
+      onboardingSlot,
+      () => import('./lib/components/Onboarding.svelte'),
+      (component) => (OnboardingComponent = component),
+    );
   }
 
   function preloadLibrary(): Promise<LibraryModule> {
-    if (!libraryPromise) {
-      const loading = import('./lib/components/Library.svelte')
+    return preloadComponent(
+      librarySlot,
+      () => import('./lib/components/Library.svelte'),
+      (component) => (LibraryComponent = component),
+    );
+  }
+
+  function preloadStartupRecovery(): Promise<typeof StartupRecoveryModule> {
+    if (!startupRecoverySlot.promise) {
+      const loading = import('./lib/components/StartupRecovery.svelte')
         .then((module) => {
-          cachedLibrary = module.default;
-          LibraryComponent = module.default;
+          startupRecoverySlot.cached = module.default;
+          StartupRecoveryComponent = module.default;
           return module;
         })
         .catch((error: unknown) => {
-          if (libraryPromise === loading) libraryPromise = null;
+          if (startupRecoverySlot.promise === loading) startupRecoverySlot.promise = null;
           throw error;
         });
-      libraryPromise = loading;
-    } else if (cachedLibrary) {
-      LibraryComponent = cachedLibrary;
+      startupRecoverySlot.promise = loading;
+    } else if (startupRecoverySlot.cached) {
+      StartupRecoveryComponent = startupRecoverySlot.cached;
     } else {
-      void libraryPromise
+      void startupRecoverySlot.promise
         .then((module) => {
-          LibraryComponent = module.default;
+          StartupRecoveryComponent = module.default;
         })
         .catch(() => {});
     }
-    return libraryPromise;
+    return startupRecoverySlot.promise;
   }
 
-  function preloadDiagnosticsPanel(): Promise<DiagnosticsPanelModule> {
-    if (!diagnosticsPanelPromise) {
-      const loading = import('./lib/components/DiagnosticsPanel.svelte')
-        .then((module) => {
-          cachedDiagnosticsPanel = module.default;
-          DiagnosticsPanelComponent = module.default;
-          return module;
-        })
-        .catch((error: unknown) => {
-          if (diagnosticsPanelPromise === loading) diagnosticsPanelPromise = null;
-          throw error;
-        });
-      diagnosticsPanelPromise = loading;
-    } else if (cachedDiagnosticsPanel) {
-      DiagnosticsPanelComponent = cachedDiagnosticsPanel;
-    } else {
-      void diagnosticsPanelPromise
-        .then((module) => {
-          DiagnosticsPanelComponent = module.default;
-        })
-        .catch(() => {});
-    }
-    return diagnosticsPanelPromise;
-  }
-
-  function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
-    if (!notesBackupPromise) {
-      const loading = import('./lib/reader/notes-backup').catch((error: unknown) => {
-        if (notesBackupPromise === loading) notesBackupPromise = null;
-        throw error;
-      });
-      notesBackupPromise = loading;
-    }
-    return notesBackupPromise;
-  }
-
-  function preloadDocumentExport(): Promise<typeof DocumentExportModule> {
-    if (!documentExportPromise) {
-      const loading = import('./lib/native/document-export').catch((error: unknown) => {
-        if (documentExportPromise === loading) documentExportPromise = null;
-        throw error;
-      });
-      documentExportPromise = loading;
-    }
-    return documentExportPromise;
+  async function recordViewLoadFailure(): Promise<void> {
+    recordDiagnostic({
+      category: 'startup',
+      endpoint: 'local/view',
+      detail: 'view-load-failed',
+    });
+    const recoveryModule = await preloadStartupRecovery().catch(() => null);
+    await recoveryModule?.preloadDiagnosticsPanel().catch(() => null);
   }
 
   async function runAfterPreload(
@@ -341,7 +290,10 @@
       await preload();
     } catch {
       if (!destroyed && mounted && seq === viewSwitchSequence && generation === loadGeneration) {
-        viewLoadFailed = true;
+        await recordViewLoadFailure();
+        if (!destroyed && mounted && seq === viewSwitchSequence && generation === loadGeneration) {
+          viewLoadFailed = true;
+        }
       }
       return;
     }
@@ -357,13 +309,6 @@
   let startupError = $state<MessageKey | null>(null);
   let repairing = $state(false);
   let recoverableStartupNotes = $state<ReadingNotesBookBackup[] | null>(null);
-  let resetConfirmState = $state<{
-    opener: HTMLElement | null;
-    backupMessage?: string | undefined;
-    error?: string | undefined;
-  } | null>(null);
-  let resetConfirmRef = $state<{ requestCancel: () => void } | null>(null);
-  let removeResetBackHandler: (() => void) | null = null;
   let autoFocusOnboarding = $state(false);
   let apiKey = $state<string | null>(null);
   let savedCredentialUnreadable = $state(false);
@@ -373,12 +318,18 @@
   let credentialCleanupWarning = $state<string | null>(null);
   let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
-  let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
+  let uiModePreference = $state<UiModePreference>(
+    untrack(() =>
+      initialMode !== undefined ? normalizeUiModePreference(initialMode) : bootAppearance.mode,
+    ),
+  );
+  let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  const resolvedUiMode = $derived<UiMode>(resolveUiMode(uiModePreference, systemUiMode));
   let lastColorTheme = $state<NonEinkSkeletonTheme>(
     untrack(() => resolveInitialLastColorTheme(initialTheme ?? bootAppearance.theme)),
   );
   let setupThemeOverride: SkeletonTheme | null = null;
-  let setupModeOverride: UiMode | null = null;
+  let setupModeOverride: UiModePreference | null = null;
   let setupLocaleOverride: LocalePreference | null = null;
   let hydratedLocalePreference: LocalePreference | null = untrack(() => {
     const cached = readBootLocaleCache();
@@ -390,8 +341,6 @@
   let releaseBannerManual = $state(false);
   let appStage = $state<HTMLDivElement | null>(null);
   let stageOverlayActive = $state(false);
-  const resetConfirmActive = $derived(Boolean(resetConfirmState && ConfirmDialogComponent));
-  const appOverlayActive = $derived(stageOverlayActive || resetConfirmActive);
   let startupLibrary = $state.raw<StartupLibraryHydration | null>(null);
   let activeNetworkHandoff: StartupNetworkHandoff | null = null;
   let mounted = true;
@@ -427,7 +376,6 @@
     viewLoadFailed = false;
     startupError = null;
     recoverableStartupNotes = null;
-    closeResetConfirmDialog();
     server = null;
     apiKey = null;
     staleCredentialRefs = [];
@@ -478,8 +426,7 @@
       const savedTheme = preferences.get(themePreferenceKey) ?? setupThemeOverride ?? undefined;
       const savedMode = preferences.get(modePreferenceKey) ?? setupModeOverride ?? undefined;
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
-      const resolvedMode: UiMode =
-        savedMode === 'light' || savedMode === 'dark' ? savedMode : resolveSystemUiMode();
+      const resolvedModePreference: UiModePreference = normalizeUiModePreference(savedMode);
       const themePromise = loadTheme(requestedTheme).catch(() => false);
 
       const savedStaleRefs = parseStaleCredentialRefs(
@@ -582,8 +529,12 @@
             : Promise.resolve(null),
           saved ? getBooks(saved.id, { includeDescription: false }) : Promise.resolve([]),
           saved
-            ? getServerShelves(saved.id).catch(() => emptyServerShelves())
-            : Promise.resolve(emptyServerShelves()),
+            ? import('./lib/database/shelves')
+                .then(({ getServerShelves, emptyServerShelves }) =>
+                  getServerShelves(saved.id).catch(() => emptyServerShelves()),
+                )
+                .catch(() => undefined)
+            : Promise.resolve(undefined),
           saved ? initialStatusPromise : Promise.resolve(null),
           localePromise,
           activeViewPromise,
@@ -592,13 +543,13 @@
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       uiTheme = resolvedTheme;
-      uiMode = resolvedMode;
+      uiModePreference = resolvedModePreference;
       if (isNonEinkSkeletonTheme(resolvedTheme)) {
         lastColorTheme = resolvedTheme;
         writeLastColorThemeCache(resolvedTheme);
       }
       if (savedTheme !== undefined || savedMode !== undefined) {
-        writeBootThemeCache(resolvedTheme, resolvedMode);
+        writeBootThemeCache(resolvedTheme, resolvedModePreference);
       }
 
       staleCredentialRefs = nextStaleRefs;
@@ -606,6 +557,8 @@
       credentialCleanupWarning = nextWarning;
 
       if (!viewLoaded) {
+        await recordViewLoadFailure();
+        if (destroyed || !mounted || generation !== loadGeneration) return;
         viewLoadFailed = true;
       } else if (saved) {
         server = saved;
@@ -641,11 +594,16 @@
         endpoint: 'local/database',
         detail: 'database-open-failed',
       });
-      await Promise.all([
-        preloadDiagnosticsPanel().catch(() => null),
-        probeRecoverableStartupNotes(generation),
-      ]);
+      const recoveryModule = await preloadStartupRecovery().catch(() => null);
       if (destroyed || !mounted || generation !== loadGeneration) return;
+      if (recoveryModule) {
+        const [, notes] = await Promise.all([
+          recoveryModule.preloadDiagnosticsPanel().catch(() => null),
+          recoveryModule.probeRecoverableStartupNotes().catch(() => null),
+        ]);
+        if (destroyed || !mounted || generation !== loadGeneration) return;
+        recoverableStartupNotes = notes;
+      }
       startupError = 'app.error.databaseOpenFailed';
     } finally {
       if (!handedOffToLibrary || destroyed || !mounted || generation !== loadGeneration) {
@@ -677,20 +635,34 @@
       })
       .catch(() => {});
 
+    const onSystemUiModeRefresh = (): void => {
+      if (!destroyed) systemUiMode = resolveSystemUiMode();
+    };
+    const unsubscribeSystemUiMode = subscribeSystemUiMode((mode) => {
+      if (!destroyed) systemUiMode = mode;
+    });
     const onLanguageChange = (): void => {
       if (!destroyed && !booting && !repairing) void refreshSystemLocale();
     };
+    const onWindowFocus = (): void => {
+      onLanguageChange();
+      onSystemUiModeRefresh();
+    };
     const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'visible') onLanguageChange();
+      if (document.visibilityState === 'visible') {
+        onLanguageChange();
+        onSystemUiModeRefresh();
+      }
     };
     window.addEventListener('languagechange', onLanguageChange);
-    window.addEventListener('focus', onLanguageChange);
+    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      unsubscribeSystemUiMode();
       window.removeEventListener('languagechange', onLanguageChange);
-      window.removeEventListener('focus', onLanguageChange);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       mounted = false;
       destroyed = true;
@@ -703,7 +675,6 @@
 
   onDestroy(() => {
     destroyed = true;
-    closeResetConfirmDialog();
     disposeActiveNetworkHandoff();
     stopRestoredTransfer?.();
     stopRestoredTransfer = null;
@@ -711,240 +682,16 @@
     backListenerHandle = null;
   });
 
-  function closeResetConfirmDialog(): void {
-    removeResetBackHandler?.();
-    removeResetBackHandler = null;
-    resetConfirmState = null;
-  }
-
-  function openResetConfirmDialog(opener: HTMLElement | null): void {
-    closeResetConfirmDialog();
-    resetConfirmState = { opener };
-    removeResetBackHandler = registerBackHandler(() => {
-      if (!resetConfirmState) return false;
-      resetConfirmRef?.requestCancel();
-      return true;
-    });
-  }
-
-  async function probeRecoverableStartupNotes(generation: number): Promise<void> {
-    const canReadPreferences =
-      'getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function';
-    const canReadReadingStates =
-      'getReadingStatesForServer' in database &&
-      typeof database.getReadingStatesForServer === 'function';
-    const canReadStagedNotes =
-      'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
-    if (!canReadPreferences && !canReadReadingStates && !canReadStagedNotes) {
-      return;
-    }
-    try {
-      const [notePreferences, readingStates, stagedNotes] = await Promise.all([
-        canReadPreferences
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-          : Promise.resolve(null),
-        canReadReadingStates
-          ? database.getReadingStatesForServer().catch(() => null)
-          : Promise.resolve(null),
-        canReadStagedNotes
-          ? database.getStagedReadingNotes().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const prefSize = notePreferences?.size ?? 0;
-      const stateSize = readingStates?.size ?? 0;
-      const stagedCount = stagedNotes?.length ?? 0;
-      if (
-        destroyed ||
-        !mounted ||
-        generation !== loadGeneration ||
-        (prefSize === 0 && stateSize === 0 && stagedCount === 0)
-      ) {
-        return;
-      }
-      const [{ collectLibraryReadingNotes }] = await Promise.all([
-        preloadNotesBackup(),
-        preloadConfirmDialog(),
-      ]);
-      if (destroyed || !mounted || generation !== loadGeneration) return;
-      const items = collectLibraryReadingNotes(
-        notePreferences ?? {},
-        [],
-        undefined,
-        readingStates ?? undefined,
-        stagedNotes ?? undefined,
-      );
-      recoverableStartupNotes = items.length > 0 ? items : null;
-    } catch {
-      // Leave recoverableStartupNotes null when preferences cannot be read.
-    }
-  }
-
-  async function exportStartupRecoveryBackup(): Promise<boolean> {
-    if (!resetConfirmState) return false;
-    resetConfirmState = {
-      ...resetConfirmState,
-      error: undefined,
-      backupMessage: undefined,
-    };
-    try {
-      const [
-        {
-          collectLibraryReadingNotes,
-          copyTextWithExecFallback,
-          createNotesExportFileName,
-          createReadingNotesServerBinding,
-          serializeReadingNotesBackup,
-        },
-        { exportTextDocument },
-      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
-      const saved = await getServer().catch(() => null);
-      const canReadReadingStates =
-        'getReadingStatesForServer' in database &&
-        typeof database.getReadingStatesForServer === 'function';
-      const canReadStagedNotes =
-        'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
-      const [notePreferences, bindingPreferences, savedBooks, readingStates, stagedNotes] =
-        await Promise.all([
-          'getPreferencesByPrefix' in database &&
-          typeof database.getPreferencesByPrefix === 'function'
-            ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-            : Promise.resolve(null),
-          getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
-          saved
-            ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
-            : Promise.resolve([]),
-          canReadReadingStates
-            ? database.getReadingStatesForServer(saved?.id).catch(() => null)
-            : Promise.resolve(null),
-          canReadStagedNotes
-            ? database.getStagedReadingNotes(saved?.id).catch(() => null)
-            : Promise.resolve(null),
-        ]);
-      let items =
-        notePreferences || readingStates || stagedNotes
-          ? collectLibraryReadingNotes(
-              notePreferences ?? {},
-              savedBooks,
-              saved?.id,
-              readingStates ?? undefined,
-              stagedNotes ?? undefined,
-            )
-          : (recoverableStartupNotes ?? []);
-      if (items.length === 0 && (notePreferences || canReadReadingStates || canReadStagedNotes)) {
-        const [allReadingStates, allStagedNotes] = await Promise.all([
-          canReadReadingStates
-            ? saved
-              ? database.getReadingStatesForServer().catch(() => null)
-              : Promise.resolve(readingStates)
-            : Promise.resolve(null),
-          canReadStagedNotes
-            ? saved
-              ? database.getStagedReadingNotes().catch(() => null)
-              : Promise.resolve(stagedNotes)
-            : Promise.resolve(null),
-        ]);
-        items = collectLibraryReadingNotes(
-          notePreferences ?? {},
-          savedBooks,
-          undefined,
-          allReadingStates ?? undefined,
-          allStagedNotes ?? undefined,
-        );
-      }
-      if (items.length === 0) {
-        if (resetConfirmState) {
-          resetConfirmState = {
-            ...resetConfirmState,
-            backupMessage: t('notesBackup.emptyLibrary'),
-          };
-        }
-        return false;
-      }
-      const bindingRaw = bindingPreferences?.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY);
-      let parsedBinding =
-        saved && bindingRaw !== undefined ? parseServerIdentityBinding(bindingRaw, saved.id) : null;
-      if (!parsedBinding && !saved && bindingRaw !== undefined) {
-        const candidateNamespaces = [
-          ...new Set(
-            items
-              .map((item) => parseBookIdCoordinates(item.bookId)?.namespace ?? null)
-              .filter((namespace): namespace is string => Boolean(namespace)),
-          ),
-        ];
-        const unverifiedBinding = parseServerIdentityBinding(bindingRaw);
-        if (
-          unverifiedBinding &&
-          !unverifiedBinding.corrupted &&
-          (candidateNamespaces.length === 0 ||
-            candidateNamespaces.includes(unverifiedBinding.serverId))
-        ) {
-          parsedBinding = unverifiedBinding;
-        }
-      }
-      const identity =
-        parsedBinding &&
-        !parsedBinding.corrupted &&
-        (parsedBinding.accountKey || parsedBinding.libraryFingerprint.trim())
-          ? {
-              accountKey: parsedBinding.accountKey,
-              libraryFingerprint: parsedBinding.libraryFingerprint,
-            }
-          : undefined;
-      const serverBinding = await createReadingNotesServerBinding(
-        saved?.baseUrl ?? 'https://turnleaf.local',
-        identity,
-      );
-      const content = serializeReadingNotesBackup(items, serverBinding);
-      let statusMessage = '';
-      try {
-        const outcome = await exportTextDocument({
-          fileName: createNotesExportFileName('json'),
-          content,
-          mimeType: 'application/json',
-        });
-        if (outcome.kind === 'saved') {
-          statusMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
-        } else if (outcome.kind === 'downloaded') {
-          statusMessage = t('notesBackup.downloaded');
-        }
-      } catch {
-        const copied = await copyTextWithExecFallback(content);
-        statusMessage = copied ? t('notesBackup.copied') : t('notesBackup.readFailed');
-      }
-      if (statusMessage && resetConfirmState) {
-        if (statusMessage === t('notesBackup.readFailed')) {
-          resetConfirmState = {
-            ...resetConfirmState,
-            error: statusMessage,
-          };
-        } else {
-          resetConfirmState = {
-            ...resetConfirmState,
-            backupMessage: statusMessage,
-          };
-        }
-      }
-    } catch (cause) {
-      if (resetConfirmState) {
-        resetConfirmState = {
-          ...resetConfirmState,
-          error:
-            cause instanceof Error && cause.message === t('notesBackup.error.tooLarge')
-              ? cause.message
-              : t('notesBackup.readFailed'),
-        };
-      }
-    }
-    return false;
-  }
-
   async function repairLocalData(): Promise<void> {
     const preservedTheme = uiTheme;
     const preservedLastColorTheme = lastColorTheme;
-    const preservedMode = uiMode;
+    const preservedMode = uiModePreference;
     const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
+      const { REPAIR_EXTRA_PREFERENCE_KEYS, restorePreservedRepairPreferences } =
+        await import('./lib/reader/notes-backup');
+      const preservedExtras = await getPreferences(REPAIR_EXTRA_PREFERENCE_KEYS).catch(() => null);
       await resetLocalDatabase();
       clearBootLocaleCache();
       setupThemeOverride = preservedTheme;
@@ -959,13 +706,13 @@
         writeBootLocaleCache(preservedLocale);
       }
       if ('setPreference' in database && typeof database.setPreference === 'function') {
-        await Promise.all([
-          database.setPreference(themePreferenceKey, preservedTheme).catch(() => {}),
-          database.setPreference(modePreferenceKey, preservedMode).catch(() => {}),
-          ...(preservedLocale
-            ? [database.setPreference(LOCALE_PREFERENCE_KEY, preservedLocale).catch(() => {})]
-            : []),
-        ]);
+        await restorePreservedRepairPreferences(
+          database.setPreference,
+          preservedTheme,
+          preservedMode,
+          preservedLocale,
+          preservedExtras,
+        );
       }
       releaseCheckRevision += 1;
       dismissedReleaseVersion = null;
@@ -979,7 +726,8 @@
         endpoint: 'local/database',
         detail: 'database-reset-failed',
       });
-      await preloadDiagnosticsPanel().catch(() => null);
+      const recoveryModule = await preloadStartupRecovery().catch(() => null);
+      await recoveryModule?.preloadDiagnosticsPanel().catch(() => null);
       if (destroyed || !mounted) return;
       startupError = 'app.error.databaseResetFailed';
       return;
@@ -1113,9 +861,9 @@
     );
   }
 
-  async function updateSetupMode(nextMode: UiMode): Promise<void> {
+  async function updateSetupMode(nextMode: UiModePreference): Promise<void> {
     setupModeOverride = nextMode;
-    uiMode = nextMode;
+    uiModePreference = nextMode;
     writeBootThemeCache(uiTheme, nextMode);
     if (canPersistSetupPreference()) {
       await database.setPreference(modePreferenceKey, nextMode).catch(() => {});
@@ -1133,7 +881,7 @@
     if (requestId !== setupThemeSwitchSequence || destroyed || !mounted || !loaded) return;
     setupThemeOverride = targetTheme;
     uiTheme = targetTheme;
-    writeBootThemeCache(targetTheme, uiMode);
+    writeBootThemeCache(targetTheme, uiModePreference);
     if (canPersistSetupPreference()) {
       await database.setPreference(themePreferenceKey, targetTheme).catch(() => {});
     }
@@ -1157,15 +905,15 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
-    document.documentElement.dataset.mode = uiMode;
+    document.documentElement.dataset.mode = resolvedUiMode;
     syncDocumentLang(getResolvedLocale());
-    syncShellAppearanceChrome(uiTheme, uiMode, { readerActive: readerOpen });
+    syncShellAppearanceChrome(uiTheme, resolvedUiMode, { readerActive: readerOpen });
   });
 </script>
 
 <svelte:window
   onkeydown={(event) => {
-    if (!appOverlayActive) forwardStageScrollKey(event, appStage);
+    if (!stageOverlayActive) forwardStageScrollKey(event, appStage);
   }}
 />
 
@@ -1191,7 +939,7 @@
       .filter((part): part is string => Boolean(part))
       .join(' · ')}
     {@const bannerNotes = summarizeReleaseNotes(releaseBanner.notesSummary, releaseBanner.version)}
-    <div class="release-banner" inert={appOverlayActive} transition:motionFade>
+    <div class="release-banner" inert={stageOverlayActive} transition:motionFade>
       <div
         class="mx-auto w-full max-w-4xl px-4 pb-2 pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
       >
@@ -1253,7 +1001,7 @@
     </div>
   {/if}
 
-  <div class="app-stage" bind:this={appStage} inert={resetConfirmActive}>
+  <div class="app-stage" bind:this={appStage}>
     {#if booting}
       <main
         class="grid min-h-full place-items-center"
@@ -1267,32 +1015,7 @@
           <p class="text-sm tracking-wide text-surface-700-300">{t('app.openingLibrary')}</p>
         </div>
       </main>
-    {:else if viewLoadFailed}
-      <main
-        class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-[max(1rem,env(safe-area-inset-top,0px),var(--safe-area-inset-top,0px))]"
-      >
-        <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-          <h1
-            class="break-words font-serif text-xl"
-            tabindex="-1"
-            data-view-focus
-            use:focusViewEntry
-          >
-            {t('app.startupErrorTitle')}
-          </h1>
-          <p class="break-words" role="alert">{t('confirm.errorFailed')}</p>
-          <div class="flex flex-wrap gap-2">
-            <button
-              class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-              type="button"
-              onclick={() => void loadLocalData()}
-            >
-              {t('common.retry')}
-            </button>
-          </div>
-        </div>
-      </main>
-    {:else if server && !startupError && !editingSavedCredential}
+    {:else if server && !startupError && !viewLoadFailed && !editingSavedCredential}
       {@const activeServer = server}
       {@const preloaded =
         startupLibrary?.serverId === activeServer.id &&
@@ -1314,7 +1037,7 @@
             });
           }}
           theme={uiTheme}
-          mode={uiMode}
+          mode={uiModePreference}
           initialBooks={preloaded?.books}
           initialPreferences={preloaded?.preferences}
           initialShelves={preloaded?.shelves}
@@ -1327,7 +1050,7 @@
               writeLastColorThemeCache(value);
             }
           }}
-          onModeChange={(value) => (uiMode = value)}
+          onModeChange={(value) => (uiModePreference = value)}
           onApiKeyChange={(value) => (apiKey = value)}
           onServerChange={(updatedServer, nextKey) => {
             startupLibrary = null;
@@ -1384,49 +1107,32 @@
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--control-border)] preset-filled-surface-50-950 p-2"
           >
             <div
-              class="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+              class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               role="group"
               aria-label={t('settings.appearanceTitle')}
             >
-              <button
-                type="button"
-                data-setup-mode="light"
-                aria-pressed={uiMode === 'light'}
-                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'light'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('light')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
-                  />
-                </svg>
-                <span>{t('common.light')}</span>
-              </button>
-              <button
-                type="button"
-                data-setup-mode="dark"
-                aria-pressed={uiMode === 'dark'}
-                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'dark'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('dark')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
-                  />
-                </svg>
-                <span>{t('common.dark')}</span>
-              </button>
+              {#each [['system', 'common.system', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 0 1 0-16v16z'], ['light', 'common.light', 'M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z'], ['dark', 'common.dark', 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z']] as const as [modeOption, labelKey, iconPath] (modeOption)}
+                <button
+                  type="button"
+                  data-setup-mode={modeOption}
+                  aria-pressed={uiModePreference === modeOption}
+                  class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference ===
+                  modeOption
+                    ? 'preset-filled-primary-700-300'
+                    : 'preset-tonal-surface'}"
+                  onclick={() => void updateSetupMode(modeOption)}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                    <path fill="currentColor" d={iconPath} />
+                  </svg>
+                  <span>{t(labelKey)}</span>
+                </button>
+              {/each}
               <button
                 type="button"
                 data-setup-eink
                 aria-pressed={uiTheme === 'eink'}
-                class="btn btn-sm btn-multiline min-h-11 {uiTheme === 'eink'
+                class="btn btn-sm btn-multiline min-h-11 px-2 {uiTheme === 'eink'
                   ? 'preset-filled-primary-700-300'
                   : 'preset-tonal-surface'}"
                 onclick={() => void toggleSetupEink()}
@@ -1438,12 +1144,12 @@
             <div class="min-w-0 max-w-full flex-1 basis-[min(100%,11rem)] sm:flex-initial sm:w-52">
               <label
                 class="sr-only"
-                for={startupError ? 'startup-language' : 'onboarding-language'}
+                for={startupError || viewLoadFailed ? 'startup-language' : 'onboarding-language'}
               >
                 {t('settings.languageTitle')}
               </label>
               <select
-                id={startupError ? 'startup-language' : 'onboarding-language'}
+                id={startupError || viewLoadFailed ? 'startup-language' : 'onboarding-language'}
                 data-language-select
                 aria-label={t('settings.languageTitle')}
                 class="select preset-tonal-surface min-h-11 w-full max-w-full"
@@ -1459,81 +1165,61 @@
           </div>
         </section>
 
-        {#if startupError}
-          <main
-            class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-4"
-          >
-            <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
-              <h1
-                class="break-words font-serif text-xl"
-                tabindex="-1"
-                data-view-focus
-                use:focusViewEntry
-              >
-                {t('app.startupErrorTitle')}
-              </h1>
-              <p class="break-words" role="alert">{t(startupError)}</p>
-              <div class="flex flex-wrap gap-2">
-                <button
-                  class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
-                  type="button"
-                  onclick={() => void loadLocalData()}
-                  disabled={repairing}
+        {#if startupError || viewLoadFailed}
+          {#if StartupRecoveryComponent}
+            <StartupRecoveryComponent
+              {startupError}
+              {server}
+              {repairing}
+              {recoverableStartupNotes}
+              getFallbackAppPreferences={() => ({
+                uiTheme,
+                uiMode: uiModePreference,
+                locale: setupLocaleOverride ?? hydratedLocalePreference ?? getLocalePreference(),
+              })}
+              {registerBackHandler}
+              onRetry={() => void loadLocalData()}
+              onEnterAuthKey={() => {
+                void runAfterPreload(
+                  editingSavedCredential ? OnboardingComponent !== null : LibraryComponent !== null,
+                  editingSavedCredential ? preloadOnboarding : preloadLibrary,
+                  () => {
+                    startupError = null;
+                  },
+                );
+              }}
+              onRepairLocalData={repairLocalData}
+              onOverlayActiveChange={(active) => (stageOverlayActive = active)}
+            />
+          {:else}
+            <main
+              class="px-4 pb-[calc(1.5rem+max(env(safe-area-inset-bottom,0px),var(--safe-area-inset-bottom,0px)))] pt-4"
+            >
+              <div class="alert preset-tonal-error mx-auto flex max-w-lg flex-col gap-3">
+                <h1
+                  class="break-words font-serif text-xl"
+                  tabindex="-1"
+                  data-view-focus
+                  use:focusViewEntry
                 >
-                  {t('common.retry')}
-                </button>
-                {#if server}
+                  {t('app.startupErrorTitle')}
+                </h1>
+                <p class="break-words" role="alert">
+                  {t(startupError ?? 'app.error.viewLoadFailed')}
+                </p>
+                <div class="flex flex-wrap gap-2">
                   <button
-                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+                    class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
                     type="button"
-                    onclick={() => {
-                      void runAfterPreload(
-                        editingSavedCredential
-                          ? OnboardingComponent !== null
-                          : LibraryComponent !== null,
-                        editingSavedCredential ? preloadOnboarding : preloadLibrary,
-                        () => {
-                          startupError = null;
-                        },
-                      );
-                    }}
-                  >
-                    {t('app.enterAuthKey')}
-                  </button>
-                {:else}
-                  <button
-                    class="btn btn-sm btn-multiline min-h-11 preset-tonal-error !text-sm"
-                    type="button"
+                    onclick={() => void loadLocalData()}
                     disabled={repairing}
-                    onclick={(event) => {
-                      if (
-                        recoverableStartupNotes &&
-                        recoverableStartupNotes.length > 0 &&
-                        ConfirmDialogComponent
-                      ) {
-                        openResetConfirmDialog(
-                          (event.currentTarget as HTMLElement | null) ?? activeElement(),
-                        );
-                        return;
-                      }
-                      if (window.confirm(t('app.resetLocalDataConfirm'))) {
-                        void repairLocalData();
-                      }
-                    }}
                   >
-                    {repairing ? t('app.resetting') : t('app.resetLocalData')}
+                    {t('common.retry')}
                   </button>
-                {/if}
+                </div>
               </div>
-              {#if DiagnosticsPanelComponent}
-                <DiagnosticsPanelComponent compact kavitaVersion={server?.kavitaVersion} />
-              {:else}
-                {#await preloadDiagnosticsPanel() then { default: DiagnosticsPanelView }}
-                  <DiagnosticsPanelView compact kavitaVersion={server?.kavitaVersion} />
-                {/await}
-              {/if}
-            </div>
-          </main>
+            </main>
+          {/if}
         {:else}
           {#if editingSavedCredential}
             <button
@@ -1593,35 +1279,6 @@
       </div>
     {/if}
   </div>
-  {#if resetConfirmState && ConfirmDialogComponent}
-    {@const activeResetConfirm = resetConfirmState}
-    {@const ResetConfirmDialog = ConfirmDialogComponent}
-    <ResetConfirmDialog
-      bind:this={resetConfirmRef}
-      title={t('app.resetLocalDataConfirmTitle')}
-      description={t('app.resetLocalDataConfirm')}
-      confirmLabel={t('app.resetLocalData')}
-      busyLabel={t('app.resetting')}
-      secondaryLabel={t('notesBackup.exportBackupFirst')}
-      secondaryBusyLabel={t('notesBackup.exportingBackup')}
-      secondaryTone="surface"
-      onSecondary={() => exportStartupRecoveryBackup()}
-      busy={repairing}
-      errorMessage={activeResetConfirm.error}
-      opener={activeResetConfirm.opener}
-      onCancel={closeResetConfirmDialog}
-      onConfirm={async () => {
-        closeResetConfirmDialog();
-        await repairLocalData();
-      }}
-    >
-      {#if activeResetConfirm.backupMessage}
-        <p class="break-words text-surface-700-300" role="status">
-          {activeResetConfirm.backupMessage}
-        </p>
-      {/if}
-    </ResetConfirmDialog>
-  {/if}
 </div>
 
 <style>

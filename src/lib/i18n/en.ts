@@ -7,6 +7,7 @@ export const en = {
   'common.dismiss': 'Dismiss',
   'common.retry': 'Retry',
   'common.back': 'Back',
+  'common.system': 'System',
   'common.light': 'Light',
   'common.dark': 'Dark',
   'common.eink': 'E-ink',
@@ -37,6 +38,7 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
+  'app.error.viewLoadFailed': 'Turnleaf could not load this screen. Retry or reload the app.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',
@@ -386,6 +388,8 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
+  'library.msg.addedToWantToRead': 'Added {title} to Want to Read.',
+  'library.msg.removedFromWantToRead': 'Removed {title} from Want to Read.',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
   'library.msg.removedPartialOne':
@@ -414,6 +418,14 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.addToWantToRead': 'Add to Want to Read',
+  'bookActions.removeFromWantToRead': 'Remove from Want to Read',
+  'bookActions.addSeriesToWantToRead': 'Add series to Want to Read',
+  'bookActions.removeSeriesFromWantToRead': 'Remove series from Want to Read',
+  'bookActions.addingToWantToRead': 'Adding…',
+  'bookActions.removingFromWantToRead': 'Removing…',
+  'bookActions.wantToReadOffline': 'Offline — connect to update Want to Read.',
+  'bookActions.wantToReadFailed': 'Could not update Want to Read.',
   'bookActions.savedOnThisDevice': 'Progress for multi-EPUB chapters is saved on this device.',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
@@ -582,9 +594,9 @@ export const en = {
   'settings.error.deleteServerGeneric':
     'Could not remove the server safely. The connection was left in place; retry Delete server.',
 
-  'settings.notesBackupTitle': 'Reading notes & progress backup',
+  'settings.notesBackupTitle': 'Backup & restore',
   'settings.notesBackupDescription':
-    'Save bookmarks, highlights, notes, and local reading positions to a JSON backup, or export notes as Markdown.',
+    'Export bookmarks, highlights, reading positions, and your reader and app preferences in one JSON file.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -644,6 +656,11 @@ export const en = {
   'reader.appearance.title': 'Reading appearance',
   'reader.appearance.closeAriaLabel': 'Close reading appearance',
   'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.screenDimming': 'Screen dimming',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Reset',
+  'reader.appearance.resetDimmingAriaLabel': 'Reset screen dimming',
+  'reader.appearance.screenDimmingHint': 'Dims the page overlay on all devices',
   'reader.appearance.font': 'Font',
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',
@@ -670,6 +687,20 @@ export const en = {
   'reader.appearance.columnsAuto': 'Automatic',
   'reader.appearance.columnsSingle': 'Single column',
   'reader.appearance.columnsTwo': 'Two columns',
+  'reader.appearance.tapZones': 'Tap zones',
+  'reader.appearance.tapZonesRightHanded': 'Right-handed',
+  'reader.appearance.tapZonesLeftHanded': 'Left-handed',
+  'reader.appearance.tapZonesTopBottom': 'Top and bottom',
+  'reader.appearance.tapZonesDisabled': 'Swipe only',
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Swipe to turn pages',
+  'reader.tapZones.nextRight':
+    'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
+  'reader.tapZones.nextLeft':
+    'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
+  'reader.tapZones.topBottom':
+    'Tap zones preview: top for Previous, middle for Menu, bottom for Next',
+  'reader.tapZones.disabled': 'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
@@ -901,9 +932,14 @@ export const en = {
   'notesBackup.restoreJsonBackup': 'Restore JSON backup',
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
+  'notesBackup.scopeHeading': 'Include in backup & restore',
+  'notesBackup.scopeNotesLabel': 'Reading notes & progress',
+  'notesBackup.scopeNotesHint': 'Bookmarks, highlights, annotations, and positions',
+  'notesBackup.scopePreferencesLabel': 'Reader & app preferences',
+  'notesBackup.scopePreferencesHint': 'Typography & hardware settings, theme, locale, library view',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
   'notesBackup.pasteJsonHint':
-    'Paste a version 2 or 3 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
+    'Paste a version 2–5 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',
@@ -923,6 +959,17 @@ export const en = {
     'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
   'notesBackup.restoredWithSkippedOther':
     'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
+  'notesBackup.restoredPreferencesOnly': 'Restored reader settings and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    'Restored {count} book, reader settings, and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    'Restored {count} books, reader settings, and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    'Restored {count} book, reader settings, and app preferences ({skipped} unsynced skipped).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    'Restored {count} books, reader settings, and app preferences ({skipped} unsynced skipped).',
+  'notesBackup.summaryPreferencesIncluded': 'Reader settings and app preferences restored.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Restored reader & app preferences',
   'notesBackup.summaryHeadingBooksOnlyOne': 'Restored {count} book',
   'notesBackup.summaryHeadingBooksOnlyOther': 'Restored {count} books',
   'notesBackup.summaryHeadingWithPositionsOneBookOnePos':
