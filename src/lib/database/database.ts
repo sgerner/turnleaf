@@ -643,6 +643,7 @@ export interface StagedReadingNoteRecord {
   fileId: number | null;
   bookmarksJson: string;
   annotationsJson: string;
+  readingStateJson: string | null;
   updatedAt: string;
 }
 
@@ -835,6 +836,7 @@ function extractLegacyOrphanedStagedNotes(
       fileId: meta?.fileId ?? coords?.fileId ?? null,
       bookmarksJson: hasBookmarks && bucket.bookmarksRaw ? bucket.bookmarksRaw : '[]',
       annotationsJson: hasAnnotations && bucket.annotationsRaw ? bucket.annotationsRaw : '[]',
+      readingStateJson: null,
       updatedAt: now,
     });
   }
@@ -874,7 +876,10 @@ function reconcileStagedCandidates(
   options: { passClaimedStagedIdsToLineage: boolean },
 ): Map<string, string> {
   const matchedTargetByStagedId = new Map<string, string>();
-  if (candidates.length === 0 || incomingBooks.length === 0) {
+  if (
+    candidates.length === 0 ||
+    (incomingBooks.length === 0 && unchangedActiveBooks.length === 0)
+  ) {
     return matchedTargetByStagedId;
   }
 
@@ -1947,6 +1952,10 @@ function parseStagedReadingNoteRecord(raw: unknown): StagedReadingNoteRecord | n
     fileId: parseNullableInteger(row.fileId),
     bookmarksJson: typeof row.bookmarksJson === 'string' ? row.bookmarksJson : '[]',
     annotationsJson: typeof row.annotationsJson === 'string' ? row.annotationsJson : '[]',
+    readingStateJson:
+      typeof row.readingStateJson === 'string' && row.readingStateJson.trim()
+        ? row.readingStateJson
+        : null,
     updatedAt: typeof row.updatedAt === 'string' && row.updatedAt ? row.updatedAt : '',
   };
 }
@@ -4586,11 +4595,7 @@ export async function reconcileBooks(
       const stagedTableNotesForServer = Object.values(state.stagedReadingNotes).filter(
         (row) => row.serverId === serverId,
       );
-      const alreadyClaimedIncomingForStaged = new Set<string>([
-        ...plan.matchedOldIdByIncomingId.keys(),
-        ...sameIdMatchedIds,
-        ...remapped.values(),
-      ]);
+      const alreadyClaimedIncomingForStaged = new Set<string>(remapped.values());
       const stagedTablePlan =
         stagedReadingNotesModule && stagedTableNotesForServer.length > 0
           ? reconcileStagedCandidates(
@@ -4815,7 +4820,9 @@ export async function reconcileBooks(
         const stagedRow = state.stagedReadingNotes[stagedId];
         if (!stagedRow) continue;
         const targetBook = incoming.get(targetId);
-        if (hasNonEmptyReaderPreferenceValue(stagedRow.bookmarksJson)) {
+        const hasBookmarks = hasNonEmptyReaderPreferenceValue(stagedRow.bookmarksJson);
+        const hasAnnotations = hasNonEmptyReaderPreferenceValue(stagedRow.annotationsJson);
+        if (hasBookmarks) {
           const targetKey = `readerBookmarks:${targetId}`;
           const mergedVal = mergeAnyReaderPreferenceValue(
             'readerBookmarks:',
@@ -4826,7 +4833,7 @@ export async function reconcileBooks(
             state.preferences[targetKey] = mergedVal;
           }
         }
-        if (hasNonEmptyReaderPreferenceValue(stagedRow.annotationsJson)) {
+        if (hasAnnotations) {
           const targetKey = `readerAnnotations:${targetId}`;
           const mergedVal = mergeAnyReaderPreferenceValue(
             'readerAnnotations:',
@@ -4837,19 +4844,27 @@ export async function reconcileBooks(
             state.preferences[targetKey] = mergedVal;
           }
         }
-        const metaKey = `${NOTE_META_PREFERENCE_PREFIX}${targetId}`;
-        const baselineMeta =
-          state.preferences[metaKey] ??
-          (targetBook ? serializeCatalogBookNoteMeta(targetBook) : undefined);
-        const stagedMeta = stagedReadingNotesModule?.serializeStagedNoteMeta(stagedRow);
-        const mergedMeta = mergeAnyReaderPreferenceValue(
-          NOTE_META_PREFERENCE_PREFIX,
-          baselineMeta,
-          stagedMeta,
-        );
-        if (mergedMeta !== undefined) {
-          state.preferences[metaKey] = mergedMeta;
+        if (hasBookmarks || hasAnnotations) {
+          const metaKey = `${NOTE_META_PREFERENCE_PREFIX}${targetId}`;
+          const baselineMeta =
+            state.preferences[metaKey] ??
+            (targetBook ? serializeCatalogBookNoteMeta(targetBook) : undefined);
+          const stagedMeta = stagedReadingNotesModule?.serializeStagedNoteMeta(stagedRow);
+          const mergedMeta = mergeAnyReaderPreferenceValue(
+            NOTE_META_PREFERENCE_PREFIX,
+            baselineMeta,
+            stagedMeta,
+          );
+          if (mergedMeta !== undefined) {
+            state.preferences[metaKey] = mergedMeta;
+          }
         }
+        stagedReadingNotesModule?.applyStagedReadingStateToBrowserState(
+          stagedRow,
+          targetId,
+          state,
+          normalizeChapterLabel,
+        );
         delete state.stagedReadingNotes[stagedId];
       }
 
@@ -5933,7 +5948,7 @@ export async function reconcileBooksInTransaction(
             .query(
               `SELECT staged_id, server_id, source_book_id, title, author, series, chapter_key,
                       file_name, library_id, series_id, chapter_id, file_id,
-                      bookmarks_json, annotations_json, updated_at
+                      bookmarks_json, annotations_json, reading_state_json, updated_at
                FROM staged_reading_notes
                WHERE server_id = ?
                ORDER BY updated_at ASC, staged_id ASC`,
@@ -6105,6 +6120,7 @@ export async function reconcileBooksInTransaction(
             fileId: row.file_id,
             bookmarksJson: row.bookmarks_json,
             annotationsJson: row.annotations_json,
+            readingStateJson: row.reading_state_json,
             updatedAt: row.updated_at,
           });
           if (normalized) {
@@ -6292,11 +6308,7 @@ export async function reconcileBooksInTransaction(
                 !remapped.has(row.id),
             );
 
-        const alreadyClaimedIncomingForStaged = new Set<string>([
-          ...(plan?.matchedOldIdByIncomingId.keys() ?? []),
-          ...lineageResult.sameIdMatchedIds,
-          ...remapped.values(),
-        ]);
+        const alreadyClaimedIncomingForStaged = new Set<string>(remapped.values());
         if (stagedTableNotesById.size > 0 && books.length > 0) {
           stagedReadingNotesModule = await loadStagedReadingNotesModule();
           stagedTablePlan = reconcileStagedCandidates(
@@ -7062,7 +7074,9 @@ export async function reconcileBooksInTransaction(
       const stagedRow = stagedTableNotesById.get(stagedId);
       if (!stagedRow) continue;
       const targetBook = incomingById.get(targetId);
-      if (hasNonEmptyReaderPreferenceValue(stagedRow.bookmarksJson)) {
+      const hasBookmarks = hasNonEmptyReaderPreferenceValue(stagedRow.bookmarksJson);
+      const hasAnnotations = hasNonEmptyReaderPreferenceValue(stagedRow.annotationsJson);
+      if (hasBookmarks) {
         const targetKey = `readerBookmarks:${targetId}`;
         const currentTargetVal =
           finalTargetPreferences.get(targetKey) ??
@@ -7082,7 +7096,7 @@ export async function reconcileBooksInTransaction(
           values: [targetKey, mergedVal, refreshedAt],
         });
       }
-      if (hasNonEmptyReaderPreferenceValue(stagedRow.annotationsJson)) {
+      if (hasAnnotations) {
         const targetKey = `readerAnnotations:${targetId}`;
         const currentTargetVal =
           finalTargetPreferences.get(targetKey) ??
@@ -7102,32 +7116,45 @@ export async function reconcileBooksInTransaction(
           values: [targetKey, mergedVal, refreshedAt],
         });
       }
-      const metaKey = `${NOTE_META_PREFERENCE_PREFIX}${targetId}`;
-      const currentMetaVal =
-        finalTargetPreferences.get(metaKey) ??
-        readerPreferences.get(metaKey) ??
-        stagedPreferences.get(metaKey) ??
-        (targetBook ? serializeCatalogBookNoteMeta(targetBook) : undefined);
-      const stagedMetaVal = stagedReadingNotesModule?.serializeStagedNoteMeta(stagedRow);
-      const mergedMetaVal = mergeAnyReaderPreferenceValue(
-        NOTE_META_PREFERENCE_PREFIX,
-        currentMetaVal,
-        stagedMetaVal,
-      );
-      if (mergedMetaVal !== undefined) {
-        finalTargetPreferences.set(metaKey, mergedMetaVal);
-        tasks.push({
-          statement: `INSERT INTO preferences (key, value, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
-          values: [metaKey, mergedMetaVal, refreshedAt],
-        });
+      if (hasBookmarks || hasAnnotations) {
+        const metaKey = `${NOTE_META_PREFERENCE_PREFIX}${targetId}`;
+        const currentMetaVal =
+          finalTargetPreferences.get(metaKey) ??
+          readerPreferences.get(metaKey) ??
+          stagedPreferences.get(metaKey) ??
+          (targetBook ? serializeCatalogBookNoteMeta(targetBook) : undefined);
+        const stagedMetaVal = stagedReadingNotesModule?.serializeStagedNoteMeta(stagedRow);
+        const mergedMetaVal = mergeAnyReaderPreferenceValue(
+          NOTE_META_PREFERENCE_PREFIX,
+          currentMetaVal,
+          stagedMetaVal,
+        );
+        if (mergedMetaVal !== undefined) {
+          finalTargetPreferences.set(metaKey, mergedMetaVal);
+          tasks.push({
+            statement: `INSERT INTO preferences (key, value, updated_at)
+              VALUES (?, ?, ?)
+              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
+            values: [metaKey, mergedMetaVal, refreshedAt],
+          });
+        }
+        studyPromotionTargetIds.add(targetId);
+      }
+      if (stagedReadingNotesModule) {
+        tasks.push(
+          ...stagedReadingNotesModule.buildStagedReadingStatePromotionTasks(
+            stagedRow,
+            targetId,
+            readingByBookId,
+            createReadingStateTask,
+            normalizeChapterLabel,
+          ),
+        );
       }
       tasks.push({
         statement: 'DELETE FROM staged_reading_notes WHERE staged_id = ?',
         values: [stagedId],
       });
-      studyPromotionTargetIds.add(targetId);
     }
 
     for (const [stagedId, targetId] of stagedPlan.matchedTargetByStagedId) {
@@ -10939,7 +10966,7 @@ export async function restoreReadingNotesBackupForCatalog(
         counts.matchedBookCount,
         stagedOutcome.stagedBookCount,
         remapped.skippedBookCount,
-        restoredPositionBookIds.size,
+        restoredPositionBookIds.size + stagedOutcome.stagedPositionCount,
         [...counts.restoredBooks, ...stagedOutcome.restoredBooks],
       );
       const readingChanged = result.updates.size > 0 || readingStateUpdates.length > 0;
@@ -11206,8 +11233,8 @@ export async function restoreReadingNotesBackupForCatalog(
           parseBookIdCoordinates,
         },
       );
-      const stagedTasks = stagedOutcome.changedRows.map(
-        stagedReadingNotesModule.upsertStagedReadingNoteTask,
+      const stagedTasks = stagedOutcome.changedRows.map((row) =>
+        stagedReadingNotesModule.upsertStagedReadingNoteTask(row),
       );
       return {
         updates,
@@ -11216,7 +11243,7 @@ export async function restoreReadingNotesBackupForCatalog(
           counts.matchedBookCount,
           stagedOutcome.stagedBookCount,
           remapped.skippedBookCount,
-          restoredPositionBookIds.size,
+          restoredPositionBookIds.size + stagedOutcome.stagedPositionCount,
           [...counts.restoredBooks, ...stagedOutcome.restoredBooks],
         ),
         afterCommit: () => {
