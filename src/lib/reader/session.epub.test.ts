@@ -4295,6 +4295,120 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('resolves all four tap-zone presets in LTR and RTL and keeps swipes active when tap zones are disabled', async () => {
+    // right-handed LTR & RTL
+    expect(resolveReaderTapZone(0.2, 0.5, 'ltr', 'right-handed')).toBe('previous');
+    expect(resolveReaderTapZone(0.4, 0.5, 'ltr', 'right-handed')).toBe('center');
+    expect(resolveReaderTapZone(0.4, 0.7, 'ltr', 'right-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.8, 0.5, 'ltr', 'right-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.2, 0.5, 'rtl', 'right-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.5, 0.5, 'rtl', 'right-handed')).toBe('center');
+    expect(resolveReaderTapZone(0.8, 0.5, 'rtl', 'right-handed')).toBe('previous');
+
+    // left-handed LTR & RTL (mirrors horizontal boundaries)
+    expect(resolveReaderTapZone(0.2, 0.5, 'ltr', 'left-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.5, 0.5, 'ltr', 'left-handed')).toBe('center');
+    expect(resolveReaderTapZone(0.5, 0.7, 'ltr', 'left-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.8, 0.5, 'ltr', 'left-handed')).toBe('previous');
+    expect(resolveReaderTapZone(0.2, 0.5, 'rtl', 'left-handed')).toBe('previous');
+    expect(resolveReaderTapZone(0.4, 0.5, 'rtl', 'left-handed')).toBe('center');
+    expect(resolveReaderTapZone(0.4, 0.7, 'rtl', 'left-handed')).toBe('next');
+    expect(resolveReaderTapZone(0.8, 0.5, 'rtl', 'left-handed')).toBe('next');
+
+    // top-bottom LTR & RTL (vertical bands do not invert in RTL)
+    for (const dir of ['ltr', 'rtl'] as const) {
+      expect(resolveReaderTapZone(0.1, 0.29, dir, 'top-bottom')).toBe('previous');
+      expect(resolveReaderTapZone(0.9, 0.3, dir, 'top-bottom')).toBe('center');
+      expect(resolveReaderTapZone(0.5, 0.7, dir, 'top-bottom')).toBe('center');
+      expect(resolveReaderTapZone(0.1, 0.71, dir, 'top-bottom')).toBe('next');
+    }
+
+    // disabled LTR & RTL (every tap toggles controls)
+    for (const dir of ['ltr', 'rtl'] as const) {
+      expect(resolveReaderTapZone(0.05, 0.1, dir, 'disabled')).toBe('center');
+      expect(resolveReaderTapZone(0.5, 0.5, dir, 'disabled')).toBe('center');
+      expect(resolveReaderTapZone(0.95, 0.9, dir, 'disabled')).toBe('center');
+    }
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+    const frame = document.createElement('iframe');
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 600));
+    const doc = document.implementation.createHTMLDocument('chapter');
+    const contents = {
+      document: doc,
+      window: {
+        frameElement: frame,
+        innerWidth: 400,
+        getSelection: () => ({ isCollapsed: true }),
+      },
+    } as unknown as Contents;
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, tapZones: 'left-handed' },
+      vi.fn(),
+      onTap,
+    );
+    const click = getRenditionListener('click');
+    const touchstart = getRenditionListener('touchstart');
+    const touchmove = getRenditionListener('touchmove');
+    const touchend = getRenditionListener('touchend');
+
+    // Left-handed LTR: left taps advance, right taps go back
+    click(new MouseEvent('click', { clientX: 60, clientY: 300 }), contents);
+    click(new MouseEvent('click', { clientX: 340, clientY: 300 }), contents);
+    expect(onTap.mock.calls).toEqual([['next'], ['previous']]);
+
+    // Switching to top-bottom updates content taps immediately
+    onTap.mockClear();
+    session.applyAppearance({ ...defaultAppearance, tapZones: 'top-bottom' });
+    click(new MouseEvent('click', { clientX: 200, clientY: 100 }), contents);
+    click(new MouseEvent('click', { clientX: 200, clientY: 300 }), contents);
+    click(new MouseEvent('click', { clientX: 200, clientY: 500 }), contents);
+    expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
+
+    // Switching to disabled routes all taps to center while swipes still turn pages
+    onTap.mockClear();
+    session.applyAppearance({ ...defaultAppearance, tapZones: 'disabled' });
+    click(new MouseEvent('click', { clientX: 40, clientY: 300 }), contents);
+    click(new MouseEvent('click', { clientX: 360, clientY: 300 }), contents);
+    expect(onTap.mock.calls).toEqual([['center'], ['center']]);
+
+    onTap.mockClear();
+    touchstart(
+      {
+        touches: [{ identifier: 1, clientX: 260, clientY: 300 }],
+        timeStamp: 100,
+        defaultPrevented: false,
+        target: doc.body,
+      },
+      contents,
+    );
+    touchmove(
+      {
+        touches: [{ identifier: 1, clientX: 180, clientY: 302 }],
+        timeStamp: 160,
+      },
+      contents,
+    );
+    touchend(
+      {
+        touches: [],
+        changedTouches: [{ identifier: 1, clientX: 160, clientY: 304 }],
+        timeStamp: 210,
+        defaultPrevented: false,
+      },
+      contents,
+    );
+    expect(onTap.mock.calls).toEqual([['next']]);
+    session.destroy();
+  });
+
   it('turns pages on horizontal touch swipes, inverts RTL, and detaches listeners on destroy', async () => {
     expect(resolveReaderSwipeAction(-20, 4, 180, 'ltr')).toBe('next');
     expect(resolveReaderSwipeAction(20, -4, 180, 'ltr')).toBe('previous');
@@ -5008,6 +5122,7 @@ describe('ReaderSession', () => {
       { keepAwake: true },
       { volumeButtons: true },
       { invertHardwareButtons: true },
+      { tapZones: 'left-handed' },
     ] satisfies Array<Partial<Appearance>>) {
       current = { ...current, ...patch };
       session.applyAppearance(current);

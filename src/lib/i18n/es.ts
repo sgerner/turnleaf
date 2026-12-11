@@ -778,6 +778,21 @@ export const es: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automático',
   'reader.appearance.columnsSingle': 'Una columna',
   'reader.appearance.columnsTwo': 'Dos columnas',
+  'reader.appearance.tapZones': 'Zonas táctiles',
+  'reader.appearance.tapZonesRightHanded': 'Diestro',
+  'reader.appearance.tapZonesLeftHanded': 'Zurdo',
+  'reader.appearance.tapZonesTopBottom': 'Arriba y abajo',
+  'reader.appearance.tapZonesDisabled': 'Solo deslizar',
+  'reader.tapZones.menu': 'Menú',
+  'reader.tapZones.swipeHint': 'Desliza para pasar página',
+  'reader.tapZones.nextRight':
+    'Vista previa de zonas táctiles: izquierda para Anterior, centro superior para Menú, derecha y centro inferior para Siguiente',
+  'reader.tapZones.nextLeft':
+    'Vista previa de zonas táctiles: izquierda y centro inferior para Siguiente, centro superior para Menú, derecha para Anterior',
+  'reader.tapZones.topBottom':
+    'Vista previa de zonas táctiles: arriba para Anterior, centro para Menú, abajo para Siguiente',
+  'reader.tapZones.disabled':
+    'Vista previa de zonas táctiles: toca en cualquier lugar para Menú, desliza para pasar página',
   'reader.appearance.publisherStyles': 'Respetar formato editorial',
   'reader.appearance.hyphenation': 'Separación silábica',
   'reader.appearance.progressBar': 'Barra de progreso',
