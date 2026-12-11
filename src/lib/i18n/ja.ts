@@ -93,6 +93,7 @@ export const ja: PartialMessages = {
   'common.dismiss': '閉じる',
   'common.retry': '再試行',
   'common.back': '戻る',
+  'common.system': 'システム',
   'common.light': 'ライト',
   'common.dark': 'ダーク',
   'common.eink': '電子ペーパー',
@@ -782,6 +783,18 @@ export const ja: PartialMessages = {
   'reader.appearance.columnsAuto': '自動',
   'reader.appearance.columnsSingle': '1段',
   'reader.appearance.columnsTwo': '2段',
+  'reader.appearance.tapZones': 'タップ領域',
+  'reader.appearance.tapZonesRightHanded': '右利き',
+  'reader.appearance.tapZonesLeftHanded': '左利き',
+  'reader.appearance.tapZonesTopBottom': '上下',
+  'reader.appearance.tapZonesDisabled': 'スワイプのみ',
+  'reader.tapZones.menu': 'メニュー',
+  'reader.tapZones.swipeHint': 'スワイプでページをめくる',
+  'reader.tapZones.nextRight': 'タップ領域プレビュー：左で前へ、中央上でメニュー、右と中央下で次へ',
+  'reader.tapZones.nextLeft': 'タップ領域プレビュー：左と中央下で次へ、中央上でメニュー、右で前へ',
+  'reader.tapZones.topBottom': 'タップ領域プレビュー：上で前へ、中央でメニュー、下で次へ',
+  'reader.tapZones.disabled':
+    'タップ領域プレビュー：どこをタップしてもメニュー、スワイプでページをめくる',
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',
   'reader.appearance.progressBar': '進捗バー',
@@ -1036,4 +1049,20 @@ export const ja: PartialMessages = {
   'continuity.detail.downloadsOther': 'ダウンロード {count} 件',
   'continuity.detail.pendingSyncOne': '未同期 {count} 件',
   'continuity.detail.pendingSyncOther': '未同期 {count} 件',
+  'notesBackup.scopeHeading': 'バックアップと復元の対象',
+  'notesBackup.scopeNotesLabel': '読書メモと進捗',
+  'notesBackup.scopeNotesHint': 'しおり、ハイライト、メモ、読書位置',
+  'notesBackup.scopePreferencesLabel': 'リーダーとアプリの設定',
+  'notesBackup.scopePreferencesHint': '文字・ハードウェア設定、テーマ、言語、ライブラリ表示',
+  'notesBackup.restoredPreferencesOnly': 'リーダー設定とアプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました（未同期 {skipped} 件をスキップ）。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} 冊、リーダー設定、アプリ設定を復元しました（未同期 {skipped} 件をスキップ）。',
+  'notesBackup.summaryPreferencesIncluded': 'リーダー設定とアプリ設定を復元しました。',
+  'notesBackup.summaryPreferencesOnlyHeading': 'リーダーとアプリの設定を復元しました',
 };
