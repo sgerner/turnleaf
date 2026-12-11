@@ -3,6 +3,7 @@
 ## Unreleased
 
 - docs: align Android validation docs and PR template with CI
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
