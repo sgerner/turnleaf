@@ -295,8 +295,11 @@ describe('App cold boot appearance and reconciliation', () => {
         expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
       });
       expect(document.documentElement.dataset.mode).toBe('light');
-      expect(target.querySelector('[data-setup-mode="light"]')?.getAttribute('aria-pressed')).toBe(
+      expect(target.querySelector('[data-setup-mode="system"]')?.getAttribute('aria-pressed')).toBe(
         'true',
+      );
+      expect(target.querySelector('[data-setup-mode="light"]')?.getAttribute('aria-pressed')).toBe(
+        'false',
       );
     } finally {
       window.matchMedia = originalMatchMedia;
@@ -519,6 +522,85 @@ describe('App cold boot appearance and reconciliation', () => {
       expect(mocks.setPreference).toHaveBeenCalledWith(LOCALE_PREFERENCE_KEY, 'ja');
     } finally {
       confirmSpy.mockRestore();
+    }
+  });
+
+  it('persists system mode, syncs live OS color-scheme transitions, and keeps eink independent', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let prefersLight = false;
+    const changeHandlers: Array<(event: MediaQueryListEvent) => void> = [];
+    try {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return query === '(prefers-color-scheme: light)' && prefersLight;
+        },
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn((_type: string, handler: (event: MediaQueryListEvent) => void) => {
+          if (query === '(prefers-color-scheme: light)') changeHandlers.push(handler);
+        }),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+      instance = mount(App, { target });
+      await vi.waitFor(() => {
+        expect(target.querySelector('[data-setup-toolbar]')).not.toBeNull();
+      });
+
+      const systemBtn = target.querySelector<HTMLButtonElement>('[data-setup-mode="system"]')!;
+      const lightBtn = target.querySelector<HTMLButtonElement>('[data-setup-mode="light"]')!;
+      const einkBtn = target.querySelector<HTMLButtonElement>('[data-setup-eink]')!;
+
+      expect(systemBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(document.documentElement.dataset.mode).toBe('dark');
+
+      // Manual light selection stops following OS changes
+      lightBtn.click();
+      flushSync();
+      expect(document.documentElement.dataset.mode).toBe('light');
+      expect(mocks.setPreference).toHaveBeenCalledWith('uiMode', 'light');
+      expect(readBootThemeCache()?.mode).toBe('light');
+
+      // Returning to System persists 'system' and immediately matches OS (dark)
+      systemBtn.click();
+      flushSync();
+      expect(systemBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(document.documentElement.dataset.mode).toBe('dark');
+      expect(mocks.setPreference).toHaveBeenCalledWith('uiMode', 'system');
+      expect(readBootThemeCache()?.mode).toBe('system');
+
+      // Live OS transition to light updates DOM mode and native SystemBars
+      prefersLight = true;
+      for (const handler of changeHandlers) {
+        handler({ matches: true } as MediaQueryListEvent);
+      }
+      flushSync();
+      expect(document.documentElement.dataset.mode).toBe('light');
+      await vi.waitFor(() => {
+        expect(mocks.setStyle).toHaveBeenCalledWith({ style: 'LIGHT' });
+      });
+
+      // Focus refresh also picks up OS transitions without a change event
+      prefersLight = false;
+      window.dispatchEvent(new Event('focus'));
+      flushSync();
+      expect(document.documentElement.dataset.mode).toBe('dark');
+      await vi.waitFor(() => {
+        expect(mocks.setStyle).toHaveBeenCalledWith({ style: 'DARK' });
+      });
+
+      // Toggling E-ink preserves 'system' mode preference in boot cache
+      einkBtn.click();
+      await vi.waitFor(() => {
+        expect(document.documentElement.dataset.theme).toBe('eink');
+      });
+      expect(systemBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(readBootThemeCache()).toMatchObject({ theme: 'eink', mode: 'system' });
+    } finally {
+      window.matchMedia = originalMatchMedia;
     }
   });
 });
