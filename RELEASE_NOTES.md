@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- fix: harden restore drain barrier and trigger real held conflicts in Android journey
+- Refresh backup restore sync tests on current master
 - fix: gate sync on backup restore and clear stale conflicts
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
