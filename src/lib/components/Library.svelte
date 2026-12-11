@@ -12291,17 +12291,6 @@
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
-    const hydratedById = new SvelteMap<string, BookRecord>();
-    if (!localAccessBlocked) {
-      for (const source of [seededBooks, books]) {
-        for (const book of source) {
-          if (book.serverId === session.serverId) {
-            hydratedById.set(book.id, book);
-          }
-        }
-      }
-    }
-    const hydratedCatalogBooks = [...hydratedById.values()];
     let matchedBookIds: readonly string[] = [];
     const {
       matchedBookCount,
@@ -12317,7 +12306,6 @@
         stageUnmatchedBooks: options.stageUnmatchedBooks,
         includeSummary: true,
         ...(options.allowLocalCoordinateFallback ? { allowLocalCoordinateFallback: true } : {}),
-        ...(hydratedCatalogBooks.length > 0 ? { catalogBooks: hydratedCatalogBooks } : {}),
         onMatchedBookIds: (bookIds) => {
           matchedBookIds = bookIds;
         },
