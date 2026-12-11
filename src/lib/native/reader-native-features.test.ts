@@ -68,6 +68,34 @@ describe('reader native features', () => {
     ]);
   });
 
+  it('applies the orientation lock after reader chrome enables and resets it on teardown', async () => {
+    const calls: string[] = [];
+    const nativeActions = actions({
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setOrientation: async (orientation) => void calls.push(`orientation:${orientation}`),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    void features.setOrientation('landscape');
+    await features.enable(false);
+    await features.setOrientation('landscape');
+    await features.setOrientation('portrait');
+    await features.restore();
+    await features.enable(false);
+    await features.disable();
+    await features.setOrientation('auto');
+
+    expect(calls).toEqual([
+      'chrome:true',
+      'orientation:landscape',
+      'orientation:portrait',
+      'chrome:false',
+      'chrome:true',
+      'orientation:portrait',
+      'chrome:false',
+    ]);
+  });
+
   it('reveals the status bar only while reader chrome is enabled and drops it on teardown', async () => {
     const calls: string[] = [];
     const nativeActions = actions({

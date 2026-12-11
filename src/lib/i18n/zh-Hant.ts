@@ -702,6 +702,10 @@ export const zhHant: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}。輕點可顯示時間。',
   'reader.footer.clockAriaLabel': '時間 {time}。輕點可顯示章節。',
   'reader.appearance.keepAwake': '閱讀時保持螢幕常亮',
+  'reader.appearance.orientation': '閱讀時的螢幕方向',
+  'reader.appearance.orientationAuto': '自動',
+  'reader.appearance.orientationPortrait': '直向',
+  'reader.appearance.orientationLandscape': '橫向',
   'reader.appearance.volumeButtons': '使用音量鍵翻頁',
   'reader.appearance.invertHardwareButtons': '反轉實體翻頁鍵',
 

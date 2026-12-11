@@ -1,6 +1,8 @@
 package app.turnleaf.reader;
 
 import com.getcapacitor.BridgeActivity;
+import android.annotation.SuppressLint;
+import android.content.pm.ActivityInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -89,6 +91,9 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 WindowCompat.setDecorFitsSystemWindows(window, false);
+                applyRequestedOrientation(
+                    requestedOrientationForReader(enabled, ReaderChromePlugin.orientation)
+                );
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     applyDisplayCutoutMode(window, enabled);
                 }
@@ -144,6 +149,48 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         );
+    }
+
+    /** Orientation lock chosen in the reader; released (unspecified) outside the reader. */
+    static int requestedOrientationForReader(boolean readerEnabled, String orientation) {
+        if (!readerEnabled) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        switch (ReaderChromePlugin.normalizeOrientation(orientation)) {
+            case ReaderChromePlugin.ORIENTATION_PORTRAIT:
+                return ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+            case ReaderChromePlugin.ORIENTATION_LANDSCAPE:
+                return ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            default:
+                return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+    }
+
+    void applyReaderOrientation(Runnable onComplete) {
+        runOnUiThread(
+            () -> {
+                try {
+                    applyRequestedOrientation(
+                        requestedOrientationForReader(
+                            ReaderChromePlugin.enabled,
+                            ReaderChromePlugin.orientation
+                        )
+                    );
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            }
+        );
+    }
+
+    // The reader applies an orientation the user picked in its settings.
+    @SuppressLint("SourceLockedOrientationActivity")
+    private void applyRequestedOrientation(int requested) {
+        if (getRequestedOrientation() != requested) {
+            setRequestedOrientation(requested);
+        }
     }
 
     static int systemBarsBehaviorForReaderChrome(boolean enabled) {

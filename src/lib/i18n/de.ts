@@ -831,6 +831,10 @@ export const de: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}. Tippen, um die Uhrzeit anzuzeigen.',
   'reader.footer.clockAriaLabel': 'Uhrzeit {time}. Tippen, um das Kapitel anzuzeigen.',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
+  'reader.appearance.orientation': 'Bildschirmausrichtung beim Lesen',
+  'reader.appearance.orientationAuto': 'Automatisch',
+  'reader.appearance.orientationPortrait': 'Hochformat',
+  'reader.appearance.orientationLandscape': 'Querformat',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',
   'reader.appearance.invertHardwareButtons': 'Hardware-Blättertasten umkehren',
 

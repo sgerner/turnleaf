@@ -757,6 +757,10 @@
                 const options = { bar: 'StatusBar' as SystemBarType, animation: 'NONE' as const };
                 return visible ? SystemBars.show(options) : SystemBars.hide(options);
               },
+        setOrientation:
+          platform === 'android'
+            ? (orientation) => ReaderChrome.setOrientation?.({ orientation }) ?? Promise.resolve()
+            : undefined,
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
       })
@@ -1518,6 +1522,12 @@
   $effect.pre(() => {
     if (!nativeFeatures) return;
     void nativeFeatures.setPageButtons(nativePageButtonsEnabled);
+  });
+
+  $effect(() => {
+    // Rotation resizes the viewport; the session's resize handling keeps the reading position.
+    const orientation = appearance.orientation;
+    untrack(() => void nativeFeatures?.setOrientation(orientation));
   });
 
   $effect(() => {
@@ -9642,6 +9652,23 @@
               />
               {t('reader.appearance.keepAwake')}
             </label>
+            {#if androidReader}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.orientation')}</span>
+                <select
+                  class="select"
+                  value={appearance.orientation}
+                  onchange={(event) =>
+                    updateAppearance({
+                      orientation: event.currentTarget.value as Appearance['orientation'],
+                    })}
+                >
+                  <option value="auto">{t('reader.appearance.orientationAuto')}</option>
+                  <option value="portrait">{t('reader.appearance.orientationPortrait')}</option>
+                  <option value="landscape">{t('reader.appearance.orientationLandscape')}</option>
+                </select>
+              </label>
+            {/if}
             {#if nativeReader}
               <label class="mt-4 flex min-h-12 items-center gap-3">
                 <input

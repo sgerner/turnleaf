@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.annotation.SuppressLint;
+import android.content.pm.ActivityInfo;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -355,6 +356,40 @@ public class MainActivityTest {
         ReaderChromePlugin.updateEnabled(true);
         assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
         ReaderChromePlugin.updateEnabled(false);
+    }
+
+    @Test
+    public void readerOrientationLocksOnlyWhileReaderChromeIsEnabled() {
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+            MainActivity.requestedOrientationForReader(true, "portrait")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            MainActivity.requestedOrientationForReader(true, "landscape")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(true, "auto")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(true, "sideways")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(false, "portrait")
+        );
+
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.updateOrientation("landscape"));
+        assertEquals("auto", ReaderChromePlugin.orientation);
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.updateOrientation("landscape"));
+        assertEquals("landscape", ReaderChromePlugin.orientation);
+        // Leaving the reader releases the lock.
+        ReaderChromePlugin.updateEnabled(false);
+        assertEquals("auto", ReaderChromePlugin.orientation);
     }
 
     @Test

@@ -730,6 +730,10 @@ export const zhHans: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}。轻点可显示时间。',
   'reader.footer.clockAriaLabel': '时间 {time}。轻点可显示章节。',
   'reader.appearance.keepAwake': '阅读时保持屏幕常亮',
+  'reader.appearance.orientation': '阅读时的屏幕方向',
+  'reader.appearance.orientationAuto': '自动',
+  'reader.appearance.orientationPortrait': '竖屏',
+  'reader.appearance.orientationLandscape': '横屏',
   'reader.appearance.volumeButtons': '使用音量键翻页',
   'reader.appearance.invertHardwareButtons': '反转实体翻页键',
 

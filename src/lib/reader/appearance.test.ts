@@ -47,6 +47,13 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"footerLeft":"weather"}').footerLeft).toBe('chapter');
   });
 
+  it('defaults the reader orientation to automatic and keeps a valid lock', () => {
+    expect(parseAppearance('{}').orientation).toBe('auto');
+    expect(parseAppearance('{"orientation":"landscape"}').orientation).toBe('landscape');
+    expect(parseAppearance('{"orientation":"portrait"}').orientation).toBe('portrait');
+    expect(parseAppearance('{"orientation":"sideways"}').orientation).toBe('auto');
+  });
+
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
     for (const fontFamily of ['book', 'sans', 'accessible', 'dyslexic', 'publisher'] as const) {
       const next = { ...defaultAppearance, fontFamily };
@@ -147,6 +154,7 @@ describe('appearance serialization', () => {
           pageAnimation: 'off',
           showClock: 'off',
           footerLeft: 1,
+          orientation: 'upside-down',
           readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',

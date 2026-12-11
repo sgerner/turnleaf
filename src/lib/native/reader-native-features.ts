@@ -9,6 +9,7 @@ import {
 export { enqueueNativeWindowAction, hasActiveReaderWindow };
 
 export type NativeSystemBarMode = 'light' | 'dark';
+export type NativeOrientation = 'auto' | 'portrait' | 'landscape';
 
 export interface ReaderNativeFeatureActions {
   hideSystemBars: () => Promise<void>;
@@ -18,6 +19,8 @@ export interface ReaderNativeFeatureActions {
   setPageButtons?: ((enabled: boolean) => Promise<void>) | undefined;
   /** Shows the status bar over immersive reading (navigation bar stays hidden). */
   setStatusBarVisible?: ((visible: boolean) => Promise<void>) | undefined;
+  /** Locks the window orientation while reading (released on teardown). */
+  setOrientation?: ((orientation: NativeOrientation) => Promise<void>) | undefined;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
 }
@@ -34,6 +37,7 @@ export interface ReaderNativeFeatures {
   setKeepAwake: (enabled: boolean) => Promise<void>;
   setPageButtons: (enabled: boolean) => Promise<void>;
   setStatusBarVisible: (visible: boolean) => Promise<void>;
+  setOrientation: (orientation: NativeOrientation) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   restore: (mode?: NativeSystemBarMode) => Promise<void>;
   disable: (mode?: NativeSystemBarMode) => Promise<void>;
@@ -51,6 +55,8 @@ export function createReaderNativeFeatures(
   let appliedPageButtons: boolean | null = null;
   let desiredStatusBar = false;
   let appliedStatusBar = false;
+  let desiredOrientation: NativeOrientation = 'auto';
+  let appliedOrientation: NativeOrientation = 'auto';
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -124,6 +130,8 @@ export function createReaderNativeFeatures(
       }
       await applyStatusBar(() => canApplyClaim(token));
       if (!canApplyClaim(token)) return;
+      await applyOrientation(() => canApplyClaim(token));
+      if (!canApplyClaim(token)) return;
       await attempt(() => actions.setVolumeButtons(volumeButtons));
       if (!canApplyClaim(token)) return;
       await attempt(() => actions.setKeepAwake(keepAwake));
@@ -137,6 +145,23 @@ export function createReaderNativeFeatures(
       appliedStatusBar = target;
       await attempt(() => actions.setStatusBarVisible!(target));
     }
+  }
+
+  async function applyOrientation(canContinue: () => boolean): Promise<void> {
+    if (!actions.setOrientation) return;
+    while (chromeEnabled && canContinue() && appliedOrientation !== desiredOrientation) {
+      const target = desiredOrientation;
+      appliedOrientation = target;
+      await attempt(() => actions.setOrientation!(target));
+    }
+  }
+
+  function setOrientation(orientation: NativeOrientation): Promise<void> {
+    desiredOrientation = orientation;
+    return enqueue(async () => {
+      if (!canUpdateWindow()) return;
+      await applyOrientation(canUpdateWindow);
+    });
   }
 
   function setStatusBarVisible(visible: boolean): Promise<void> {
@@ -194,6 +219,7 @@ export function createReaderNativeFeatures(
     appliedPageButtons = false;
     // Disabling native reader chrome also drops the status-bar reveal.
     appliedStatusBar = false;
+    appliedOrientation = 'auto';
     if (isSuperseded()) {
       return enqueue(async () => undefined);
     }
@@ -238,6 +264,7 @@ export function createReaderNativeFeatures(
     setKeepAwake,
     setPageButtons,
     setStatusBarVisible,
+    setOrientation,
     setVolumeButtons,
     restore,
     disable,

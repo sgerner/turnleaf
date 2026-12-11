@@ -805,6 +805,10 @@ export const ja: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}。タップで時刻を表示します。',
   'reader.footer.clockAriaLabel': '時刻 {time}。タップで章を表示します。',
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
+  'reader.appearance.orientation': '読書中の画面の向き',
+  'reader.appearance.orientationAuto': '自動',
+  'reader.appearance.orientationPortrait': '縦向き',
+  'reader.appearance.orientationLandscape': '横向き',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
   'reader.appearance.invertHardwareButtons': 'ハードウェアのページ送りボタンを反転',
 

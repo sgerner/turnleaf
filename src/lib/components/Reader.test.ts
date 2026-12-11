@@ -67,6 +67,7 @@ const {
   readerChromeSetEnabledMock,
   readerChromeSetPageButtonsMock,
   readerChromeSetStatusBarMock,
+  readerChromeSetOrientationMock,
   keepAwakeSetEnabledMock,
   volumeButtonsSetEnabledMock,
   getPreferencesMock,
@@ -241,6 +242,7 @@ const {
     readerChromeSetEnabledMock: vi.fn(async () => undefined),
     readerChromeSetPageButtonsMock: vi.fn(async () => undefined),
     readerChromeSetStatusBarMock: vi.fn(async (_options: { visible: boolean }) => undefined),
+    readerChromeSetOrientationMock: vi.fn(async (_options: { orientation: string }) => undefined),
     keepAwakeSetEnabledMock: vi.fn(async () => undefined),
     volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
     getPreferencesMock: vi.fn(),
@@ -319,6 +321,7 @@ vi.mock('../native/reader-chrome', () => ({
     setEnabled: readerChromeSetEnabledMock,
     setPageButtons: readerChromeSetPageButtonsMock,
     setStatusBar: readerChromeSetStatusBarMock,
+    setOrientation: readerChromeSetOrientationMock,
   },
 }));
 
@@ -2625,6 +2628,37 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: false });
       expect(shell.style.getPropertyValue('--reader-viewport-top')).toBe('');
     });
+  });
+
+  it('locks the saved Android orientation only while the reader is open', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ orientation: 'landscape' })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:orientation',
+        bookId: 'book-orientation',
+        title: 'Orientation',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetOrientationMock).toHaveBeenLastCalledWith({ orientation: 'landscape' });
+    });
+    expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+
+    readerChromeSetEnabledMock.mockClear();
+    await unmount(mounted);
+    mounted = null;
+    // Disabling reader chrome releases the native lock.
+    await vi.waitFor(() =>
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false }),
+    );
   });
 
   it('shows a locale clock in the reading details footer unless turned off', async () => {

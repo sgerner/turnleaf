@@ -774,6 +774,10 @@ export const hi: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}। समय दिखाने के लिए टैप करें।',
   'reader.footer.clockAriaLabel': 'समय {time}। अध्याय दिखाने के लिए टैप करें।',
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',
+  'reader.appearance.orientation': 'पढ़ते समय स्क्रीन ओरिएंटेशन',
+  'reader.appearance.orientationAuto': 'स्वचालित',
+  'reader.appearance.orientationPortrait': 'पोर्ट्रेट',
+  'reader.appearance.orientationLandscape': 'लैंडस्केप',
   'reader.appearance.volumeButtons': 'वॉल्यूम बटन से पृष्ठ पलटें',
   'reader.appearance.invertHardwareButtons': 'हार्डवेयर पृष्ठ बटन उलटें',
 

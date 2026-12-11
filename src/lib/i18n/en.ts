@@ -712,6 +712,10 @@ export const en = {
   'reader.footer.chapterAriaLabel': '{chapter}. Tap to show the time.',
   'reader.footer.clockAriaLabel': 'Time {time}. Tap to show the chapter.',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
+  'reader.appearance.orientation': 'Screen orientation while reading',
+  'reader.appearance.orientationAuto': 'Automatic',
+  'reader.appearance.orientationPortrait': 'Portrait',
+  'reader.appearance.orientationLandscape': 'Landscape',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
   'reader.appearance.invertHardwareButtons': 'Invert hardware page buttons',
 

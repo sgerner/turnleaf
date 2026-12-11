@@ -824,6 +824,10 @@ export const fr: PartialMessages = {
   'reader.footer.chapterAriaLabel': '{chapter}. Touchez pour afficher l’heure.',
   'reader.footer.clockAriaLabel': 'Heure : {time}. Touchez pour afficher le chapitre.',
   'reader.appearance.keepAwake': 'Garder l’écran allumé pendant la lecture',
+  'reader.appearance.orientation': 'Orientation de l’écran pendant la lecture',
+  'reader.appearance.orientationAuto': 'Automatique',
+  'reader.appearance.orientationPortrait': 'Portrait',
+  'reader.appearance.orientationLandscape': 'Paysage',
   'reader.appearance.volumeButtons': 'Tourner les pages avec les boutons de volume',
   'reader.appearance.invertHardwareButtons': 'Inverser les boutons physiques de page',
 

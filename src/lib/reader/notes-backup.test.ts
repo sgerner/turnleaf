@@ -1506,6 +1506,7 @@ describe('reading notes backup', () => {
       pageAnimation: false,
       showClock: false,
       footerLeft: 'clock',
+      orientation: 'landscape',
     };
 
     const rawPrefs = new Map<string, string>([
