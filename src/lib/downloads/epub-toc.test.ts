@@ -1,8 +1,22 @@
 // @vitest-environment jsdom
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@capacitor/filesystem', () => ({
+  Directory: { Data: 'DATA' },
+  Filesystem: {
+    stat: vi.fn(),
+    readFile: vi.fn(),
+  },
+}));
+
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import { extractEpubTocAndSpine } from './epub-validation';
-import { resolveChapterLabelForSpineIndex, resolveDownloadedEpubChapterLabel } from './epub-toc';
+import {
+  readDownloadedEpubTocAndSpine,
+  resolveChapterLabelForSpineIndex,
+  resolveDownloadedEpubChapterLabel,
+} from './epub-toc';
 
 function crc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
@@ -218,5 +232,200 @@ describe('extractEpubTocAndSpine & resolveChapterLabelForSpineIndex', () => {
     await expect(
       resolveDownloadedEpubChapterLabel({ relativePath: '', webViewUrl: dataUrl }, 1),
     ).resolves.toBe('Part Two');
+  });
+});
+
+function buildSampleNcxArchive(
+  extraEntries: Array<{ name: string; content: string }> = [],
+): Uint8Array {
+  return buildStoredZip([
+    { name: 'mimetype', content: 'application/epub+zip' },
+    {
+      name: 'META-INF/container.xml',
+      content: `<?xml version="1.0"?>
+        <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+          <rootfiles>
+            <rootfile full-path="content.opf" media-type="application/oebps-package+xml"/>
+          </rootfiles>
+        </container>`,
+    },
+    {
+      name: 'content.opf',
+      content: `<?xml version="1.0"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>NCX Book</dc:title>
+          </metadata>
+          <manifest>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+            <item id="p1" href="part1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="p2" href="part2.xhtml" media-type="application/xhtml+xml"/>
+          </manifest>
+          <spine toc="ncx">
+            <itemref idref="p1"/>
+            <itemref idref="p2"/>
+          </spine>
+        </package>`,
+    },
+    {
+      name: 'toc.ncx',
+      content: `<?xml version="1.0"?>
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+          <navMap>
+            <navPoint id="np-1" playOrder="1">
+              <navLabel><text>Part One</text></navLabel>
+              <content src="part1.xhtml"/>
+              <navPoint id="np-2" playOrder="2">
+                <navLabel><text>Part Two</text></navLabel>
+                <content src="part2.xhtml"/>
+              </navPoint>
+            </navPoint>
+          </navMap>
+        </ncx>`,
+    },
+    ...extraEntries,
+  ]);
+}
+
+describe('readDownloadedEpubTocAndSpine native bounded range reads', () => {
+  beforeEach(() => {
+    vi.mocked(Filesystem.stat).mockReset();
+    vi.mocked(Filesystem.readFile).mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('uses bounded Filesystem.stat and Filesystem.readFile range reads without fetching full archive', async () => {
+    const archive = buildSampleNcxArchive([
+      { name: 'part1.xhtml', content: 'A'.repeat(256 * 1024) },
+    ]);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    vi.mocked(Filesystem.stat).mockResolvedValue({
+      type: 'file',
+      size: archive.length,
+      name: 'test.epub',
+      mtime: 0,
+      uri: 'file:///books/test.epub',
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ offset, length }) => {
+      if (typeof offset !== 'number' || typeof length !== 'number') {
+        throw new Error('Expected bounded offset and length');
+      }
+      return {
+        data: toBase64(archive.subarray(offset, offset + length)),
+      };
+    });
+
+    await expect(
+      resolveDownloadedEpubChapterLabel(
+        {
+          relativePath: 'books/test.epub',
+          webViewUrl: 'capacitor://localhost/_capacitor_file_/books/test.epub',
+        },
+        1,
+      ),
+    ).resolves.toBe('Part Two');
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(Filesystem.stat).toHaveBeenCalledExactlyOnceWith({
+      path: 'books/test.epub',
+      directory: Directory.Data,
+    });
+    const readCalls = vi.mocked(Filesystem.readFile).mock.calls;
+    expect(readCalls.length).toBeGreaterThan(0);
+    let totalBytesRead = 0;
+    for (const [options] of readCalls) {
+      expect(options.path).toBe('books/test.epub');
+      expect(options.directory).toBe(Directory.Data);
+      expect(typeof options.offset).toBe('number');
+      expect(typeof options.length).toBe('number');
+      totalBytesRead += options.length!;
+    }
+    expect(totalBytesRead).toBeLessThan(archive.length / 2);
+  });
+
+  it('decodes Blob slices returned by Filesystem.readFile', async () => {
+    const archive = buildSampleNcxArchive();
+
+    vi.mocked(Filesystem.stat).mockResolvedValue({
+      type: 'file',
+      size: archive.length,
+      name: 'blob.epub',
+      mtime: 0,
+      uri: 'file:///books/blob.epub',
+    });
+    vi.mocked(Filesystem.readFile).mockImplementation(async ({ offset = 0, length = 0 }) => ({
+      data: new Blob([archive.slice(offset, offset + length)]),
+    }));
+
+    await expect(
+      resolveDownloadedEpubChapterLabel({ relativePath: 'books/blob.epub' }, 1),
+    ).resolves.toBe('Part Two');
+  });
+
+  it('rejects unsafe relativePath values without touching Filesystem or fetch', async () => {
+    const archive = buildSampleNcxArchive();
+    const dataUrl = `data:application/epub+zip;base64,${toBase64(archive)}`;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    for (const unsafePath of ['../escape.epub', '/abs/book.epub', 'books/../escape.epub']) {
+      await expect(
+        readDownloadedEpubTocAndSpine({ relativePath: unsafePath, webViewUrl: dataUrl }),
+      ).resolves.toBeNull();
+    }
+
+    expect(Filesystem.stat).not.toHaveBeenCalled();
+    expect(Filesystem.readFile).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('returns null for non-files and zero-byte files without reading ranges', async () => {
+    vi.mocked(Filesystem.stat).mockResolvedValueOnce({
+      type: 'directory',
+      size: 4096,
+      name: 'books',
+      mtime: 0,
+      uri: 'file:///books',
+    });
+    await expect(readDownloadedEpubTocAndSpine({ relativePath: 'books' })).resolves.toBeNull();
+
+    vi.mocked(Filesystem.stat).mockResolvedValueOnce({
+      type: 'file',
+      size: 0,
+      name: 'empty.epub',
+      mtime: 0,
+      uri: 'file:///books/empty.epub',
+    });
+    await expect(
+      readDownloadedEpubTocAndSpine({ relativePath: 'books/empty.epub' }),
+    ).resolves.toBeNull();
+
+    expect(Filesystem.readFile).not.toHaveBeenCalled();
+  });
+
+  it('returns null when a native range read returns fewer bytes than requested or throws', async () => {
+    const archive = buildSampleNcxArchive();
+    vi.mocked(Filesystem.stat).mockResolvedValue({
+      type: 'file',
+      size: archive.length,
+      name: 'short.epub',
+      mtime: 0,
+      uri: 'file:///books/short.epub',
+    });
+    vi.mocked(Filesystem.readFile).mockImplementationOnce(async ({ offset = 0, length = 0 }) => ({
+      data: toBase64(archive.subarray(offset, offset + Math.max(0, length - 1))),
+    }));
+
+    await expect(
+      readDownloadedEpubTocAndSpine({ relativePath: 'books/short.epub' }),
+    ).resolves.toBeNull();
+
+    vi.mocked(Filesystem.stat).mockRejectedValueOnce(new Error('ENOENT'));
+    await expect(
+      readDownloadedEpubTocAndSpine({ relativePath: 'books/missing.epub' }),
+    ).resolves.toBeNull();
   });
 });

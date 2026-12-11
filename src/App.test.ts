@@ -1745,8 +1745,11 @@ describe('App cold-launch parallel hydration', () => {
       'librarySort',
       'libraryAuthor',
       'librarySeries',
+      'libraryGenre',
+      'libraryTag',
       'libraryView',
       'libraryDownloadedOnly',
+      'libraryReadingStatus',
       'libraryHideCompleted',
     ]);
     expect(networkGetStatusMock).toHaveBeenCalledOnce();
@@ -1796,11 +1799,11 @@ describe('App cold-launch parallel hydration', () => {
         .find((btn) => btn.textContent?.includes('Downloaded Only'))
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
-    expect(
-      filterButtons
-        .find((btn) => btn.textContent?.includes('Hide completed'))
-        ?.getAttribute('aria-pressed'),
-    ).toBe('false');
+    const readingStatusSelect = container.querySelector<HTMLSelectElement>(
+      '#library-reading-status-filter',
+    );
+    expect(readingStatusSelect).not.toBeNull();
+    expect(readingStatusSelect?.value).toBe('all');
     expect(getPreferencesMock).toHaveBeenCalledOnce();
     expect(getBooksMock).toHaveBeenCalledOnce();
     expect(networkGetStatusMock).toHaveBeenCalledOnce();
