@@ -537,6 +537,12 @@ export const ja: PartialMessages = {
   'bookActions.removeDownload': 'ダウンロードを削除',
   'bookActions.showMoreSynopsis': 'あらすじをすべて表示',
   'bookActions.showLessSynopsis': 'あらすじを折りたたむ',
+  'bookActions.readingListLabel': 'リーディングリスト: {title}',
+  'bookActions.readingListPosition': '{position} / {total}',
+  'bookActions.readingListCurrentBook': '(この本、{position} / {total})',
+  'bookActions.readingListOpenBook': '{title}、{position} / {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}、{position} / {total}、読了',
+  'bookActions.showReadingList': 'このリストをライブラリで表示',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',

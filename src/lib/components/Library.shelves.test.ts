@@ -730,6 +730,112 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
     expect(renderedTitles()).toEqual(['The Long Price']);
   });
 
+  it('lists other books from the same Reading List in Book actions, switches books in place, and pivots to the list shelf', async () => {
+    await reconcileBooks(server.id, [
+      makeBook({ id: 'server-1:1:1', seriesId: 1, chapterId: 1, title: 'Second Part' }),
+      makeBook({ id: 'server-1:2:2', seriesId: 2, chapterId: 2, title: 'First Part' }),
+      makeBook({
+        id: 'server-1:3:3',
+        seriesId: 3,
+        chapterId: 3,
+        title: 'Third Part',
+        pagesRead: 200,
+      }),
+      makeBook({ id: 'server-1:4:4', seriesId: 4, chapterId: 4, title: 'Standalone' }),
+    ]);
+    await saveReadingListShelves(server.id, [
+      {
+        id: 7,
+        title: 'Chronological Saga',
+        promoted: false,
+        items: [
+          { order: 0, seriesId: 2, chapterId: 2 },
+          { order: 1, seriesId: 1, chapterId: 1 },
+          { order: 2, seriesId: 3, chapterId: 3 },
+        ],
+      },
+    ]);
+
+    await mountLibrary();
+
+    const openActions = (bookId: string): Element => {
+      const actionsButton = target.querySelector<HTMLButtonElement>(
+        `article[data-book-id="${bookId}"] [data-book-actions]`,
+      )!;
+      actionsButton.focus();
+      actionsButton.click();
+      flushSync();
+      return document.querySelector('[role="dialog"][aria-labelledby="book-actions-title"]')!;
+    };
+
+    // A book outside every Reading List has no section.
+    let dialog = openActions('server-1:4:4');
+    expect(dialog.querySelector('[data-book-actions-reading-lists]')).toBeNull();
+    dialog.querySelector<HTMLButtonElement>('button[aria-label="Close book actions"]')!.click();
+    flushSync();
+
+    dialog = openActions('server-1:1:1');
+    const section = dialog.querySelector('[data-book-actions-reading-list="7"]')!;
+    expect(section).not.toBeNull();
+    const heading = section.querySelector('h3')!;
+    expect(heading.textContent?.trim()).toBe('In reading list: Chronological Saga');
+    expect(section.getAttribute('aria-labelledby')).toBe(heading.id);
+    expect(section.textContent).toContain('2 of 3');
+
+    const current = section.querySelector('[aria-current="true"]')!;
+    expect(current.getAttribute('data-book-actions-reading-list-current')).toBe('server-1:1:1');
+    expect(current.textContent).toContain('Second Part');
+    const others = [
+      ...section.querySelectorAll<HTMLButtonElement>('[data-book-actions-reading-list-book]'),
+    ];
+    expect(others.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'First Part, 1 of 3',
+      'Third Part, 3 of 3, completed',
+    ]);
+
+    // Tapping a neighbor swaps the sheet to that book without closing it.
+    others[1]!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('#book-actions-title')?.textContent?.trim()).toBe('Third Part');
+    });
+    dialog = document.querySelector('[role="dialog"][aria-labelledby="book-actions-title"]')!;
+    expect(
+      dialog
+        .querySelector('[aria-current="true"]')
+        ?.getAttribute('data-book-actions-reading-list-current'),
+    ).toBe('server-1:3:3');
+    expect(dialog.textContent).toContain('3 of 3');
+    // The tapped button is replaced by the current-book row, so focus must stay in the dialog.
+    await vi.waitFor(() => {
+      expect(dialog.contains(document.activeElement)).toBe(true);
+    });
+
+    // Showing the list closes the sheet and selects the Reading List shelf in curated order.
+    const showList = dialog.querySelector<HTMLButtonElement>(
+      '[data-book-actions-show-reading-list="7"]',
+    )!;
+    expect(showList.textContent?.trim()).toBe('Show this list in library');
+    expect(showList.getAttribute('aria-describedby')).toBe(
+      dialog.querySelector('[data-book-actions-reading-list="7"] h3')!.id,
+    );
+    showList.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[role="dialog"][aria-labelledby="book-actions-title"]'),
+      ).toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(document.activeElement?.getAttribute('data-filter-chip')).toBe('shelf');
+    });
+    // The default reading status filter still hides the completed third part.
+    expect(renderedTitles()).toEqual(['First Part', 'Second Part']);
+    await vi.waitFor(async () => {
+      expect((await getPreferences(['libraryShelf'])).get('libraryShelf')).toBe('reading-list:7');
+    });
+  });
+
   it('persists shelf, sort, author, and series across remounts, renders removable chips when collapsed, and distinguishes empty states', async () => {
     await reconcileBooks(server.id, [
       makeBook({

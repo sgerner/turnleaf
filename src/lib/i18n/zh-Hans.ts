@@ -474,6 +474,12 @@ export const zhHans: PartialMessages = {
   'bookActions.removeDownload': '移除下载',
   'bookActions.showMoreSynopsis': '展开完整简介',
   'bookActions.showLessSynopsis': '收起简介',
+  'bookActions.readingListLabel': '所在书单：{title}',
+  'bookActions.readingListPosition': '第 {position} 本，共 {total} 本',
+  'bookActions.readingListCurrentBook': '（本书，第 {position} 本，共 {total} 本）',
+  'bookActions.readingListOpenBook': '{title}，第 {position} 本，共 {total} 本',
+  'bookActions.readingListOpenCompletedBook': '{title}，第 {position} 本，共 {total} 本，已读完',
+  'bookActions.showReadingList': '在书库中显示此书单',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '将《{title}》标记为已读？',
