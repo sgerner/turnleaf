@@ -385,6 +385,14 @@ export const es: PartialMessages = {
   'library.conflictChooseWhere': 'Elige dónde continuar.',
   'library.reviewConflict': 'Revisar conflicto',
   'library.conflictBadge': 'Conflicto',
+  'library.conflictChooseBook': 'Elige un libro para revisar su posición de lectura.',
+  'library.reviewConflictShort': 'Revisar',
+  'library.reviewConflictForBook': 'Revisar conflicto de {title}',
+  'library.conflictBadgeAriaLabel': 'Conflicto: revisar {title}',
+  'library.msg.conflictReviewOffline':
+    'No se pudo cargar el progreso de Kavita sin conexión. Conéctate a Kavita e inténtalo de nuevo.',
+  'library.msg.conflictReviewFailed':
+    'No se pudo cargar el progreso de Kavita en este momento. Comprueba tu conexión e inténtalo de nuevo.',
   'library.msg.syncConflictPaused':
     'Un conflicto de lectura pausó la sincronización. Revisa el conflicto para elegir dónde continuar.',
 
@@ -500,6 +508,7 @@ export const es: PartialMessages = {
     'Eliminado del servidor. Los marcadores, notas y el historial de lectura locales siguen guardados en este dispositivo y no podrá descargarse de nuevo desde Kavita.',
   'bookActions.outdatedWarning':
     'Kavita tiene un EPUB actualizado para este libro. Tu copia sin conexión actual seguirá siendo legible hasta que actualices.',
+  'bookActions.conflictSummaryTitle': 'Un conflicto de lectura pausó la sincronización',
   'bookActions.openBook': 'Abrir libro',
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
@@ -570,6 +579,8 @@ export const es: PartialMessages = {
   'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
+  'conflict.keepLocal': 'Mantener la posición de este dispositivo',
+  'conflict.useKavita': 'Usar la posición de Kavita',
   'conflict.savingChoice': 'Guardando elección…',
   'conflict.localChanged':
     'La posición de lectura local cambió. Cierra y vuelve a abrir este libro para elegir de nuevo.',

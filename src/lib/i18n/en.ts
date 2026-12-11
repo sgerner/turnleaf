@@ -291,6 +291,14 @@ export const en = {
   'library.conflictChooseWhere': 'Choose where to continue.',
   'library.reviewConflict': 'Review conflict',
   'library.conflictBadge': 'Conflict',
+  'library.conflictChooseBook': 'Choose a book to review its reading position.',
+  'library.reviewConflictShort': 'Review',
+  'library.reviewConflictForBook': 'Review conflict for {title}',
+  'library.conflictBadgeAriaLabel': 'Conflict: review {title}',
+  'library.msg.conflictReviewOffline':
+    'Could not load Kavita progress while offline. Connect to Kavita and try again.',
+  'library.msg.conflictReviewFailed':
+    'Could not load Kavita progress right now. Check your connection and try again.',
   'library.msg.syncConflictPaused':
     'Reading conflict paused sync. Review conflict to choose where to continue.',
 
@@ -401,6 +409,7 @@ export const en = {
     'Removed from server. Local bookmarks, notes, and reading history remain saved on this device, and it cannot be downloaded again from Kavita.',
   'bookActions.outdatedWarning':
     'Kavita has an updated EPUB for this book. Your current offline copy stays readable until you update.',
+  'bookActions.conflictSummaryTitle': 'Reading conflict paused sync',
   'bookActions.openBook': 'Open book',
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
@@ -470,6 +479,8 @@ export const en = {
   'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continue from this device',
   'conflict.continueKavita': 'Continue from Kavita',
+  'conflict.keepLocal': "Keep this device's position",
+  'conflict.useKavita': "Use Kavita's position",
   'conflict.savingChoice': 'Saving choice…',
   'conflict.localChanged':
     'The local reading position changed. Close and reopen this book to choose again.',
