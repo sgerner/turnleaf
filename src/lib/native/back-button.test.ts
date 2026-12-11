@@ -103,6 +103,14 @@ describe('Android Back handler stack', () => {
     expect(actions.closeConflict).not.toHaveBeenCalled();
 
     expect(
+      handleLibraryBack({ ...baseState, hasConflict: true, settingsVisible: true }, actions),
+    ).toBe(true);
+    expect(actions.closeSettings).toHaveBeenCalledOnce();
+    expect(actions.closeConflict).not.toHaveBeenCalled();
+
+    actions.closeSettings.mockClear();
+
+    expect(
       handleLibraryBack({ ...baseState, hasConflict: true, hasActionMenu: true }, actions),
     ).toBe(true);
     expect(actions.closeConflict).toHaveBeenCalledOnce();
@@ -111,8 +119,13 @@ describe('Android Back handler stack', () => {
     expect(
       handleLibraryBack({ ...baseState, hasActionMenu: true, settingsVisible: true }, actions),
     ).toBe(true);
+    expect(actions.closeSettings).toHaveBeenCalledOnce();
+    expect(actions.closeMenu).not.toHaveBeenCalled();
+
+    actions.closeSettings.mockClear();
+
+    expect(handleLibraryBack({ ...baseState, hasActionMenu: true }, actions)).toBe(true);
     expect(actions.closeMenu).toHaveBeenCalledOnce();
-    expect(actions.closeSettings).not.toHaveBeenCalled();
 
     expect(
       handleLibraryBack(
