@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
