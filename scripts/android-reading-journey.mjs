@@ -188,6 +188,17 @@ p.lead {
           '夜になり、机のランプを灯して再び本を開きます。縦に並ぶ文字を追いながら、前の章で記された言葉の意味をゆっくりと反芻しました。',
           '翌朝、雨上がりの庭に出ると、濡れた石畳に木々の緑が鮮やかに映っていました。新しい一日の始まりとともに、物語は次の展開へと進んでいきます。',
           '図書館の書架には数多くの物語が並び、それぞれの表紙が読者を待っています。縦書きの組版は長い歴史を持ち、今も変わらず親しまれています。',
+          '川沿いの小道を歩くと、澄んだ水面に白い雲がゆっくりと流れていくのが見えました。橋のたもとで立ち止まり、季節ごとの景色を静かに思い出します。',
+          '古い駅舎の待合室では、木のベンチに座る旅人たちがそれぞれの本を手に取っていました。遠くから響く列車の走行音が、穏やかな午後の空気に溶け込みます。',
+          '書店の奥にある小さな棚には、装丁の美しい文庫本が整然と並べられていました。一冊ずつ背表紙を眺めながら、次に読む物語を選ぶ時間は格別です。',
+          '雨が再び降り始め、軒先から落ちるしずくが一定のリズムを刻み始めました。温かいお茶を淹れて椅子に腰を下ろし、続きの段落へと視線を進めます。',
+          '海辺の町へ向かう道すがら、潮の香りとともに遠い灯台の姿が視界に現れました。波の音を聞きながら手帳を開き、旅先で出会った風景を書き留めます。',
+          '秋の風が木々の葉を揺らし、石段の上に金色の落ち葉が静かに積もっていきました。丘の上の見晴らし台からは、夕陽に照らされた町並みが一望できます。',
+          '冬の朝は空気が澄み渡り、窓ガラスに描かれた霜の模様が朝日を受けてきらめきます。静寂の中で読み進める物語は、いつもより深く心に響きました。',
+          '春先になると、川辺の桜並木につぼみが膨らみ、穏やかな陽気が町全体を包み込みます。新しい季節の訪れを感じながら、長い章の後半を読み続けます。',
+          '古い時計塔の針が正午を指すころ、広場の周囲には心地よいざわめきが広がりました。木陰のベンチでページをめくり、登場人物たちの歩みをたどります。',
+          '夜更けの書斎では、紙をめくるかすかな音だけが静かに響いていました。行間から伝わる情景を思い浮かべながら、さらに次のページへと読み進めます。',
+          '旅の終わりに近づくにつれ、これまで訪れた町や人々の記憶が鮮やかによみがえります。長い道程を振り返りながら、最後の数段落を丁寧に味わいました。',
           '最後に、この章の結びとして、すべてのページが右から左へ自然に切り替わり、再読み込み後も同じ段落が表示されることを確認します。',
         ]
       : [
@@ -197,6 +208,17 @@ p.lead {
           'عند المساء تهدأ الشوارع وتبدأ المصابيح الصغيرة في إضاءة النوافذ، فيعود القارئ لمتابعة الرحلة من حيث توقف تمامًا.',
           'تتعدد القصص والحكايات بين دفتي الكتاب، وكل فقرة تضيف تفاصيل جديدة تثري التجربة وتختبر التخطيط العمودي والأفقي.',
           'في صباح اليوم التالي يفتح القارئ الكتاب مجددًا بعد إعادة تشغيل التطبيق ليجد نفس الصفحة والفقرة دون أي فقدان للموقع.',
+          'تمتد القاعة الكبرى بطول المبنى القديم، وتصطف فيها الطاولات الطويلة التي يجلس إليها الباحثون لتدوين الملاحظات ومراجعة الفصول.',
+          'حين يهب نسيم العصر عبر النوافذ المفتوحة، تتحرك صفحات الدفاتر برفق وتملأ رائحة الورق والقهوة أرجاء المكان الهادئ.',
+          'يتنقل السرد بين ذكريات السفر عبر المدن الساحلية والأسواق التراثية، حيث تحكي كل زاوية قصة قديمة عن الحرفيين والمسافرين.',
+          'مع تقدم القراءة تتضح الروابط بين الفصول المختلفة، ويصبح من السهل متابعة الأحداث المتشابكة دون انقطاع أو تشتيت في العرض.',
+          'في إحدى المحطات البعيدة توقف المسافر ليكتب رسالة مطولة يصف فيها ألوان الغروب فوق التلال وهدوء البحر عند المساء.',
+          'تتنوع العبارات والفقرات الطويلة في هذا الجزء لضمان امتداد الفصل عبر عدة صفحات واضحة عند تكبير الخط أو تغييره.',
+          'بعد استراحة قصيرة يعود القارئ إلى السطور التالية، فيلاحظ استقرار التمرير واتجاه النص العربي بشكل متناسق في كل عمود.',
+          'تضيء الفوانيس المعلقة في الفناء الداخلي مع حلول الليل، ويجتمع الأصدقاء لتبادل الكتب ومناقشة المقاطع المفضلة من الرواية.',
+          'في الفجر يعم السكون أرجاء الحي، وتبدو الحديقة الصغيرة أكثر إشراقًا بعد قطرات الندى التي غطت الأوراق والأزهار.',
+          'يستمر الفصل في عرض مشاهد جديدة من الرحلة، مما يتيح اختبار الانتقال إلى موضع وسطي حقيقي قبل الوصول إلى نهاية الكتاب.',
+          'قبل الختام يتأمل الراوي كل التجارب التي مر بها منذ بداية القصة، ويدون خلاصة رحلته في صفحات مرتبة وواضحة.',
           'وفي ختام هذا الفصل نتأكد من اكتمال التنقل بين الفصول واستمرارية العرض الصحيح لاتجاه النص العربي في جميع الحالات.',
         ];
     const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
@@ -542,8 +564,8 @@ export function createJourneyChapterArchive(
   ]);
 }
 
-async function waitFor(label, check) {
-  const end = Date.now() + 30_000;
+async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) {
+  const end = Date.now() + timeoutMs;
   let lastError;
   do {
     if (receivedSignal)
@@ -556,7 +578,7 @@ async function waitFor(label, check) {
     } catch (error) {
       lastError = error;
     }
-    await delay(250);
+    await delay(pollMs);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
@@ -1531,7 +1553,18 @@ export const chapterPosition = (number) => `(() => {
     doc.scrollingElement?.scrollLeft ?? 0,
     doc.body.scrollLeft ?? 0,
   ];
-  const contentOffset = isRtl
+  const scrollTopCandidates = [
+    container?.scrollTop ?? 0,
+    win.scrollY ?? 0,
+    doc.scrollingElement?.scrollTop ?? 0,
+    doc.body.scrollTop ?? 0,
+  ];
+  const verticalOffset = Math.max(
+    0,
+    containerRect && frameRect.height > 0 ? containerRect.top - frameRect.top : 0,
+    ...scrollTopCandidates,
+  );
+  const horizontalOffset = isRtl
     ? Math.max(
         0,
         containerRect && frameRect.width > 0 ? frameRect.right - containerRect.right : 0,
@@ -1542,6 +1575,11 @@ export const chapterPosition = (number) => `(() => {
         containerRect ? containerRect.left - frameRect.left : 0,
         ...scrollLeftCandidates,
       );
+  const useVerticalAxis =
+    isVerticalRl &&
+    (verticalOffset > 0 ||
+      ((container?.scrollHeight ?? 0) > height + 1 && horizontalOffset === 0) ||
+      (frameRect.height > height + 1 && horizontalOffset === 0));
   const paragraphs = Array.from(doc.body.children).filter(element => element.localName === 'p');
   const visibleParagraphIndex = paragraphs.findIndex(paragraph =>
     Array.from(paragraph.getClientRects()).some(rect =>
@@ -1554,7 +1592,9 @@ export const chapterPosition = (number) => `(() => {
   const progress = Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'));
   return {
     chapter: ${number},
-    pageIndex: Math.max(0, Math.round(contentOffset / width)),
+    pageIndex: useVerticalAxis
+      ? Math.max(0, Math.round(verticalOffset / height))
+      : Math.max(0, Math.round(horizontalOffset / width)),
     paragraphIndex: visibleParagraphIndex,
     passage: paragraphs[visibleParagraphIndex - 1]?.textContent?.trim().replace(/\\s+/g, ' ').slice(0, 80) ?? '',
     progress: Number.isFinite(progress) ? progress : null,
@@ -1585,38 +1625,81 @@ export function isSameChapterPosition(expected, actual) {
   );
 }
 
-export async function waitForStableMidChapterPosition(web, number, start) {
-  let candidate = null;
-  let consecutiveSamples = 0;
-  return waitFor(`stable mid-chapter position in chapter ${number}`, async () => {
-    const position = await web.evaluate(chapterPosition(number));
-    if (
-      !isLaterChapterPosition(start, position) ||
-      position.progress === null ||
-      position.progress < start.progress ||
-      position.progress >= 100
-    ) {
-      candidate = null;
-      consecutiveSamples = 0;
-      return false;
-    }
-    if (isSameChapterPosition(candidate, position)) {
-      consecutiveSamples += 1;
-    } else {
-      candidate = position;
-      consecutiveSamples = 1;
-    }
-    return consecutiveSamples >= 4 ? position : false;
-  });
+function formatChapterPositionForDiagnostics(position) {
+  if (!position) return 'none';
+  return `page=${position.pageIndex ?? 'null'}, paragraph=${position.paragraphIndex ?? 'null'}, progress=${position.progress ?? 'null'}`;
 }
 
-export async function waitForStableChapterPosition(web, number, expected) {
+export async function waitForStableMidChapterPosition(
+  web,
+  number,
+  start,
+  { layout = null, timeoutMs, pollMs } = {},
+) {
+  let candidate = null;
   let consecutiveSamples = 0;
-  return waitFor(`stable restored position in chapter ${number}`, async () => {
-    const position = await web.evaluate(chapterPosition(number));
-    consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
-    return consecutiveSamples >= 4 ? position : false;
-  });
+  let lastPosition = null;
+  const layoutLabel = layout ? ` (${layout} layout)` : '';
+  try {
+    return await waitFor(
+      `stable mid-chapter position in chapter ${number}${layoutLabel}`,
+      async () => {
+        const position = await web.evaluate(chapterPosition(number));
+        lastPosition = position ?? null;
+        if (
+          !isLaterChapterPosition(start, position) ||
+          position.progress === null ||
+          position.progress < start.progress ||
+          position.progress >= 100
+        ) {
+          candidate = null;
+          consecutiveSamples = 0;
+          return false;
+        }
+        if (isSameChapterPosition(candidate, position)) {
+          consecutiveSamples += 1;
+        } else {
+          candidate = position;
+          consecutiveSamples = 1;
+        }
+        return consecutiveSamples >= 4 ? position : false;
+      },
+      { timeoutMs, pollMs },
+    );
+  } catch (cause) {
+    throw new Error(
+      `Timed out waiting for stable mid-chapter position in chapter ${number}${layoutLabel}; initial: ${formatChapterPositionForDiagnostics(start)}; last sampled: ${formatChapterPositionForDiagnostics(lastPosition)}.`,
+      { cause },
+    );
+  }
+}
+
+export async function waitForStableChapterPosition(
+  web,
+  number,
+  expected,
+  { layout = null, timeoutMs, pollMs } = {},
+) {
+  let consecutiveSamples = 0;
+  let lastPosition = null;
+  const layoutLabel = layout ? ` (${layout} layout)` : '';
+  try {
+    return await waitFor(
+      `stable restored position in chapter ${number}${layoutLabel}`,
+      async () => {
+        const position = await web.evaluate(chapterPosition(number));
+        lastPosition = position ?? null;
+        consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
+        return consecutiveSamples >= 4 ? position : false;
+      },
+      { timeoutMs, pollMs },
+    );
+  } catch (cause) {
+    throw new Error(
+      `Timed out waiting for stable restored position in chapter ${number}${layoutLabel}; expected: ${formatChapterPositionForDiagnostics(expected)}; last sampled: ${formatChapterPositionForDiagnostics(lastPosition)}.`,
+      { cause },
+    );
+  }
 }
 
 export async function waitForStablePassageUpload(
@@ -3240,6 +3323,7 @@ async function run() {
           web,
           2,
           layoutStartPosition,
+          { layout: expectedLayout },
         );
         await web.evaluate(
           'window.__turnleafLayoutReloadMarker = true; window.location.reload(); true',
@@ -3254,7 +3338,9 @@ async function run() {
         await waitFor(`restored Chapter 2 in ${expectedLayout} book after reload`, () =>
           web.evaluate(settledChapter(2)),
         );
-        await waitForStableChapterPosition(web, 2, layoutSavedPosition);
+        await waitForStableChapterPosition(web, 2, layoutSavedPosition, {
+          layout: expectedLayout,
+        });
         await waitFor(`return to library after ${expectedLayout} verification`, async () => {
           if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
           await web.evaluate(click('[aria-label="Show reading controls"]'));

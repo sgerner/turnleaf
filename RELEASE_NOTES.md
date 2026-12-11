@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(android): expand RTL/vertical-rl Chapter 2 fixtures and report stable checkpoint timeout diagnostics
 - fix(library): avoid copying displaced offline downloadPath onto revised rows
 - test(android): extend reading journey script and fixtures for CBZ, conflicts, and RTL/vertical-rl
 

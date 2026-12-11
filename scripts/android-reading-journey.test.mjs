@@ -1783,6 +1783,107 @@ describe('Android reading journey extended fixtures and direction-aware probes',
     } finally {
       verticalWindow.close();
     }
+
+    // vertical-rl inside .epub-container paginated along the vertical axis (ReaderSession axis='vertical')
+    const verticalAxisWindow = new JSDOM(
+      '<div class="reader-progress" aria-valuenow="55"></div><div class="epub-container"></div>',
+      { runScripts: 'outside-only' },
+    ).window;
+    try {
+      const container = verticalAxisWindow.document.querySelector('.epub-container');
+      const frame = verticalAxisWindow.document.createElement('iframe');
+      container.append(frame);
+      const doc = frame.contentDocument;
+      doc.body.style.writingMode = 'vertical-rl';
+      doc.body.innerHTML = '<h1>Chapter 2</h1><p>最初の段落</p><p>二番目の段落</p>';
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 411 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 914 });
+      Object.defineProperty(container, 'scrollTop', { configurable: true, value: 914 });
+      container.getBoundingClientRect = () => ({ left: 0, right: 411, top: 0, bottom: 914 });
+      frame.getBoundingClientRect = () => ({
+        left: 0,
+        right: 411,
+        width: 411,
+        top: -914,
+        bottom: 2742,
+        height: 3656,
+      });
+      const paragraphs = doc.body.querySelectorAll('p');
+      paragraphs[0].getClientRects = () => [{ left: 20, right: 390, top: 10, bottom: 400 }];
+      paragraphs[1].getClientRects = () => [{ left: 20, right: 390, top: 940, bottom: 1300 }];
+
+      expect(verticalAxisWindow.eval(chapterPosition(2))).toEqual({
+        chapter: 2,
+        pageIndex: 1,
+        paragraphIndex: 2,
+        passage: '二番目の段落',
+        progress: 55,
+      });
+    } finally {
+      verticalAxisWindow.close();
+    }
+  });
+
+  it('reports fixture layout, initial position, and last sampled page/paragraph/progress when stable Chapter 2 checkpoints time out', async () => {
+    const startPosition = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'Start paragraph',
+      progress: 50,
+    };
+    const endOfBookSample = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 5,
+      passage: 'End paragraph',
+      progress: 100,
+    };
+    const failingWeb = {
+      evaluate: vi.fn().mockResolvedValue(endOfBookSample),
+    };
+
+    await expect(
+      waitForStableMidChapterPosition(failingWeb, 2, startPosition, {
+        layout: 'rtl',
+        timeoutMs: 30,
+        pollMs: 5,
+      }),
+    ).rejects.toThrow(
+      'Timed out waiting for stable mid-chapter position in chapter 2 (rtl layout); initial: page=0, paragraph=1, progress=50; last sampled: page=1, paragraph=5, progress=100.',
+    );
+
+    const stableMidSample = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 3,
+      passage: 'Middle paragraph',
+      progress: 57,
+    };
+    const stableWeb = {
+      evaluate: vi.fn().mockResolvedValue(stableMidSample),
+    };
+    await expect(
+      waitForStableMidChapterPosition(stableWeb, 2, startPosition, {
+        layout: 'vertical-rl',
+        timeoutMs: 200,
+        pollMs: 5,
+      }),
+    ).resolves.toEqual(stableMidSample);
+    expect(stableWeb.evaluate).toHaveBeenCalledTimes(4);
+
+    const mismatchedRestoreWeb = {
+      evaluate: vi.fn().mockResolvedValue(startPosition),
+    };
+    await expect(
+      waitForStableChapterPosition(mismatchedRestoreWeb, 2, stableMidSample, {
+        layout: 'vertical-rl',
+        timeoutMs: 30,
+        pollMs: 5,
+      }),
+    ).rejects.toThrow(
+      'Timed out waiting for stable restored position in chapter 2 (vertical-rl layout); expected: page=1, paragraph=3, progress=57; last sampled: page=0, paragraph=1, progress=50.',
+    );
   });
 
   it('ships valid LTR, RTL, vertical-rl, and .cbz sample fixtures under 100 KB total in dev/kavita/data/Books/', async () => {
