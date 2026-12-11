@@ -4,6 +4,9 @@
 
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
+- fix: include staged reading notes in startup recovery backup
+
+## 0.12.0
 
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
