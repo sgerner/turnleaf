@@ -4,6 +4,7 @@
 
 - test(reader): check first iframe in continuous scrolled layout test
 - ci: split web checks from parallel platform jobs
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
