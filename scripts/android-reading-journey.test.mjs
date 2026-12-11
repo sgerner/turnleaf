@@ -6,7 +6,10 @@ import { openBookLabel } from '../src/lib/a11y/book-labels';
 import { reconcileBooksInTransaction } from '../src/lib/database/database';
 import { createMemorySqliteDatabase } from '../src/lib/database/fixtures/sqlite-test-adapter';
 import { testServer } from '../src/lib/database/fixtures/test-records';
-import { validateEpubArchive } from '../src/lib/downloads/epub-validation';
+import {
+  inspectDownloadedChapterResponse,
+  validateEpubArchive,
+} from '../src/lib/downloads/epub-validation';
 import {
   hasCompleteSeriesSummary,
   mapSeriesToBooks,
@@ -25,6 +28,7 @@ import {
   chapterPosition,
   continueReadingNextVolume,
   createExternalPickerReturnCheck,
+  createJourneyChapterArchive,
   createJourneyEpub,
   excursionControlsVisible,
   followChapterLinkExcursion,
@@ -40,6 +44,7 @@ import {
   mixedFormatVolumeTwoTitle,
   readSqliteSeriesFingerprints,
   returnFromExcursion,
+  rtlBookTitle,
   seriesTitle,
   setReaderFontSize,
   settledChapter,
@@ -51,6 +56,7 @@ import {
   turnUntilBookEnd,
   turnUntilChapter,
   turnUntilMidChapter,
+  verticalBookTitle,
   volumeTwoTitle,
   waitForStableChapterPosition,
   waitForStableCompletionUpload,
@@ -1749,5 +1755,351 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
 
   it('matches NOTES_BACKUP_VERSION in the Android journey backup round-trip check', () => {
     expect(EXPECTED_BACKUP_VERSION).toBe(NOTES_BACKUP_VERSION);
+  });
+});
+
+describe('Android reading journey extended fixtures and direction-aware probes', () => {
+  it('builds valid LTR, RTL, and vertical-rl EPUB 3.0 archives and wraps a .cbz chapter archive', async () => {
+    const ltrEpub = createJourneyEpub(null, { layout: 'ltr' });
+    const rtlEpub = createJourneyEpub(null, { layout: 'rtl' });
+    const verticalEpub = createJourneyEpub(null, { layout: 'vertical-rl' });
+
+    for (const archive of [ltrEpub, rtlEpub, verticalEpub]) {
+      const inspected = await inspectDownloadedChapterResponse(
+        archive.length,
+        async (offset, length) => archive.subarray(offset, offset + length),
+      );
+      expect(inspected.kind).toBe('direct-epub');
+      expect(inspected.spineCount).toBe(2);
+      await expect(
+        validateEpubArchive(archive.length, async (offset, length) =>
+          archive.subarray(offset, offset + length),
+        ),
+      ).resolves.toBeUndefined();
+    }
+
+    const rtlText = rtlEpub.toString('utf8');
+    expect(rtlText).toContain('page-progression-direction="rtl"');
+    expect(rtlText).toContain('dir="rtl"');
+    expect(rtlText).toContain('direction: rtl;');
+
+    const verticalText = verticalEpub.toString('utf8');
+    expect(verticalText).toContain('page-progression-direction="rtl"');
+    expect(verticalText).toContain('writing-mode: vertical-rl;');
+
+    const cbzArchive = createJourneyChapterArchive(ltrEpub, {
+      epubEntryName: 'Volume-1.epub',
+      companionEntryName: 'Volume-1-Scan.pdf',
+    });
+    const inspectedCbz = await inspectDownloadedChapterResponse(
+      cbzArchive.length,
+      async (offset, length) => cbzArchive.subarray(offset, offset + length),
+      { fileName: 'Volume-1.epub', expectedByteSize: ltrEpub.length },
+    );
+    expect(inspectedCbz.kind).toBe('chapter-archive');
+    if (inspectedCbz.kind !== 'chapter-archive') {
+      throw new Error('Expected chapter-archive inspection result.');
+    }
+    expect(inspectedCbz.primaryEntrySize).toBe(ltrEpub.length);
+
+    const extractedChunks = [];
+    const extractedSize = await inspectedCbz.extractPrimary((chunk) => {
+      extractedChunks.push(Buffer.from(chunk));
+    });
+    const extractedEpub = Buffer.concat(extractedChunks);
+    expect(extractedSize).toBe(ltrEpub.length);
+    expect(extractedEpub.equals(ltrEpub)).toBe(true);
+    await expect(
+      validateEpubArchive(extractedEpub.length, async (offset, length) =>
+        extractedEpub.subarray(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it('serves .cbz archives for multi-file chapters, divergent remote progress, and layout books in startFixture', async () => {
+    const fixture = await startFixture({ mixedFormatSeries: true, layoutBooks: true });
+    fixtures.push(fixture);
+    const baseUrl = `http://127.0.0.1:${fixture.port}`;
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const cbzRedirect = await fetch(`${baseUrl}/api/Download/chapter?chapterId=4`, {
+      headers,
+      redirect: 'manual',
+    });
+    expect(cbzRedirect.status).toBe(302);
+    expect(cbzRedirect.headers.get('location')).toBe('/cdn/Mixed%20[Vol.1].cbz?edition={abc-123}');
+
+    const cbzRes = await fetch(`${baseUrl}${cbzRedirect.headers.get('location')}`, { headers });
+    expect(cbzRes.status).toBe(200);
+    expect(cbzRes.headers.get('content-type')).toBe('application/vnd.comicbook+zip');
+    const cbzBytes = new Uint8Array(await cbzRes.arrayBuffer());
+    const inspectedCbz = await inspectDownloadedChapterResponse(
+      cbzBytes.length,
+      async (offset, length) => cbzBytes.subarray(offset, offset + length),
+      { fileName: 'Volume-1.epub' },
+    );
+    expect(inspectedCbz.kind).toBe('chapter-archive');
+    expect(fixture.cbzDownloads).toBe(1);
+
+    fixture.setSameOriginRedirects(false);
+    const directCbzRes = await fetch(`${baseUrl}/api/Download/chapter?chapterId=4`, { headers });
+    expect(directCbzRes.status).toBe(200);
+    expect(directCbzRes.headers.get('content-type')).toBe('application/vnd.comicbook+zip');
+    expect(fixture.cbzDownloads).toBe(2);
+
+    const divergentRemote = {
+      libraryId: 1,
+      seriesId: 2,
+      volumeId: 3,
+      chapterId: 3,
+      pageNum: 2,
+      bookScrollId: '//body/p[7]',
+      lastModifiedUtc: '2026-12-10T12:00:00Z',
+    };
+    fixture.setRemoteProgress(3, divergentRemote);
+    const progressRes = await fetch(`${baseUrl}/api/Reader/get-progress?chapterId=3`, { headers });
+    expect(progressRes.status).toBe(200);
+    await expect(progressRes.json()).resolves.toEqual(divergentRemote);
+
+    fixture.setRemoteProgress(3, null);
+    const clearedProgressRes = await fetch(`${baseUrl}/api/Reader/get-progress?chapterId=3`, {
+      headers,
+    });
+    await expect(clearedProgressRes.json()).resolves.toMatchObject({ chapterId: 3, pageNum: 0 });
+
+    fixture.setFailProgressUploads(true);
+    const failedUploadRes = await fetch(`${baseUrl}/api/Reader/progress`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chapterId: 3, pageNum: 1 }),
+    });
+    expect(failedUploadRes.status).toBe(503);
+    expect(fixture.failedProgressUploads).toBe(1);
+    fixture.setFailProgressUploads(false);
+
+    const seriesList = await (await fetch(`${baseUrl}/api/Series/v2`, { headers })).json();
+    expect(seriesList.map((series) => series.name)).toContain(rtlBookTitle);
+    expect(seriesList.map((series) => series.name)).toContain(verticalBookTitle);
+
+    const rtlDownload = await fetch(`${baseUrl}/api/Download/chapter?chapterId=6`, { headers });
+    expect(rtlDownload.status).toBe(200);
+    const rtlBytes = Buffer.from(await rtlDownload.arrayBuffer());
+    expect(rtlBytes.toString('utf8')).toContain('dir="rtl"');
+
+    const verticalDownload = await fetch(`${baseUrl}/api/Download/chapter?chapterId=7`, {
+      headers,
+    });
+    expect(verticalDownload.status).toBe(200);
+    const verticalBytes = Buffer.from(await verticalDownload.arrayBuffer());
+    expect(verticalBytes.toString('utf8')).toContain('writing-mode: vertical-rl;');
+
+    expect(fixture.notFoundPaths).toEqual([]);
+  });
+
+  it('computes chapterPosition() across RTL and vertical-rl DOM layouts', () => {
+    // RTL with negative scrollLeft (Chromium RTL scroll model without container)
+    const rtlScrollWindow = new JSDOM('<div class="reader-progress" aria-valuenow="55"></div>', {
+      runScripts: 'outside-only',
+    }).window;
+    try {
+      const frame = rtlScrollWindow.document.createElement('iframe');
+      rtlScrollWindow.document.body.append(frame);
+      const doc = frame.contentDocument;
+      doc.documentElement.setAttribute('dir', 'rtl');
+      doc.body.innerHTML = '<h1>Chapter 2</h1><p>الفقرة الأولى</p><p>الفقرة الثانية</p>';
+      Object.defineProperty(doc.documentElement, 'clientWidth', { configurable: true, value: 100 });
+      Object.defineProperty(doc.documentElement, 'clientHeight', {
+        configurable: true,
+        value: 400,
+      });
+      doc.documentElement.scrollLeft = -210;
+      doc.body.scrollLeft = -210;
+      const paragraphs = doc.body.querySelectorAll('p');
+      paragraphs[0].getClientRects = () => [];
+      paragraphs[1].getClientRects = () => [{ left: 10, right: 90, top: 40, bottom: 80 }];
+
+      expect(rtlScrollWindow.eval(chapterPosition(2))).toEqual({
+        chapter: 2,
+        pageIndex: 2,
+        paragraphIndex: 2,
+        passage: 'الفقرة الثانية',
+        progress: 55,
+      });
+    } finally {
+      rtlScrollWindow.close();
+    }
+
+    // vertical-rl inside .epub-container with multi-column iframe shifted right as pages advance
+    const verticalWindow = new JSDOM(
+      '<div class="reader-progress" aria-valuenow="68"></div><div class="epub-container"></div>',
+      { runScripts: 'outside-only' },
+    ).window;
+    try {
+      const container = verticalWindow.document.querySelector('.epub-container');
+      const frame = verticalWindow.document.createElement('iframe');
+      container.append(frame);
+      const doc = frame.contentDocument;
+      doc.body.style.writingMode = 'vertical-rl';
+      doc.body.innerHTML = '<h1>Chapter 2</h1><p>最初の段落</p><p>二番目の段落</p>';
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 300 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 400 });
+      container.getBoundingClientRect = () => ({ left: 0, right: 300, top: 0, bottom: 400 });
+      // 4-page (1200px) vertical-rl frame advanced 2 pages (frame.right = 900 -> offset 600 -> pageIndex 2)
+      frame.getBoundingClientRect = () => ({
+        left: -300,
+        right: 900,
+        width: 1200,
+        top: 0,
+        bottom: 400,
+      });
+      const paragraphs = doc.body.querySelectorAll('p');
+      paragraphs[0].getClientRects = () => [{ left: 1000, right: 1100, top: 20, bottom: 360 }];
+      paragraphs[1].getClientRects = () => [{ left: 400, right: 500, top: 20, bottom: 360 }];
+
+      expect(verticalWindow.eval(chapterPosition(2))).toEqual({
+        chapter: 2,
+        pageIndex: 2,
+        paragraphIndex: 2,
+        passage: '二番目の段落',
+        progress: 68,
+      });
+    } finally {
+      verticalWindow.close();
+    }
+
+    // vertical-rl inside .epub-container paginated along the vertical axis (ReaderSession axis='vertical')
+    const verticalAxisWindow = new JSDOM(
+      '<div class="reader-progress" aria-valuenow="55"></div><div class="epub-container"></div>',
+      { runScripts: 'outside-only' },
+    ).window;
+    try {
+      const container = verticalAxisWindow.document.querySelector('.epub-container');
+      const frame = verticalAxisWindow.document.createElement('iframe');
+      container.append(frame);
+      const doc = frame.contentDocument;
+      doc.body.style.writingMode = 'vertical-rl';
+      doc.body.innerHTML = '<h1>Chapter 2</h1><p>最初の段落</p><p>二番目の段落</p>';
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 411 });
+      Object.defineProperty(container, 'clientHeight', { configurable: true, value: 914 });
+      Object.defineProperty(container, 'scrollTop', { configurable: true, value: 914 });
+      container.getBoundingClientRect = () => ({ left: 0, right: 411, top: 0, bottom: 914 });
+      frame.getBoundingClientRect = () => ({
+        left: 0,
+        right: 411,
+        width: 411,
+        top: -914,
+        bottom: 2742,
+        height: 3656,
+      });
+      const paragraphs = doc.body.querySelectorAll('p');
+      paragraphs[0].getClientRects = () => [{ left: 20, right: 390, top: 10, bottom: 400 }];
+      paragraphs[1].getClientRects = () => [{ left: 20, right: 390, top: 940, bottom: 1300 }];
+
+      expect(verticalAxisWindow.eval(chapterPosition(2))).toEqual({
+        chapter: 2,
+        pageIndex: 1,
+        paragraphIndex: 2,
+        passage: '二番目の段落',
+        progress: 55,
+      });
+    } finally {
+      verticalAxisWindow.close();
+    }
+  });
+
+  it('reports fixture layout, initial position, and last sampled page/paragraph/progress when stable Chapter 2 checkpoints time out', async () => {
+    const startPosition = {
+      chapter: 2,
+      pageIndex: 0,
+      paragraphIndex: 1,
+      passage: 'Start paragraph',
+      progress: 50,
+    };
+    const endOfBookSample = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 5,
+      passage: 'End paragraph',
+      progress: 100,
+    };
+    const failingWeb = {
+      evaluate: vi.fn().mockResolvedValue(endOfBookSample),
+    };
+
+    await expect(
+      waitForStableMidChapterPosition(failingWeb, 2, startPosition, {
+        layout: 'rtl',
+        timeoutMs: 30,
+        pollMs: 5,
+      }),
+    ).rejects.toThrow(
+      'Timed out waiting for stable mid-chapter position in chapter 2 (rtl layout); initial: page=0, paragraph=1, progress=50; last sampled: page=1, paragraph=5, progress=100.',
+    );
+
+    const stableMidSample = {
+      chapter: 2,
+      pageIndex: 1,
+      paragraphIndex: 3,
+      passage: 'Middle paragraph',
+      progress: 57,
+    };
+    const stableWeb = {
+      evaluate: vi.fn().mockResolvedValue(stableMidSample),
+    };
+    await expect(
+      waitForStableMidChapterPosition(stableWeb, 2, startPosition, {
+        layout: 'vertical-rl',
+        timeoutMs: 200,
+        pollMs: 5,
+      }),
+    ).resolves.toEqual(stableMidSample);
+    expect(stableWeb.evaluate).toHaveBeenCalledTimes(4);
+
+    const mismatchedRestoreWeb = {
+      evaluate: vi.fn().mockResolvedValue(startPosition),
+    };
+    await expect(
+      waitForStableChapterPosition(mismatchedRestoreWeb, 2, stableMidSample, {
+        layout: 'vertical-rl',
+        timeoutMs: 30,
+        pollMs: 5,
+      }),
+    ).rejects.toThrow(
+      'Timed out waiting for stable restored position in chapter 2 (vertical-rl layout); expected: page=1, paragraph=3, progress=57; last sampled: page=0, paragraph=1, progress=50.',
+    );
+  });
+
+  it('ships valid LTR, RTL, vertical-rl, and .cbz sample fixtures under 100 KB total in dev/kavita/data/Books/', async () => {
+    const fixtureFiles = [
+      { name: 'lorem-ipsum.epub', kind: 'direct-epub' },
+      { name: 'sample-rtl.epub', kind: 'direct-epub' },
+      { name: 'sample-vertical-rl.epub', kind: 'direct-epub' },
+      { name: 'sample-mixed-chapter.cbz', kind: 'chapter-archive' },
+    ];
+    let totalBytes = 0;
+    for (const entry of fixtureFiles) {
+      const bytes = readFileSync(
+        new URL(`../dev/kavita/data/Books/${entry.name}`, import.meta.url),
+      );
+      totalBytes += bytes.length;
+      const inspected = await inspectDownloadedChapterResponse(
+        bytes.length,
+        async (offset, length) => bytes.subarray(offset, offset + length),
+      );
+      expect(inspected.kind).toBe(entry.kind);
+      if (inspected.kind === 'chapter-archive') {
+        const chunks = [];
+        await inspected.extractPrimary((chunk) => {
+          chunks.push(Buffer.from(chunk));
+        });
+        const extracted = Buffer.concat(chunks);
+        await expect(
+          validateEpubArchive(extracted.length, async (offset, length) =>
+            extracted.subarray(offset, offset + length),
+          ),
+        ).resolves.toBeUndefined();
+      }
+    }
+    expect(totalBytes).toBeLessThan(100 * 1024);
   });
 });
