@@ -7781,7 +7781,7 @@ function readingStateBaselineMatchesSql(
   xpathExpr: string,
   updatedAtExpr: string,
 ): string {
-  return `EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS ${pageNumExpr} AND rs.server_xpath IS ${xpathExpr} AND rs.server_updated_at IS ${updatedAtExpr})`;
+  return `EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS ${pageNumExpr} AND NULLIF(rs.server_xpath, '') IS NULLIF(${xpathExpr}, '') AND rs.server_updated_at IS ${updatedAtExpr})`;
 }
 
 const syncQueueHoldMatchesSql = `sync_queue.conflict_hold=1 AND ${readingStateBaselineMatchesSql(

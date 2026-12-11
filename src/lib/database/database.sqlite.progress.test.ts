@@ -6643,93 +6643,96 @@ describe('native progress transactions against SQLite', () => {
     expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  it('applies markSyncConflictHold across newer local revisions when SQLite baseline matches and rejects stale baselines', async () => {
-    const database = await importDatabase();
-    await database.saveServer(server);
-    const heldBook = createTestBook({
-      id: 'server:91:902',
-      serverId: server.id,
-      libraryId: 1,
-      seriesId: 91,
-      volumeId: 91,
-      chapterId: 902,
-      title: 'SQLite Baseline Guarded Hold',
-      pages: 100,
-      pagesRead: 10,
-    });
-    await database.reconcileBooks(server.id, [heldBook]);
-    await database.saveRemoteProgress(
-      heldBook,
-      {
+  it.each(['//body/p[10]', ''])(
+    'guards newer SQLite revisions against baseline XPath %j',
+    async (xpath) => {
+      const database = await importDatabase();
+      await database.saveServer(server);
+      const heldBook = createTestBook({
+        id: 'server:91:902',
+        serverId: server.id,
         libraryId: 1,
         seriesId: 91,
         volumeId: 91,
         chapterId: 902,
-        pageNum: 10,
-        bookScrollId: '//body/p[10]',
-        lastModifiedUtc: '2026-09-01T00:00:00.000Z',
-      },
-      null,
-    );
-    await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
-    const rev1 = (await database.getPendingSync(server.id))[0]!;
+        title: 'SQLite Baseline Guarded Hold',
+        pages: 100,
+        pagesRead: 10,
+      });
+      await database.reconcileBooks(server.id, [heldBook]);
+      await database.saveRemoteProgress(
+        heldBook,
+        {
+          libraryId: 1,
+          seriesId: 91,
+          volumeId: 91,
+          chapterId: 902,
+          pageNum: 10,
+          bookScrollId: xpath,
+          lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+        },
+        null,
+      );
+      await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+      const rev1 = (await database.getPendingSync(server.id))[0]!;
 
-    // Local edit advances revision while server baseline stays at page 10
-    await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
-    const rev2 = (await database.getPendingSync(server.id))[0]!;
-    expect(rev2.revision).toBeGreaterThan(rev1.revision);
+      // Local edit advances revision while server baseline stays at page 10
+      await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+      const rev2 = (await database.getPendingSync(server.id))[0]!;
+      expect(rev2.revision).toBeGreaterThan(rev1.revision);
 
-    const remoteConflict = {
-      libraryId: 1,
-      seriesId: 91,
-      volumeId: 91,
-      chapterId: 902,
-      pageNum: 80,
-      bookScrollId: '//body/p[80]',
-      lastModifiedUtc: '2026-09-02T00:00:00.000Z',
-    };
+      const remoteConflict = {
+        libraryId: 1,
+        seriesId: 91,
+        volumeId: 91,
+        chapterId: 902,
+        pageNum: 80,
+        bookScrollId: '//body/p[80]',
+        lastModifiedUtc: '2026-09-02T00:00:00.000Z',
+      };
 
-    const appliedToNewerRev = await database.markSyncConflictHold(
-      heldBook.id,
-      {
-        remote: remoteConflict,
-        baselinePageNum: 10,
-        baselineXpath: '//body/p[10]',
-        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
-      },
-      rev1.revision,
-      rev1.updatedAt,
-    );
-    expect(appliedToNewerRev).toBe(true);
-    expect((await database.getSyncStatus(server.id)).conflictCount).toBe(1);
-    expect((await database.getPendingSync(server.id))[0]).toMatchObject({
-      revision: rev2.revision,
-      conflictHold: true,
-    });
+      const appliedToNewerRev = await database.markSyncConflictHold(
+        heldBook.id,
+        {
+          remote: remoteConflict,
+          baselinePageNum: 10,
+          baselineXpath: xpath || null,
+          baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+        },
+        rev1.revision,
+        rev1.updatedAt,
+      );
+      expect(appliedToNewerRev).toBe(true);
+      expect((await database.getSyncStatus(server.id)).conflictCount).toBe(1);
+      expect((await database.getPendingSync(server.id))[0]).toMatchObject({
+        revision: rev2.revision,
+        conflictHold: true,
+      });
 
-    // Concurrent resolution updates reading_state.server_* so stale hold against page 10 is rejected
-    const currentState = (await database.getReadingState(heldBook.id))!;
-    expect(await database.acknowledgeConflictBaseline(heldBook, remoteConflict, currentState)).toBe(
-      true,
-    );
-    expect((await database.getSyncStatus(server.id)).conflictCount).toBe(0);
+      // Concurrent resolution updates reading_state.server_* so stale hold against page 10 is rejected
+      const currentState = (await database.getReadingState(heldBook.id))!;
+      expect(
+        await database.acknowledgeConflictBaseline(heldBook, remoteConflict, currentState),
+      ).toBe(true);
+      expect((await database.getSyncStatus(server.id)).conflictCount).toBe(0);
 
-    const staleHoldApplied = await database.markSyncConflictHold(
-      heldBook.id,
-      {
-        remote: remoteConflict,
-        baselinePageNum: 10,
-        baselineXpath: '//body/p[10]',
-        baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
-      },
-      rev1.revision,
-      rev1.updatedAt,
-    );
-    expect(staleHoldApplied).toBe(false);
-    expect((await database.getSyncStatus(server.id)).conflictCount).toBe(0);
-    expect((await database.getPendingSync(server.id))[0]?.conflictHold).toBeUndefined();
-    expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
-  });
+      const staleHoldApplied = await database.markSyncConflictHold(
+        heldBook.id,
+        {
+          remote: remoteConflict,
+          baselinePageNum: 10,
+          baselineXpath: xpath || null,
+          baselineUpdatedAt: '2026-09-01T00:00:00.000Z',
+        },
+        rev1.revision,
+        rev1.updatedAt,
+      );
+      expect(staleHoldApplied).toBe(false);
+      expect((await database.getSyncStatus(server.id)).conflictCount).toBe(0);
+      expect((await database.getPendingSync(server.id))[0]?.conflictHold).toBeUndefined();
+      expect(native.database?.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    },
+  );
 
   it('preserves local completion and clears stale sync_queue entries for mixed-format EPUB-plus-PDF chapters on native SQLite', async () => {
     const database = await importDatabase();
