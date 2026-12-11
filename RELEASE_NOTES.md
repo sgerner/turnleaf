@@ -3,6 +3,11 @@
 ## Unreleased
 
 - fix(downloads): isolate sibling failures and wrap chunked storage errors
+
+## 0.12.0
+
+- test(library): verify reading status filter persists across Highlights shelf switches
+- feat(library): add inline Highlights shelf tab
 - feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds
 - feat: expand multi-conflict banner and add card review actions
