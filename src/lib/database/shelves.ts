@@ -115,10 +115,58 @@ export function computeReadingListBookOrder(
 
 export interface DerivedShelfCatalog {
   readonly bookCountByLibraryId: ReadonlyMap<number, number>;
+  readonly bookCountBySeriesId: ReadonlyMap<number, number>;
   readonly distinctBookLibraryIds: readonly number[];
   readonly wantToReadBookCount: number;
   readonly readingListMemberships: ReadonlyMap<number, ReadonlyMap<string, number>>;
   readonly collectionBookCounts: ReadonlyMap<number, number>;
+}
+
+function computeReadingListBookOrderFromIndex(
+  list: StoredReadingListShelf,
+  booksBySeriesChapter: ReadonlyMap<string, readonly string[]>,
+  booksBySeriesId: ReadonlyMap<number, readonly string[]>,
+): ReadonlyMap<string, number> {
+  if (list.items.length === 0) return new Map<string, number>();
+  const chapterOrder = new Map<string, number>();
+  const seriesWithDirectChapterMatch = new Set<number>();
+  const seriesFallbackOrder = new Map<number, number>();
+
+  for (const item of list.items) {
+    if (item.chapterId > 0) {
+      const chapterKey = `${item.seriesId}:${item.chapterId}`;
+      if (booksBySeriesChapter.has(chapterKey)) {
+        seriesWithDirectChapterMatch.add(item.seriesId);
+        const existing = chapterOrder.get(chapterKey);
+        if (existing === undefined || item.order < existing) {
+          chapterOrder.set(chapterKey, item.order);
+        }
+      }
+    } else if (item.chapterId === 0) {
+      const existing = seriesFallbackOrder.get(item.seriesId);
+      if (existing === undefined || item.order < existing) {
+        seriesFallbackOrder.set(item.seriesId, item.order);
+      }
+    }
+  }
+
+  const bookOrder = new Map<string, number>();
+  for (const [chapterKey, directOrder] of chapterOrder) {
+    const matchedIds = booksBySeriesChapter.get(chapterKey);
+    if (!matchedIds) continue;
+    for (const bookId of matchedIds) {
+      bookOrder.set(bookId, directOrder);
+    }
+  }
+  for (const [seriesId, fallbackOrder] of seriesFallbackOrder) {
+    if (seriesWithDirectChapterMatch.has(seriesId)) continue;
+    const matchedIds = booksBySeriesId.get(seriesId);
+    if (!matchedIds) continue;
+    for (const bookId of matchedIds) {
+      bookOrder.set(bookId, fallbackOrder);
+    }
+  }
+  return bookOrder;
 }
 
 export function deriveShelfCatalog(
@@ -126,30 +174,55 @@ export function deriveShelfCatalog(
   books: readonly Pick<BookRecord, 'id' | 'libraryId' | 'seriesId' | 'chapterId'>[],
 ): DerivedShelfCatalog {
   const bookCountByLibraryId = new Map<number, number>();
-  const bookCountBySeriesId = new Map<number, number>();
+  const booksBySeriesId = new Map<number, string[]>();
+  const booksBySeriesChapter = new Map<string, string[]>();
+  const hasReadingLists = shelves.readingLists.length > 0;
+
   for (const book of books) {
     bookCountByLibraryId.set(book.libraryId, (bookCountByLibraryId.get(book.libraryId) ?? 0) + 1);
-    bookCountBySeriesId.set(book.seriesId, (bookCountBySeriesId.get(book.seriesId) ?? 0) + 1);
+    let seriesBooks = booksBySeriesId.get(book.seriesId);
+    if (!seriesBooks) {
+      seriesBooks = [];
+      booksBySeriesId.set(book.seriesId, seriesBooks);
+    }
+    seriesBooks.push(book.id);
+
+    if (hasReadingLists) {
+      const chapterKey = `${book.seriesId}:${book.chapterId}`;
+      let chapterBooks = booksBySeriesChapter.get(chapterKey);
+      if (!chapterBooks) {
+        chapterBooks = [];
+        booksBySeriesChapter.set(chapterKey, chapterBooks);
+      }
+      chapterBooks.push(book.id);
+    }
   }
+
   const distinctBookLibraryIds = [...bookCountByLibraryId.keys()].sort((a, b) => a - b);
   let wantToReadBookCount = 0;
   for (const seriesId of new Set(shelves.wantToReadSeriesIds)) {
-    wantToReadBookCount += bookCountBySeriesId.get(seriesId) ?? 0;
+    wantToReadBookCount += booksBySeriesId.get(seriesId)?.length ?? 0;
   }
   const readingListMemberships = new Map<number, ReadonlyMap<string, number>>();
   for (const list of shelves.readingLists) {
-    readingListMemberships.set(list.id, computeReadingListBookOrder(list, books));
+    readingListMemberships.set(
+      list.id,
+      computeReadingListBookOrderFromIndex(list, booksBySeriesChapter, booksBySeriesId),
+    );
   }
   const collectionBookCounts = new Map<number, number>();
   for (const collection of shelves.collections) {
     let count = 0;
     for (const seriesId of new Set(collection.seriesIds)) {
-      count += bookCountBySeriesId.get(seriesId) ?? 0;
+      count += booksBySeriesId.get(seriesId)?.length ?? 0;
     }
     collectionBookCounts.set(collection.id, count);
   }
   return {
     bookCountByLibraryId,
+    bookCountBySeriesId: new Map(
+      Array.from(booksBySeriesId, ([seriesId, bookIds]) => [seriesId, bookIds.length]),
+    ),
     distinctBookLibraryIds,
     wantToReadBookCount,
     readingListMemberships,
@@ -805,6 +878,24 @@ export async function saveWantToReadShelf(
   return replaceShelvesByKind(serverId, 'want-to-read', [
     toWantToReadRow(serverId, uniqueSeriesIds, now),
   ]);
+}
+
+export async function updateWantToReadSeries(
+  serverId: string,
+  seriesId: number,
+  inWantToRead: boolean,
+  previousSnapshot: ServerShelvesSnapshot | null = null,
+): Promise<{ snapshot: ServerShelvesSnapshot; changed: boolean }> {
+  const baseline =
+    previousSnapshot ??
+    (hasDatabaseShelfSupport() ? await getServerShelves(serverId) : emptyServerShelves());
+  const existingSeriesIds = [...new Set(baseline.wantToReadSeriesIds)];
+  const nextWantToReadSeriesIds = inWantToRead
+    ? existingSeriesIds.includes(seriesId)
+      ? existingSeriesIds
+      : [...existingSeriesIds, seriesId]
+    : existingSeriesIds.filter((id) => id !== seriesId);
+  return saveServerShelves(serverId, { wantToReadSeriesIds: nextWantToReadSeriesIds }, baseline);
 }
 
 export async function saveReadingListShelves(

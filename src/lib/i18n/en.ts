@@ -38,6 +38,7 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
+  'app.error.viewLoadFailed': 'Turnleaf could not load this screen. Retry or reload the app.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',
@@ -387,6 +388,8 @@ export const en = {
   'library.msg.savedPositionChangedResync':
     'The saved reading position changed. Sync again to retry.',
   'library.msg.markedAsRead': '{title} marked as read.',
+  'library.msg.addedToWantToRead': 'Added {title} to Want to Read.',
+  'library.msg.removedFromWantToRead': 'Removed {title} from Want to Read.',
   'library.msg.removedAllOne': 'Removed {count} downloaded book. Kavita was not changed.',
   'library.msg.removedAllOther': 'Removed {count} downloaded books. Kavita was not changed.',
   'library.msg.removedPartialOne':
@@ -415,6 +418,14 @@ export const en = {
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
   'bookActions.downloadForOffline': 'Download for offline',
+  'bookActions.addToWantToRead': 'Add to Want to Read',
+  'bookActions.removeFromWantToRead': 'Remove from Want to Read',
+  'bookActions.addSeriesToWantToRead': 'Add series to Want to Read',
+  'bookActions.removeSeriesFromWantToRead': 'Remove series from Want to Read',
+  'bookActions.addingToWantToRead': 'Adding…',
+  'bookActions.removingFromWantToRead': 'Removing…',
+  'bookActions.wantToReadOffline': 'Offline — connect to update Want to Read.',
+  'bookActions.wantToReadFailed': 'Could not update Want to Read.',
   'bookActions.savedOnThisDevice': 'Progress for multi-EPUB chapters is saved on this device.',
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
@@ -645,6 +656,11 @@ export const en = {
   'reader.appearance.title': 'Reading appearance',
   'reader.appearance.closeAriaLabel': 'Close reading appearance',
   'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.screenDimming': 'Screen dimming',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Reset',
+  'reader.appearance.resetDimmingAriaLabel': 'Reset screen dimming',
+  'reader.appearance.screenDimmingHint': 'Dims the page overlay on all devices',
   'reader.appearance.font': 'Font',
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',

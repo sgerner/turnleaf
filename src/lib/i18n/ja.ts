@@ -124,6 +124,8 @@ export const ja: PartialMessages = {
     'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
   'app.error.databaseResetFailed':
     'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
+  'app.error.viewLoadFailed':
+    'Turnleaf はこの画面を読み込めませんでした。再試行するか、アプリを再読み込みしてください。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
@@ -482,6 +484,8 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
+  'library.msg.addedToWantToRead': '「{title}」を読みたいに追加しました。',
+  'library.msg.removedFromWantToRead': '「{title}」を読みたいから削除しました。',
   'library.msg.removedAllOne':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
@@ -512,6 +516,14 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.addToWantToRead': '読みたいに追加',
+  'bookActions.removeFromWantToRead': '読みたいから削除',
+  'bookActions.addSeriesToWantToRead': 'シリーズを読みたいに追加',
+  'bookActions.removeSeriesFromWantToRead': 'シリーズを読みたいから削除',
+  'bookActions.addingToWantToRead': '読みたいに追加中…',
+  'bookActions.removingFromWantToRead': '読みたいから削除中…',
+  'bookActions.wantToReadOffline': 'オフラインです。読みたいを更新するには接続してください。',
+  'bookActions.wantToReadFailed': '読みたいを更新できませんでした。もう一度お試しください。',
   'bookActions.savedOnThisDevice': '複数 EPUB チャプターの進捗はこの端末に保存されます。',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
@@ -739,6 +751,11 @@ export const ja: PartialMessages = {
   'reader.appearance.title': '読書外観',
   'reader.appearance.closeAriaLabel': '読書外観を閉じる',
   'reader.appearance.colorModeAriaLabel': '読書カラーモード',
+  'reader.appearance.screenDimming': '画面の減光',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'リセット',
+  'reader.appearance.resetDimmingAriaLabel': 'リセット：画面の減光',
+  'reader.appearance.screenDimmingHint': 'すべてのデバイスでページオーバーレイを暗くします',
   'reader.appearance.font': 'フォント',
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',

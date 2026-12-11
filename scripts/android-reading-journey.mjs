@@ -1544,12 +1544,65 @@ export async function readSqliteSeriesFingerprints(web) {
   return Array.isArray(response?.values) ? response.values : [];
 }
 
+function parseFocusedWindowLines(focusOutput) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim()) {
+    return { currentFocus: '', focusedApp: '' };
+  }
+  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
+  const focusedAppMatch = focusOutput.match(/mFocusedApp=([^\r\n]+)/);
+  return {
+    currentFocus: currentFocusMatch ? currentFocusMatch[1].trim() : '',
+    focusedApp: focusedAppMatch ? focusedAppMatch[1].trim() : '',
+  };
+}
+
 export function isExternalPickerFocused(focusOutput, pkg) {
   if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
-  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
-  const currentFocus = currentFocusMatch ? currentFocusMatch[1] : focusOutput;
-  if (currentFocus.includes('null')) return false;
-  return !currentFocus.includes(pkg);
+  const { currentFocus, focusedApp } = parseFocusedWindowLines(focusOutput);
+  if (focusedApp && focusedApp.includes(pkg)) return false;
+  const effectiveFocus = currentFocus || focusOutput;
+  if (effectiveFocus.includes('null')) return false;
+  return !effectiveFocus.includes(pkg);
+}
+
+export function isAppWindowFocused(focusOutput, pkg) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
+  const { currentFocus, focusedApp } = parseFocusedWindowLines(focusOutput);
+  if (currentFocus) {
+    if (currentFocus.includes('null') || !currentFocus.includes(pkg)) return false;
+  }
+  if (focusedApp) {
+    return focusedApp.includes(pkg);
+  }
+  return currentFocus ? currentFocus.includes(pkg) : focusOutput.includes(pkg);
+}
+
+export function createExternalPickerReturnCheck({
+  packageName: pkg,
+  readPid: checkPid,
+  readFocusedWindow: getFocusedWindow,
+  sendBack,
+  isReady = () => true,
+  backCooldownMs = 1_500,
+  now = () => Date.now(),
+}) {
+  let lastBackSentAt = Number.NEGATIVE_INFINITY;
+  return async () => {
+    if (!(await checkPid())) return false;
+    const focus = await getFocusedWindow();
+    if (isExternalPickerFocused(focus, pkg)) {
+      const currentTime = now();
+      if (currentTime - lastBackSentAt >= backCooldownMs) {
+        lastBackSentAt = currentTime;
+        await sendBack();
+      }
+      return false;
+    }
+    if (!isAppWindowFocused(focus, pkg)) {
+      return false;
+    }
+    return Boolean(await isReady());
+  };
 }
 
 async function readFocusedWindow() {
@@ -1812,20 +1865,21 @@ async function run() {
     await waitFor('native SAF export picker visible', async () =>
       isExternalPickerFocused(await readFocusedWindow(), packageName),
     );
-    await waitFor('return to settings after canceling SAF export without crashing', async () => {
-      if (!(await readPid(adb, packageName))) return false;
-      const focus = await readFocusedWindow();
-      if (isExternalPickerFocused(focus, packageName)) {
-        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-        await delay(500);
-        return false;
-      }
-      return web.evaluate(`(() => {
-        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
-        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
-        return Boolean(btn && !btn.disabled);
-      })()`);
-    });
+    await waitFor(
+      'return to settings after canceling SAF export without crashing',
+      createExternalPickerReturnCheck({
+        packageName,
+        readPid: () => readPid(adb, packageName),
+        readFocusedWindow,
+        sendBack: () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'),
+        isReady: () =>
+          web.evaluate(`(() => {
+            const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+            const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+            return Boolean(btn && !btn.disabled);
+          })()`),
+      }),
+    );
     // Force MainActivity destruction while the SAF import picker is open to verify appRestoredResult recovery.
     previousAlwaysFinishActivities = (
       await adb('shell', 'settings', 'get', 'global', 'always_finish_activities')
@@ -1847,16 +1901,15 @@ async function run() {
     await delay(500);
     await web.close();
     web = null;
-    await waitFor('return to recreated MainActivity after canceling SAF import', async () => {
-      if (!(await readPid(adb, packageName))) return false;
-      const focus = await readFocusedWindow();
-      if (isExternalPickerFocused(focus, packageName)) {
-        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-        await delay(500);
-        return false;
-      }
-      return focus.includes(packageName);
-    });
+    await waitFor(
+      'return to recreated MainActivity after canceling SAF import',
+      createExternalPickerReturnCheck({
+        packageName,
+        readPid: () => readPid(adb, packageName),
+        readFocusedWindow,
+        sendBack: () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'),
+      }),
+    );
     if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
       await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
     } else {

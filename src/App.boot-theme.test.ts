@@ -232,7 +232,7 @@ describe('App cold boot appearance and reconciliation', () => {
     writeBootLocaleCache('zh-Hans');
     expect(window.localStorage.getItem(BOOT_LOCALE_STORAGE_KEY)).toBe('zh-Hans');
     mocks.getServer.mockRejectedValueOnce(new Error('corrupt database'));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, 'confirm');
 
     try {
       instance = mount(App, { target });
@@ -247,6 +247,17 @@ describe('App cold boot appearance and reconciliation', () => {
         (btn) => btn.textContent?.trim() === 'Reset local data',
       )!;
       resetBtn.click();
+
+      const dialog = await vi.waitFor(() => {
+        const el = target.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const confirmResetBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'Reset local data',
+      )!;
+      confirmResetBtn.click();
 
       await vi.waitFor(() => {
         expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();
@@ -451,7 +462,7 @@ describe('App cold boot appearance and reconciliation', () => {
   it('tolerates failed writes on startupError and re-persists active appearance and locale after Reset local data', async () => {
     mocks.getServer.mockRejectedValueOnce(new Error('corrupt database'));
     mocks.setPreference.mockRejectedValueOnce(new Error('sqlite unavailable'));
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmSpy = vi.spyOn(window, 'confirm');
 
     try {
       instance = mount(App, { target });
@@ -483,6 +494,17 @@ describe('App cold boot appearance and reconciliation', () => {
       )!;
       expect(resetBtn).toBeTruthy();
       resetBtn.click();
+
+      const dialog = await vi.waitFor(() => {
+        const el = target.querySelector<HTMLElement>('[role="alertdialog"]');
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const confirmResetBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+        (btn) => btn.textContent?.trim() === 'ローカルデータをリセット',
+      )!;
+      confirmResetBtn.click();
 
       await vi.waitFor(() => {
         expect(mocks.resetLocalDatabase).toHaveBeenCalledOnce();

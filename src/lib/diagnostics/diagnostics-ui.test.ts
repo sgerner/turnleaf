@@ -606,10 +606,19 @@ describe('shared diagnostics across onboarding and startup', () => {
     expect(expandedStartupPanel?.contains(textarea)).toBe(true);
     expect(textarea.value).toContain('detail=database-open-failed');
 
-    // Resetting local data clears both in-memory and persisted Directory.Data diagnostics.
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    // Resetting local data opens ConfirmDialog without window.confirm and clears both in-memory and persisted Directory.Data diagnostics.
+    const confirmSpy = vi.spyOn(window, 'confirm');
     env.failGetServer = false;
     buttonByText(main, 'Reset local data').click();
+
+    const dialog = await waitForUi(() => {
+      const el = container.querySelector<HTMLElement>('[role="alertdialog"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(dialog.textContent).not.toContain('Export backup first');
+    buttonByText(dialog, 'Reset local data').click();
 
     await waitForUi(() => {
       expect(getDiagnosticCount()).toBe(0);
