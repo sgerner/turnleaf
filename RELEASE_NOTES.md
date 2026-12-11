@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- test(reader): check first iframe in continuous scrolled layout test
 - ci: split web checks from parallel platform jobs
 - feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds

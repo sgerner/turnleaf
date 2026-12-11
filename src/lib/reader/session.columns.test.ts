@@ -1327,7 +1327,12 @@ describe('Real epub.js landscape cutout columns, CFI preservation, and deferred 
       await vi.waitFor(() => {
         const container = viewport.querySelector<HTMLElement>('.epub-container');
         expect(container?.style.width).toBe('588px');
-        expect(getActiveIframeBody(viewport)?.textContent).toContain('Chapter 1');
+        // In scrolled mode (epub.js continuous manager), fill() may append Chapter 2
+        // behind Chapter 1 in jsdom; check the first rendered view for Chapter 1.
+        const firstIframeBody =
+          viewport.querySelector<HTMLIFrameElement>('.epub-view iframe')?.contentDocument?.body ??
+          null;
+        expect(firstIframeBody?.textContent).toContain('Chapter 1');
       });
 
       singleStartSession.applyAppearance({
