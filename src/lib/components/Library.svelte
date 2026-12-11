@@ -86,9 +86,11 @@
 </script>
 
 <script lang="ts">
+  import BookReadingListNeighbors from './BookReadingListNeighbors.svelte';
   import FilterCombobox from './FilterCombobox.svelte';
   import { sanitizeSynopsisToPlainText } from './book-synopsis';
   import { resolveContinueReading } from '../library/continue-reading';
+  import { deriveReadingListNeighbors } from '../library/reading-list-neighbors';
   import {
     DEFAULT_READING_STATUS_FILTER,
     hasReadingProgress,
@@ -1798,6 +1800,17 @@
     return wordCount > 36 || trimmed.length > 220;
   });
   let actionMenuDialog = $state<HTMLElement | null>(null);
+  const actionMenuReadingLists = $derived(
+    actionMenuBook
+      ? deriveReadingListNeighbors(
+          actionMenuBook.id,
+          effectiveShelves.readingLists,
+          shelfCatalog.readingListMemberships,
+          displayableBooksById,
+          getResolvedLocale(),
+        )
+      : [],
+  );
 
   $effect(() => {
     const el = actionMenuSynopsisEl;
@@ -1820,7 +1833,7 @@
     return () => observer.disconnect();
   });
   let conflictDialog = $state<HTMLElement | null>(null);
-  let pendingMenuCloseFilterFocus: 'series' | 'author' | 'genre' | 'tag' | null = null;
+  let pendingMenuCloseFilterFocus: 'shelf' | 'series' | 'author' | 'genre' | 'tag' | null = null;
   let pendingChipDismissFocusIndex: number | null = null;
   let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
@@ -2137,6 +2150,22 @@
     pendingMenuCloseFilterFocus = 'genre';
     selectGenreFilter(trimmed);
     closeMenu();
+  }
+
+  function pivotFromMenuByReadingList(listId: number): void {
+    if (actionMenuBusy) return;
+    pendingMenuCloseFilterFocus = 'shelf';
+    selectShelf(`reading-list:${listId}`);
+    closeMenu();
+  }
+
+  function openMenuFromReadingList(book: BookRecord): void {
+    if (actionMenuBusy) return;
+    const opener = actionMenuOpener;
+    openMenu(book);
+    actionMenuOpener = opener;
+    const body = actionMenuDialog?.querySelector<HTMLElement>('.dialog-body');
+    if (body) body.scrollTop = 0;
   }
 
   function pivotFromMenuByTag(tag: string): void {
@@ -17195,6 +17224,13 @@
         {/if}
       </div>
     {/if}
+
+    <BookReadingListNeighbors
+      groups={actionMenuReadingLists}
+      disabled={actionMenuBusy}
+      onOpenBook={openMenuFromReadingList}
+      onShowList={pivotFromMenuByReadingList}
+    />
   </DialogShell>
 {/if}
 

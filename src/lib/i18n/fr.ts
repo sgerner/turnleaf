@@ -553,6 +553,12 @@ export const fr: PartialMessages = {
   'bookActions.removeDownload': 'Supprimer le téléchargement',
   'bookActions.showMoreSynopsis': 'Afficher le résumé complet',
   'bookActions.showLessSynopsis': 'Réduire le résumé',
+  'bookActions.readingListLabel': 'Dans la liste de lecture : {title}',
+  'bookActions.readingListPosition': '{position} sur {total}',
+  'bookActions.readingListCurrentBook': '(ce livre, {position} sur {total})',
+  'bookActions.readingListOpenBook': '{title}, {position} sur {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}, {position} sur {total}, terminé',
+  'bookActions.showReadingList': 'Afficher cette liste dans la bibliothèque',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marquer « {title} » comme lu ?',

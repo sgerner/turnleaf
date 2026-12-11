@@ -457,6 +457,12 @@ export const zhHant: PartialMessages = {
   'bookActions.removeDownload': '移除下載',
   'bookActions.showMoreSynopsis': '展開完整簡介',
   'bookActions.showLessSynopsis': '收起簡介',
+  'bookActions.readingListLabel': '所在書單：{title}',
+  'bookActions.readingListPosition': '第 {position} 本，共 {total} 本',
+  'bookActions.readingListCurrentBook': '（本書，第 {position} 本，共 {total} 本）',
+  'bookActions.readingListOpenBook': '{title}，第 {position} 本，共 {total} 本',
+  'bookActions.readingListOpenCompletedBook': '{title}，第 {position} 本，共 {total} 本，已讀完',
+  'bookActions.showReadingList': '在書庫中顯示此書單',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '將《{title}》標記為已讀？',

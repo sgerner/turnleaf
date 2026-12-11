@@ -439,6 +439,12 @@ export const en = {
   'bookActions.removeDownload': 'Remove download',
   'bookActions.showMoreSynopsis': 'Show full synopsis',
   'bookActions.showLessSynopsis': 'Show less synopsis',
+  'bookActions.readingListLabel': 'In reading list: {title}',
+  'bookActions.readingListPosition': '{position} of {total}',
+  'bookActions.readingListCurrentBook': '(this book, {position} of {total})',
+  'bookActions.readingListOpenBook': '{title}, {position} of {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}, {position} of {total}, completed',
+  'bookActions.showReadingList': 'Show this list in library',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(library): show reading list neighbors in Book actions
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs
