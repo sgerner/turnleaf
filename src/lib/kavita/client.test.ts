@@ -3809,3 +3809,46 @@ it('fetches and normalizes /api/Series/metadata and records scoped diagnostics o
   expect(exported).toContain('path=series[82]');
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
+
+it('sends authenticated POST requests for addSeriesToWantToRead and removeSeriesFromWantToRead and surfaces KavitaError', async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementationOnce(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin + url.pathname).toBe(
+        'https://books.example.com/api/want-to-read/add-series',
+      );
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('abc123');
+      expect(new Headers(init?.headers).get('content-type')).toBe('application/json');
+      expect(JSON.parse(String(init?.body))).toEqual({ seriesIds: [42] });
+      return new Response(null, { status: 200 });
+    })
+    .mockImplementationOnce(async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin + url.pathname).toBe(
+        'https://books.example.com/api/want-to-read/remove-series',
+      );
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('x-api-key')).toBe('abc123');
+      expect(JSON.parse(String(init?.body))).toEqual({ seriesIds: [42] });
+      return new Response(null, { status: 200 });
+    })
+    .mockImplementationOnce(async () => new Response('Server error', { status: 500 }));
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  const controller = new AbortController();
+  await expect(client.addSeriesToWantToRead(42, controller.signal)).resolves.toBeUndefined();
+  await expect(client.removeSeriesFromWantToRead(42, controller.signal)).resolves.toBeUndefined();
+  await expect(client.addSeriesToWantToRead(42)).rejects.toMatchObject({
+    kind: 'server',
+    status: 500,
+  });
+
+  const aborted = new AbortController();
+  aborted.abort();
+  await expect(client.removeSeriesFromWantToRead(42, aborted.signal)).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+});
