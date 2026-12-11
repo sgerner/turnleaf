@@ -1404,6 +1404,9 @@
     new Set((syncStatus.conflicts ?? []).map((entry) => entry.bookId)),
   );
   let primaryConflict = $derived((syncStatus.conflicts ?? [])[0] ?? null);
+  function heldConflictForBook(bookId: string): HeldSyncConflict | null {
+    return (syncStatus.conflicts ?? []).find((entry) => entry.bookId === bookId) ?? null;
+  }
   let lastSyncError = $state<unknown>(null);
   let syncing = $state(false);
   let syncWork: Promise<void> | null = null;
@@ -1433,8 +1436,10 @@
   let readingSessionSeq = 0;
   let readerRetryCount = 0;
   let acceptingRemoteProgress = $state(false);
-  let savingConflictChoice = $state<'local' | 'kavita' | null>(null);
-  let reviewingHeldConflict = $state(false);
+  let savingConflictChoice = $state<'local' | 'remote' | null>(null);
+  let reviewingConflictBookId = $state<string | null>(null);
+  let reviewingConflictFromMenu = $state(false);
+  let conflictReviewError = $state('');
   const conflictBusy = $derived(acceptingRemoteProgress || savingConflictChoice !== null);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
   const isAndroid = Capacitor.getPlatform() === 'android';
@@ -1586,7 +1591,7 @@
   let libraryConfirmSequence = 0;
   let actionMenuSequence = 0;
   let settingsSequence = 0;
-  const actionMenuBusy = $derived(markingDone || removingBook);
+  const actionMenuBusy = $derived(markingDone || removingBook || reviewingConflictFromMenu);
   const libraryConfirmBusy = $derived(
     confirmSubmitting ||
       markingDone ||
@@ -2552,7 +2557,7 @@
   async function continueTabbing(
     event: KeyboardEvent,
     index: number,
-    control: 'open' | 'transfer' | 'actions',
+    control: 'open' | 'conflict' | 'transfer' | 'actions',
   ): Promise<void> {
     if (event.key !== 'Tab' || event.defaultPrevented || !virtualGrid) return;
     const backwards = event.shiftKey;
@@ -2566,6 +2571,12 @@
           offline ||
           serverTransferBlocked ||
           currentBook?.remoteAvailable === false));
+    const hasConflictControl = Boolean(
+      currentBook &&
+      conflictBookIds.has(currentBook.id) &&
+      reviewingConflictBookId === null &&
+      !acceptingRemoteProgress,
+    );
     const hasTransferControl = Boolean(
       currentBook &&
       ((currentBook.id === downloadingBookId && !downloadCommitting && downloadCardCancellable) ||
@@ -2579,11 +2590,22 @@
             currentBook.remoteAvailable === false
           ))),
     );
-    const crossesCard = backwards
-      ? control === 'open' ||
-        (control === 'transfer' && openDisabled) ||
-        (control === 'actions' && openDisabled && !hasTransferControl)
-      : control === 'actions';
+    const crossesCard =
+      viewMode === 'list'
+        ? backwards
+          ? control === 'open' ||
+            (control === 'conflict' && openDisabled) ||
+            (control === 'transfer' && openDisabled && !hasConflictControl) ||
+            (control === 'actions' && openDisabled && !hasConflictControl && !hasTransferControl)
+          : control === 'actions'
+        : backwards
+          ? control === 'open' ||
+            (control === 'transfer' && openDisabled) ||
+            (control === 'actions' && openDisabled && !hasTransferControl) ||
+            (control === 'conflict' && openDisabled && !hasTransferControl)
+          : hasConflictControl
+            ? control === 'conflict'
+            : control === 'actions';
     if (!crossesCard) return;
     const nextIsVisible =
       nextIndex >= virtualWindow.startIndex && nextIndex < virtualWindow.endIndex;
@@ -2592,9 +2614,13 @@
     event.preventDefault();
     const nextBook = await scrollToBook(nextIndex);
     const target = backwards
-      ? nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]')
+      ? viewMode === 'grid'
+        ? (nextBook?.querySelector<HTMLButtonElement>(
+            '[data-book-conflict-badge]:not(:disabled)',
+          ) ?? nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]'))
+        : nextBook?.querySelector<HTMLButtonElement>('[data-book-actions]')
       : nextBook?.querySelector<HTMLButtonElement>(
-          '[data-book-open]:not(:disabled), [data-download-cancel]:not(:disabled), [data-download-retry]:not(:disabled), [data-book-actions]',
+          '[data-book-open]:not(:disabled), [data-book-conflict-badge]:not(:disabled), [data-download-cancel]:not(:disabled), [data-download-retry]:not(:disabled), [data-book-actions]',
         );
     target?.focus();
   }
@@ -4322,7 +4348,11 @@
         connectionGeneration === expectedGeneration &&
         activeServer.id === expectedServerId
       ) {
-        syncStatus = normalizeSyncStatus(status);
+        const normalizedStatus = normalizeSyncStatus(status);
+        syncStatus = normalizedStatus;
+        if (normalizedStatus.conflictCount === 0) {
+          conflictReviewError = '';
+        }
         if (!status.lastError) {
           lastSyncError = null;
         }
@@ -4431,6 +4461,10 @@
     reading = null;
     conflict = null;
     conflictError = '';
+    conflictReviewError = '';
+    reviewingConflictBookId = null;
+    reviewingConflictFromMenu = false;
+    savingConflictChoice = null;
     actionMenuBook = null;
     actionMenuError = '';
     if (!deletingServer) libraryConfirm = null;
@@ -10522,12 +10556,13 @@
     options: { restoreFocus?: boolean; fallbackBookId?: string | null } = {},
   ): void {
     if (!conflict && !conflictOpener) return;
+    const closedBookId = conflict?.book.id ?? null;
     const handoff = dismissConflictForHandoff();
     if (options.restoreFocus === false) {
       handoff.dispose();
       return;
     }
-    restoreOverlayFocusAfterTick(handoff, options.fallbackBookId ?? null);
+    restoreOverlayFocusAfterTick(handoff, options.fallbackBookId ?? closedBookId);
   }
 
   function heldConflictDetailText(entry: HeldSyncConflict): string {
@@ -10546,31 +10581,54 @@
     return t('library.conflictChooseWhere');
   }
 
-  function hasBlockingModalForConflictReview(): boolean {
-    return Boolean(conflict || reading || settingsVisible || actionMenuBook || libraryConfirm);
+  function hasBlockingModalForConflictReview(
+    allowedActionMenuBookId: string | null = null,
+  ): boolean {
+    return Boolean(
+      conflict ||
+      reading ||
+      settingsVisible ||
+      libraryConfirm ||
+      (actionMenuBook && actionMenuBook.id !== allowedActionMenuBookId),
+    );
   }
 
   async function reviewHeldConflict(
     held: HeldSyncConflict,
     opener: HTMLElement | null = activeElement(),
-    handoff?: FocusHandoff,
+    options: { fromMenu?: boolean } = {},
   ): Promise<void> {
+    const fromMenu = Boolean(options.fromMenu);
+    const allowedActionMenuBookId = fromMenu ? held.bookId : null;
     if (
       destroyed ||
       deletingServer ||
       localAccessBlocked ||
-      reviewingHeldConflict ||
       conflictBusy ||
-      hasBlockingModalForConflictReview()
+      reviewingConflictBookId !== null ||
+      hasBlockingModalForConflictReview(allowedActionMenuBookId)
     ) {
-      handoff?.dispose();
       return;
     }
-    reviewingHeldConflict = true;
     const reviewGeneration = connectionGeneration;
     const reviewServerId = activeServer.id;
     const reviewCredentialRef = activeServer.credentialRef;
-    let handoffConsumed = false;
+    const reportReviewError = (errorText: string) => {
+      if (fromMenu && actionMenuBook?.id === held.bookId) {
+        actionMenuError = errorText;
+      } else {
+        conflictReviewError = errorText;
+      }
+    };
+
+    reviewingConflictBookId = held.bookId;
+    if (fromMenu) {
+      reviewingConflictFromMenu = true;
+      actionMenuError = '';
+    } else {
+      conflictReviewError = '';
+    }
+
     try {
       let targetBook = books.find((item) => item.id === held.bookId) ?? null;
       if (!targetBook) {
@@ -10578,36 +10636,40 @@
         targetBook = storedBooks.find((item) => item.id === held.bookId) ?? null;
       }
       if (
-        !targetBook ||
         destroyed ||
         deletingServer ||
         localAccessBlocked ||
         conflictBusy ||
-        hasBlockingModalForConflictReview() ||
+        hasBlockingModalForConflictReview(allowedActionMenuBookId) ||
         !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
       ) {
         return;
       }
+      if (!targetBook) {
+        reportReviewError(t('library.msg.conflictReviewFailed'));
+        void refreshSyncStatus();
+        return;
+      }
       const local = await getReadingState(targetBook.id).catch(() => null);
       if (
-        !local ||
         destroyed ||
         deletingServer ||
         localAccessBlocked ||
         conflictBusy ||
-        hasBlockingModalForConflictReview() ||
+        hasBlockingModalForConflictReview(allowedActionMenuBookId) ||
         !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
       ) {
+        return;
+      }
+      if (!local) {
+        reportReviewError(t('library.msg.conflictReviewFailed'));
+        void refreshSyncStatus();
         return;
       }
       let remote = held.remote;
       if (!remote) {
         if (offline || serverTransferBlocked) {
-          setMessage(t('library.msg.conflictReviewOffline'));
-          if (handoff) {
-            handoffConsumed = true;
-            restoreOverlayFocusAfterTick(handoff, held.bookId);
-          }
+          reportReviewError(t('library.msg.conflictReviewOffline'));
           return;
         }
         const reviewGuard = createTransportGenerationGuard({ manual: true });
@@ -10626,45 +10688,83 @@
           deletingServer ||
           localAccessBlocked ||
           conflictBusy ||
-          hasBlockingModalForConflictReview() ||
+          hasBlockingModalForConflictReview(allowedActionMenuBookId) ||
           !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
         ) {
           return;
         }
         if (!remote) {
-          setMessage(t('library.msg.conflictReviewFailed'));
-          if (handoff) {
-            handoffConsumed = true;
-            restoreOverlayFocusAfterTick(handoff, held.bookId);
-          }
+          reportReviewError(t('library.msg.conflictReviewFailed'));
           return;
         }
       }
-      if (
-        destroyed ||
-        deletingServer ||
-        localAccessBlocked ||
-        conflictBusy ||
-        hasBlockingModalForConflictReview() ||
-        !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
-      ) {
+
+      let remoteChapterLabel: string | null = null;
+      if (targetBook.downloadPath) {
+        const verifiedFile = await verifyDownloadedEpub(targetBook.downloadPath).catch(() => null);
+        if (
+          destroyed ||
+          deletingServer ||
+          localAccessBlocked ||
+          conflictBusy ||
+          hasBlockingModalForConflictReview(allowedActionMenuBookId) ||
+          !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
+        ) {
+          return;
+        }
+        if (verifiedFile) {
+          remoteChapterLabel = await resolveConflictRemoteChapterLabel(
+            targetBook,
+            verifiedFile,
+            remote,
+          );
+          if (
+            destroyed ||
+            deletingServer ||
+            localAccessBlocked ||
+            conflictBusy ||
+            hasBlockingModalForConflictReview(allowedActionMenuBookId) ||
+            !isCurrentConnection(reviewGeneration, reviewServerId, reviewCredentialRef)
+          ) {
+            return;
+          }
+        }
+      }
+
+      conflictReviewError = '';
+      if (fromMenu && actionMenuBook?.id === held.bookId) {
+        reviewingConflictFromMenu = false;
+        const handoff = dismissMenuForHandoff();
+        const nextOpener = handoff.ownsFocus() ? handoff.opener : opener;
+        handoff.dispose();
+        openConflict(
+          {
+            book: targetBook,
+            url: null,
+            local,
+            remote,
+            remoteChapterLabel,
+          },
+          nextOpener,
+        );
         return;
       }
-      handoff?.dispose();
-      handoffConsumed = true;
       openConflict(
         {
           book: targetBook,
           url: null,
           local,
           remote,
+          remoteChapterLabel,
         },
         opener,
       );
     } finally {
-      reviewingHeldConflict = false;
-      if (handoff && !handoffConsumed) {
-        handoff.dispose();
+      if (reviewingConflictBookId === held.bookId) {
+        reviewingConflictBookId = null;
+      }
+      if (fromMenu) {
+        reviewingConflictFromMenu = false;
       }
     }
   }
@@ -10683,8 +10783,13 @@
     ) {
       return;
     }
-    const runBaselineUpdate = () =>
-      trackLocalProgressWrite(async () => {
+    if (current.url === null) {
+      conflictDialog?.focus({ preventScroll: true });
+      conflictError = '';
+      acceptingRemoteProgress = true;
+      savingConflictChoice = 'local';
+      try {
+        await waitForPendingLocalProgress();
         if (
           destroyed ||
           deletingServer ||
@@ -10693,45 +10798,79 @@
           !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef) ||
           current.book.serverId !== activeServer.id
         ) {
-          return false;
-        }
-        return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
-      }).catch(() => false);
-    if (current.url === null) {
-      conflictDialog?.focus({ preventScroll: true });
-      savingConflictChoice = 'local';
-      conflictError = '';
-      try {
-        await runBaselineUpdate();
-        if (
-          destroyed ||
-          deletingServer ||
-          localAccessBlocked ||
-          cleanupInProgress ||
-          !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
-        ) {
           return;
         }
-        await refreshSyncStatus();
-        if (
-          destroyed ||
-          deletingServer ||
-          localAccessBlocked ||
-          cleanupInProgress ||
-          !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
-        ) {
+        const acknowledged = await trackLocalProgressWrite(async () => {
+          if (
+            destroyed ||
+            deletingServer ||
+            localAccessBlocked ||
+            cleanupInProgress ||
+            !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef) ||
+            current.book.serverId !== activeServer.id
+          ) {
+            return false;
+          }
+          return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
+        });
+        if (!acknowledged) {
+          if (
+            !destroyed &&
+            isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+          ) {
+            showConflictError(t('conflict.localChanged'));
+          }
           return;
         }
-        savingConflictChoice = null;
-        dismissConflict({ restoreFocus: true, fallbackBookId: current.book.id });
-        void syncProgress(false);
+        if (
+          !destroyed &&
+          !deletingServer &&
+          !localAccessBlocked &&
+          !cleanupInProgress &&
+          isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+        ) {
+          await refreshSyncStatus();
+          if (
+            destroyed ||
+            deletingServer ||
+            localAccessBlocked ||
+            cleanupInProgress ||
+            !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+          ) {
+            return;
+          }
+          acceptingRemoteProgress = false;
+          savingConflictChoice = null;
+          dismissConflict({ restoreFocus: true, fallbackBookId: current.book.id });
+          void syncProgress(false);
+        }
+      } catch {
+        if (
+          !destroyed &&
+          isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef)
+        ) {
+          showConflictError(t('conflict.confirmFailed'));
+        }
       } finally {
+        acceptingRemoteProgress = false;
         savingConflictChoice = null;
         replayDeferredSync();
       }
       return;
     }
-    const baselineUpdate = runBaselineUpdate();
+    const baselineUpdate = trackLocalProgressWrite(async () => {
+      if (
+        destroyed ||
+        deletingServer ||
+        localAccessBlocked ||
+        cleanupInProgress ||
+        !isCurrentConnection(conflictGeneration, conflictServerId, conflictCredentialRef) ||
+        current.book.serverId !== activeServer.id
+      ) {
+        return false;
+      }
+      return await acknowledgeConflictBaseline(current.book, current.remote, current.local);
+    }).catch(() => false);
     readingSessionSeq += 1;
     reading = {
       ...buildLocalReading(current.book, current.url, current.local),
@@ -10773,9 +10912,9 @@
     }
 
     conflictDialog?.focus({ preventScroll: true });
-    savingConflictChoice = 'kavita';
-    acceptingRemoteProgress = true;
     conflictError = '';
+    acceptingRemoteProgress = true;
+    savingConflictChoice = 'remote';
     try {
       await waitForPendingLocalProgress();
       if (
@@ -11187,6 +11326,10 @@
     reading = null;
     conflict = null;
     conflictError = '';
+    conflictReviewError = '';
+    reviewingConflictBookId = null;
+    reviewingConflictFromMenu = false;
+    savingConflictChoice = null;
     actionMenuBook = null;
     actionMenuError = '';
     pendingGateConfirm = null;
@@ -14601,40 +14744,119 @@
           </button>
         </div>
       {/if}
-      {#if syncStatus.conflictCount > 0 && primaryConflict && !localAccessBlocked}
+      {#if conflictReviewError && !localAccessBlocked}
         <div
-          class="alert preset-tonal-warning mt-4 flex flex-col gap-3 rounded-2xl border border-warning-500/40 p-4 sm:flex-row sm:items-center sm:justify-between"
+          class="alert preset-tonal-error mt-4 flex flex-wrap items-center justify-between gap-3"
+          data-banner="conflict-review-error"
           role="alert"
-          data-sync-conflict-banner
+          transition:motionFade
         >
-          <div class="min-w-0 flex-1 space-y-1">
-            <p class="font-medium leading-snug">
-              {syncStatus.conflictCount === 1
-                ? t('library.conflictPausedOne', { title: primaryConflict.title })
-                : t('library.conflictPausedOther', { count: syncStatus.conflictCount })}
-            </p>
-            <p class="text-sm text-surface-700-300">
-              {syncStatus.conflictCount === 1
-                ? heldConflictDetailText(primaryConflict)
-                : t('library.conflictChooseWhere')}
-            </p>
-          </div>
+          <p class="min-w-0 flex-1 break-words">{conflictReviewError}</p>
           <button
-            class="btn btn-multiline preset-filled-primary-700-300 min-h-11 w-full shrink-0 sm:w-auto {reviewingHeldConflict
-              ? 'cursor-wait opacity-60'
-              : ''}"
+            class="btn btn-sm preset-tonal-surface min-h-11 shrink-0"
             type="button"
-            data-review-conflict
-            aria-busy={reviewingHeldConflict ? 'true' : undefined}
-            aria-disabled={reviewingHeldConflict ? 'true' : undefined}
-            onclick={(event) => {
-              if (reviewingHeldConflict) return;
-              void reviewHeldConflict(primaryConflict, event.currentTarget);
+            onclick={() => {
+              conflictReviewError = '';
             }}
           >
-            {t('library.reviewConflict')}
+            {t('common.dismiss')}
           </button>
         </div>
+      {/if}
+      {#if syncStatus.conflictCount > 0 && primaryConflict && !localAccessBlocked}
+        {@const heldConflicts = syncStatus.conflicts ?? []}
+        {#if syncStatus.conflictCount > 1 && heldConflicts.length > 1}
+          <div
+            class="alert preset-tonal-warning mt-4 flex flex-col gap-3 rounded-2xl border border-warning-500/40 p-4"
+            role="alert"
+            data-sync-conflict-banner
+          >
+            <div class="min-w-0 space-y-1">
+              <p class="font-medium leading-snug">
+                {t('library.conflictPausedOther', { count: syncStatus.conflictCount })}
+              </p>
+              <p class="text-sm text-surface-700-300">
+                {t('library.conflictChooseBook')}
+              </p>
+            </div>
+            <ul
+              class="max-h-72 divide-y divide-warning-500/20 overflow-y-auto border-t border-warning-500/20"
+              data-sync-conflict-list
+            >
+              {#each heldConflicts as entry (entry.bookId)}
+                <li
+                  class="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                  data-sync-conflict-item={entry.bookId}
+                >
+                  <div class="min-w-0 flex-1">
+                    <p
+                      class="font-serif text-sm font-semibold leading-snug text-surface-950-50 break-words [overflow-wrap:anywhere]"
+                    >
+                      {entry.title}
+                    </p>
+                    <p class="mt-0.5 text-xs text-surface-700-300 break-words">
+                      {heldConflictDetailText(entry)}
+                    </p>
+                  </div>
+                  <button
+                    class="btn btn-sm btn-multiline preset-filled-primary-700-300 min-h-11 w-full shrink-0 sm:w-auto {reviewingConflictBookId !==
+                      null || conflictBusy
+                      ? 'cursor-wait opacity-60'
+                      : ''}"
+                    type="button"
+                    data-review-conflict={entry.bookId}
+                    aria-label={t('library.reviewConflictForBook', { title: entry.title })}
+                    aria-busy={reviewingConflictBookId === entry.bookId ? 'true' : undefined}
+                    aria-disabled={reviewingConflictBookId !== null || conflictBusy
+                      ? 'true'
+                      : undefined}
+                    onclick={(event) => {
+                      if (reviewingConflictBookId !== null || conflictBusy) return;
+                      void reviewHeldConflict(entry, event.currentTarget);
+                    }}
+                  >
+                    {t('library.reviewConflictShort')}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {:else}
+          <div
+            class="alert preset-tonal-warning mt-4 flex flex-col gap-3 rounded-2xl border border-warning-500/40 p-4 sm:flex-row sm:items-center sm:justify-between"
+            role="alert"
+            data-sync-conflict-banner
+          >
+            <div class="min-w-0 flex-1 space-y-1">
+              <p class="font-medium leading-snug">
+                {syncStatus.conflictCount === 1
+                  ? t('library.conflictPausedOne', { title: primaryConflict.title })
+                  : t('library.conflictPausedOther', { count: syncStatus.conflictCount })}
+              </p>
+              <p class="text-sm text-surface-700-300">
+                {syncStatus.conflictCount === 1
+                  ? heldConflictDetailText(primaryConflict)
+                  : t('library.conflictChooseWhere')}
+              </p>
+            </div>
+            <button
+              class="btn btn-multiline preset-filled-primary-700-300 min-h-11 w-full shrink-0 sm:w-auto {reviewingConflictBookId !==
+                null || conflictBusy
+                ? 'cursor-wait opacity-60'
+                : ''}"
+              type="button"
+              data-review-conflict={primaryConflict.bookId}
+              aria-busy={reviewingConflictBookId === primaryConflict.bookId ? 'true' : undefined}
+              aria-disabled={reviewingConflictBookId !== null || conflictBusy ? 'true' : undefined}
+              onclick={(event) => {
+                if (reviewingConflictBookId !== null || conflictBusy) return;
+                void reviewHeldConflict(primaryConflict, event.currentTarget);
+              }}
+            >
+              {t('library.reviewConflict')}
+            </button>
+          </div>
+        {/if}
       {/if}
       {#if nonConflictPendingCount > 0 && !localAccessBlocked}
         <div
@@ -14874,6 +15096,9 @@
               {@const bookSize = formatBookFileSize(book, getResolvedLocale())}
               {@const isOpeningBook =
                 resolvingOpenProgress && openingBookId === book.id && downloadingBookId !== book.id}
+              {@const bookConflict = conflictBookIds.has(book.id)
+                ? heldConflictForBook(book.id)
+                : null}
               <article
                 use:observeBookCard
                 class="relative min-w-0 text-left"
@@ -14909,17 +15134,33 @@
                         >
                           {book.title}
                         </h2>
-                        <div class="mt-1 flex items-center gap-2">
+                        <div class="mt-1 flex items-center justify-between gap-2">
                           <p class="min-w-0 truncate text-sm text-surface-700-300">
                             {book.author ?? t('library.unknownAuthor')}
                           </p>
-                          {#if conflictBookIds.has(book.id)}
-                            <span
-                              class="badge preset-tonal-warning shrink-0 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                          {#if bookConflict}
+                            <button
+                              type="button"
+                              class="pointer-events-auto relative z-20 -my-2 inline-flex min-h-11 shrink-0 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2"
                               data-book-conflict-badge
+                              aria-label={t('library.conflictBadgeAriaLabel', {
+                                title: book.title,
+                              })}
+                              disabled={reviewingConflictBookId !== null || acceptingRemoteProgress}
+                              onclick={(event) => {
+                                event.stopPropagation();
+                                void reviewHeldConflict(bookConflict, event.currentTarget);
+                              }}
+                              onkeydown={(event) =>
+                                void continueTabbing(event, bookIndex, 'conflict')}
                             >
-                              {t('library.conflictBadge')}
-                            </span>
+                              <span
+                                class="badge preset-tonal-warning inline-flex items-center gap-0.5 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                              >
+                                {t('library.conflictBadge')}
+                                <span aria-hidden="true">›</span>
+                              </span>
+                            </button>
                           {/if}
                         </div>
                         {#if bookSeries && bookSize}
@@ -15049,17 +15290,33 @@
                       >
                         {book.title}
                       </h2>
-                      <div class="mt-1 flex items-center gap-2">
+                      <div class="mt-1 flex items-center justify-between gap-2">
                         <p class="min-w-0 truncate text-sm text-surface-700-300">
                           {book.author ?? t('library.unknownAuthor')}
                         </p>
-                        {#if conflictBookIds.has(book.id)}
-                          <span
-                            class="badge preset-tonal-warning shrink-0 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                        {#if bookConflict}
+                          <button
+                            type="button"
+                            class="pointer-events-auto relative z-20 -my-2 inline-flex min-h-11 shrink-0 items-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2"
                             data-book-conflict-badge
+                            aria-label={t('library.conflictBadgeAriaLabel', {
+                              title: book.title,
+                            })}
+                            disabled={reviewingConflictBookId !== null || acceptingRemoteProgress}
+                            onclick={(event) => {
+                              event.stopPropagation();
+                              void reviewHeldConflict(bookConflict, event.currentTarget);
+                            }}
+                            onkeydown={(event) =>
+                              void continueTabbing(event, bookIndex, 'conflict')}
                           >
-                            {t('library.conflictBadge')}
-                          </span>
+                            <span
+                              class="badge preset-tonal-warning inline-flex items-center gap-0.5 rounded-full border border-warning-500/40 px-2 py-0.5 text-xs font-medium"
+                            >
+                              {t('library.conflictBadge')}
+                              <span aria-hidden="true">›</span>
+                            </span>
+                          </button>
                         {/if}
                       </div>
                       {#if bookSeries && bookSize}
@@ -15105,9 +15362,7 @@
   {@const actionMenuSeriesFilter = book.series?.trim() ?? ''}
   {@const actionMenuFileSize = formatBookFileSize(book, getResolvedLocale())}
   {@const actionMenuConflict =
-    !localAccessBlocked && conflictBookIds.has(book.id)
-      ? ((syncStatus.conflicts ?? []).find((entry) => entry.bookId === book.id) ?? null)
-      : null}
+    !localAccessBlocked && conflictBookIds.has(book.id) ? heldConflictForBook(book.id) : null}
   <DialogShell
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
@@ -15194,6 +15449,25 @@
       </p>
     {/if}
 
+    {#if actionMenuConflict && !localAccessBlocked}
+      <div
+        id="book-actions-conflict-warning"
+        class="mb-4 flex items-start gap-2.5 rounded-xl preset-tonal-warning p-3 text-sm"
+        data-book-actions-conflict-summary
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" class="mt-0.5 h-5 w-5 shrink-0">
+          <path
+            fill="currentColor"
+            d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
+          />
+        </svg>
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <p class="font-medium break-words">{t('bookActions.conflictSummaryTitle')}</p>
+          <p class="text-xs break-words">{heldConflictDetailText(actionMenuConflict)}</p>
+        </div>
+      </div>
+    {/if}
+
     {#if actionMenuError && !actionMenuBusy}
       <p
         id="book-actions-error"
@@ -15234,20 +15508,18 @@
             : t('bookActions.downloadAndOpen')}
         </span>
       </button>
-      {#if actionMenuConflict}
+      {#if actionMenuConflict && !localAccessBlocked}
         <button
           class="btn btn-multiline min-h-11 preset-tonal-warning justify-start text-left"
           type="button"
           data-book-action-review-conflict
-          disabled={actionMenuBusy || reviewingHeldConflict || conflictBusy}
+          disabled={actionMenuBusy || reviewingConflictBookId !== null || conflictBusy}
           onclick={() => {
-            if (actionMenuBusy || reviewingHeldConflict || conflictBusy) return;
-            const held = actionMenuConflict;
-            const handoff = dismissMenuForHandoff();
-            void reviewHeldConflict(held, handoff.opener, handoff);
+            if (actionMenuBusy || reviewingConflictBookId !== null || conflictBusy) return;
+            void reviewHeldConflict(actionMenuConflict, actionMenuOpener, { fromMenu: true });
           }}
         >
-          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5">
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
             <path
               fill="currentColor"
               d="M12 2 1 21h22L12 2Zm0 4.2L19.5 19h-15L12 6.2ZM11 10v4h2v-4h-2Zm0 5v2h2v-2h-2Z"
@@ -15484,7 +15756,7 @@
 {#if conflict}
   {@const savingLocalChoice = savingConflictChoice === 'local'}
   {@const savingKavitaChoice =
-    savingConflictChoice === 'kavita' || (acceptingRemoteProgress && savingConflictChoice === null)}
+    savingConflictChoice === 'remote' || (acceptingRemoteProgress && savingConflictChoice === null)}
   <DialogShell
     bind:dialogElement={conflictDialog}
     width="sm"
@@ -15578,7 +15850,7 @@
           </svg>
           <span>{t('conflict.savingChoice')}</span>
         {:else}
-          {t('conflict.continueLocal')}
+          {conflict.url === null ? t('conflict.keepLocal') : t('conflict.continueLocal')}
         {/if}
       </button>
       <button
@@ -15602,7 +15874,7 @@
           </svg>
           <span>{t('conflict.savingChoice')}</span>
         {:else}
-          {t('conflict.continueKavita')}
+          {conflict.url === null ? t('conflict.useKavita') : t('conflict.continueKavita')}
         {/if}
       </button>
       <button

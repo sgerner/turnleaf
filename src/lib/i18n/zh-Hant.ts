@@ -322,10 +322,13 @@ export const zhHant: PartialMessages = {
   'library.conflictChooseWhere': '請選擇繼續閱讀的位置。',
   'library.reviewConflict': '檢視衝突',
   'library.conflictBadge': '衝突',
+  'library.conflictChooseBook': '選擇一本書以檢視其閱讀位置。',
+  'library.reviewConflictShort': '檢視',
+  'library.reviewConflictForBook': '檢視 {title} 的衝突',
+  'library.conflictBadgeAriaLabel': '衝突：檢視 {title}',
+  'library.msg.conflictReviewOffline': '離線時無法載入 Kavita 進度。請連線到 Kavita 後再試一次。',
+  'library.msg.conflictReviewFailed': '目前無法載入 Kavita 進度。請檢查網路連線後再試一次。',
   'library.msg.syncConflictPaused': '閱讀進度衝突已暫停同步。請檢視衝突以選擇繼續閱讀的位置。',
-  'library.msg.conflictReviewOffline': '無網路連線。請連線至 Kavita 以檢視此閱讀進度衝突。',
-  'library.msg.conflictReviewFailed':
-    'Turnleaf 無法載入 Kavita 的閱讀進度以檢視此衝突。請再試一次。',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': '無網路連線。目前顯示已儲存的書庫。',
@@ -408,6 +411,7 @@ export const zhHant: PartialMessages = {
     '已從伺服器移除。本機書籤、筆記與閱讀紀錄仍儲存在本裝置，且無法再次從 Kavita 下載。',
   'bookActions.outdatedWarning':
     'Kavita 上有此書更新後的 EPUB。在您更新之前，目前的離線副本仍可繼續閱讀。',
+  'bookActions.conflictSummaryTitle': '閱讀衝突已暫停同步',
   'bookActions.openBook': '開啟書籍',
   'bookActions.downloadAndOpen': '下載並開啟',
   'bookActions.updateDownload': '更新下載',
@@ -469,6 +473,8 @@ export const zhHant: PartialMessages = {
   'conflict.section': '第 {section} 節',
   'conflict.continueLocal': '從本裝置位置繼續',
   'conflict.continueKavita': '從 Kavita 位置繼續',
+  'conflict.keepLocal': '保留本裝置位置',
+  'conflict.useKavita': '使用 Kavita 位置',
   'conflict.savingChoice': '正在儲存選擇…',
   'conflict.localChanged': '本機閱讀位置已變更。請關閉並重新開啟此書以重新選擇。',
   'conflict.confirmFailed': 'Turnleaf 無法確認該選擇。請重新開啟此書檢視已儲存的位置。',

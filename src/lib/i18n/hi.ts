@@ -353,12 +353,16 @@ export const hi: PartialMessages = {
   'library.conflictChooseWhere': 'चुनें कि कहाँ से जारी रखना है।',
   'library.reviewConflict': 'टकराव की समीक्षा करें',
   'library.conflictBadge': 'टकराव',
+  'library.conflictChooseBook': 'पढ़ने की स्थिति की समीक्षा करने के लिए कोई पुस्तक चुनें।',
+  'library.reviewConflictShort': 'समीक्षा करें',
+  'library.reviewConflictForBook': '{title} के टकराव की समीक्षा करें',
+  'library.conflictBadgeAriaLabel': 'टकराव: {title} की समीक्षा करें',
+  'library.msg.conflictReviewOffline':
+    'ऑफ़लाइन होने पर Kavita की प्रगति लोड नहीं हो सकी। Kavita से कनेक्ट करें और फिर प्रयास करें।',
+  'library.msg.conflictReviewFailed':
+    'अभी Kavita की प्रगति लोड नहीं हो सकी। अपना कनेक्शन जाँचें और फिर प्रयास करें।',
   'library.msg.syncConflictPaused':
     'पठन टकराव के कारण सिंक रुका हुआ है। कहाँ से जारी रखना है यह चुनने के लिए टकराव की समीक्षा करें।',
-  'library.msg.conflictReviewOffline':
-    'कोई नेटवर्क कनेक्शन नहीं है। इस पठन टकराव की समीक्षा करने के लिए Kavita से कनेक्ट करें।',
-  'library.msg.conflictReviewFailed':
-    'Turnleaf इस टकराव की समीक्षा के लिए Kavita की पठन स्थिति लोड नहीं कर सका। फिर से प्रयास करें।',
 
   // Library status & error messages
   'library.msg.offlineShowingSaved': 'नेटवर्क कनेक्शन नहीं है। आपकी सहेजी गई लाइब्रेरी दिखाई जा रही है।',
@@ -458,6 +462,7 @@ export const hi: PartialMessages = {
     'सर्वर से हटाया गया। स्थानीय बुकमार्क, नोट्स और पठन इतिहास इस डिवाइस पर सहेजे रहते हैं, और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
   'bookActions.outdatedWarning':
     'Kavita पर इस पुस्तक का अपडेटेड EPUB उपलब्ध है। अपडेट करने तक आपकी वर्तमान ऑफ़लाइन प्रति पढ़ने योग्य रहेगी।',
+  'bookActions.conflictSummaryTitle': 'पढ़ने के टकराव ने सिंक रोक दिया है',
   'bookActions.openBook': 'पुस्तक खोलें',
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
@@ -527,6 +532,8 @@ export const hi: PartialMessages = {
   'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
+  'conflict.keepLocal': 'इस डिवाइस की स्थिति रखें',
+  'conflict.useKavita': 'Kavita की स्थिति का उपयोग करें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
   'conflict.localChanged': 'स्थानीय पठन स्थिति बदल गई। फिर से चुनने के लिए इस पुस्तक को बंद करके दोबारा खोलें।',
   'conflict.confirmFailed':
