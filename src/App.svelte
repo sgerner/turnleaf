@@ -138,6 +138,7 @@
     'librarySeries',
     'libraryView',
     'libraryDownloadedOnly',
+    'libraryReadingStatus',
     'libraryHideCompleted',
   ] as const;
 

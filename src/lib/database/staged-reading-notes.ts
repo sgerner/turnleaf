@@ -1,7 +1,7 @@
 import type { capTask, SQLiteDBConnection } from '@capacitor-community/sqlite';
 import { sanitizeEpubFileName } from '../kavita/normalization';
 import type * as NotesBackupModule from '../reader/notes-backup';
-import type { ReadingNotesBackup } from '../reader/notes-backup';
+import type { PortableReadingState, ReadingNotesBackup } from '../reader/notes-backup';
 import type { BookRecord, RestoredBackupBookSummary, StagedReadingNoteRecord } from './database';
 
 const SQLITE_PARAMETER_CHUNK_SIZE = 500;
@@ -95,16 +95,192 @@ export function serializeStagedNoteMeta(row: StagedReadingNoteRecord): string | 
   return JSON.stringify(meta);
 }
 
+export function parseStagedReadingState(
+  raw: string | null | undefined,
+): PortableReadingState | null {
+  if (!raw || !raw.trim()) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.cfi !== 'string') return null;
+  const cfi = record.cfi.trim();
+  if (!cfi) return null;
+  if (
+    typeof record.percentage !== 'number' ||
+    !Number.isFinite(record.percentage) ||
+    record.percentage < 0 ||
+    record.percentage > 1
+  ) {
+    return null;
+  }
+  if (typeof record.localUpdatedAt !== 'string') return null;
+  const localUpdatedAt = record.localUpdatedAt.trim();
+  if (!localUpdatedAt) return null;
+  const xpath =
+    typeof record.xpath === 'string' && record.xpath.trim() ? record.xpath.trim() : null;
+  const chapterLabel =
+    typeof record.chapterLabel === 'string' && record.chapterLabel.trim()
+      ? record.chapterLabel.trim()
+      : null;
+  return {
+    cfi,
+    xpath,
+    percentage: record.percentage,
+    ...(chapterLabel !== null ? { chapterLabel } : {}),
+    localUpdatedAt,
+  };
+}
+
+export function isStrictlyNewerStagedTimestamp(candidate: string, baseline: string): boolean {
+  const candidateTime = Date.parse(candidate);
+  const baselineTime = Date.parse(baseline);
+  if (Number.isFinite(candidateTime) && Number.isFinite(baselineTime)) {
+    return candidateTime > baselineTime;
+  }
+  return candidate > baseline;
+}
+
+export function applyStagedReadingStateToBrowserState(
+  stagedRow: StagedReadingNoteRecord,
+  targetId: string,
+  state: {
+    readingState: Record<
+      string,
+      {
+        cfi: string;
+        xpath: string | null;
+        percentage: number;
+        chapterLabel?: string | null;
+        localUpdatedAt: string;
+        syncedLocalUpdatedAt: string | null;
+        localSyncedAt?: string | null;
+        serverPageNum?: number | null;
+        serverXpath?: string | null;
+        serverUpdatedAt: string | null;
+        pendingSync: boolean;
+        syncRevision?: number | null;
+      }
+    >;
+    syncQueue: Record<string, { revision?: number }>;
+  },
+  normalizeChapterLabel: (value: string | null | undefined) => string | null,
+): void {
+  const stagedReadingState = parseStagedReadingState(stagedRow.readingStateJson);
+  if (!stagedReadingState) return;
+  const currentReading = state.readingState[targetId];
+  if (
+    currentReading &&
+    currentReading.localUpdatedAt &&
+    !isStrictlyNewerStagedTimestamp(
+      stagedReadingState.localUpdatedAt,
+      currentReading.localUpdatedAt,
+    )
+  ) {
+    return;
+  }
+  state.readingState[targetId] = {
+    cfi: stagedReadingState.cfi,
+    xpath: stagedReadingState.xpath,
+    percentage: stagedReadingState.percentage,
+    chapterLabel: normalizeChapterLabel(stagedReadingState.chapterLabel),
+    localUpdatedAt: stagedReadingState.localUpdatedAt,
+    syncedLocalUpdatedAt: currentReading?.syncedLocalUpdatedAt ?? null,
+    localSyncedAt: currentReading?.localSyncedAt ?? currentReading?.syncedLocalUpdatedAt ?? null,
+    serverPageNum: currentReading?.serverPageNum ?? null,
+    serverXpath: currentReading?.serverXpath ?? null,
+    serverUpdatedAt: currentReading?.serverUpdatedAt ?? null,
+    pendingSync: false,
+    syncRevision:
+      Math.max(
+        Number(currentReading?.syncRevision ?? 0),
+        Number(state.syncQueue[targetId]?.revision ?? 0),
+      ) + 1,
+  };
+  delete state.syncQueue[targetId];
+}
+
+export function buildStagedReadingStatePromotionTasks(
+  stagedRow: StagedReadingNoteRecord,
+  targetId: string,
+  readingByBookId: Map<
+    string,
+    {
+      cfi: string;
+      xpath: string | null;
+      localUpdatedAt: string;
+      localSyncedAt: string | null;
+      pendingSync: boolean;
+      percentage: number | null;
+      serverPageNum: number | null;
+      syncRevision: number;
+    }
+  >,
+  createReadingStateTask: (
+    bookId: string,
+    cfi: string,
+    xpath: string | null,
+    percentage: number,
+    chapterLabel: string | null,
+    updatedAt: string,
+    pendingSync?: boolean,
+  ) => capTask,
+  normalizeChapterLabel: (value: string | null | undefined) => string | null,
+): capTask[] {
+  const stagedReadingState = parseStagedReadingState(stagedRow.readingStateJson);
+  if (!stagedReadingState) return [];
+  const currentReading = readingByBookId.get(targetId);
+  if (
+    currentReading &&
+    currentReading.localUpdatedAt &&
+    !isStrictlyNewerStagedTimestamp(
+      stagedReadingState.localUpdatedAt,
+      currentReading.localUpdatedAt,
+    )
+  ) {
+    return [];
+  }
+  readingByBookId.set(targetId, {
+    cfi: stagedReadingState.cfi,
+    xpath: stagedReadingState.xpath,
+    localUpdatedAt: stagedReadingState.localUpdatedAt,
+    localSyncedAt: currentReading?.localSyncedAt ?? null,
+    pendingSync: false,
+    percentage: stagedReadingState.percentage,
+    serverPageNum: currentReading?.serverPageNum ?? null,
+    syncRevision: (currentReading?.syncRevision ?? 0) + 1,
+  });
+  return [
+    createReadingStateTask(
+      targetId,
+      stagedReadingState.cfi,
+      stagedReadingState.xpath,
+      stagedReadingState.percentage,
+      normalizeChapterLabel(stagedReadingState.chapterLabel),
+      stagedReadingState.localUpdatedAt,
+      false,
+    ),
+    {
+      statement: 'DELETE FROM sync_queue WHERE book_id=?',
+      values: [targetId],
+    },
+  ];
+}
+
 export const SELECT_STAGED_READING_NOTES_SQL = `SELECT staged_id, server_id, source_book_id, title, author, series, chapter_key,
         file_name, library_id, series_id, chapter_id, file_id,
-        bookmarks_json, annotations_json, updated_at
+        bookmarks_json, annotations_json, reading_state_json, updated_at
  FROM staged_reading_notes
  WHERE server_id = ?
  ORDER BY updated_at ASC, staged_id ASC`;
 
 export const SELECT_ALL_STAGED_READING_NOTES_SQL = `SELECT staged_id, server_id, source_book_id, title, author, series, chapter_key,
         file_name, library_id, series_id, chapter_id, file_id,
-        bookmarks_json, annotations_json, updated_at
+        bookmarks_json, annotations_json, reading_state_json, updated_at
  FROM staged_reading_notes
  ORDER BY updated_at ASC, staged_id ASC`;
 
@@ -138,6 +314,7 @@ export async function queryStagedReadingNotesOnConnection(
         fileId: row.file_id,
         bookmarksJson: row.bookmarks_json,
         annotationsJson: row.annotations_json,
+        readingStateJson: row.reading_state_json,
         updatedAt: row.updated_at,
       });
       if (normalized) rows.push(normalized);
@@ -149,13 +326,56 @@ export async function queryStagedReadingNotesOnConnection(
   }
 }
 
-export function upsertStagedReadingNoteTask(row: StagedReadingNoteRecord): capTask {
+export function upsertStagedReadingNoteTask(
+  row: StagedReadingNoteRecord,
+  options?: { includeReadingState?: boolean },
+): capTask {
+  if (options?.includeReadingState === false) {
+    return {
+      statement: `INSERT INTO staged_reading_notes (
+          staged_id, server_id, source_book_id, title, author, series, chapter_key,
+          file_name, library_id, series_id, chapter_id, file_id,
+          bookmarks_json, annotations_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(staged_id) DO UPDATE SET
+          source_book_id=excluded.source_book_id,
+          title=excluded.title,
+          author=excluded.author,
+          series=excluded.series,
+          chapter_key=excluded.chapter_key,
+          file_name=excluded.file_name,
+          library_id=excluded.library_id,
+          series_id=excluded.series_id,
+          chapter_id=excluded.chapter_id,
+          file_id=excluded.file_id,
+          bookmarks_json=excluded.bookmarks_json,
+          annotations_json=excluded.annotations_json,
+          updated_at=excluded.updated_at`,
+      values: [
+        row.stagedId,
+        row.serverId,
+        row.sourceBookId,
+        row.title,
+        row.author,
+        row.series,
+        row.chapterKey,
+        row.fileName,
+        row.libraryId,
+        row.seriesId,
+        row.chapterId,
+        row.fileId,
+        row.bookmarksJson,
+        row.annotationsJson,
+        row.updatedAt,
+      ],
+    };
+  }
   return {
     statement: `INSERT INTO staged_reading_notes (
         staged_id, server_id, source_book_id, title, author, series, chapter_key,
         file_name, library_id, series_id, chapter_id, file_id,
-        bookmarks_json, annotations_json, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        bookmarks_json, annotations_json, reading_state_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(staged_id) DO UPDATE SET
         source_book_id=excluded.source_book_id,
         title=excluded.title,
@@ -169,6 +389,7 @@ export function upsertStagedReadingNoteTask(row: StagedReadingNoteRecord): capTa
         file_id=excluded.file_id,
         bookmarks_json=excluded.bookmarks_json,
         annotations_json=excluded.annotations_json,
+        reading_state_json=excluded.reading_state_json,
         updated_at=excluded.updated_at`,
     values: [
       row.stagedId,
@@ -185,6 +406,7 @@ export function upsertStagedReadingNoteTask(row: StagedReadingNoteRecord): capTa
       row.fileId,
       row.bookmarksJson,
       row.annotationsJson,
+      row.readingStateJson ?? null,
       row.updatedAt,
     ],
   };
@@ -249,7 +471,9 @@ export async function buildLegacyStagedNotesMigrationTasks(
     new Date().toISOString(),
     serverIds,
   );
-  const tasks: capTask[] = extracted.records.map(upsertStagedReadingNoteTask);
+  const tasks: capTask[] = extracted.records.map((record) =>
+    upsertStagedReadingNoteTask(record, { includeReadingState: false }),
+  );
   for (const chunk of chunkValues(extracted.keysToDelete, SQLITE_PARAMETER_CHUNK_SIZE)) {
     tasks.push({
       statement: `DELETE FROM preferences WHERE key IN (${placeholders(chunk.length)})`,
@@ -268,7 +492,10 @@ export function planStagedReadingNotesReconciliation(
   deps: StagedReconciliationDeps,
 ): Map<string, string> {
   const matchedTargetByStagedId = new Map<string, string>();
-  if (stagedNotes.length === 0 || incomingBooks.length === 0) {
+  if (
+    stagedNotes.length === 0 ||
+    (incomingBooks.length === 0 && unchangedActiveBooks.length === 0)
+  ) {
     return matchedTargetByStagedId;
   }
 
@@ -276,7 +503,8 @@ export function planStagedReadingNotesReconciliation(
   for (const row of stagedNotes) {
     const hasBookmarks = deps.hasNonEmptyReaderPreferenceValue(row.bookmarksJson);
     const hasAnnotations = deps.hasNonEmptyReaderPreferenceValue(row.annotationsJson);
-    if (!hasBookmarks && !hasAnnotations) continue;
+    const hasReadingState = parseStagedReadingState(row.readingStateJson) !== null;
+    if (!hasBookmarks && !hasAnnotations && !hasReadingState) continue;
     const coords = deps.parseBookIdCoordinates(row.sourceBookId);
     const normalizedSourceBookId = row.sourceBookId.replace(SYNTHETIC_STAGED_OR_OFFLINE_SUFFIX, '');
     const seriesId = row.seriesId ?? coords?.seriesId ?? 0;
@@ -437,7 +665,11 @@ export function mergeStagedReadingNotesWithBackup(
   now: string,
   notesBackupModule: Pick<
     typeof NotesBackupModule,
-    'canMergeStagedReadingNotes' | 'mergeAnnotations' | 'mergeBookmarks'
+    | 'canMergeStagedReadingNotes'
+    | 'mergeAnnotations'
+    | 'mergeBookmarks'
+    | 'mergePortableReadingState'
+    | 'parsePortableReadingState'
   >,
   deps: {
     createStagedReadingNoteId: () => string;
@@ -449,14 +681,18 @@ export function mergeStagedReadingNotesWithBackup(
 ): {
   changedRows: StagedReadingNoteRecord[];
   stagedBookCount: number;
+  stagedPositionCount: number;
   restoredBooks: RestoredBackupBookSummary[];
 } {
   const working = [...existingRows];
   const changedRows = new Map<string, StagedReadingNoteRecord>();
   const restoredBooks: RestoredBackupBookSummary[] = [];
+  let stagedPositionCount = 0;
 
   for (const entry of stagedEntries) {
-    if (entry.bookmarks.length === 0 && entry.annotations.length === 0) continue;
+    if (entry.bookmarks.length === 0 && entry.annotations.length === 0 && !entry.readingState) {
+      continue;
+    }
     const sourceBookId = entry.bookId.trim();
     const normalizedSourceId = sourceBookId.replace(SYNTHETIC_STAGED_OR_OFFLINE_SUFFIX, '');
     const coords = deps.parseBookIdCoordinates(sourceBookId);
@@ -476,6 +712,7 @@ export function mergeStagedReadingNotesWithBackup(
       fileId: entry.fileId ?? coords?.fileId ?? null,
     };
 
+    let restoredPosition: boolean;
     const matches = working.filter((row) =>
       notesBackupModule.canMergeStagedReadingNotes(row, incomingCandidate),
     );
@@ -489,13 +726,29 @@ export function mergeStagedReadingNotesWithBackup(
             current.annotationsJson,
           ) as ReadingNotesBackup['books'][number]['annotations'])
         : [];
+      let existingReadingState: PortableReadingState | undefined;
+      if (current.readingStateJson && current.readingStateJson.trim()) {
+        try {
+          existingReadingState = notesBackupModule.parsePortableReadingState(
+            JSON.parse(current.readingStateJson),
+          );
+        } catch {
+          existingReadingState = undefined;
+        }
+      }
       const mergedBookmarks = notesBackupModule.mergeBookmarks(existingBookmarks, entry.bookmarks);
       const mergedAnnotations = notesBackupModule.mergeAnnotations(
         existingAnnotations,
         entry.annotations,
       );
+      const mergedReadingState = notesBackupModule.mergePortableReadingState(
+        existingReadingState,
+        entry.readingState,
+      );
+      restoredPosition = Boolean(entry.readingState && mergedReadingState === entry.readingState);
       const nextBookmarksJson = JSON.stringify(mergedBookmarks);
       const nextAnnotationsJson = JSON.stringify(mergedAnnotations);
+      const nextReadingStateJson = mergedReadingState ? JSON.stringify(mergedReadingState) : null;
       const nextRow: StagedReadingNoteRecord = {
         stagedId: current.stagedId,
         serverId: current.serverId,
@@ -511,6 +764,7 @@ export function mergeStagedReadingNotesWithBackup(
         fileId: current.fileId ?? incomingCandidate.fileId,
         bookmarksJson: nextBookmarksJson,
         annotationsJson: nextAnnotationsJson,
+        readingStateJson: nextReadingStateJson,
         updatedAt: now,
       };
       const changed =
@@ -524,13 +778,15 @@ export function mergeStagedReadingNotesWithBackup(
         nextRow.chapterId !== current.chapterId ||
         nextRow.fileId !== current.fileId ||
         nextRow.bookmarksJson !== current.bookmarksJson ||
-        nextRow.annotationsJson !== current.annotationsJson;
+        nextRow.annotationsJson !== current.annotationsJson ||
+        nextRow.readingStateJson !== (current.readingStateJson ?? null);
       if (changed) {
         const index = working.findIndex((item) => item.stagedId === current.stagedId);
         if (index >= 0) working[index] = nextRow;
         changedRows.set(nextRow.stagedId, nextRow);
       }
     } else {
+      restoredPosition = Boolean(entry.readingState);
       const nextRow: StagedReadingNoteRecord = {
         stagedId: deps.createStagedReadingNoteId(),
         serverId,
@@ -546,12 +802,16 @@ export function mergeStagedReadingNotesWithBackup(
         fileId: incomingCandidate.fileId,
         bookmarksJson: JSON.stringify(entry.bookmarks),
         annotationsJson: JSON.stringify(entry.annotations),
+        readingStateJson: entry.readingState ? JSON.stringify(entry.readingState) : null,
         updatedAt: now,
       };
       working.push(nextRow);
       changedRows.set(nextRow.stagedId, nextRow);
     }
 
+    if (restoredPosition) {
+      stagedPositionCount += 1;
+    }
     restoredBooks.push({
       bookId: sourceBookId,
       title: entry.title,
@@ -559,7 +819,13 @@ export function mergeStagedReadingNotesWithBackup(
       series: entry.series,
       ...(incomingCandidate.fileName ? { fileName: incomingCandidate.fileName } : {}),
       noteCount: entry.bookmarks.length + entry.annotations.length,
-      restoredPosition: false,
+      ...(restoredPosition && entry.readingState
+        ? {
+            readingPercentage: entry.readingState.percentage,
+            chapterLabel: entry.readingState.chapterLabel ?? null,
+          }
+        : {}),
+      restoredPosition,
       staged: true,
     });
   }
@@ -567,6 +833,7 @@ export function mergeStagedReadingNotesWithBackup(
   return {
     changedRows: [...changedRows.values()],
     stagedBookCount: restoredBooks.length,
+    stagedPositionCount,
     restoredBooks,
   };
 }
