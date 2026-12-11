@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- fix: recover staged reading notes and route restored SAF results on startup error
+- Refresh startup SAF routing on current master
+- fix: route restored Android SAF results on startup error
+
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 

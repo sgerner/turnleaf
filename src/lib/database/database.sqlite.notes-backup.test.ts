@@ -1932,95 +1932,92 @@ describe('SQLite portable v3 reading notes backup restore and server removal', (
     );
   });
 
-  it('returns staged reading notes across all servers in SQLite when serverId is omitted', async () => {
+  it('reads staged reading notes across servers on SQLite when serverId is omitted and returns [] when the table is missing', async () => {
     vi.resetModules();
     const database = await import('./database');
 
     await database.saveServer(testServer);
-    const secondServerId = createRotatedServerId('primary');
-    native
-      .database!.prepare(
-        `INSERT INTO server_config (id, display_name, base_url, credential_ref, kavita_version, last_connected_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        secondServerId,
-        'Second Server',
-        'https://second.example.com',
-        'cred-second',
-        '0.8.4',
-        '2026-10-01T00:00:00.000Z',
-      );
-    const stagedReadingStateJson = JSON.stringify({
+    const insertServer = native.database!.prepare(`
+      INSERT INTO server_config (
+        id, display_name, base_url, credential_ref, kavita_version, last_connected_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    insertServer.run(
+      'server-a',
+      'Server A',
+      'https://a.example',
+      'cred_a',
+      '0.8.0',
+      '2026-10-01T00:00:00.000Z',
+    );
+    insertServer.run(
+      'server-b',
+      'Server B',
+      'https://b.example',
+      'cred_b',
+      '0.8.0',
+      '2026-10-02T00:00:00.000Z',
+    );
+    const insert = native.database!.prepare(`
+      INSERT INTO staged_reading_notes (
+        staged_id, server_id, source_book_id, title, author, series, chapter_key,
+        file_name, library_id, series_id, chapter_id, file_id,
+        bookmarks_json, annotations_json, reading_state_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const readingStateJson = JSON.stringify({
       cfi: 'epubcfi(/6/4!/4/2)',
-      xpath: '/body/p[2]',
+      xpath: null,
       percentage: 0.42,
-      chapterLabel: 'Chapter 2',
       localUpdatedAt: '2026-10-02T00:00:00.000Z',
     });
-    native
-      .database!.prepare(
-        `INSERT INTO staged_reading_notes (
-         staged_id, server_id, source_book_id, title, author, series, chapter_key,
-         file_name, library_id, series_id, chapter_id, file_id,
-         bookmarks_json, annotations_json, reading_state_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        'staged-2',
-        secondServerId,
-        `${secondServerId}:20:200`,
-        'Second Server Staged Book',
-        'Author B',
-        null,
-        null,
-        null,
-        2,
-        20,
-        200,
-        null,
-        '[{"id":"bm-2","cfi":"epubcfi(/6/2!/4/2)","href":"c1.xhtml","percentage":0.2,"label":"Ch 1","savedAt":"2026-10-02T00:00:00.000Z"}]',
-        '[]',
-        stagedReadingStateJson,
-        '2026-10-02T00:00:00.000Z',
-      );
-    native
-      .database!.prepare(
-        `INSERT INTO staged_reading_notes (
-         staged_id, server_id, source_book_id, title, author, series, chapter_key,
-         file_name, library_id, series_id, chapter_id, file_id,
-         bookmarks_json, annotations_json, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        'staged-1',
-        testServer.id,
-        `${testServer.id}:10:100`,
-        'Primary Server Staged Book',
-        'Author A',
-        null,
-        null,
-        null,
-        1,
-        10,
-        100,
-        null,
-        '[]',
-        '[{"id":"ann-1","cfi":"epubcfi(/6/4!/4/2)","excerpt":"Excerpt","note":"Note","createdAt":"2026-10-01T00:00:00.000Z"}]',
-        '2026-10-01T00:00:00.000Z',
-      );
+    insert.run(
+      'staged-2',
+      'server-b',
+      'server-b:2:20',
+      'Server B Book',
+      null,
+      null,
+      null,
+      null,
+      1,
+      2,
+      20,
+      null,
+      '[{"id":"bm-2","cfi":"cfi-2","href":"ch.xhtml","percentage":0.5,"label":"B2","savedAt":"2026-10-02T00:00:00.000Z"}]',
+      '[]',
+      readingStateJson,
+      '2026-10-02T00:00:00.000Z',
+    );
+    insert.run(
+      'staged-1',
+      'server-a',
+      'server-a:1:10',
+      'Server A Book',
+      null,
+      null,
+      null,
+      null,
+      1,
+      1,
+      10,
+      null,
+      '[{"id":"bm-1","cfi":"cfi-1","href":"ch.xhtml","percentage":0.2,"label":"B1","savedAt":"2026-10-01T00:00:00.000Z"}]',
+      '[]',
+      null,
+      '2026-10-01T00:00:00.000Z',
+    );
 
-    const allStaged = await database.getStagedReadingNotes();
-    expect(allStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
-      [testServer.id, 'staged-1'],
-      [secondServerId, 'staged-2'],
-    ]);
-    expect(allStaged[1]?.readingStateJson).toBe(stagedReadingStateJson);
+    const allRows = await database.getStagedReadingNotes();
+    expect(allRows.map((row) => row.stagedId)).toEqual(['staged-1', 'staged-2']);
+    expect(allRows.map((row) => row.serverId)).toEqual(['server-a', 'server-b']);
+    expect(allRows[1]?.readingStateJson).toBe(readingStateJson);
 
-    const scopedStaged = await database.getStagedReadingNotes(secondServerId);
-    expect(scopedStaged.map((row) => [row.serverId, row.stagedId])).toEqual([
-      [secondServerId, 'staged-2'],
-    ]);
+    const serverARows = await database.getStagedReadingNotes('server-a');
+    expect(serverARows.map((row) => row.stagedId)).toEqual(['staged-1']);
+
+    native.database!.exec('DROP TABLE staged_reading_notes');
+    expect(await database.getStagedReadingNotes()).toEqual([]);
   });
 
   it('migrates v19 to v20 idempotently with PRAGMA foreign_keys = ON and cascades staged reading_state_json on server deletion', async () => {

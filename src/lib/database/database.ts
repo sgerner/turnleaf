@@ -10752,7 +10752,7 @@ export async function restoreReadingNotesBackup(
 export async function getStagedReadingNotes(serverId?: string): Promise<StagedReadingNoteRecord[]> {
   if (!Capacitor.isNativePlatform()) {
     const rows = Object.values(readBrowserState().stagedReadingNotes);
-    return (serverId !== undefined ? rows.filter((row) => row.serverId === serverId) : rows).sort(
+    return (serverId === undefined ? rows : rows.filter((row) => row.serverId === serverId)).sort(
       (a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.stagedId.localeCompare(b.stagedId),
     );
   }
