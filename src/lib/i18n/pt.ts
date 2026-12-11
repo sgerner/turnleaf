@@ -125,6 +125,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu abrir seus dados locais. Tente novamente primeiro; redefinir é o último recurso e apaga o progresso de leitura e as configurações salvos.',
   'app.error.databaseResetFailed':
     'Não foi possível redefinir os dados locais. Seus arquivos EPUB baixados foram mantidos; tente novamente ou reinstale o aplicativo.',
+  'app.error.viewLoadFailed':
+    'O Turnleaf não conseguiu carregar esta tela. Tente novamente ou recarregue o aplicativo.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livros',
@@ -758,6 +760,12 @@ export const pt: PartialMessages = {
   'reader.appearance.title': 'Aparência de leitura',
   'reader.appearance.closeAriaLabel': 'Fechar aparência de leitura',
   'reader.appearance.colorModeAriaLabel': 'Modo de cor de leitura',
+  'reader.appearance.screenDimming': 'Escurecimento da tela',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Redefinir',
+  'reader.appearance.resetDimmingAriaLabel': 'Redefinir escurecimento da tela',
+  'reader.appearance.screenDimmingHint':
+    'Escurece a sobreposição da página em todos os dispositivos',
   'reader.appearance.font': 'Fonte',
   'reader.appearance.fontBook': 'Serifa de livro',
   'reader.appearance.fontSans': 'Sans moderna',

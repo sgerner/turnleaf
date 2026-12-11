@@ -114,6 +114,7 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
   'app.error.databaseResetFailed':
     '无法重置本地数据。您已下载的 EPUB 文件仍保留在原位；请重试或重新安装应用。',
+  'app.error.viewLoadFailed': 'Turnleaf 无法加载此页面。请重试或重新加载应用。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '书籍',
@@ -675,6 +676,11 @@ export const zhHans: PartialMessages = {
   'reader.appearance.title': '阅读外观',
   'reader.appearance.closeAriaLabel': '关闭阅读外观',
   'reader.appearance.colorModeAriaLabel': '阅读色彩模式',
+  'reader.appearance.screenDimming': '屏幕调暗',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': '重置',
+  'reader.appearance.resetDimmingAriaLabel': '重置屏幕调暗',
+  'reader.appearance.screenDimmingHint': '在所有设备上调暗页面遮罩层',
   'reader.appearance.font': '字体',
   'reader.appearance.fontBook': '书籍衬线',
   'reader.appearance.fontSans': '现代无衬线',
