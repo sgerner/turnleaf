@@ -52,6 +52,16 @@ import {
   type ReaderSearchResult,
   type ReaderSearchStepDirection,
 } from './search';
+import {
+  cloneFootnoteTargetIntoBody,
+  extractFootnoteLabel,
+  finalizeFootnoteFragment,
+  isFootnoteRefElement,
+  resolveFootnoteTargetElement,
+  stripFootnoteBacklinks,
+  type FootnoteAnchorRect,
+  type ReaderFootnotePopover,
+} from './footnotes';
 import { hasInteractiveReaderFocus } from './interactive-focus';
 import {
   parseCfiSpineIndex,
@@ -74,6 +84,7 @@ import {
 } from './toc';
 
 export type { TocItem } from './toc';
+export type { FootnoteAnchorRect, ReaderFootnotePopover } from './footnotes';
 
 export type ReaderDirection = 'ltr' | 'rtl';
 
@@ -442,6 +453,7 @@ type EpubCfiRuntimeConstructor = new (cfi?: string) => EpubCfiRuntime;
 
 const TURNLEAF_STYLE_ID = 'epubjs-inserted-css-turnleaf';
 const TURNLEAF_EXCLUDED_FONT_STYLE_ID = 'epubjs-inserted-css-turnleaf-excluded-fonts';
+const EXCLUDED_FONT_BUCKET_ATTR = 'data-turnleaf-excluded-font';
 const MAX_RESIZE_DISPLAY_ATTEMPTS = 4;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -795,26 +807,24 @@ const PUBLISHER_EXCLUDED_FONT_SUBTREE_EXCLUSIONS = PUBLISHER_EXCLUDED_FONT_SUBTR
   (tag) => `:not(${tag}):not(${tag} *)`,
 ).join('');
 
-function buildBodyElementPathSelector(element: Element, body: Element): string | null {
-  const steps: string[] = [];
-  let current: Element | null = element;
-  while (current && current !== body) {
-    const parent: Element | null = current.parentElement;
-    if (!parent) return null;
-    let index = 1;
-    for (
-      let sibling = current.previousElementSibling;
-      sibling;
-      sibling = sibling.previousElementSibling
-    ) {
-      index += 1;
-    }
-    steps.push(`*:nth-child(${index})`);
-    current = parent;
+function nodeAffectsExcludedPublisherFonts(node: Node): boolean {
+  if (nodeContainsAuthorStyleOrLink(node)) return true;
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const element = node as Element;
+  if (element.localName.toLowerCase() === 'body') return true;
+  if (
+    typeof element.matches === 'function' &&
+    element.matches(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR)
+  ) {
+    return true;
   }
-  if (current !== body || steps.length === 0) return null;
-  steps.reverse();
-  return `:where(body > ${steps.join(' > ')})`;
+  if (
+    typeof element.querySelector === 'function' &&
+    element.querySelector(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR) !== null
+  ) {
+    return true;
+  }
+  return false;
 }
 
 const PROSE_FONT_TARGET_TAGS = [
@@ -885,8 +895,9 @@ const PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELEC
 const UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR = `${PROSE_FONT_OVERRIDE_ROOT_SELECTOR} body :is(${PROSE_FONT_TARGET_TAGS.join(', ')}, ${HEADING_FONT_SUBTREE_TAGS.join(', ')})${TECHNICAL_FONT_SUBTREE_EXCLUSIONS}`;
 
 interface ExcludedPublisherFontCacheEntry {
-  family: string;
   styleSignature: number;
+  domVersion: number;
+  sanitized: boolean;
   css: string;
 }
 
@@ -7503,6 +7514,8 @@ export class ReaderSession {
     Document,
     ExcludedPublisherFontCacheEntry
   >();
+  private readonly excludedPublisherFontDomVersions = new WeakMap<Document, number>();
+  private readonly excludedPublisherFontElements = new WeakMap<Document, Set<Element>>();
   private readonly excludedPublisherFontObservers = new Map<Document, MutationObserver>();
   private readonly excludedPublisherFontDocs = new Set<Document>();
   private readonly pendingExcludedFontLinks = new WeakSet<Element>();
@@ -7510,9 +7523,13 @@ export class ReaderSession {
   private pointerGesture: { startX: number; startY: number; moved: boolean } | null = null;
   private lastContentScrollAt = 0;
   private illustrationGeneration = 0;
+  private footnoteGeneration = 0;
+  private nextFootnotePopoverId = 0;
   private readonly handledIllustrationEvents = new WeakSet<Event>();
   private onIllustration:
     ((illustration: ReaderIllustration, opener: FocusableTarget | null) => void) | null = null;
+  private onFootnotePopover:
+    ((popover: ReaderFootnotePopover | null, opener: FocusableTarget | null) => void) | null = null;
 
   private onLocation:
     | ((
@@ -7535,6 +7552,8 @@ export class ReaderSession {
       this.lockedScrollTop = container.scrollTop;
       if (!this.isProgrammaticScrollAllowed()) {
         this.userScrolledSinceRelocation = true;
+        this.footnoteGeneration += 1;
+        this.onFootnotePopover?.(null, null);
       }
       return;
     }
@@ -7879,11 +7898,16 @@ export class ReaderSession {
     onKeyboardNavigation?: (event: KeyboardEvent) => void,
     onIllustration?: (illustration: ReaderIllustration, opener: FocusableTarget | null) => void,
     onContentFocusChange?: () => void,
+    onFootnotePopover?: (
+      popover: ReaderFootnotePopover | null,
+      opener: FocusableTarget | null,
+    ) => void,
   ): Promise<boolean> {
     try {
       this.assertSpineSanitizerReady();
       if (this.destroyed) return false;
       this.onIllustration = onIllustration ?? null;
+      this.onFootnotePopover = onFootnotePopover ?? null;
       this.viewportTarget = target;
       this.tapBoundsTarget = target.closest<HTMLElement>('.reader-shell') ?? target;
       this.appearance = appearance;
@@ -11001,9 +11025,11 @@ export class ReaderSession {
     this.resolveDestroyed?.();
     this.fontGeneration += 1;
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     this.pointerGesture = null;
     this.lastContentScrollAt = 0;
     this.onIllustration = null;
+    this.onFootnotePopover = null;
     this.layoutGeneration = 0;
     if (this.tapBoundsTarget && this.viewportClick) {
       this.tapBoundsTarget.removeEventListener('click', this.viewportClick);
@@ -12507,6 +12533,7 @@ export class ReaderSession {
   }
 
   private syncPublisherStyles(document: Document, enabled: boolean): void {
+    let authorStylesOrFontInlineChanged = false;
     this.runInternalLightSurfaceWrite(document, () => {
       document.querySelectorAll<HTMLElement>('style, link').forEach((node) => {
         const isAuthorStyle =
@@ -12514,16 +12541,31 @@ export class ReaderSession {
             ? !node.id.startsWith(EPUBJS_THEME_STYLE_PREFIX) && !node.hasAttribute(FONT_STYLE_ATTR)
             : isStylesheetLink(node);
         if (!isAuthorStyle) return;
-        (node as HTMLStyleElement | HTMLLinkElement).disabled = !enabled;
+        const styleNode = node as HTMLStyleElement | HTMLLinkElement;
+        const nextDisabled = !enabled;
+        if (styleNode.disabled !== nextDisabled) {
+          styleNode.disabled = nextDisabled;
+          authorStylesOrFontInlineChanged = true;
+        }
         if (!enabled) {
           if (!this.authorStyleMedia.has(node)) {
             this.authorStyleMedia.set(node, node.getAttribute('media'));
           }
-          node.setAttribute('media', 'not all');
+          if (node.getAttribute('media') !== 'not all') {
+            node.setAttribute('media', 'not all');
+            authorStylesOrFontInlineChanged = true;
+          }
         } else if (this.authorStyleMedia.has(node)) {
           const previousMedia = this.authorStyleMedia.get(node) ?? null;
-          if (previousMedia === null) node.removeAttribute('media');
-          else node.setAttribute('media', previousMedia);
+          if (previousMedia === null) {
+            if (node.hasAttribute('media')) {
+              node.removeAttribute('media');
+              authorStylesOrFontInlineChanged = true;
+            }
+          } else if (node.getAttribute('media') !== previousMedia) {
+            node.setAttribute('media', previousMedia);
+            authorStylesOrFontInlineChanged = true;
+          }
           this.authorStyleMedia.delete(node);
         }
       });
@@ -12532,20 +12574,29 @@ export class ReaderSession {
         if (!enabled) {
           const inlineStyle = element.getAttribute('style');
           if (inlineStyle !== null) {
+            const prevFontFamily = element.style?.fontFamily ?? '';
             this.authorInlineStyles.set(element, inlineStyle);
             element.removeAttribute('style');
+            if (prevFontFamily !== '') {
+              authorStylesOrFontInlineChanged = true;
+            }
           }
         } else if (!element.hasAttribute('style')) {
           const savedStyle = this.authorInlineStyles.get(element);
           if (savedStyle !== undefined) {
             element.setAttribute('style', savedStyle);
             this.authorInlineStyles.delete(element);
+            if ((element.style?.fontFamily ?? '') !== '') {
+              authorStylesOrFontInlineChanged = true;
+            }
           }
         }
       });
     });
 
-    this.excludedPublisherFontCssCache.delete(document);
+    if (authorStylesOrFontInlineChanged) {
+      this.excludedPublisherFontCssCache.delete(document);
+    }
     const cached = this.sectionTextNodeCache.get(document);
     if (cached) {
       cached.styleRevision += 1;
@@ -12981,7 +13032,7 @@ export class ReaderSession {
             const target = record.target as Element;
             const attr = record.attributeName?.toLowerCase() ?? '';
             if (isInternalReaderStyleElement(target)) continue;
-            if (attr === SAVED_TABINDEX_ATTR) continue;
+            if (attr === SAVED_TABINDEX_ATTR || attr === EXCLUDED_FONT_BUCKET_ATTR) continue;
             if (
               attr === 'tabindex' &&
               this.syncingColumnLinksDepth > 0 &&
@@ -13095,18 +13146,27 @@ export class ReaderSession {
 
   private restoreLightPublisherSurfaces(document: Document | null | undefined): void {
     if (!document) return;
-    this.excludedPublisherFontCssCache.delete(document);
     this.lightSurfaceStates.get(document)?.drainMutations?.();
     this.clearLightPublisherSurfaceState(document);
     const savedStyles = this.savedLightInlineStyles.get(document);
     if (!savedStyles) return;
     this.savedLightInlineStyles.delete(document);
+    let fontInlineStyleChanged = false;
     this.runInternalLightSurfaceWrite(document, () => {
       for (const [element, style] of savedStyles) {
+        const styled = element as Element & { style?: CSSStyleDeclaration };
+        const prevFontFamily = styled.style?.fontFamily ?? '';
         if (style === null) element.removeAttribute('style');
         else element.setAttribute('style', style);
+        const nextFontFamily = styled.style?.fontFamily ?? '';
+        if (prevFontFamily !== nextFontFamily) {
+          fontInlineStyleChanged = true;
+        }
       }
     });
+    if (fontInlineStyleChanged) {
+      this.excludedPublisherFontCssCache.delete(document);
+    }
   }
 
   private syncLightPublisherSurfaces(document: Document, palette: ResolvedReaderPalette): void {
@@ -13668,6 +13728,8 @@ export class ReaderSession {
     };
     const handleContentScroll = () => {
       this.lastContentScrollAt = Date.now();
+      this.footnoteGeneration += 1;
+      this.onFootnotePopover?.(null, null);
       if (!this.trackedContents.has(contents) || this.hardeningContents.has(contents)) return;
       const state = this.contentLinkStates.get(contents);
       if (state) {
@@ -17259,6 +17321,7 @@ export class ReaderSession {
     this.lastRestoreGeneration = this.locationGeneration;
     this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
@@ -17274,6 +17337,7 @@ export class ReaderSession {
     this.locationGeneration += 1;
     this.reflowAnchorCfi = null;
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
@@ -17290,6 +17354,7 @@ export class ReaderSession {
   ): PendingNavigationOperation {
     this.cancelPendingSelections();
     this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
     while (
       this.pendingNavigations.length > 0 &&
       this.pendingNavigations[0]!.completed &&
@@ -17416,6 +17481,299 @@ export class ReaderSession {
     };
   }
 
+  private computeLinkAnchorRect(
+    link: Element,
+    contents: Contents | undefined,
+  ): FootnoteAnchorRect | null {
+    const shell = this.tapBoundsTarget ?? this.viewportTarget;
+    if (!shell || typeof shell.getBoundingClientRect !== 'function') return null;
+    const shellRect = shell.getBoundingClientRect();
+
+    let linkRect: DOMRect | null = null;
+    if (typeof link.getBoundingClientRect === 'function') {
+      const candidate = link.getBoundingClientRect();
+      if (candidate.width > 0 || candidate.height > 0) {
+        linkRect = candidate;
+      }
+    }
+    if (!linkRect && typeof link.getClientRects === 'function') {
+      for (const rect of [...link.getClientRects()]) {
+        if (rect.width > 0 || rect.height > 0) {
+          linkRect = rect;
+          break;
+        }
+      }
+    }
+    if (!linkRect) return null;
+
+    const frame = contents?.window?.frameElement as HTMLElement | null | undefined;
+    let frameLeft = shellRect.left;
+    let frameTop = shellRect.top;
+    if (frame && typeof frame.getBoundingClientRect === 'function') {
+      const frameRect = frame.getBoundingClientRect();
+      frameLeft = frameRect.left;
+      frameTop = frameRect.top;
+      const container = (contents ? this.bindEpubContainer(contents) : null) ?? this.epubContainer;
+      if (container && typeof container.getBoundingClientRect === 'function') {
+        const containerRect = container.getBoundingClientRect();
+        const rawLeft = frameRect.left - containerRect.left;
+        const rawTop = frameRect.top - containerRect.top;
+        if (
+          container.scrollLeft !== 0 &&
+          Math.abs(rawLeft - (frame.offsetLeft || 0)) < VIEWPORT_RECT_EPSILON
+        ) {
+          frameLeft = containerRect.left + (frame.offsetLeft || 0) - container.scrollLeft;
+        }
+        if (
+          container.scrollTop !== 0 &&
+          Math.abs(rawTop - (frame.offsetTop || 0)) < VIEWPORT_RECT_EPSILON
+        ) {
+          frameTop = containerRect.top + (frame.offsetTop || 0) - container.scrollTop;
+        }
+      }
+    }
+
+    const left = frameLeft + linkRect.left - shellRect.left;
+    const top = frameTop + linkRect.top - shellRect.top;
+    const width = Math.max(0, linkRect.width);
+    const height = Math.max(0, linkRect.height);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    return {
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+    };
+  }
+
+  private async extractSanitizedFootnoteHtml(
+    targetElement: Element,
+    options: {
+      sourceLinkId?: string | undefined;
+      sourceSectionHref?: string | undefined;
+      targetSectionHref?: string | undefined;
+    },
+  ): Promise<{ html: string; text: string } | null> {
+    if (typeof document === 'undefined' || !document.implementation?.createHTMLDocument) {
+      return null;
+    }
+    const scratchDoc = document.implementation.createHTMLDocument('');
+    cloneFootnoteTargetIntoBody(targetElement, scratchDoc);
+    stripFootnoteBacklinks(scratchDoc.body, options);
+
+    const book = this.book as unknown as EpubBookLike;
+    const resources = book.resources;
+    const manifestAssets =
+      book.archived && resources
+        ? buildManifestAssetLookup(resources, resources.settings?.resolver)
+        : null;
+    const archiveSectionUrl =
+      manifestAssets && options.targetSectionHref
+        ? resolveArchiveUrl(options.targetSectionHref, '/')
+        : null;
+
+    await sanitizeEpubDocument(scratchDoc, this.stylesheetCache, undefined, {
+      fallbackLanguage: resolveBookPrimaryLanguage(book),
+      ...(manifestAssets && archiveSectionUrl
+        ? {
+            resolveAssetUrl: (reference: string) => {
+              const assetUrl = resolveArchiveUrl(reference, archiveSectionUrl.pathname);
+              return assetUrl ? manifestAssets.lookup(assetUrl.pathname) : undefined;
+            },
+          }
+        : {}),
+    });
+
+    return finalizeFootnoteFragment(scratchDoc.body, (value, kind) =>
+      isSafeEpubReference(value, kind, scratchDoc.baseURI),
+    );
+  }
+
+  private proceedWithLinkNavigation(
+    details: {
+      originCfi: string;
+      originHref: string;
+      linkId: string;
+      linkCfi: string | null;
+      linkHref: string;
+      resolvedTarget: string;
+      targetSectionHref: string;
+      targetFragment: { decoded: string; raw: string } | null;
+    },
+    driveDisplay: boolean,
+  ): void {
+    if (this.destroyed) return;
+    this.cancelPendingSelections();
+    this.locationGeneration += 1;
+    this.illustrationGeneration += 1;
+    this.footnoteGeneration += 1;
+    this.reflowAnchorCfi = null;
+    this.activeJump = null;
+    this.pendingJumpOperation = null;
+    this.settledJumpLocation = null;
+    this.clearPendingUserNavigation(true);
+    if (driveDisplay) {
+      this.flushPendingViewportResize();
+    }
+    this.nextLinkOperationId += 1;
+    const operation: PendingLinkOperation = {
+      id: this.nextLinkOperationId,
+      generation: this.locationGeneration,
+      startCfi: details.originCfi,
+      destinationHref: details.linkHref,
+      resolvedTarget: details.resolvedTarget,
+      targetSectionHref: details.targetSectionHref,
+      targetFragment: details.targetFragment,
+      returnTarget: {
+        cfi: details.originCfi,
+        href: details.originHref,
+        ...(details.linkId ? { linkId: details.linkId } : {}),
+        ...(details.linkCfi ? { linkCfi: details.linkCfi } : {}),
+        ...(details.linkHref ? { linkHref: details.linkHref } : {}),
+      },
+      displayControlled: driveDisplay,
+      activeAttemptId: 1,
+      startedAttemptId: 0,
+      invokingAttemptId: 0,
+      settledAttemptId: 0,
+    };
+    this.pendingLinkOperation = operation;
+    if (driveDisplay) {
+      void this.executeLinkNavigation(operation, operation.activeAttemptId);
+    }
+  }
+
+  private async tryOpenFootnotePopover(
+    link: Element,
+    contents: Contents | undefined,
+    details: {
+      originCfi: string;
+      originHref: string;
+      linkId: string;
+      linkCfi: string | null;
+      linkHref: string;
+      resolvedTarget: string;
+      targetSectionHref: string;
+      targetFragment: { decoded: string; raw: string };
+    },
+    driveDisplay: boolean,
+    generation: number,
+  ): Promise<void> {
+    const fallbackToNavigation = () => {
+      if (this.destroyed || this.footnoteGeneration !== generation) return;
+      this.proceedWithLinkNavigation(details, driveDisplay);
+    };
+
+    const callback = this.onFootnotePopover;
+    if (!callback) {
+      fallbackToNavigation();
+      return;
+    }
+
+    const refHasSemantic = isFootnoteRefElement(link);
+    const sourceSectionHref = this.sectionHrefForContents(contents) ?? details.originHref;
+    const isSameSection =
+      Boolean(contents?.document) &&
+      this.canonicalizeLocationHref(sourceSectionHref) ===
+        this.canonicalizeLocationHref(details.targetSectionHref);
+
+    const anchor = this.computeLinkAnchorRect(link, contents);
+    if (!anchor) {
+      fallbackToNavigation();
+      return;
+    }
+
+    let extracted: { html: string; text: string } | null = null;
+    if (isSameSection && contents?.document) {
+      const fragmentEl = findFragmentElement(contents.document, details.targetFragment);
+      const targetEl = fragmentEl ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic) : null;
+      if (!targetEl) {
+        fallbackToNavigation();
+        return;
+      }
+      try {
+        extracted = await this.extractSanitizedFootnoteHtml(targetEl, {
+          sourceLinkId: details.linkId || undefined,
+          sourceSectionHref,
+          targetSectionHref: details.targetSectionHref,
+        });
+      } catch {
+        // Fall through to navigation fallback when sanitization fails.
+      }
+    } else {
+      const targetSection = this.findSpineSectionByHref(details.targetSectionHref);
+      if (!targetSection) {
+        fallbackToNavigation();
+        return;
+      }
+      const wasLoaded = Boolean(targetSection.contents || targetSection.document);
+      try {
+        if (!targetSection.document) {
+          if (typeof targetSection.load !== 'function' || typeof this.book.load !== 'function') {
+            fallbackToNavigation();
+            return;
+          }
+          const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+          await targetSection.load(request);
+        }
+        if (this.destroyed || this.footnoteGeneration !== generation) return;
+        const targetDoc = targetSection.document;
+        const fragmentEl = targetDoc
+          ? findFragmentElement(targetDoc, details.targetFragment)
+          : null;
+        const targetEl = fragmentEl
+          ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic)
+          : null;
+        if (!targetEl) {
+          fallbackToNavigation();
+          return;
+        }
+        extracted = await this.extractSanitizedFootnoteHtml(targetEl, {
+          sourceLinkId: details.linkId || undefined,
+          sourceSectionHref,
+          targetSectionHref: details.targetSectionHref,
+        });
+      } catch {
+        // Fall through to navigation fallback when cross-section load or sanitization fails.
+      } finally {
+        this.unloadTemporarySection(targetSection, wasLoaded);
+      }
+    }
+
+    if (this.destroyed || this.footnoteGeneration !== generation) return;
+    if (!extracted) {
+      fallbackToNavigation();
+      return;
+    }
+
+    this.nextFootnotePopoverId += 1;
+    const opener =
+      typeof (link as HTMLElement).focus === 'function' ? (link as FocusableTarget) : null;
+    const popover: ReaderFootnotePopover = {
+      id: this.nextFootnotePopoverId,
+      html: extracted.html,
+      label: extractFootnoteLabel(link),
+      anchor,
+      jump: () => {
+        if (this.destroyed) return;
+        this.proceedWithLinkNavigation(details, true);
+      },
+    };
+    this.onFootnotePopover?.(popover, opener);
+  }
+
+  private findSpineSectionByHref(targetSectionHref: string): SpineSection | null {
+    const canonicalTarget = this.canonicalizeLocationHref(targetSectionHref);
+    for (const section of this.getSpine().sections) {
+      if (this.canonicalizeLocationHref(section.href) === canonicalTarget) {
+        return section;
+      }
+    }
+    return null;
+  }
+
   private activateContentLink(
     link: Element,
     contents: Contents | undefined,
@@ -17449,44 +17807,65 @@ export class ReaderSession {
     const linkId = link.getAttribute('id')?.trim() ?? '';
     const { resolvedTarget, targetSectionHref } = this.resolveLinkDisplayTarget(linkHref, contents);
     const targetFragment = extractFragmentParts(linkHref) ?? extractFragmentParts(resolvedTarget);
-
-    this.cancelPendingSelections();
-    this.locationGeneration += 1;
-    this.illustrationGeneration += 1;
-    this.reflowAnchorCfi = null;
-    this.activeJump = null;
-    this.pendingJumpOperation = null;
-    this.settledJumpLocation = null;
-    this.clearPendingUserNavigation(true);
-    if (driveDisplay) {
-      this.flushPendingViewportResize();
-    }
-    this.nextLinkOperationId += 1;
-    const operation: PendingLinkOperation = {
-      id: this.nextLinkOperationId,
-      generation: this.locationGeneration,
-      startCfi: originCfi,
-      destinationHref: linkHref,
+    const details = {
+      originCfi,
+      originHref,
+      linkId,
+      linkCfi,
+      linkHref,
       resolvedTarget,
       targetSectionHref,
       targetFragment,
-      returnTarget: {
-        cfi: originCfi,
-        href: originHref,
-        ...(linkId ? { linkId } : {}),
-        ...(linkCfi ? { linkCfi } : {}),
-        ...(linkHref ? { linkHref } : {}),
-      },
-      displayControlled: driveDisplay,
-      activeAttemptId: 1,
-      startedAttemptId: 0,
-      invokingAttemptId: 0,
-      settledAttemptId: 0,
     };
-    this.pendingLinkOperation = operation;
-    if (driveDisplay) {
-      void this.executeLinkNavigation(operation, operation.activeAttemptId);
+
+    if (this.onFootnotePopover && targetFragment) {
+      const refHasSemantic = isFootnoteRefElement(link);
+      const sourceSectionHref = contentSectionHref ?? originHref;
+      const isSameSection =
+        Boolean(contents?.document) &&
+        this.canonicalizeLocationHref(sourceSectionHref) ===
+          this.canonicalizeLocationHref(targetSectionHref);
+
+      if (isSameSection && contents?.document) {
+        const fragmentEl = findFragmentElement(contents.document, targetFragment);
+        const targetEl = fragmentEl
+          ? resolveFootnoteTargetElement(fragmentEl, refHasSemantic)
+          : null;
+        if (targetEl) {
+          this.footnoteGeneration += 1;
+          void this.tryOpenFootnotePopover(
+            link,
+            contents,
+            { ...details, targetFragment },
+            driveDisplay,
+            this.footnoteGeneration,
+          );
+          return;
+        }
+        this.proceedWithLinkNavigation(details, driveDisplay);
+        return;
+      }
+
+      const targetSection = this.findSpineSectionByHref(targetSectionHref);
+      const canInspectCrossSection = Boolean(
+        targetSection &&
+        (targetSection.document ||
+          (typeof targetSection.load === 'function' && typeof this.book.load === 'function')),
+      );
+      if (canInspectCrossSection) {
+        this.footnoteGeneration += 1;
+        void this.tryOpenFootnotePopover(
+          link,
+          contents,
+          { ...details, targetFragment },
+          driveDisplay,
+          this.footnoteGeneration,
+        );
+        return;
+      }
     }
+
+    this.proceedWithLinkNavigation(details, driveDisplay);
   }
 
   private async executeLinkNavigation(
@@ -19283,6 +19662,9 @@ export class ReaderSession {
 
   private applyThemeCssToDocument(document: Document | null | undefined, css: string): void {
     if (!document) return;
+    if (!this.findHeadStyleById(document, TURNLEAF_STYLE_ID)) {
+      this.primeExcludedPublisherFontBaseline(document);
+    }
     this.runInternalLightSurfaceWrite(document, () => {
       const head =
         document.head ??
@@ -19327,6 +19709,43 @@ export class ReaderSession {
     return null;
   }
 
+  private bumpExcludedPublisherFontDomVersion(document: Document): void {
+    const current = this.excludedPublisherFontDomVersions.get(document) ?? 0;
+    this.excludedPublisherFontDomVersions.set(document, current + 1);
+  }
+
+  private primeExcludedPublisherFontBaseline(document: Document | null | undefined): void {
+    if (!document) return;
+    const appearance = this.appearance ?? defaultAppearance;
+    if (!appearance.publisherStyles) return;
+    const family = getReaderFontStack(
+      appearance.fontFamily,
+      this.resolveEffectiveLanguage(document),
+    );
+    if (!family) return;
+    const styleSignature = computeAuthorStyleSignature(document);
+    const domVersion = this.excludedPublisherFontDomVersions.get(document) ?? 0;
+    const sanitized = this.sanitizedDocuments.has(document);
+    const cachedEntry = this.excludedPublisherFontCssCache.get(document);
+    if (
+      cachedEntry !== undefined &&
+      cachedEntry.styleSignature === styleSignature &&
+      cachedEntry.domVersion === domVersion &&
+      cachedEntry.sanitized === sanitized
+    ) {
+      return;
+    }
+    const resolved = this.resolveExcludedPublisherFontCss(document);
+    if (resolved === null) return;
+    this.excludedPublisherFontCssCache.set(document, {
+      styleSignature,
+      domVersion,
+      sanitized,
+      css: resolved,
+    });
+    this.excludedPublisherFontDocs.add(document);
+  }
+
   private clearExcludedPublisherFontStyles(
     document: Document | null | undefined,
     invalidateCache = true,
@@ -19338,10 +19757,20 @@ export class ReaderSession {
       this.excludedPublisherFontObservers.delete(document);
     }
     const existing = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID);
-    if (existing) {
+    const trackedElements = this.excludedPublisherFontElements.get(document);
+    const hasTagged = trackedElements !== undefined && trackedElements.size > 0;
+    if (existing || hasTagged) {
       this.runInternalLightSurfaceWrite(document, () => {
-        existing.remove();
+        if (trackedElements) {
+          for (const element of trackedElements) {
+            element.removeAttribute(EXCLUDED_FONT_BUCKET_ATTR);
+          }
+        }
+        existing?.remove();
       });
+    }
+    this.excludedPublisherFontElements.delete(document);
+    if (existing) {
       const cached = this.sectionTextNodeCache.get(document);
       if (cached) {
         cached.styleRevision += 1;
@@ -19361,7 +19790,6 @@ export class ReaderSession {
       return null;
     }
     const candidates = body.querySelectorAll(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR);
-    if (candidates.length === 0) return '';
     const roots: Element[] = [];
     for (const candidate of candidates) {
       if (candidate.parentElement?.closest(PUBLISHER_EXCLUDED_FONT_ROOT_SELECTOR)) continue;
@@ -19376,54 +19804,121 @@ export class ReaderSession {
         roots.push(candidate);
       }
     }
-    if (roots.length === 0) return '';
+    if (roots.length === 0) {
+      const previousTagged = this.excludedPublisherFontElements.get(document);
+      if (previousTagged && previousTagged.size > 0) {
+        this.runInternalLightSurfaceWrite(document, () => {
+          for (const prev of previousTagged) {
+            prev.removeAttribute(EXCLUDED_FONT_BUCKET_ATTR);
+          }
+        });
+        this.excludedPublisherFontElements.delete(document);
+      }
+      return '';
+    }
 
     const themeStyle = this.findHeadStyleById(document, TURNLEAF_STYLE_ID) as
       (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
     const excludedStyle = this.findHeadStyleById(document, TURNLEAF_EXCLUDED_FONT_STYLE_ID) as
       (Element & { disabled?: boolean; sheet?: CSSStyleSheet | null }) | null;
+    const themeEnabled = Boolean(themeStyle && !themeStyle.disabled && !themeStyle.sheet?.disabled);
+    const excludedEnabled = Boolean(
+      excludedStyle && !excludedStyle.disabled && !excludedStyle.sheet?.disabled,
+    );
 
-    const { baselineFonts, overriddenFonts } = this.runInternalLightSurfaceWrite(document, () => {
-      const prevThemeDisabled = Boolean(themeStyle?.disabled || themeStyle?.sheet?.disabled);
-      const prevExcludedDisabled = Boolean(
-        excludedStyle?.disabled || excludedStyle?.sheet?.disabled,
-      );
-      try {
-        setStyleElementDisabled(themeStyle, true);
-        setStyleElementDisabled(excludedStyle, true);
-        const baseline = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
-
-        setStyleElementDisabled(themeStyle, prevThemeDisabled);
-        const overridden = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
-
-        return { baselineFonts: baseline, overriddenFonts: overridden };
-      } finally {
-        setStyleElementDisabled(themeStyle, prevThemeDisabled);
-        setStyleElementDisabled(excludedStyle, prevExcludedDisabled);
-      }
-    });
-
-    const selectorsByFont = new Map<string, string[]>();
-    for (let i = 0; i < roots.length; i += 1) {
-      const baselineFont = baselineFonts[i]!;
-      const overriddenFont = overriddenFonts[i]!;
-      if (!baselineFont || baselineFont === overriddenFont) continue;
-
-      const selector = buildBodyElementPathSelector(roots[i]!, body);
-      if (!selector) continue;
-      const safeDecl = sanitizeCss(`font-family: ${baselineFont}`, document.baseURI).trim();
-      if (!safeDecl) continue;
-      const group = selectorsByFont.get(safeDecl) ?? [];
-      group.push(selector);
-      selectorsByFont.set(safeDecl, group);
+    let baselineFonts: string[];
+    if (!themeEnabled && !excludedEnabled) {
+      baselineFonts = roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+    } else {
+      baselineFonts = this.runInternalLightSurfaceWrite(document, () => {
+        const prevThemeDisabled = Boolean(themeStyle?.disabled || themeStyle?.sheet?.disabled);
+        const prevExcludedDisabled = Boolean(
+          excludedStyle?.disabled || excludedStyle?.sheet?.disabled,
+        );
+        try {
+          if (themeEnabled) setStyleElementDisabled(themeStyle, true);
+          if (excludedEnabled) setStyleElementDisabled(excludedStyle, true);
+          return roots.map((root) => win.getComputedStyle(root).fontFamily.trim());
+        } finally {
+          if (themeEnabled) setStyleElementDisabled(themeStyle, prevThemeDisabled);
+          if (excludedEnabled) setStyleElementDisabled(excludedStyle, prevExcludedDisabled);
+        }
+      });
     }
 
-    if (selectorsByFont.size === 0) return '';
+    const bucketByRawFont = new Map<string, string | null>();
+    const bucketBySafeDecl = new Map<string, string>();
+    const nextBuckets = new Map<Element, string>();
     const rules: string[] = [];
-    for (const [safeDecl, selectors] of selectorsByFont) {
-      const normalizedDecl = safeDecl.endsWith(';') ? safeDecl : `${safeDecl};`;
-      rules.push(`${selectors.join(', ')} { ${normalizedDecl} }`);
+
+    for (let i = 0; i < roots.length; i += 1) {
+      const baselineFont = baselineFonts[i];
+      if (!baselineFont) continue;
+
+      let bucketId = bucketByRawFont.get(baselineFont);
+      if (bucketId === undefined) {
+        const safeDecl = sanitizeCss(`font-family: ${baselineFont}`, document.baseURI).trim();
+        if (!safeDecl) {
+          bucketByRawFont.set(baselineFont, null);
+          continue;
+        }
+        const normalizedDecl = safeDecl.endsWith(';') ? safeDecl : `${safeDecl};`;
+        const existingBucket = bucketBySafeDecl.get(normalizedDecl);
+        if (existingBucket !== undefined) {
+          bucketId = existingBucket;
+        } else {
+          bucketId = String(rules.length);
+          bucketBySafeDecl.set(normalizedDecl, bucketId);
+          rules.push(`:where([${EXCLUDED_FONT_BUCKET_ATTR}="${bucketId}"]) { ${normalizedDecl} }`);
+        }
+        bucketByRawFont.set(baselineFont, bucketId);
+      }
+
+      if (bucketId !== null) {
+        nextBuckets.set(roots[i]!, bucketId);
+      }
     }
+
+    const previousTagged = this.excludedPublisherFontElements.get(document);
+    let hasAttrWrites = false;
+    if (previousTagged) {
+      for (const prev of previousTagged) {
+        if (!nextBuckets.has(prev)) {
+          hasAttrWrites = true;
+          break;
+        }
+      }
+    }
+    if (!hasAttrWrites) {
+      for (const [element, bucket] of nextBuckets) {
+        if (element.getAttribute(EXCLUDED_FONT_BUCKET_ATTR) !== bucket) {
+          hasAttrWrites = true;
+          break;
+        }
+      }
+    }
+    if (hasAttrWrites) {
+      this.runInternalLightSurfaceWrite(document, () => {
+        if (previousTagged) {
+          for (const prev of previousTagged) {
+            if (!nextBuckets.has(prev)) {
+              prev.removeAttribute(EXCLUDED_FONT_BUCKET_ATTR);
+            }
+          }
+        }
+        for (const [element, bucket] of nextBuckets) {
+          if (element.getAttribute(EXCLUDED_FONT_BUCKET_ATTR) !== bucket) {
+            element.setAttribute(EXCLUDED_FONT_BUCKET_ATTR, bucket);
+          }
+        }
+      });
+    }
+    if (nextBuckets.size > 0) {
+      this.excludedPublisherFontElements.set(document, new Set(nextBuckets.keys()));
+    } else {
+      this.excludedPublisherFontElements.delete(document);
+    }
+
     return rules.join('\n');
   }
 
@@ -19446,15 +19941,32 @@ export class ReaderSession {
     ) {
       const observer = new MutationObserver((records) => {
         if (this.destroyed) return;
-        const body = document.body;
-        const bodyStructureChanged = records.some(
-          (record) =>
-            record.type === 'childList' &&
-            (record.target === document.documentElement ||
-              record.target === body ||
-              Boolean(body?.contains(record.target))),
-        );
-        if (!bodyStructureChanged) return;
+        let relevantChange = false;
+        for (const record of records) {
+          if (record.type !== 'childList') continue;
+          const target = record.target;
+          if (isInternalReaderStyleElement(target)) continue;
+          if (isAuthorStyleOrLinkElement(target)) {
+            relevantChange = true;
+            break;
+          }
+          for (const node of record.addedNodes) {
+            if (nodeAffectsExcludedPublisherFonts(node)) {
+              relevantChange = true;
+              break;
+            }
+          }
+          if (relevantChange) break;
+          for (const node of record.removedNodes) {
+            if (nodeAffectsExcludedPublisherFonts(node)) {
+              relevantChange = true;
+              break;
+            }
+          }
+          if (relevantChange) break;
+        }
+        if (!relevantChange) return;
+        this.bumpExcludedPublisherFontDomVersion(document);
         this.excludedPublisherFontCssCache.delete(document);
         const currentAppearance = this.appearance ?? defaultAppearance;
         if (
@@ -19493,12 +20005,15 @@ export class ReaderSession {
     }
 
     const styleSignature = computeAuthorStyleSignature(document);
+    const domVersion = this.excludedPublisherFontDomVersions.get(document) ?? 0;
+    const sanitized = this.sanitizedDocuments.has(document);
     const cachedEntry = this.excludedPublisherFontCssCache.get(document);
     let excludedCss: string;
     if (
       cachedEntry !== undefined &&
-      cachedEntry.family === family &&
-      cachedEntry.styleSignature === styleSignature
+      cachedEntry.styleSignature === styleSignature &&
+      cachedEntry.domVersion === domVersion &&
+      cachedEntry.sanitized === sanitized
     ) {
       excludedCss = cachedEntry.css;
     } else {
@@ -19506,8 +20021,9 @@ export class ReaderSession {
       if (resolved === null) return;
       excludedCss = resolved;
       this.excludedPublisherFontCssCache.set(document, {
-        family,
         styleSignature,
+        domVersion,
+        sanitized,
         css: excludedCss,
       });
       this.excludedPublisherFontDocs.add(document);

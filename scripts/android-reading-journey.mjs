@@ -3142,11 +3142,14 @@ async function run() {
       await waitFor('sync conflict dialog visible', () =>
         web.evaluate("Boolean(document.querySelector('#sync-conflict-title'))"),
       );
-      await waitFor('resolve sync conflict by continuing from this device', () =>
+      await waitFor('resolve sync conflict by keeping this device position', () =>
         web.evaluate(`(() => {
           const dialog = document.querySelector('#sync-conflict-title')?.closest('[role="dialog"]');
           const button = Array.from(dialog?.querySelectorAll('button') ?? []).find(
-            (candidate) => !candidate.disabled && candidate.textContent?.trim() === 'Continue from this device',
+            (candidate) =>
+              !candidate.disabled &&
+              (candidate.textContent?.trim() === "Keep this device's position" ||
+                candidate.textContent?.trim() === 'Continue from this device'),
           );
           if (!button) return false;
           button.click();
