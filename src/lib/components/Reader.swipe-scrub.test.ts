@@ -290,7 +290,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     ]);
 
     const returnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     )!;
     expect(
       returnBtn
@@ -304,7 +304,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
       'epubcfi(/6/2!/4/2:2)',
       'return',
     );
-    expect(host.querySelector('[aria-label="Return to previous reading location"]')).toBeNull();
+    expect(host.querySelector('[aria-label^="Return to previous reading location"]')).toBeNull();
   });
 
   it('validates and jumps to pages and percentages from both #reader-jump and empty TOC', async () => {
@@ -384,7 +384,9 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     });
     await flushAsync();
     expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(9);
-    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
+    expect(
+      host.querySelector('[aria-label^="Return to previous reading location"]'),
+    ).not.toBeNull();
   });
 
   it('guards jump UI completion across overlapping keyboard scrubs/page jumps, panel dismissal/reopening, and Back navigation', async () => {
@@ -580,7 +582,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     expect(mockState.sessionInstance.next).toHaveBeenCalledOnce();
   });
 
-  it('keeps page-form and scrubber jumps gated on landing and auto-commits on the first page turn', async () => {
+  it('keeps page-form and scrubber jumps gated with Back to visible until the reader turns three pages', async () => {
     await mountReader('book-jump-turn');
     onRelocatedMock.mockClear();
 
@@ -618,21 +620,31 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
     expect(onRelocatedMock).not.toHaveBeenCalled();
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
 
-    flushSync(() => {
-      mockState.emitLocation(
-        {
-          ...mockState.getCurrentLocation(),
-          cfi: 'epubcfi(/6/2!/4/2:9)',
-          pageIndex: 9,
-          percentage: 9 / 20,
-        },
-        'page',
-      );
-    });
-    await flushAsync();
+    const turnTo = async (pageIndex: number) => {
+      flushSync(() => {
+        mockState.emitLocation(
+          {
+            ...mockState.getCurrentLocation(),
+            cfi: `epubcfi(/6/2!/4/2:${pageIndex})`,
+            pageIndex,
+            percentage: pageIndex / 20,
+          },
+          'page',
+        );
+      });
+      await flushAsync();
+    };
 
+    // Browsing a couple of pages at the destination keeps "Back to" and the synced position.
+    await turnTo(10);
+    await turnTo(11);
+    expect(host.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(onRelocatedMock).not.toHaveBeenCalled();
+
+    // Reading on commits the new spot and retires the chip.
+    await turnTo(12);
     expect(host.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(onRelocatedMock.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:9)');
+    expect(onRelocatedMock.mock.calls.at(-1)?.[0].cfi).toBe('epubcfi(/6/2!/4/2:12)');
   });
 
   it('keeps #reader-jump and empty #reader-contents open across keyboard scrubber keys and confirms on Enter, Go to %, Escape, or pointer release', async () => {

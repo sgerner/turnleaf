@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(reader): keep a "Back to N%" chip after jumps until you read on
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs

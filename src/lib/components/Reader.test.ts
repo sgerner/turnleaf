@@ -5926,7 +5926,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     displayMock.mockClear();
 
     target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to previous reading location"]')!
+      .querySelector<HTMLButtonElement>('[aria-label^="Return to previous reading location"]')!
       .click();
     await settle();
 
@@ -7073,7 +7073,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     compareSpy.mockRestore();
   });
 
-  it('auto-commits excursions on turns, search acceptance, jump flushes, and manual sync Stay here', async () => {
+  it('auto-commits excursions after reading on, search acceptance, and manual sync Stay here', async () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
     const relocatedCalls: ReaderLocation[] = [];
@@ -7149,7 +7149,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     sessionHooks.onLocation?.(ch1Loc, 'restore');
     await settle();
 
-    // 1. Explicit jump stays gated on landing, then auto-commits and clears returnStack on 1st page turn
+    // 1. Explicit jump stays gated (with Back to) while browsing 2 pages, then commits on the 3rd
     sessionHooks.onLocation?.(ch2Landing, 'jump');
     await settle();
     expect(relocatedCalls).toEqual([]);
@@ -7157,8 +7157,14 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     sessionHooks.onLocation?.(ch2Turn1, 'page');
     await settle();
+    sessionHooks.onLocation?.({ ...ch2Turn1, cfi: 'epubcfi(/6/4!/4/6)', pageIndex: 2 }, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(relocatedCalls).toEqual([]);
+    sessionHooks.onLocation?.({ ...ch2Turn1, cfi: 'epubcfi(/6/4!/4/8)', pageIndex: 3 }, 'page');
+    await settle();
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Turn1.cfi })]);
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/8)' })]);
 
     // 2. Link excursion stays gated for 2 turns in the same spine, then commits on the 3rd turn
     relocatedCalls.length = 0;
@@ -7203,15 +7209,15 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/10)' })]);
 
-    // 5. flushPendingReaderState flushes active jump landing pages, while leaving link excursions gated
+    // 5. flushPendingReaderState (backgrounding) leaves jump excursions gated, like links
     relocatedCalls.length = 0;
     sessionHooks.onLocation?.(ch1Loc, 'jump');
     await settle();
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
     beforeFlush?.();
     await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(relocatedCalls).toEqual([]);
 
     // 6. Manual Sync -> Stay here during a link excursion clears returnStack and commits local location
     relocatedCalls.length = 0;
@@ -7236,7 +7242,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Landing.cfi })]);
 
     // 7. Same-CFI jump does not create an excursion, and jumping from an already-queued return origin
-    //    keeps returnStack deduplicated while switching activeExcursion to jump for 1st-turn commit
+    //    keeps returnStack deduplicated while switching activeExcursion to jump
     relocatedCalls.length = 0;
     sessionHooks.onLocation?.(ch2Landing, 'jump');
     await settle();
@@ -7247,29 +7253,25 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     sessionHooks.onLocation?.(ch2Landing, 'link');
     await settle();
     expect(
-      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
     ).not.toBeNull();
 
     sessionHooks.onLocation?.(notesLanding, 'jump');
     await settle();
     expect(
-      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
     ).not.toBeNull();
 
     sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/4)', pageIndex: 1 }, 'page');
     await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/4)' })]);
-
-    // 8. Unmounting during an active jump excursion commits the jump landing location
-    relocatedCalls.length = 0;
-    sessionHooks.onLocation?.(ch1Loc, 'jump');
-    await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
+    ).not.toBeNull();
     expect(relocatedCalls).toEqual([]);
 
+    // 8. Unmounting during an active jump excursion keeps the synced position (browsing only)
     await unmount(reader);
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
+    expect(relocatedCalls).toEqual([]);
     target.remove();
   });
 
@@ -7855,7 +7857,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const linkReturnSpans = [
       ...target.querySelectorAll<HTMLElement>('.reader-link-return button > span[dir="ltr"]'),
     ].map((el) => el.textContent?.trim());
-    expect(linkReturnSpans).toEqual(['Return', 'Stay']);
+    expect(linkReturnSpans).toEqual(['Back to 0%', 'Stay']);
 
     // Search dock preserves accessible DOM order while isolating status and button text with dir="ltr"
     target
@@ -8788,7 +8790,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     }
   });
 
-  it('gates scrolled jump excursions by two viewport heights, spine change, or fallback turns while preserving jump flush commit', async () => {
+  it('gates scrolled jump excursions by two viewport heights, spine change, or fallback turns without committing on unmount', async () => {
     vi.useFakeTimers();
     const relocatedCalls: ReaderLocation[] = [];
     getPreferencesMock.mockResolvedValueOnce(
@@ -8948,7 +8950,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       expect(relocatedCalls[3]?.cfi).toBe('epubcfi(/6/8!/4/8/1:0)');
       expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
 
-      // 4. Short scroll after a jump preserves origin 'jump' so unmount flush still commits via commitPendingJumpExcursion
+      // 4. Short scroll after a jump stays a browsing excursion, so unmounting keeps the synced position
       scrollMetricsEnabled = true;
       currentScrollTop = 200;
       sessionHooks.onLocation?.(
@@ -8976,8 +8978,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
       unmount(mounted);
       mounted = null;
-      expect(relocatedCalls).toHaveLength(5);
-      expect(relocatedCalls[4]?.cfi).toBe('epubcfi(/6/10!/4/6/1:0)');
+      expect(relocatedCalls).toHaveLength(4);
     } finally {
       vi.useRealTimers();
     }

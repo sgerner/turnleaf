@@ -142,6 +142,24 @@ describe('reader bookmarks and history', () => {
     expect(parseLocationHistory('')).toEqual([]);
   });
 
+  it('keeps a clamped book percentage on return locations for the Back to label', () => {
+    const stack = pushReturnLocation([], { cfi: 'cfi-1', href: 'ch1.xhtml', percentage: 0.42 });
+    expect(stack).toEqual([{ cfi: 'cfi-1', href: 'ch1.xhtml', percentage: 0.42 }]);
+    expect(
+      parseReturnStack(
+        JSON.stringify([
+          { cfi: 'cfi-2', href: 'ch2.xhtml', percentage: 1.7 },
+          { cfi: 'cfi-3', href: 'ch3.xhtml', percentage: 'half' },
+          { cfi: 'cfi-4', href: 'ch4.xhtml', percentage: Number.NaN },
+        ]),
+      ),
+    ).toEqual([
+      { cfi: 'cfi-2', href: 'ch2.xhtml', percentage: 1 },
+      { cfi: 'cfi-3', href: 'ch3.xhtml' },
+      { cfi: 'cfi-4', href: 'ch4.xhtml' },
+    ]);
+  });
+
   it('maintains a bounded 12-entry LIFO return stack and reconciles restored targets', () => {
     expect(returnStackPreferenceKey('book-1')).toBe('readerReturnStack:book-1');
     expect(parseReturnStack('invalid')).toEqual([]);

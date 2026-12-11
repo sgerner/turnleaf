@@ -1098,10 +1098,11 @@
             returnStack.length === 0 &&
             previous !== null &&
             previous.percentage <= 0;
-          const originTarget = returnTarget
-            ? { cfi: returnTarget.cfi, href: returnTarget.href }
+          const originPercentage = previous ? { percentage: previous.percentage } : {};
+          const originTarget: StoredReturnLocation | null = returnTarget
+            ? { cfi: returnTarget.cfi, href: returnTarget.href, ...originPercentage }
             : previous
-              ? { cfi: previous.cfi, href: previous.href }
+              ? { cfi: previous.cfi, href: previous.href, ...originPercentage }
               : null;
           if (isUnreadAtStart || !originTarget?.cfi) {
             commitLocationProgress(resolvedNext, nextSession);
@@ -1142,9 +1143,6 @@
               scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
               return;
             }
-            commitLocationProgress(resolvedNext, nextSession);
-          } else if (activeExcursion?.origin === 'jump' && !isScrolled) {
-            clearExcursionReturnStack(nextSession);
             commitLocationProgress(resolvedNext, nextSession);
           } else {
             const excursionOrigin = activeExcursion?.origin ?? 'link';
@@ -1672,7 +1670,6 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
-    commitPendingJumpExcursion();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -4533,6 +4530,35 @@
     document.title = appliedDocumentTitle;
   }
 
+  function returnProgressLabel(): string | null {
+    const percentage = returnStack[0]?.percentage;
+    return typeof percentage === 'number' ? `${Math.round(percentage * 100)}%` : null;
+  }
+
+  function excursionReturnLabel(): string {
+    const progress = returnProgressLabel();
+    const count = returnStack.length;
+    if (progress) {
+      return count > 1
+        ? t('reader.excursionReturnToCount', { progress, count })
+        : t('reader.excursionReturnTo', { progress });
+    }
+    return count > 1 ? t('reader.excursionReturnCount', { count }) : t('reader.excursionReturn');
+  }
+
+  function excursionReturnAriaLabel(): string {
+    const progress = returnProgressLabel();
+    const count = returnStack.length;
+    if (progress) {
+      return count > 1
+        ? t('reader.excursionReturnToCountAriaLabel', { progress, count })
+        : t('reader.excursionReturnToAriaLabel', { progress });
+    }
+    return count > 1
+      ? t('reader.excursionReturnCountAriaLabel', { count })
+      : t('reader.excursionReturnAriaLabel');
+  }
+
   function currentProgressLabel(): string {
     return `${Math.round((location?.percentage ?? 0) * 100)}%`;
   }
@@ -5080,7 +5106,6 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
-    commitPendingJumpExcursion();
     flushPendingAppearance();
     flushPendingPreferences();
   }
@@ -10483,16 +10508,10 @@
             bind:this={returnExcursionButton}
             class="btn min-h-11 min-w-11 whitespace-nowrap preset-tonal-surface active-mode"
             type="button"
-            aria-label={returnStack.length > 1
-              ? t('reader.excursionReturnCountAriaLabel', { count: returnStack.length })
-              : t('reader.excursionReturnAriaLabel')}
+            aria-label={excursionReturnAriaLabel()}
             onclick={() => void returnFromExcursion()}
           >
-            <span dir="ltr">
-              {returnStack.length > 1
-                ? t('reader.excursionReturnCount', { count: returnStack.length })
-                : t('reader.excursionReturn')}
-            </span>
+            <span dir="ltr">{excursionReturnLabel()}</span>
           </button>
           <button
             class="btn min-h-11 min-w-11 whitespace-nowrap preset-tonal-surface preset-outlined-surface-300-700"

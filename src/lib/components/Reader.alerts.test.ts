@@ -850,7 +850,7 @@ describe('Reader alert modals and focus containment', () => {
     await settle();
 
     const returnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     );
     expect(returnLinkBtn).not.toBeNull();
     expect(returnLinkBtn!.textContent?.trim()).toBe('Return');
@@ -871,7 +871,7 @@ describe('Reader alert modals and focus containment', () => {
     expect(target.querySelector('[role="alertdialog"]')).toBeNull();
     expect(onBack).not.toHaveBeenCalled();
     const remountedReturnLinkBtn = target.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     );
     expect(remountedReturnLinkBtn).not.toBeNull();
     expect(document.activeElement).toBe(remountedReturnLinkBtn);
@@ -923,7 +923,7 @@ describe('Reader alert modals and focus containment', () => {
     );
     await settle();
     target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to previous reading location"]')!
+      .querySelector<HTMLButtonElement>('[aria-label^="Return to previous reading location"]')!
       .click();
     await settle();
 
