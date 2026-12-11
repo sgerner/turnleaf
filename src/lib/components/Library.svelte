@@ -229,6 +229,8 @@
     formatAccountIdentityKey,
     formatServerOrigin,
     hasIncompatibleLibraries,
+    hasIncompatibleLibraryFingerprint,
+    hasOnlyLibraryRenamesOrAdditions,
     hasPendingCleanupWork,
     normalizePendingCleanupJournal,
     parsePendingCleanupJournal,
@@ -6108,7 +6110,7 @@
             activeSavedBooks.length === 0 &&
             (!baselineLibraries || baselineLibraries.length === 0) &&
             Boolean(storedGate && !storedGate.corrupted && storedGate.libraryFingerprint) &&
-            createLibraryFingerprint(verifiedLibraries) !== storedGate!.libraryFingerprint);
+            hasIncompatibleLibraryFingerprint(verifiedLibraries, storedGate!.libraryFingerprint));
 
         const gateIncomplete =
           incomplete || sweep.failedSeriesIds.size > 0 || sweep.missingSeriesIds.size > 0;
@@ -6364,9 +6366,9 @@
         allLocalSeriesUnchanged &&
         unchangedSeriesIds.size > 0;
 
-      // Automatically record missing serverIdentityBinding on complete catalog refreshes
-      // when saved v0.4.1 books (or an initially unbound namespace) match the fetched
-      // library signatures and chapter structure without conflicts.
+      // Automatically record missing serverIdentityBinding or refresh library metadata on
+      // complete catalog refreshes when saved books match the fetched library structure
+      // and chapter identity without conflicts.
       const refreshedLibraries =
         refreshClient.getLastBookLibraries?.() ??
         lastVerifiedLibraries ??
@@ -6374,14 +6376,26 @@
       if (refreshedLibraries.length > 0) {
         lastVerifiedLibraries = [...refreshedLibraries];
       }
+      const refreshedLibraryFingerprint =
+        refreshedLibraries.length > 0 ? createLibraryFingerprint(refreshedLibraries) : '';
+      const needsBindingBackfill =
+        currentIdentityBinding === null ||
+        (!currentIdentityBinding.corrupted &&
+          currentIdentityBinding.serverId === targetServerId &&
+          currentIdentityBinding.accountKey === null);
+      const needsBindingMetadataRefresh =
+        currentIdentityBinding !== null &&
+        !currentIdentityBinding.corrupted &&
+        currentIdentityBinding.serverId === targetServerId &&
+        currentIdentityBinding.accountKey !== null &&
+        refreshedLibraries.length > 0 &&
+        refreshedLibraryFingerprint !== currentIdentityBinding.libraryFingerprint &&
+        hasOnlyLibraryRenamesOrAdditions(currentIdentityBinding.libraries, refreshedLibraries);
       let allowAutomaticBindingBackfill = false;
       if (
         !pendingServerIdentityVerification &&
         completeSweep &&
-        (currentIdentityBinding === null ||
-          (!currentIdentityBinding.corrupted &&
-            currentIdentityBinding.serverId === targetServerId &&
-            currentIdentityBinding.accountKey === null))
+        (needsBindingBackfill || needsBindingMetadataRefresh)
       ) {
         const preBooks = await getBooks(targetServerId, { includeDescription: false }).catch(
           () => null,
@@ -6482,30 +6496,43 @@
         }));
       if (!applied) return false;
 
+      const stillNeedsBindingBackfill =
+        currentIdentityBinding === null ||
+        (!currentIdentityBinding.corrupted &&
+          currentIdentityBinding.serverId === targetServerId &&
+          currentIdentityBinding.accountKey === null);
+      const stillNeedsBindingMetadataRefresh =
+        currentIdentityBinding !== null &&
+        !currentIdentityBinding.corrupted &&
+        currentIdentityBinding.serverId === targetServerId &&
+        currentIdentityBinding.accountKey !== null &&
+        refreshedLibraries.length > 0 &&
+        refreshedLibraryFingerprint !== currentIdentityBinding.libraryFingerprint &&
+        hasOnlyLibraryRenamesOrAdditions(currentIdentityBinding.libraries, refreshedLibraries);
       if (
         allowAutomaticBindingBackfill &&
         !localAccessBlocked &&
         !pendingServerIdentityVerification &&
-        (currentIdentityBinding === null ||
-          (!currentIdentityBinding.corrupted &&
-            currentIdentityBinding.serverId === targetServerId &&
-            currentIdentityBinding.accountKey === null)) &&
+        (stillNeedsBindingBackfill || stillNeedsBindingMetadataRefresh) &&
         !controller.signal.aborted
       ) {
-        const probedAccount = await probeKavitaAccountIdentity(
-          refreshBaseUrl,
-          refreshApiKey,
-          controller.signal,
-          ensureRefreshTransport,
-        );
-        const probedAccountKey = formatAccountIdentityKey(probedAccount);
+        const accountKeyToBind = stillNeedsBindingBackfill
+          ? formatAccountIdentityKey(
+              await probeKavitaAccountIdentity(
+                refreshBaseUrl,
+                refreshApiKey,
+                controller.signal,
+                ensureRefreshTransport,
+              ),
+            )
+          : currentIdentityBinding!.accountKey;
         if (
           !destroyed &&
           !controller.signal.aborted &&
           !localAccessBlocked &&
           !pendingServerIdentityVerification &&
           isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef) &&
-          probedAccountKey !== null
+          accountKeyToBind !== null
         ) {
           const librariesToBind =
             refreshedLibraries.length > 0
@@ -6516,29 +6543,38 @@
                   : []));
           const bindingRaw = serializeServerIdentityBinding({
             serverId: targetServerId,
-            accountKey: probedAccountKey,
+            accountKey: accountKeyToBind,
             libraryFingerprint: createLibraryFingerprint(librariesToBind),
             libraries: librariesToBind,
             verifiedAt: new Date().toISOString(),
           });
           let committedBinding = false;
           try {
-            const persistedServer = await getServer().catch(() => null);
-            if (
-              !destroyed &&
-              !controller.signal.aborted &&
-              !localAccessBlocked &&
-              !pendingServerIdentityVerification &&
-              isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef) &&
-              (persistedServer === null ||
-                (persistedServer.id === targetServerId &&
-                  persistedServer.credentialRef === refreshCredentialRef))
-            ) {
-              await setPreference(SERVER_IDENTITY_BINDING_PREFERENCE_KEY, bindingRaw);
+            if (stillNeedsBindingMetadataRefresh) {
+              await saveServer(activeServer, {
+                serverIdentityBinding: bindingRaw,
+                expectedCurrentServerId: targetServerId,
+                expectedCurrentCredentialRef: refreshCredentialRef,
+              });
               committedBinding = true;
+            } else {
+              const persistedServer = await getServer().catch(() => null);
+              if (
+                !destroyed &&
+                !controller.signal.aborted &&
+                !localAccessBlocked &&
+                !pendingServerIdentityVerification &&
+                isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef) &&
+                (persistedServer === null ||
+                  (persistedServer.id === targetServerId &&
+                    persistedServer.credentialRef === refreshCredentialRef))
+              ) {
+                await setPreference(SERVER_IDENTITY_BINDING_PREFERENCE_KEY, bindingRaw);
+                committedBinding = true;
+              }
             }
           } catch {
-            // Keep refreshed library usable if opportunistic binding persistence fails.
+            // Keep refreshed library usable if opportunistic binding persistence fails or CAS mismatches.
           }
           if (
             committedBinding &&

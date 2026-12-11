@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix: key library continuity on ID and type
 - fix: harden sync conflict flow and add book-level conflict review
 - feat(reader): add cross-platform CSS screen dimming overlay in appearance sheet
 - fix: synchronize restored-transfer Settings mount, scroll-to-alert, overlay guards, and serial queue
