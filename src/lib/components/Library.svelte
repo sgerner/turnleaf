@@ -124,7 +124,7 @@
   import { Network, type ConnectionStatus } from '@capacitor/network';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-  import { motionFade, motionFly } from '../a11y/motion';
+  import { isReducedMotionActive, motionFade, motionFly } from '../a11y/motion';
   import {
     deleteSeriesFingerprint,
     getBookById,
@@ -1552,10 +1552,15 @@
   let lastRestoreSummary = $state<NotesBackupRestoreSummary | null>(null);
   let pasteRestoreText = $state('');
   let showPasteRestore = $state(false);
+  let notesBackupSection = $state<HTMLElement | null>(null);
+  let notesBackupAlertElement = $state<HTMLParagraphElement | null>(null);
   let notesBackupFileInput = $state<HTMLInputElement | null>(null);
   let restoreFileBackupButton = $state<HTMLButtonElement | null>(null);
   let pasteRestoreToggleButton = $state<HTMLButtonElement | null>(null);
   let pasteRestoreButton = $state<HTMLButtonElement | null>(null);
+  const pendingRestoredTransferEvents: RestoredTransferEvent[] = [];
+  let pendingRestoredTransferCount = $state(0);
+  let drainingRestoredTransferEvents = false;
   type NotesBackupSettingsSession = {
     sequence: number;
     serverId: string;
@@ -4194,6 +4199,8 @@
     const unsubscribeRestoredTransfer = subscribeRestoredTransfer(handleRestoredTransferEvent);
     cleanups.push(async () => {
       unsubscribeRestoredTransfer();
+      pendingRestoredTransferEvents.length = 0;
+      pendingRestoredTransferCount = 0;
     });
     if (fallbackBackStack) {
       cleanups.push(
@@ -13266,7 +13273,40 @@
       : t('notesBackup.fileReadFailed');
   }
 
-  function handleRestoredTransferEvent(event: RestoredTransferEvent): void {
+  function dismissRestoredExportError(event: MouseEvent): void {
+    const currentActive = activeElement();
+    const shouldRestoreFocus =
+      !currentActive || currentActive === document.body || currentActive === event.currentTarget;
+    restoredExportError = '';
+    if (shouldRestoreFocus) {
+      void tick().then(() => {
+        if (destroyed) return;
+        const entry = libraryMain?.querySelector<HTMLElement>('[data-view-focus]');
+        if (entry) focusViewEntry(entry);
+      });
+    }
+  }
+
+  function requiresSettingsForRestoredTransfer(event: RestoredTransferEvent): boolean {
+    if (event.methodName === 'importJsonDocument') {
+      return !event.success || (event.data.imported && typeof event.data.content === 'string');
+    }
+    return !event.success && event.methodName !== 'exportText';
+  }
+
+  function hasRestoredTransferOverlayConflict(): boolean {
+    return Boolean(reading || actionMenuBook || conflict || libraryConfirm);
+  }
+
+  function scrollNotesBackupIntoView(includeAlert = false): void {
+    const behavior: ScrollBehavior = isReducedMotionActive() ? 'auto' : 'smooth';
+    notesBackupSection?.scrollIntoView?.({ behavior, block: 'nearest' });
+    if (includeAlert) {
+      notesBackupAlertElement?.scrollIntoView?.({ behavior, block: 'nearest' });
+    }
+  }
+
+  async function applyRestoredTransferEvent(event: RestoredTransferEvent): Promise<void> {
     if (destroyed) return;
 
     if (event.methodName === 'importJsonDocument') {
@@ -13274,20 +13314,50 @@
         if (!event.data.imported || typeof event.data.content !== 'string') {
           return;
         }
-        if (!settingsVisible) {
+        const openedSettings = !settingsVisible;
+        if (openedSettings) {
           openSettings();
         }
         const session = captureNotesBackupSettingsSession();
+        if (openedSettings) {
+          await tick();
+          if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
+        }
+        scrollNotesBackupIntoView(false);
         const opener = restoreFileBackupButton ?? settingsDialog ?? activeElement();
-        void restoreNotesFromRawJson(event.data.content, session, false, opener);
+        await restoreNotesFromRawJson(event.data.content, session, false, opener);
+        if (
+          !destroyed &&
+          isCurrentNotesBackupSettingsSession(session) &&
+          libraryConfirm === null &&
+          (notesBackupError || notesBackupMessage)
+        ) {
+          await tick();
+          if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
+          scrollNotesBackupIntoView(Boolean(notesBackupError));
+        }
         return;
       }
-      if (!settingsVisible) {
+
+      const openedSettings = !settingsVisible;
+      if (openedSettings) {
         openSettings();
       }
+      const session = captureNotesBackupSettingsSession();
+      if (!openedSettings && notesBackupError) {
+        notesBackupError = '';
+      }
+      await tick();
+      if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
       notesBackupMessage = '';
       lastRestoreSummary = null;
       notesBackupError = formatAndroidNotesImportError(event.errorMessage);
+      await tick();
+      if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
+      scrollNotesBackupIntoView(true);
+      if (libraryConfirm === null && restoreFileBackupButton && !restoreFileBackupButton.disabled) {
+        restoreFileBackupButton.focus({ preventScroll: true });
+      }
       return;
     }
 
@@ -13323,13 +13393,68 @@
       return;
     }
 
-    if (!settingsVisible) {
+    const openedSettings = !settingsVisible;
+    if (openedSettings) {
       openSettings();
     }
+    const session = captureNotesBackupSettingsSession();
+    if (!openedSettings && notesBackupError) {
+      notesBackupError = '';
+    }
+    await tick();
+    if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
     notesBackupMessage = '';
     lastRestoreSummary = null;
     notesBackupError = t('notesBackup.exportFailed');
+    await tick();
+    if (destroyed || !isCurrentNotesBackupSettingsSession(session)) return;
+    scrollNotesBackupIntoView(true);
   }
+
+  async function drainPendingRestoredTransferEvents(): Promise<void> {
+    if (destroyed || drainingRestoredTransferEvents) return;
+    drainingRestoredTransferEvents = true;
+    try {
+      while (!destroyed && pendingRestoredTransferEvents.length > 0) {
+        const nextEvent = pendingRestoredTransferEvents[0];
+        if (!nextEvent) break;
+        if (
+          requiresSettingsForRestoredTransfer(nextEvent) &&
+          hasRestoredTransferOverlayConflict()
+        ) {
+          break;
+        }
+        pendingRestoredTransferEvents.shift();
+        pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
+        await applyRestoredTransferEvent(nextEvent);
+      }
+    } finally {
+      drainingRestoredTransferEvents = false;
+      pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
+    }
+  }
+
+  function handleRestoredTransferEvent(event: RestoredTransferEvent): void {
+    if (destroyed) return;
+    pendingRestoredTransferEvents.push(event);
+    pendingRestoredTransferCount = pendingRestoredTransferEvents.length;
+    if (
+      drainingRestoredTransferEvents ||
+      (requiresSettingsForRestoredTransfer(event) && hasRestoredTransferOverlayConflict())
+    ) {
+      return;
+    }
+    void drainPendingRestoredTransferEvents();
+  }
+
+  $effect(() => {
+    const blocked = Boolean(reading || actionMenuBook || conflict || libraryConfirm);
+    const pendingCount = pendingRestoredTransferCount;
+    if (destroyed || blocked || pendingCount === 0) return;
+    untrack(() => {
+      void drainPendingRestoredTransferEvents();
+    });
+  });
 
   function openNotesBackupRestorePicker(opener?: HTMLElement | null): void {
     if (notesBackupBusy) return;
@@ -15158,9 +15283,7 @@
           <button
             class="btn btn-sm preset-tonal-surface min-h-11 shrink-0"
             type="button"
-            onclick={() => {
-              restoredExportError = '';
-            }}
+            onclick={dismissRestoredExportError}
           >
             {t('common.dismiss')}
           </button>
@@ -15973,7 +16096,7 @@
     bind:dialogElement={actionMenuDialog}
     labelledBy="book-actions-title"
     ariaDescribedBy={book.remoteAvailable === false ? 'book-actions-removed-warning' : undefined}
-    inert={libraryConfirm !== null}
+    inert={libraryConfirm !== null || settingsVisible || conflict !== null}
     onClose={() => {
       if (libraryConfirm !== null) {
         if (libraryConfirmRef) libraryConfirmRef.requestCancel();
@@ -16365,7 +16488,7 @@
     width="sm"
     labelledBy="sync-conflict-title"
     ariaDescribedBy="sync-conflict-description"
-    inert={libraryConfirm !== null}
+    inert={libraryConfirm !== null || settingsVisible}
     onClose={closeConflict}
   >
     {#snippet header()}
@@ -16941,7 +17064,11 @@
         </div>
       </dl>
     </section>
-    <section class="mt-7 min-w-0" aria-labelledby="library-settings-notes-backup-title">
+    <section
+      bind:this={notesBackupSection}
+      class="mt-7 min-w-0"
+      aria-labelledby="library-settings-notes-backup-title"
+    >
       <h3
         id="library-settings-notes-backup-title"
         class="break-words text-lg font-medium [overflow-wrap:anywhere]"
@@ -17109,6 +17236,7 @@
         </article>
       {/if}
       <p
+        bind:this={notesBackupAlertElement}
         class={notesBackupError
           ? 'mt-2 break-words text-sm text-error-700-300'
           : 'break-words text-sm text-error-700-300'}
