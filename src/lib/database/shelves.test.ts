@@ -551,6 +551,53 @@ describe('offline shelf and co-author persistence', () => {
     expect(await getServerShelves(server.id)).toEqual(partialFallback.snapshot);
   });
 
+  it('resolves 20 reading lists across a large catalog identically to computeReadingListBookOrder', () => {
+    const books = Array.from({ length: 400 }, (_, i) => {
+      const seriesId = Math.floor(i / 4) + 1;
+      const chapterId = (i % 2) + 1;
+      return makeBook({
+        id: `primary:${seriesId}:${chapterId}:${i}`,
+        libraryId: (i % 3) + 1,
+        seriesId,
+        chapterId,
+        title: `Book ${i}`,
+      });
+    });
+
+    const readingLists = Array.from({ length: 20 }, (_, listIdx) => ({
+      id: listIdx + 1,
+      title: `List ${listIdx + 1}`,
+      promoted: listIdx % 2 === 0,
+      items: [
+        // Direct chapter match (with duplicate lower order)
+        { order: 5, seriesId: listIdx + 1, chapterId: 1 },
+        { order: 2, seriesId: listIdx + 1, chapterId: 1 },
+        // Series fallback suppressed because series (listIdx + 1) has a direct chapter match
+        { order: 0, seriesId: listIdx + 1, chapterId: 0 },
+        // Series fallback applied to all books in series (listIdx + 25)
+        { order: 3, seriesId: listIdx + 25, chapterId: 0 },
+        // Missing chapter should not trigger fallback
+        { order: 1, seriesId: listIdx + 50, chapterId: 999 },
+      ],
+    }));
+
+    const snapshot = {
+      ...emptyServerShelves(),
+      readingLists,
+    };
+    const derived = deriveShelfCatalog(snapshot, books);
+
+    for (const list of readingLists) {
+      const expected = computeReadingListBookOrder(list, books);
+      const actual = derived.readingListMemberships.get(list.id);
+      expect(actual).toBeDefined();
+      expect(actual!.size).toBe(expected.size);
+      for (const [bookId, order] of expected) {
+        expect(actual!.get(bookId)).toBe(order);
+      }
+    }
+  });
+
   it('updateWantToReadSeries mutates only the want-to-read shelf in browser storage and SQLite', async () => {
     const seeded = await saveServerShelves(
       server.id,

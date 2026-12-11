@@ -65,6 +65,7 @@ const LOCAL_ENDPOINTS = new Set([
   'local/database',
   'local/filesystem',
   'local/setup',
+  'local/view',
 ]);
 
 function sanitizeEndpoint(value: string): string {
@@ -165,6 +166,7 @@ const ALLOWED_DETAILS = [
   'shelf-sync-failed',
   'stale-credential-persist-failed',
   'timeout',
+  'view-load-failed',
 ] as const;
 
 export type DiagnosticDetail = (typeof ALLOWED_DETAILS)[number];

@@ -1369,6 +1369,319 @@ it('filters orphaned browser sync_queue rows and guards confirmSync against regr
   expect(await database.getReadingState(orphanMismatchId)).toEqual(mismatchBefore);
 });
 
+it('prevents colliding staged sourceBookId rows from claiming the same incoming book in Stage 1', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+      stagedReadingNotes: {
+        'staged-1': {
+          stagedId: 'staged-1',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-first', label: 'First staged claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-01T00:00:00.000Z',
+        },
+        'staged-2': {
+          stagedId: 'staged-2',
+          serverId: 'primary',
+          sourceBookId: 'primary:10:20:staged',
+          title: 'Shared Coordinates Book',
+          author: 'Author One',
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 10,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([
+            { ...importedBookmark, id: 'bm-staged-second', label: 'Second colliding claim' },
+          ]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-02T00:00:00.000Z',
+        },
+      },
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incoming: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Shared Coordinates Book',
+    author: 'Author One',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 200,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incoming]);
+
+  const prefs = await database.getPreferences([bookmarksPreferenceKey('primary:10:20')]);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-staged-first', label: 'First staged claim' }),
+  ]);
+
+  const remainingStaged = await database.getStagedReadingNotes('primary');
+  expect(remainingStaged).toHaveLength(1);
+  expect(remainingStaged[0]).toMatchObject({
+    stagedId: 'staged-2',
+    sourceBookId: 'primary:10:20:staged',
+  });
+  expect(JSON.parse(remainingStaged[0]!.bookmarksJson)).toEqual([
+    expect.objectContaining({ id: 'bm-staged-second', label: 'Second colliding claim' }),
+  ]);
+});
+
+it('displaces unmatched legacy staged preferences via displacedStagedMoves when an incoming book reuses the same ID for a different work', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: {
+        id: 'primary',
+        displayName: 'Primary Kavita',
+        baseUrl: 'https://kavita.example',
+        credentialRef: 'cred_primary',
+        kavitaVersion: '0.8.2',
+        lastConnectedAt: '2026-10-01T00:00:00.000Z',
+      },
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {
+        [bookmarksPreferenceKey('primary:10:20')]: JSON.stringify([
+          { ...importedBookmark, id: 'bm-legacy-alpha', label: 'Legacy Alpha note' },
+        ]),
+        [noteMetaPreferenceKey('primary:10:20')]: JSON.stringify({
+          title: 'Alpha Chronicle',
+          author: 'Author Alpha',
+          series: null,
+        }),
+      },
+      stagedReadingNotes: {},
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+
+  const incomingDifferentWork: BookRecord = {
+    id: 'primary:10:20',
+    serverId: 'primary',
+    libraryId: 1,
+    seriesId: 10,
+    volumeId: 1,
+    chapterId: 20,
+    title: 'Beta Anthology',
+    author: 'Author Beta',
+    series: null,
+    descriptionHtml: null,
+    format: 'epub',
+    pages: 180,
+    pagesRead: 0,
+    createdAt: '2026-10-03T00:00:00.000Z',
+    lastReadAt: null,
+    downloadPath: null,
+    downloadStatus: 'none',
+    fileSize: null,
+    remoteAvailable: true,
+  };
+
+  await database.reconcileBooks('primary', [incomingDifferentWork]);
+
+  const prefs = await database.getPreferences([
+    bookmarksPreferenceKey('primary:10:20'),
+    noteMetaPreferenceKey('primary:10:20'),
+    bookmarksPreferenceKey('primary:10:20:staged'),
+    noteMetaPreferenceKey('primary:10:20:staged'),
+  ]);
+
+  expect(prefs.has(bookmarksPreferenceKey('primary:10:20'))).toBe(false);
+  expect(prefs.has(noteMetaPreferenceKey('primary:10:20'))).toBe(false);
+  expect(JSON.parse(prefs.get(bookmarksPreferenceKey('primary:10:20:staged')) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-legacy-alpha', label: 'Legacy Alpha note' }),
+  ]);
+  expect(
+    JSON.parse(prefs.get(noteMetaPreferenceKey('primary:10:20:staged')) ?? '{}'),
+  ).toMatchObject({
+    title: 'Alpha Chronicle',
+    author: 'Author Alpha',
+  });
+});
+
+it('reads staged reading notes across servers when serverId is omitted and handles missing staged_reading_notes tables', async () => {
+  const storage = new MemoryStorage();
+  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
+  storage.setItem(
+    BROWSER_STORAGE_KEY,
+    JSON.stringify({
+      serverConfig: null,
+      books: [],
+      readingState: {},
+      syncQueue: {},
+      preferences: {},
+      stagedReadingNotes: {
+        'staged-b': {
+          stagedId: 'staged-b',
+          serverId: 'server-b',
+          sourceBookId: 'server-b:2:20',
+          title: 'Second Server Book',
+          author: null,
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 2,
+          chapterId: 20,
+          fileId: null,
+          bookmarksJson: JSON.stringify([importedBookmark]),
+          annotationsJson: '[]',
+          updatedAt: '2026-10-02T00:00:00.000Z',
+        },
+        'staged-a': {
+          stagedId: 'staged-a',
+          serverId: 'server-a',
+          sourceBookId: 'server-a:1:10',
+          title: 'First Server Book',
+          author: null,
+          series: null,
+          chapterKey: null,
+          fileName: null,
+          libraryId: 1,
+          seriesId: 1,
+          chapterId: 10,
+          fileId: null,
+          bookmarksJson: '[]',
+          annotationsJson: JSON.stringify([importedAnnotation]),
+          updatedAt: '2026-10-01T00:00:00.000Z',
+        },
+      },
+    }),
+  );
+
+  vi.resetModules();
+  const database = await import('./database');
+  const {
+    queryStagedReadingNotesOnConnection,
+    SELECT_ALL_STAGED_READING_NOTES_SQL,
+    SELECT_STAGED_READING_NOTES_SQL,
+  } = await import('./staged-reading-notes');
+
+  const allStaged = await database.getStagedReadingNotes();
+  expect(allStaged.map((row) => row.stagedId)).toEqual(['staged-a', 'staged-b']);
+  expect(allStaged.map((row) => row.serverId)).toEqual(['server-a', 'server-b']);
+
+  const scopedStaged = await database.getStagedReadingNotes('server-b');
+  expect(scopedStaged.map((row) => row.stagedId)).toEqual(['staged-b']);
+
+  const queryCalls: Array<{ statement: string; values: unknown[] | undefined }> = [];
+  const rows = await queryStagedReadingNotesOnConnection(
+    async (statement, values) => {
+      queryCalls.push({ statement, values });
+      return {
+        values: [
+          {
+            staged_id: 'staged-a',
+            server_id: 'server-a',
+            source_book_id: 'server-a:1:10',
+            title: 'First Server Book',
+            author: null,
+            series: null,
+            chapter_key: null,
+            file_name: null,
+            library_id: 1,
+            series_id: 1,
+            chapter_id: 10,
+            file_id: null,
+            bookmarks_json: '[]',
+            annotations_json: JSON.stringify([importedAnnotation]),
+            updated_at: '2026-10-01T00:00:00.000Z',
+          },
+        ],
+      };
+    },
+    undefined,
+    {
+      parseStagedReadingNoteRecord: (raw) => raw as never,
+      isMissingTableError: () => false,
+    },
+  );
+  expect(rows).toHaveLength(1);
+  expect(queryCalls).toEqual([
+    { statement: SELECT_ALL_STAGED_READING_NOTES_SQL, values: undefined },
+  ]);
+
+  const scopedCalls: Array<{ statement: string; values: unknown[] | undefined }> = [];
+  await queryStagedReadingNotesOnConnection(
+    async (statement, values) => {
+      scopedCalls.push({ statement, values });
+      return { values: [] };
+    },
+    'server-a',
+    {
+      parseStagedReadingNoteRecord: (raw) => raw as never,
+      isMissingTableError: () => false,
+    },
+  );
+  expect(scopedCalls).toEqual([
+    { statement: SELECT_STAGED_READING_NOTES_SQL, values: ['server-a'] },
+  ]);
+
+  const missingTableResult = await queryStagedReadingNotesOnConnection(
+    async () => {
+      throw new Error('no such table: staged_reading_notes');
+    },
+    undefined,
+    {
+      parseStagedReadingNoteRecord: (raw) => raw as never,
+      isMissingTableError: (error, tableName) =>
+        error instanceof Error && error.message.includes(`no such table: ${tableName}`),
+    },
+  );
+  expect(missingTableResult).toEqual([]);
+});
 it('removes matching browser unconfirmed upload entries when backup restore replaces reading state', async () => {
   const storage = new MemoryStorage();
   const serverId = 'server';
@@ -1517,136 +1830,4 @@ it('removes matching browser unconfirmed upload entries when backup restore repl
   expect(outcome.restoredPositionCount).toBe(1);
   expect(await getUnconfirmedUpload(serverId, restoredBookId)).toBeUndefined();
   expect(await getUnconfirmedUpload(serverId, untouchedBookId)).toBeDefined();
-});
-
-it('reads staged reading notes across servers when serverId is omitted and handles missing staged_reading_notes tables', async () => {
-  const storage = new MemoryStorage();
-  Object.defineProperty(window, 'localStorage', { configurable: true, value: storage });
-  storage.setItem(
-    BROWSER_STORAGE_KEY,
-    JSON.stringify({
-      serverConfig: null,
-      books: [],
-      readingState: {},
-      syncQueue: {},
-      preferences: {},
-      stagedReadingNotes: {
-        'staged-b': {
-          stagedId: 'staged-b',
-          serverId: 'server-b',
-          sourceBookId: 'server-b:2:20',
-          title: 'Second Server Book',
-          author: null,
-          series: null,
-          chapterKey: null,
-          fileName: null,
-          libraryId: 1,
-          seriesId: 2,
-          chapterId: 20,
-          fileId: null,
-          bookmarksJson: JSON.stringify([importedBookmark]),
-          annotationsJson: '[]',
-          updatedAt: '2026-10-02T00:00:00.000Z',
-        },
-        'staged-a': {
-          stagedId: 'staged-a',
-          serverId: 'server-a',
-          sourceBookId: 'server-a:1:10',
-          title: 'First Server Book',
-          author: null,
-          series: null,
-          chapterKey: null,
-          fileName: null,
-          libraryId: 1,
-          seriesId: 1,
-          chapterId: 10,
-          fileId: null,
-          bookmarksJson: '[]',
-          annotationsJson: JSON.stringify([importedAnnotation]),
-          updatedAt: '2026-10-01T00:00:00.000Z',
-        },
-      },
-    }),
-  );
-
-  vi.resetModules();
-  const database = await import('./database');
-  const {
-    queryStagedReadingNotesOnConnection,
-    SELECT_ALL_STAGED_READING_NOTES_SQL,
-    SELECT_STAGED_READING_NOTES_SQL,
-  } = await import('./staged-reading-notes');
-
-  const allStaged = await database.getStagedReadingNotes();
-  expect(allStaged.map((row) => row.stagedId)).toEqual(['staged-a', 'staged-b']);
-  expect(allStaged.map((row) => row.serverId)).toEqual(['server-a', 'server-b']);
-
-  const scopedStaged = await database.getStagedReadingNotes('server-b');
-  expect(scopedStaged.map((row) => row.stagedId)).toEqual(['staged-b']);
-
-  const queryCalls: Array<{ statement: string; values: unknown[] | undefined }> = [];
-  const rows = await queryStagedReadingNotesOnConnection(
-    async (statement, values) => {
-      queryCalls.push({ statement, values });
-      return {
-        values: [
-          {
-            staged_id: 'staged-a',
-            server_id: 'server-a',
-            source_book_id: 'server-a:1:10',
-            title: 'First Server Book',
-            author: null,
-            series: null,
-            chapter_key: null,
-            file_name: null,
-            library_id: 1,
-            series_id: 1,
-            chapter_id: 10,
-            file_id: null,
-            bookmarks_json: '[]',
-            annotations_json: JSON.stringify([importedAnnotation]),
-            updated_at: '2026-10-01T00:00:00.000Z',
-          },
-        ],
-      };
-    },
-    undefined,
-    {
-      parseStagedReadingNoteRecord: (raw) => raw as never,
-      isMissingTableError: () => false,
-    },
-  );
-  expect(rows).toHaveLength(1);
-  expect(queryCalls).toEqual([
-    { statement: SELECT_ALL_STAGED_READING_NOTES_SQL, values: undefined },
-  ]);
-
-  const scopedCalls: Array<{ statement: string; values: unknown[] | undefined }> = [];
-  await queryStagedReadingNotesOnConnection(
-    async (statement, values) => {
-      scopedCalls.push({ statement, values });
-      return { values: [] };
-    },
-    'server-a',
-    {
-      parseStagedReadingNoteRecord: (raw) => raw as never,
-      isMissingTableError: () => false,
-    },
-  );
-  expect(scopedCalls).toEqual([
-    { statement: SELECT_STAGED_READING_NOTES_SQL, values: ['server-a'] },
-  ]);
-
-  const missingTableResult = await queryStagedReadingNotesOnConnection(
-    async () => {
-      throw new Error('no such table: staged_reading_notes');
-    },
-    undefined,
-    {
-      parseStagedReadingNoteRecord: (raw) => raw as never,
-      isMissingTableError: (error, tableName) =>
-        error instanceof Error && error.message.includes(`no such table: ${tableName}`),
-    },
-  );
-  expect(missingTableResult).toEqual([]);
 });
