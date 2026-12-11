@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add online Want to Read toggle and cover badge
 - fix: unify startup recovery shell and themed reset confirmation
 - perf: add targeted catalog indexing and reactive decoupling
 - fix: key library continuity on ID and type

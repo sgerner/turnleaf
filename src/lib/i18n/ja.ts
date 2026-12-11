@@ -483,6 +483,8 @@ export const ja: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     '保存された読書位置が変更されました。再同期してやり直してください。',
   'library.msg.markedAsRead': '{title} を既読にしました。',
+  'library.msg.addedToWantToRead': '「{title}」を読みたいに追加しました。',
+  'library.msg.removedFromWantToRead': '「{title}」を読みたいから削除しました。',
   'library.msg.removedAllOne':
     'ダウンロード済みの書籍 {count} 冊を削除しました。Kavita は変更されていません。',
   'library.msg.removedAllOther':
@@ -513,6 +515,14 @@ export const ja: PartialMessages = {
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
   'bookActions.downloadForOffline': 'オフライン用にダウンロード',
+  'bookActions.addToWantToRead': '読みたいに追加',
+  'bookActions.removeFromWantToRead': '読みたいから削除',
+  'bookActions.addSeriesToWantToRead': 'シリーズを読みたいに追加',
+  'bookActions.removeSeriesFromWantToRead': 'シリーズを読みたいから削除',
+  'bookActions.addingToWantToRead': '読みたいに追加中…',
+  'bookActions.removingFromWantToRead': '読みたいから削除中…',
+  'bookActions.wantToReadOffline': 'オフラインです。読みたいを更新するには接続してください。',
+  'bookActions.wantToReadFailed': '読みたいを更新できませんでした。もう一度お試しください。',
   'bookActions.savedOnThisDevice': '複数 EPUB チャプターの進捗はこの端末に保存されます。',
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',

@@ -115,6 +115,7 @@ export function computeReadingListBookOrder(
 
 export interface DerivedShelfCatalog {
   readonly bookCountByLibraryId: ReadonlyMap<number, number>;
+  readonly bookCountBySeriesId: ReadonlyMap<number, number>;
   readonly distinctBookLibraryIds: readonly number[];
   readonly wantToReadBookCount: number;
   readonly readingListMemberships: ReadonlyMap<number, ReadonlyMap<string, number>>;
@@ -219,6 +220,9 @@ export function deriveShelfCatalog(
   }
   return {
     bookCountByLibraryId,
+    bookCountBySeriesId: new Map(
+      Array.from(booksBySeriesId, ([seriesId, bookIds]) => [seriesId, bookIds.length]),
+    ),
     distinctBookLibraryIds,
     wantToReadBookCount,
     readingListMemberships,
@@ -874,6 +878,24 @@ export async function saveWantToReadShelf(
   return replaceShelvesByKind(serverId, 'want-to-read', [
     toWantToReadRow(serverId, uniqueSeriesIds, now),
   ]);
+}
+
+export async function updateWantToReadSeries(
+  serverId: string,
+  seriesId: number,
+  inWantToRead: boolean,
+  previousSnapshot: ServerShelvesSnapshot | null = null,
+): Promise<{ snapshot: ServerShelvesSnapshot; changed: boolean }> {
+  const baseline =
+    previousSnapshot ??
+    (hasDatabaseShelfSupport() ? await getServerShelves(serverId) : emptyServerShelves());
+  const existingSeriesIds = [...new Set(baseline.wantToReadSeriesIds)];
+  const nextWantToReadSeriesIds = inWantToRead
+    ? existingSeriesIds.includes(seriesId)
+      ? existingSeriesIds
+      : [...existingSeriesIds, seriesId]
+    : existingSeriesIds.filter((id) => id !== seriesId);
+  return saveServerShelves(serverId, { wantToReadSeriesIds: nextWantToReadSeriesIds }, baseline);
 }
 
 export async function saveReadingListShelves(
