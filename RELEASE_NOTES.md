@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix(downloads): isolate sibling failures and wrap chunked storage errors
+- feat: add online Want to Read toggle and cover badge
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup
