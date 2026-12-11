@@ -4,6 +4,11 @@
 
 - test(reader): check first iframe in continuous scrolled layout test
 - ci: split web checks from parallel platform jobs
+
+## 0.12.0
+
+- test(library): verify reading status filter persists across Highlights shelf switches
+- feat(library): add inline Highlights shelf tab
 - feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds
 - feat: expand multi-conflict banner and add card review actions
