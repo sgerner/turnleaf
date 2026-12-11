@@ -322,6 +322,7 @@ export const zhHant: PartialMessages = {
   'library.openOffline': '離線開啟',
   'library.downloadProgressFallback': '書籍下載進度',
   'library.cleaningUp': '正在清理…',
+  'library.manageStorage': '管理儲存空間',
   'library.retryCleanup': '重試清理',
   'library.retryDownload': '重試下載',
   'library.syncFailedOne': '{count} 筆閱讀進度同步失敗，仍在佇列中等待。',

@@ -365,6 +365,7 @@ export const ja: PartialMessages = {
   'library.openOffline': 'オフラインで開く',
   'library.downloadProgressFallback': '書籍のダウンロード進捗',
   'library.cleaningUp': 'クリーンアップ中…',
+  'library.manageStorage': 'ストレージを管理',
   'library.retryCleanup': 'クリーンアップを再試行',
   'library.retryDownload': 'ダウンロードを再試行',
   'library.syncFailedOne': '{count} 件の読書進捗の更新に失敗し、待機中です。',

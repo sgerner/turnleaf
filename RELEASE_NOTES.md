@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: classify storage-full errors and link to Storage settings
+
 - fix(downloads): isolate sibling failures and wrap chunked storage errors
 - feat: add online Want to Read toggle and cover badge
 - fix: unify startup recovery shell and themed reset confirmation
