@@ -258,16 +258,25 @@ export const SELECT_STAGED_READING_NOTES_SQL = `SELECT staged_id, server_id, sou
  WHERE server_id = ?
  ORDER BY updated_at ASC, staged_id ASC`;
 
+export const SELECT_ALL_STAGED_READING_NOTES_SQL = `SELECT staged_id, server_id, source_book_id, title, author, series, chapter_key,
+        file_name, library_id, series_id, chapter_id, file_id,
+        bookmarks_json, annotations_json, reading_state_json, updated_at
+ FROM staged_reading_notes
+ ORDER BY updated_at ASC, staged_id ASC`;
+
 export async function queryStagedReadingNotesOnConnection(
   queryFn: (statement: string, values?: unknown[]) => Promise<{ values?: unknown[] }>,
-  serverId: string,
+  serverId: string | undefined,
   deps: {
     parseStagedReadingNoteRecord: (raw: unknown) => StagedReadingNoteRecord | null;
     isMissingTableError: (error: unknown, tableName: string) => boolean;
   },
 ): Promise<StagedReadingNoteRecord[]> {
   try {
-    const result = await queryFn(SELECT_STAGED_READING_NOTES_SQL, [serverId]);
+    const result =
+      serverId !== undefined
+        ? await queryFn(SELECT_STAGED_READING_NOTES_SQL, [serverId])
+        : await queryFn(SELECT_ALL_STAGED_READING_NOTES_SQL);
     const rows: StagedReadingNoteRecord[] = [];
     for (const row of (result.values ?? []) as Record<string, unknown>[]) {
       const normalized = deps.parseStagedReadingNoteRecord({
