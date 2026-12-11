@@ -3,6 +3,9 @@
 ## Unreleased
 
 - feat(reader): add cross-platform CSS screen dimming overlay in appearance sheet
+- fix: include staged reading notes in startup recovery backup
+
+## 0.12.0
 
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
