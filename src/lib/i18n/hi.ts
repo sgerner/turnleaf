@@ -250,8 +250,13 @@ export const hi: PartialMessages = {
   'library.filtersAriaLabel': 'लाइब्रेरी फ़िल्टर',
   'library.downloadedShort': 'डाउनलोड की गई',
   'library.downloadedOnly': 'केवल डाउनलोड की गई',
-  'library.hideDoneShort': 'पढ़ी छिपाएं',
-  'library.hideCompleted': 'पूर्ण छिपाएं',
+  'library.readingStatus': 'पठन स्थिति',
+  'library.chipReadingStatus': 'स्थिति: {status}',
+  'library.readingStatusNotCompleted': 'अपूर्ण',
+  'library.readingStatusAll': 'सभी',
+  'library.readingStatusUnread': 'अपठित',
+  'library.readingStatusInProgress': 'जारी',
+  'library.readingStatusCompleted': 'पूर्ण',
   'library.showFilters': 'लाइब्रेरी फ़िल्टर दिखाएं',
   'library.hideFilters': 'लाइब्रेरी फ़िल्टर छिपाएं',
   'library.moreFiltersTooltip': 'अधिक फ़िल्टर और क्रमबद्धता',
@@ -278,8 +283,14 @@ export const hi: PartialMessages = {
   'library.allAuthors': 'सभी लेखक',
   'library.series': 'श्रृंखला',
   'library.allSeries': 'सभी श्रृंखलाएं',
+  'library.genre': 'शैली',
+  'library.allGenres': 'सभी शैलियां',
+  'library.tag': 'टैग',
+  'library.allTags': 'सभी टैग',
   'library.clearAuthorChipAriaLabel': 'लेखक: {author}, फ़िल्टर साफ करें',
   'library.clearSeriesChipAriaLabel': 'श्रृंखला: {series}, फ़िल्टर साफ करें',
+  'library.clearGenreChipAriaLabel': 'शैली: {genre}, फ़िल्टर साफ करें',
+  'library.clearTagChipAriaLabel': 'टैग: {tag}, फ़िल्टर साफ करें',
   'library.clearFilterValue': '{label} फ़िल्टर साफ करें',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} विकल्प उपलब्ध हैं।',
@@ -296,6 +307,8 @@ export const hi: PartialMessages = {
   'library.removeSortFilter': 'क्रम हटाएं: {sort}',
   'library.chipAuthor': 'लेखक: {author}',
   'library.chipSeries': 'श्रृंखला: {series}',
+  'library.chipGenre': 'शैली: {genre}',
+  'library.chipTag': 'टैग: {tag}',
   'library.viewAriaLabel': 'लाइब्रेरी दृश्य',
   'library.viewGrid': 'ग्रिड',
   'library.viewList': 'सूची',
@@ -340,6 +353,14 @@ export const hi: PartialMessages = {
   'library.conflictChooseWhere': 'चुनें कि कहाँ से जारी रखना है।',
   'library.reviewConflict': 'टकराव की समीक्षा करें',
   'library.conflictBadge': 'टकराव',
+  'library.conflictChooseBook': 'पढ़ने की स्थिति की समीक्षा करने के लिए कोई पुस्तक चुनें।',
+  'library.reviewConflictShort': 'समीक्षा करें',
+  'library.reviewConflictForBook': '{title} के टकराव की समीक्षा करें',
+  'library.conflictBadgeAriaLabel': 'टकराव: {title} की समीक्षा करें',
+  'library.msg.conflictReviewOffline':
+    'ऑफ़लाइन होने पर Kavita की प्रगति लोड नहीं हो सकी। Kavita से कनेक्ट करें और फिर प्रयास करें।',
+  'library.msg.conflictReviewFailed':
+    'अभी Kavita की प्रगति लोड नहीं हो सकी। अपना कनेक्शन जाँचें और फिर प्रयास करें।',
   'library.msg.syncConflictPaused':
     'पठन टकराव के कारण सिंक रुका हुआ है। कहाँ से जारी रखना है यह चुनने के लिए टकराव की समीक्षा करें।',
 
@@ -441,6 +462,7 @@ export const hi: PartialMessages = {
     'सर्वर से हटाया गया। स्थानीय बुकमार्क, नोट्स और पठन इतिहास इस डिवाइस पर सहेजे रहते हैं, और इसे Kavita से दोबारा डाउनलोड नहीं किया जा सकेगा।',
   'bookActions.outdatedWarning':
     'Kavita पर इस पुस्तक का अपडेटेड EPUB उपलब्ध है। अपडेट करने तक आपकी वर्तमान ऑफ़लाइन प्रति पढ़ने योग्य रहेगी।',
+  'bookActions.conflictSummaryTitle': 'पढ़ने के टकराव ने सिंक रोक दिया है',
   'bookActions.openBook': 'पुस्तक खोलें',
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
@@ -449,6 +471,10 @@ export const hi: PartialMessages = {
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
   'bookActions.filterByAuthor': 'लेखक के अनुसार फ़िल्टर करें: {author}',
+  'bookActions.genresLabel': 'शैलियां',
+  'bookActions.tagsLabel': 'टैग',
+  'bookActions.filterByGenre': 'शैली के अनुसार फ़िल्टर करें: {genre}',
+  'bookActions.filterByTag': 'टैग के अनुसार फ़िल्टर करें: {tag}',
   'bookActions.markAsRead': 'पढ़ा हुआ चिह्नित करें',
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
   'bookActions.showMoreSynopsis': 'पूरा सारांश दिखाएं',
@@ -457,21 +483,21 @@ export const hi: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'क्या “{title}” को पढ़ा हुआ चिह्नित करें?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। आपका वर्तमान पठन स्थिति फ़िल्टर पूर्ण पुस्तकों को छिपाता है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को 100% पूर्ण से बदल देता है और 100% प्रगति Kavita से सिंक करता है। यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। आपका वर्तमान पठन स्थिति फ़िल्टर पूर्ण पुस्तकों को छिपाता है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+    'यह किसी भी सहेजी गई पठन स्थिति को 100% पूर्ण से अधिलेखित करता है और 100% प्रगति Kavita से सिंक करता है। यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। आपका वर्तमान पठन स्थिति फ़िल्टर पूर्ण पुस्तकों को छिपाता है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+    'यह आपकी सहेजी गई पठन स्थिति ({percent}% पूर्ण) को केवल इस डिवाइस पर 100% पूर्ण से बदल देता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” सक्रिय है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। आपका वर्तमान पठन स्थिति फ़िल्टर पूर्ण पुस्तकों को छिपाता है, इसलिए यह पुस्तक वर्तमान लाइब्रेरी दृश्य से छिप जाएगी।',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। “पूर्ण छिपाएं” बंद है, इसलिए यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
+    'यह किसी भी सहेजी गई पठन स्थिति को केवल इस डिवाइस पर 100% पूर्ण से अधिलेखित करता है। मल्टी-EPUB अध्यायों की प्रगति Kavita से सिंक नहीं होती। यह पुस्तक आपकी लाइब्रेरी में दिखाई देती रहेगी।',
   'library.confirm.removePermanentTitle': 'क्या “{title}” को स्थायी रूप से हटाएं?',
   'library.confirm.removePermanentBody':
     'Kavita अब यह पुस्तक उपलब्ध नहीं कराता, इसलिए Turnleaf इस EPUB को दोबारा डाउनलोड नहीं कर सकता। एकमात्र स्थानीय प्रति हटाने से यह पुस्तक आपकी लाइब्रेरी से स्थायी रूप से हट जाएगी।',
@@ -506,6 +532,8 @@ export const hi: PartialMessages = {
   'conflict.section': 'अनुभाग {section}',
   'conflict.continueLocal': 'इस डिवाइस से जारी रखें',
   'conflict.continueKavita': 'Kavita से जारी रखें',
+  'conflict.keepLocal': 'इस डिवाइस की स्थिति रखें',
+  'conflict.useKavita': 'Kavita की स्थिति का उपयोग करें',
   'conflict.savingChoice': 'विकल्प सहेजा जा रहा है…',
   'conflict.localChanged': 'स्थानीय पठन स्थिति बदल गई। फिर से चुनने के लिए इस पुस्तक को बंद करके दोबारा खोलें।',
   'conflict.confirmFailed':
@@ -882,7 +910,7 @@ export const hi: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'इंटरैक्टिव चित्र क्षेत्र',
   'reader.imageViewer.captionAriaLabel': 'चित्र विवरण',
   'reader.imageViewer.keyboardHelp':
-    'ज़ूम करने के लिए प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
+    'ज़ूम करने के लिए चित्र क्षेत्र पर फ़ोकस होने पर प्लस और माइनस या टूलबार बटन का उपयोग करें, ज़ूम होने पर खिसकाने के लिए तीर कुंजियों, पैन बटन या ड्रैग का उपयोग करें, और बंद करने के लिए Escape दबाएं।',
   'reader.imageViewer.illustrationAlt': 'पुस्तक चित्र',
 
   // Book accessibility labels

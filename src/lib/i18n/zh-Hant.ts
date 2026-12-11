@@ -221,8 +221,13 @@ export const zhHant: PartialMessages = {
   'library.filtersAriaLabel': '書庫篩選',
   'library.downloadedShort': '已下載',
   'library.downloadedOnly': '僅已下載',
-  'library.hideDoneShort': '隱藏已讀',
-  'library.hideCompleted': '隱藏已讀完',
+  'library.readingStatus': '閱讀狀態',
+  'library.chipReadingStatus': '狀態：{status}',
+  'library.readingStatusNotCompleted': '未讀完',
+  'library.readingStatusAll': '全部',
+  'library.readingStatusUnread': '未讀',
+  'library.readingStatusInProgress': '閱讀中',
+  'library.readingStatusCompleted': '已讀完',
   'library.showFilters': '顯示書庫篩選',
   'library.hideFilters': '隱藏書庫篩選',
   'library.moreFiltersTooltip': '更多篩選與排序',
@@ -248,8 +253,14 @@ export const zhHant: PartialMessages = {
   'library.allAuthors': '全部作者',
   'library.series': '系列',
   'library.allSeries': '全部系列',
+  'library.genre': '類型',
+  'library.allGenres': '全部類型',
+  'library.tag': '標籤',
+  'library.allTags': '全部標籤',
   'library.clearAuthorChipAriaLabel': '作者：{author}，清除篩選',
   'library.clearSeriesChipAriaLabel': '系列：{series}，清除篩選',
+  'library.clearGenreChipAriaLabel': '類型：{genre}，清除篩選',
+  'library.clearTagChipAriaLabel': '標籤：{tag}，清除篩選',
   'library.clearFilterValue': '清除{label}篩選',
   'library.filterSelectedAnnouncement': '{label}：{value}',
   'library.filterMatchesShown': '有 {shown} 個可選項。',
@@ -265,6 +276,8 @@ export const zhHant: PartialMessages = {
   'library.removeSortFilter': '移除排序方式：{sort}',
   'library.chipAuthor': '作者：{author}',
   'library.chipSeries': '系列：{series}',
+  'library.chipGenre': '類型：{genre}',
+  'library.chipTag': '標籤：{tag}',
   'library.viewAriaLabel': '書庫檢視',
   'library.viewGrid': '格狀',
   'library.viewList': '清單',
@@ -309,6 +322,12 @@ export const zhHant: PartialMessages = {
   'library.conflictChooseWhere': '請選擇繼續閱讀的位置。',
   'library.reviewConflict': '檢視衝突',
   'library.conflictBadge': '衝突',
+  'library.conflictChooseBook': '選擇一本書以檢視其閱讀位置。',
+  'library.reviewConflictShort': '檢視',
+  'library.reviewConflictForBook': '檢視 {title} 的衝突',
+  'library.conflictBadgeAriaLabel': '衝突：檢視 {title}',
+  'library.msg.conflictReviewOffline': '離線時無法載入 Kavita 進度。請連線到 Kavita 後再試一次。',
+  'library.msg.conflictReviewFailed': '目前無法載入 Kavita 進度。請檢查網路連線後再試一次。',
   'library.msg.syncConflictPaused': '閱讀進度衝突已暫停同步。請檢視衝突以選擇繼續閱讀的位置。',
 
   // Library status & error messages
@@ -392,6 +411,7 @@ export const zhHant: PartialMessages = {
     '已從伺服器移除。本機書籤、筆記與閱讀紀錄仍儲存在本裝置，且無法再次從 Kavita 下載。',
   'bookActions.outdatedWarning':
     'Kavita 上有此書更新後的 EPUB。在您更新之前，目前的離線副本仍可繼續閱讀。',
+  'bookActions.conflictSummaryTitle': '閱讀衝突已暫停同步',
   'bookActions.openBook': '開啟書籍',
   'bookActions.downloadAndOpen': '下載並開啟',
   'bookActions.updateDownload': '更新下載',
@@ -400,6 +420,10 @@ export const zhHant: PartialMessages = {
   'bookActions.syncFurthestRead': '同步至最遠閱讀進度',
   'bookActions.filterBySeries': '依系列篩選：{series}',
   'bookActions.filterByAuthor': '依作者篩選：{author}',
+  'bookActions.genresLabel': '類型',
+  'bookActions.tagsLabel': '標籤',
+  'bookActions.filterByGenre': '依類型篩選：{genre}',
+  'bookActions.filterByTag': '依標籤篩選：{tag}',
   'bookActions.markAsRead': '標記為已讀',
   'bookActions.removeDownload': '移除下載',
   'bookActions.showMoreSynopsis': '展開完整簡介',
@@ -408,13 +432,13 @@ export const zhHant: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '將《{title}》標記為已讀？',
   'library.confirm.markDoneReplaceProgressHideOn':
-    '這將把已儲存的閱讀位置（已完成 {percent}%）取代為 100% 已讀完，並將 100% 進度同步至 Kavita。目前已開啟「隱藏已讀完」，因此此書將從目前書庫檢視中隱藏。',
+    '這將把已儲存的閱讀位置（已完成 {percent}%）取代為 100% 已讀完，並將 100% 進度同步至 Kavita。目前的閱讀狀態篩選會隱藏已讀完的書籍，因此此書將從目前書庫檢視中隱藏。',
   'library.confirm.markDoneReplaceProgressHideOff':
-    '這將把已儲存的閱讀位置（已完成 {percent}%）取代為 100% 已讀完，並將 100% 進度同步至 Kavita。目前未開啟「隱藏已讀完」，因此此書仍會顯示在書庫中。',
+    '這將把已儲存的閱讀位置（已完成 {percent}%）取代為 100% 已讀完，並將 100% 進度同步至 Kavita。此書仍會顯示在書庫中。',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    '這將把任何已儲存的閱讀位置覆寫為 100% 已讀完，並將 100% 進度同步至 Kavita。目前已開啟「隱藏已讀完」，因此此書將從目前書庫檢視中隱藏。',
+    '這將把任何已儲存的閱讀位置覆寫為 100% 已讀完，並將 100% 進度同步至 Kavita。目前的閱讀狀態篩選會隱藏已讀完的書籍，因此此書將從目前書庫檢視中隱藏。',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    '這將把任何已儲存的閱讀位置覆寫為 100% 已讀完，並將 100% 進度同步至 Kavita。目前未開啟「隱藏已讀完」，因此此書仍會顯示在書庫中。',
+    '這將把任何已儲存的閱讀位置覆寫為 100% 已讀完，並將 100% 進度同步至 Kavita。此書仍會顯示在書庫中。',
   'library.confirm.removePermanentTitle': '永久移除《{title}》？',
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此書，Turnleaf 無法重新下載該 EPUB。移除唯一的本機副本會將此書從您的書庫中永久移除。',
@@ -449,6 +473,8 @@ export const zhHant: PartialMessages = {
   'conflict.section': '第 {section} 節',
   'conflict.continueLocal': '從本裝置位置繼續',
   'conflict.continueKavita': '從 Kavita 位置繼續',
+  'conflict.keepLocal': '保留本裝置位置',
+  'conflict.useKavita': '使用 Kavita 位置',
   'conflict.savingChoice': '正在儲存選擇…',
   'conflict.localChanged': '本機閱讀位置已變更。請關閉並重新開啟此書以重新選擇。',
   'conflict.confirmFailed': 'Turnleaf 無法確認該選擇。請重新開啟此書檢視已儲存的位置。',
@@ -803,7 +829,7 @@ export const zhHant: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '互動式插圖畫布',
   'reader.imageViewer.captionAriaLabel': '插圖說明',
   'reader.imageViewer.keyboardHelp':
-    '使用加減鍵或工具列按鈕縮放，放大後使用方向鍵、平移按鈕或拖曳平移，按 Escape 關閉。',
+    '插圖畫布取得焦點時可使用加減鍵，或使用工具列按鈕縮放，放大後使用方向鍵、平移按鈕或拖曳平移，按 Escape 關閉。',
   'reader.imageViewer.illustrationAlt': '書籍插圖',
 
   // Book accessibility labels
@@ -854,11 +880,11 @@ export const zhHant: PartialMessages = {
   'continuity.detail.pendingSyncOther': '{count} 項待同步更新',
   'reader.toolbar.syncLocalOnlyTitle': '包含多個 EPUB 的章節進度僅儲存在此裝置',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    '這會在此裝置上將已儲存的閱讀位置（已完成 {percent}%）改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。由於已開啟隱藏已讀完的書籍，此書將從目前的書庫檢視中隱藏。',
+    '這會在此裝置上將已儲存的閱讀位置（已完成 {percent}%）改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。目前的閱讀狀態篩選會隱藏已讀完的書籍，因此此書將從目前的書庫檢視中隱藏。',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
     '這會在此裝置上將已儲存的閱讀位置（已完成 {percent}%）改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。此書仍會顯示在書庫中。',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    '這會在此裝置上將任何已儲存的閱讀位置改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。由於已開啟隱藏已讀完的書籍，此書將從目前的書庫檢視中隱藏。',
+    '這會在此裝置上將任何已儲存的閱讀位置改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。目前的閱讀狀態篩選會隱藏已讀完的書籍，因此此書將從目前的書庫檢視中隱藏。',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
     '這會在此裝置上將任何已儲存的閱讀位置改為 100% 已讀完。包含多個 EPUB 的章節進度不會同步至 Kavita。此書仍會顯示在書庫中。',
   'library.sortSize': '檔案大小',

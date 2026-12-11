@@ -265,8 +265,13 @@ export const es: PartialMessages = {
   'library.filtersAriaLabel': 'Filtros de biblioteca',
   'library.downloadedShort': 'Descargados',
   'library.downloadedOnly': 'Solo descargados',
-  'library.hideDoneShort': 'Ocultar leídos',
-  'library.hideCompleted': 'Ocultar completados',
+  'library.readingStatus': 'Estado de lectura',
+  'library.chipReadingStatus': 'Estado: {status}',
+  'library.readingStatusNotCompleted': 'No completados',
+  'library.readingStatusAll': 'Todos',
+  'library.readingStatusUnread': 'Sin leer',
+  'library.readingStatusInProgress': 'En curso',
+  'library.readingStatusCompleted': 'Completados',
   'library.showFilters': 'Mostrar filtros de biblioteca',
   'library.hideFilters': 'Ocultar filtros de biblioteca',
   'library.moreFiltersTooltip': 'Más filtros y ordenación',
@@ -293,8 +298,14 @@ export const es: PartialMessages = {
   'library.allAuthors': 'Todos los autores',
   'library.series': 'Serie',
   'library.allSeries': 'Todas las series',
+  'library.genre': 'Género',
+  'library.allGenres': 'Todos los géneros',
+  'library.tag': 'Etiqueta',
+  'library.allTags': 'Todas las etiquetas',
   'library.clearAuthorChipAriaLabel': 'Autor: {author}, borrar filtro',
   'library.clearSeriesChipAriaLabel': 'Serie: {series}, borrar filtro',
+  'library.clearGenreChipAriaLabel': 'Género: {genre}, borrar filtro',
+  'library.clearTagChipAriaLabel': 'Etiqueta: {tag}, borrar filtro',
   'library.clearFilterValue': 'Borrar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opciones disponibles.',
@@ -310,6 +321,8 @@ export const es: PartialMessages = {
   'library.removeSortFilter': 'Quitar orden: {sort}',
   'library.chipAuthor': 'Autor: {author}',
   'library.chipSeries': 'Serie: {series}',
+  'library.chipGenre': 'Género: {genre}',
+  'library.chipTag': 'Etiqueta: {tag}',
   'library.viewAriaLabel': 'Vista de biblioteca',
   'library.viewGrid': 'Cuadrícula',
   'library.viewList': 'Lista',
@@ -356,6 +369,14 @@ export const es: PartialMessages = {
   'library.conflictChooseWhere': 'Elige dónde continuar.',
   'library.reviewConflict': 'Revisar conflicto',
   'library.conflictBadge': 'Conflicto',
+  'library.conflictChooseBook': 'Elige un libro para revisar su posición de lectura.',
+  'library.reviewConflictShort': 'Revisar',
+  'library.reviewConflictForBook': 'Revisar conflicto de {title}',
+  'library.conflictBadgeAriaLabel': 'Conflicto: revisar {title}',
+  'library.msg.conflictReviewOffline':
+    'No se pudo cargar el progreso de Kavita sin conexión. Conéctate a Kavita e inténtalo de nuevo.',
+  'library.msg.conflictReviewFailed':
+    'No se pudo cargar el progreso de Kavita en este momento. Comprueba tu conexión e inténtalo de nuevo.',
   'library.msg.syncConflictPaused':
     'Un conflicto de lectura pausó la sincronización. Revisa el conflicto para elegir dónde continuar.',
 
@@ -471,6 +492,7 @@ export const es: PartialMessages = {
     'Eliminado del servidor. Los marcadores, notas y el historial de lectura locales siguen guardados en este dispositivo y no podrá descargarse de nuevo desde Kavita.',
   'bookActions.outdatedWarning':
     'Kavita tiene un EPUB actualizado para este libro. Tu copia sin conexión actual seguirá siendo legible hasta que actualices.',
+  'bookActions.conflictSummaryTitle': 'Un conflicto de lectura pausó la sincronización',
   'bookActions.openBook': 'Abrir libro',
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
@@ -480,6 +502,10 @@ export const es: PartialMessages = {
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',
   'bookActions.filterBySeries': 'Filtrar por serie: {series}',
   'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
+  'bookActions.genresLabel': 'Géneros',
+  'bookActions.tagsLabel': 'Etiquetas',
+  'bookActions.filterByGenre': 'Filtrar por género: {genre}',
+  'bookActions.filterByTag': 'Filtrar por etiqueta: {tag}',
   'bookActions.markAsRead': 'Marcar como leído',
   'bookActions.removeDownload': 'Eliminar descarga',
   'bookActions.showMoreSynopsis': 'Mostrar sinopsis completa',
@@ -488,21 +514,21 @@ export const es: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '¿Marcar «{title}» como leído?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado y sincroniza el 100% con Kavita. Tu filtro actual de estado de lectura oculta los libros completados, por lo que este libro se ocultará de la vista actual de la biblioteca.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado y sincroniza el 100% con Kavita. Este libro seguirá visible en tu biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. Tu filtro actual de estado de lectura oculta los libros completados, por lo que este libro se ocultará de la vista actual de la biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado y sincroniza el 100% con Kavita. Este libro seguirá visible en tu biblioteca.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. Tu filtro actual de estado de lectura oculta los libros completados, por lo que este libro se ocultará de la vista actual de la biblioteca.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+    'Esto reemplaza tu posición de lectura guardada ({percent}% completado) con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. Este libro seguirá visible en tu biblioteca.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está activo, por lo que este libro se ocultará de la vista actual de la biblioteca.',
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. Tu filtro actual de estado de lectura oculta los libros completados, por lo que este libro se ocultará de la vista actual de la biblioteca.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. «Ocultar completados» está desactivado, por lo que este libro seguirá visible en tu biblioteca.',
+    'Esto sobrescribe cualquier posición de lectura guardada con un 100% completado solo en este dispositivo. El progreso de los capítulos con varios EPUB no se sincroniza con Kavita. Este libro seguirá visible en tu biblioteca.',
   'library.confirm.removePermanentTitle': '¿Eliminar «{title}» permanentemente?',
   'library.confirm.removePermanentBody':
     'Kavita ya no ofrece este libro, por lo que Turnleaf no puede volver a descargar este EPUB. Eliminar la única copia local elimina este libro permanentemente de tu biblioteca.',
@@ -537,6 +563,8 @@ export const es: PartialMessages = {
   'conflict.section': 'Sección {section}',
   'conflict.continueLocal': 'Continuar desde este dispositivo',
   'conflict.continueKavita': 'Continuar desde Kavita',
+  'conflict.keepLocal': 'Mantener la posición de este dispositivo',
+  'conflict.useKavita': 'Usar la posición de Kavita',
   'conflict.savingChoice': 'Guardando elección…',
   'conflict.localChanged':
     'La posición de lectura local cambió. Cierra y vuelve a abrir este libro para elegir de nuevo.',
@@ -925,7 +953,7 @@ export const es: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Lienzo interactivo de ilustración',
   'reader.imageViewer.captionAriaLabel': 'Pie de ilustración',
   'reader.imageViewer.keyboardHelp':
-    'Usa más y menos o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
+    'Usa más y menos cuando el lienzo de ilustración tenga el foco o los botones para acercar o alejar, las flechas, los botones de desplazamiento o arrastrar para desplazar y Escape para cerrar.',
   'reader.imageViewer.illustrationAlt': 'Ilustración del libro',
 
   // Book accessibility labels

@@ -236,8 +236,13 @@ export const zhHans: PartialMessages = {
   'library.filtersAriaLabel': '书库筛选',
   'library.downloadedShort': '已下载',
   'library.downloadedOnly': '仅已下载',
-  'library.hideDoneShort': '隐藏已读',
-  'library.hideCompleted': '隐藏已读完',
+  'library.readingStatus': '阅读状态',
+  'library.chipReadingStatus': '状态：{status}',
+  'library.readingStatusNotCompleted': '未读完',
+  'library.readingStatusAll': '全部',
+  'library.readingStatusUnread': '未读',
+  'library.readingStatusInProgress': '阅读中',
+  'library.readingStatusCompleted': '已读完',
   'library.showFilters': '显示书库筛选',
   'library.hideFilters': '隐藏书库筛选',
   'library.moreFiltersTooltip': '更多筛选与排序',
@@ -264,8 +269,14 @@ export const zhHans: PartialMessages = {
   'library.allAuthors': '全部作者',
   'library.series': '系列',
   'library.allSeries': '全部系列',
+  'library.genre': '类型',
+  'library.allGenres': '全部类型',
+  'library.tag': '标签',
+  'library.allTags': '全部标签',
   'library.clearAuthorChipAriaLabel': '作者：{author}，清除筛选',
   'library.clearSeriesChipAriaLabel': '系列：{series}，清除筛选',
+  'library.clearGenreChipAriaLabel': '类型：{genre}，清除筛选',
+  'library.clearTagChipAriaLabel': '标签：{tag}，清除筛选',
   'library.clearFilterValue': '清除{label}筛选',
   'library.filterSelectedAnnouncement': '{label}：{value}',
   'library.filterMatchesShown': '有 {shown} 个可选项。',
@@ -281,6 +292,8 @@ export const zhHans: PartialMessages = {
   'library.removeSortFilter': '移除排序方式：{sort}',
   'library.chipAuthor': '作者：{author}',
   'library.chipSeries': '系列：{series}',
+  'library.chipGenre': '类型：{genre}',
+  'library.chipTag': '标签：{tag}',
   'library.viewAriaLabel': '书库视图',
   'library.viewGrid': '网格',
   'library.viewList': '列表',
@@ -325,6 +338,12 @@ export const zhHans: PartialMessages = {
   'library.conflictChooseWhere': '请选择继续阅读的位置。',
   'library.reviewConflict': '查看冲突',
   'library.conflictBadge': '冲突',
+  'library.conflictChooseBook': '选择一本书以查看其阅读位置。',
+  'library.reviewConflictShort': '查看',
+  'library.reviewConflictForBook': '查看 {title} 的冲突',
+  'library.conflictBadgeAriaLabel': '冲突：查看 {title}',
+  'library.msg.conflictReviewOffline': '离线时无法加载 Kavita 进度。请连接到 Kavita 后重试。',
+  'library.msg.conflictReviewFailed': '暂时无法加载 Kavita 进度。请检查网络连接后重试。',
   'library.msg.syncConflictPaused': '阅读进度冲突已暂停同步。请查看冲突以选择继续阅读的位置。',
 
   // Library status & error messages
@@ -409,6 +428,7 @@ export const zhHans: PartialMessages = {
     '已从服务器移除。本地书签、笔记和阅读历史仍保存在本设备，且无法再次从 Kavita 下载。',
   'bookActions.outdatedWarning':
     'Kavita 上有此书更新后的 EPUB。在您更新之前，当前的离线副本仍可继续阅读。',
+  'bookActions.conflictSummaryTitle': '阅读冲突已暂停同步',
   'bookActions.openBook': '打开书籍',
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
@@ -417,6 +437,10 @@ export const zhHans: PartialMessages = {
   'bookActions.syncFurthestRead': '同步至最远阅读进度',
   'bookActions.filterBySeries': '按系列筛选：{series}',
   'bookActions.filterByAuthor': '按作者筛选：{author}',
+  'bookActions.genresLabel': '类型',
+  'bookActions.tagsLabel': '标签',
+  'bookActions.filterByGenre': '按类型筛选：{genre}',
+  'bookActions.filterByTag': '按标签筛选：{tag}',
   'bookActions.markAsRead': '标记为已读',
   'bookActions.removeDownload': '移除下载',
   'bookActions.showMoreSynopsis': '展开完整简介',
@@ -425,21 +449,21 @@ export const zhHans: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '将《{title}》标记为已读？',
   'library.confirm.markDoneReplaceProgressHideOn':
-    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneReplaceProgressHideOff':
-    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完，并将 100% 进度同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将把任何已保存的阅读位置覆盖为 100% 已读完，并将 100% 进度同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将仅在本设备上把已保存的阅读位置（已完成 {percent}%）替换为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前已开启“隐藏已读完”，因此此书将从当前书库视图中隐藏。',
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前阅读状态筛选会隐藏已读完的书籍，因此此书将从当前书库视图中隐藏。',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。当前未开启“隐藏已读完”，因此此书仍会显示在书库中。',
+    '这将仅在本设备上把任何已保存的阅读位置覆盖为 100% 已读完。包含多个 EPUB 的章节进度不会同步至 Kavita。此书仍会显示在书库中。',
   'library.confirm.removePermanentTitle': '永久移除《{title}》？',
   'library.confirm.removePermanentBody':
     'Kavita 已不再提供此书，Turnleaf 无法重新下载该 EPUB。移除唯一的本地副本会将此书从您的书库中永久移除。',
@@ -474,6 +498,8 @@ export const zhHans: PartialMessages = {
   'conflict.section': '第 {section} 节',
   'conflict.continueLocal': '从本设备位置继续',
   'conflict.continueKavita': '从 Kavita 位置继续',
+  'conflict.keepLocal': '保留本设备位置',
+  'conflict.useKavita': '使用 Kavita 位置',
   'conflict.savingChoice': '正在保存选择…',
   'conflict.localChanged': '本地阅读位置已更改。请关闭并重新打开此书以重新选择。',
   'conflict.confirmFailed': 'Turnleaf 无法确认该选择。请重新打开此书查看已保存的位置。',
@@ -834,7 +860,7 @@ export const zhHans: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '可交互插图画布',
   'reader.imageViewer.captionAriaLabel': '插图说明',
   'reader.imageViewer.keyboardHelp':
-    '使用加减键或工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
+    '插图画布获得焦点时可使用加减键，或使用工具栏按钮缩放，放大后使用方向键、平移按钮或拖动平移，按 Escape 关闭。',
   'reader.imageViewer.illustrationAlt': '书籍插图',
 
   // Book accessibility labels
