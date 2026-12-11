@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: include staged reading notes in startup recovery backup
+
 ## 0.12.0
 
 - test(library): verify reading status filter persists across Highlights shelf switches
