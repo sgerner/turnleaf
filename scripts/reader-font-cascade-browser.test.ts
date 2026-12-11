@@ -563,11 +563,13 @@ interface CascadeProbeSnapshot {
   publisher: {
     ruleCount: number;
     hasExcludedStyle: boolean;
+    excludedAttrCount: number;
     fonts: Record<string, string>;
   };
   unstyledSans: {
     ruleCount: number;
     hasExcludedStyle: boolean;
+    excludedAttrCount: number;
     fonts: Record<string, string>;
   };
 }
@@ -768,6 +770,7 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
             const publisher = {
               ruleCount: doc.getElementById('epubjs-inserted-css-turnleaf')?.sheet?.cssRules?.length ?? 0,
               hasExcludedStyle: Boolean(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')),
+              excludedAttrCount: doc.querySelectorAll('[data-turnleaf-excluded-font]').length,
               fonts: readFonts(frame, doc),
             };
 
@@ -781,6 +784,7 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
             const unstyledSans = {
               ruleCount: doc.getElementById('epubjs-inserted-css-turnleaf')?.sheet?.cssRules?.length ?? 0,
               hasExcludedStyle: Boolean(doc.getElementById('epubjs-inserted-css-turnleaf-excluded-fonts')),
+              excludedAttrCount: doc.querySelectorAll('[data-turnleaf-excluded-font]').length,
               fonts: readFonts(frame, doc),
             };
 
@@ -848,16 +852,17 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
         expect(snapshot.darkSans.fonts['important-layer-h2']).toContain('Palatino Linotype');
         expect(snapshot.darkSans.fonts['loud-svg-text']).toContain('Impact');
 
-        // Body child insertion shifts the generated positional selectors; the observer must rebuild them.
-        expect(snapshot.bodyMutation.excludedCssChanged).toBe(true);
+        // Unrelated body child insertion preserves attribute-bucketed excluded fonts without stylesheet churn.
+        expect(snapshot.bodyMutation.excludedCssChanged).toBe(false);
         expect(snapshot.bodyMutation.fonts['layered-h3']).toContain('Gill Sans');
         expect(snapshot.bodyMutation.fonts['layered-h3']).not.toContain('Inter Variable');
         expect(snapshot.bodyMutation.fonts['layered-svg-tspan']).toContain('Gill Sans');
         expect(snapshot.bodyMutation.fonts['loud-svg-text']).toContain('Impact');
 
-        // Selecting 'publisher' omits reader font overrides and clears excluded-font rules.
+        // Selecting 'publisher' omits reader font overrides and clears excluded-font rules and attributes.
         expect(snapshot.publisher.ruleCount).toBe(18);
         expect(snapshot.publisher.hasExcludedStyle).toBe(false);
+        expect(snapshot.publisher.excludedAttrCount).toBe(0);
         expect(snapshot.publisher.fonts['layered-body']).toContain('Gill Sans');
         expect(snapshot.publisher.fonts['loud-prose']).toContain('Impact');
         expect(snapshot.publisher.fonts['nested-loud-prose']).toContain('Trebuchet MS');
@@ -866,6 +871,7 @@ describe('ReaderSession browser CSS cascade regression (Chromium)', () => {
         // Disabling publisherStyles overrides prose, headings, and unstyled SVG text while keeping code monospace.
         expect(snapshot.unstyledSans.ruleCount).toBe(20);
         expect(snapshot.unstyledSans.hasExcludedStyle).toBe(false);
+        expect(snapshot.unstyledSans.excludedAttrCount).toBe(0);
         expect(snapshot.unstyledSans.fonts['layered-body']).toContain('Inter Variable');
         expect(snapshot.unstyledSans.fonts['loud-prose']).toContain('Inter Variable');
         expect(snapshot.unstyledSans.fonts['nested-loud-prose']).toContain('Inter Variable');
