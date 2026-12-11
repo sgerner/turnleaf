@@ -173,8 +173,13 @@ export const en = {
   'library.filtersAriaLabel': 'Library filters',
   'library.downloadedShort': 'Downloaded',
   'library.downloadedOnly': 'Downloaded Only',
-  'library.hideDoneShort': 'Hide done',
-  'library.hideCompleted': 'Hide completed',
+  'library.readingStatus': 'Reading status',
+  'library.chipReadingStatus': 'Status: {status}',
+  'library.readingStatusNotCompleted': 'Not completed',
+  'library.readingStatusAll': 'All',
+  'library.readingStatusUnread': 'Unread',
+  'library.readingStatusInProgress': 'In progress',
+  'library.readingStatusCompleted': 'Completed',
   'library.showFilters': 'Show library filters',
   'library.hideFilters': 'Hide library filters',
   'library.moreFiltersTooltip': 'More filters and sorting',
@@ -201,8 +206,14 @@ export const en = {
   'library.allAuthors': 'All authors',
   'library.series': 'Series',
   'library.allSeries': 'All series',
+  'library.genre': 'Genre',
+  'library.allGenres': 'All genres',
+  'library.tag': 'Tag',
+  'library.allTags': 'All tags',
   'library.clearAuthorChipAriaLabel': 'Author: {author}, clear filter',
   'library.clearSeriesChipAriaLabel': 'Series: {series}, clear filter',
+  'library.clearGenreChipAriaLabel': 'Genre: {genre}, clear filter',
+  'library.clearTagChipAriaLabel': 'Tag: {tag}, clear filter',
   'library.clearFilterValue': 'Clear {label} filter',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} options available.',
@@ -218,6 +229,8 @@ export const en = {
   'library.removeSortFilter': 'Remove sort order: {sort}',
   'library.chipAuthor': 'Author: {author}',
   'library.chipSeries': 'Series: {series}',
+  'library.chipGenre': 'Genre: {genre}',
+  'library.chipTag': 'Tag: {tag}',
   'library.viewAriaLabel': 'Library view',
   'library.viewGrid': 'Grid',
   'library.viewList': 'List',
@@ -262,6 +275,14 @@ export const en = {
   'library.conflictChooseWhere': 'Choose where to continue.',
   'library.reviewConflict': 'Review conflict',
   'library.conflictBadge': 'Conflict',
+  'library.conflictChooseBook': 'Choose a book to review its reading position.',
+  'library.reviewConflictShort': 'Review',
+  'library.reviewConflictForBook': 'Review conflict for {title}',
+  'library.conflictBadgeAriaLabel': 'Conflict: review {title}',
+  'library.msg.conflictReviewOffline':
+    'Could not load Kavita progress while offline. Connect to Kavita and try again.',
+  'library.msg.conflictReviewFailed':
+    'Could not load Kavita progress right now. Check your connection and try again.',
   'library.msg.syncConflictPaused':
     'Reading conflict paused sync. Review conflict to choose where to continue.',
 
@@ -372,6 +393,7 @@ export const en = {
     'Removed from server. Local bookmarks, notes, and reading history remain saved on this device, and it cannot be downloaded again from Kavita.',
   'bookActions.outdatedWarning':
     'Kavita has an updated EPUB for this book. Your current offline copy stays readable until you update.',
+  'bookActions.conflictSummaryTitle': 'Reading conflict paused sync',
   'bookActions.openBook': 'Open book',
   'bookActions.downloadAndOpen': 'Download and open',
   'bookActions.updateDownload': 'Update download',
@@ -380,6 +402,10 @@ export const en = {
   'bookActions.syncFurthestRead': 'Sync furthest read',
   'bookActions.filterBySeries': 'Filter by series: {series}',
   'bookActions.filterByAuthor': 'Filter by author: {author}',
+  'bookActions.genresLabel': 'Genres',
+  'bookActions.tagsLabel': 'Tags',
+  'bookActions.filterByGenre': 'Filter by genre: {genre}',
+  'bookActions.filterByTag': 'Filter by tag: {tag}',
   'bookActions.markAsRead': 'Mark as read',
   'bookActions.removeDownload': 'Remove download',
   'bookActions.showMoreSynopsis': 'Show full synopsis',
@@ -388,21 +414,21 @@ export const en = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion and syncs 100% to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This overwrites any saved reading position with 100% completion and syncs 100% to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This replaces your saved reading position ({percent}% complete) with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. This book will remain visible in your library.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is active, so this book will be hidden from the current library view.',
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Your current reading status filter hides completed books, so this book will be hidden from the current library view.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. Hide completed is off, so this book will remain visible in your library.',
+    'This overwrites any saved reading position with 100% completion on this device only. Progress for multi-EPUB chapters is not synced to Kavita. This book will remain visible in your library.',
   'library.confirm.removePermanentTitle': 'Remove “{title}” permanently?',
   'library.confirm.removePermanentBody':
     'Kavita no longer serves this book, so Turnleaf cannot re-download this EPUB. Removing the sole local copy permanently removes this book from your library.',
@@ -437,6 +463,8 @@ export const en = {
   'conflict.section': 'Section {section}',
   'conflict.continueLocal': 'Continue from this device',
   'conflict.continueKavita': 'Continue from Kavita',
+  'conflict.keepLocal': "Keep this device's position",
+  'conflict.useKavita': "Use Kavita's position",
   'conflict.savingChoice': 'Saving choice…',
   'conflict.localChanged':
     'The local reading position changed. Close and reopen this book to choose again.',
@@ -827,7 +855,7 @@ export const en = {
   'reader.imageViewer.canvasAriaLabel': 'Interactive illustration canvas',
   'reader.imageViewer.captionAriaLabel': 'Illustration caption',
   'reader.imageViewer.keyboardHelp':
-    'Use plus and minus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
+    'Use plus and minus when the illustration canvas has focus or the toolbar buttons to zoom, arrow keys, the pan buttons, or drag to pan when zoomed in, and Escape to close.',
   'reader.imageViewer.illustrationAlt': 'Book illustration',
 
   // Book accessibility labels

@@ -1489,4 +1489,179 @@ describe('ReaderImageViewer', () => {
 
     expect(parsePanTransform(img.style.transform)).toEqual(panBeforeCaptionKeys);
   });
+
+  it('scopes single-character zoom and reset shortcuts (+, =, -, _, 0, 1) to focused .viewer-stage', async () => {
+    const longCaption = Array.from(
+      { length: 24 },
+      (_, idx) => `Segment ${idx + 1}: Extended archival plate transcription for keyboard review.`,
+    ).join(' ');
+    const illustration: ReaderIllustration = {
+      src: 'blob:stage-character-shortcuts',
+      alt: 'Archival plate diagram',
+      caption: longCaption,
+      naturalWidth: 1600,
+      naturalHeight: 1200,
+      revokeOnClose: false,
+    };
+
+    const onClose = vi.fn();
+    vi.restoreAllMocks();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList?.contains('viewer-stage')) {
+        return new DOMRect(0, 56, 390, 560);
+      }
+      return new DOMRect(0, 0, 390, 844);
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'reader-image-viewer-caption') return 120;
+      if (this.classList?.contains('viewer-stage')) return 560;
+      return 48;
+    });
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === 'reader-image-viewer-caption') return 520;
+      return 48;
+    });
+
+    mounted = mount(ReaderImageViewer, {
+      target,
+      props: {
+        illustration,
+        onClose,
+      },
+    });
+    await tick();
+    flushSync();
+
+    const dialog = target.querySelector<HTMLElement>('#reader-image-viewer[role="dialog"]')!;
+    const stage = target.querySelector<HTMLElement>('.viewer-stage')!;
+    const caption = target.querySelector<HTMLElement>('#reader-image-viewer-caption')!;
+    const img = target.querySelector<HTMLImageElement>('.viewer-image')!;
+    const zoomInBtn = target.querySelector<HTMLButtonElement>('[data-viewer-action="zoom-in"]')!;
+    const closeBtn = target.querySelector<HTMLButtonElement>('[data-viewer-action="close"]')!;
+    const fitBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Fit illustration to screen"]',
+    )!;
+    const actualBtn = target.querySelector<HTMLButtonElement>(
+      '[aria-label="Show illustration at 100% actual size"]',
+    )!;
+
+    const dispatchKey = (el: HTMLElement, key: string): KeyboardEvent => {
+      const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      flushSync();
+      return ev;
+    };
+
+    const charKeys = ['+', '=', '-', '_', '0', '1'] as const;
+
+    // When .viewer-stage has focus, all six character shortcuts trigger zoom/reset and call preventDefault()
+    stage.focus();
+    expect(document.activeElement).toBe(stage);
+
+    const fitWidth = Number.parseFloat(img.style.width);
+    expect(fitBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const plusEv = dispatchKey(stage, '+');
+    expect(plusEv.defaultPrevented).toBe(true);
+    const widthAfterPlus = Number.parseFloat(img.style.width);
+    expect(widthAfterPlus).toBeGreaterThan(fitWidth);
+
+    const equalsEv = dispatchKey(stage, '=');
+    expect(equalsEv.defaultPrevented).toBe(true);
+    const widthAfterEquals = Number.parseFloat(img.style.width);
+    expect(widthAfterEquals).toBeGreaterThan(widthAfterPlus);
+
+    const minusEv = dispatchKey(stage, '-');
+    expect(minusEv.defaultPrevented).toBe(true);
+    const widthAfterMinus = Number.parseFloat(img.style.width);
+    expect(widthAfterMinus).toBeLessThan(widthAfterEquals);
+
+    const underscoreEv = dispatchKey(stage, '_');
+    expect(underscoreEv.defaultPrevented).toBe(true);
+    const widthAfterUnderscore = Number.parseFloat(img.style.width);
+    expect(widthAfterUnderscore).toBeLessThan(widthAfterMinus);
+
+    const actualEv = dispatchKey(stage, '1');
+    expect(actualEv.defaultPrevented).toBe(true);
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(img.style.width).toBe('1600px');
+
+    const fitEv = dispatchKey(stage, '0');
+    expect(fitEv.defaultPrevented).toBe(true);
+    expect(fitBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(Number.parseFloat(img.style.width)).toBeCloseTo(fitWidth, 1);
+
+    // Zoom in once so every shortcut (+, =, -, _, 0, 1) would noticeably change state if it fired
+    zoomInBtn.click();
+    flushSync();
+    const midWidth = img.style.width;
+    expect(fitBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(actualBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // On toolbar buttons, character shortcuts neither change zoom nor call preventDefault()
+    for (const btn of [zoomInBtn, closeBtn]) {
+      btn.focus();
+      expect(document.activeElement).toBe(btn);
+      for (const key of charKeys) {
+        const btnEv = dispatchKey(btn, key);
+        expect(btnEv.defaultPrevented).toBe(false);
+        expect(img.style.width).toBe(midWidth);
+
+        // Events dispatched directly on #reader-image-viewer while toolbar button has focus are also ignored
+        const dialogEv = dispatchKey(dialog, key);
+        expect(dialogEv.defaultPrevented).toBe(false);
+        expect(img.style.width).toBe(midWidth);
+
+        // Events targeting .viewer-stage while focus remains on toolbar button are also ignored
+        const stageEv = dispatchKey(stage, key);
+        expect(stageEv.defaultPrevented).toBe(false);
+        expect(img.style.width).toBe(midWidth);
+      }
+    }
+
+    // On #reader-image-viewer-caption, character shortcuts neither change zoom nor call preventDefault()
+    window.dispatchEvent(new Event('resize'));
+    await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    await tick();
+    flushSync();
+    caption.focus();
+    expect(document.activeElement).toBe(caption);
+    for (const key of charKeys) {
+      const captionEv = dispatchKey(caption, key);
+      expect(captionEv.defaultPrevented).toBe(false);
+      expect(img.style.width).toBe(midWidth);
+    }
+
+    // When syncDisabledZoomFocus moves focus from a disabled zoom button to .viewer-stage, stage shortcuts work
+    zoomInBtn.focus();
+    let guard = 0;
+    while (!zoomInBtn.disabled && guard < 25) {
+      zoomInBtn.click();
+      flushSync();
+      guard += 1;
+    }
+    expect(zoomInBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(stage);
+    const maxWidth = Number.parseFloat(img.style.width);
+
+    const stageMinusAfterLimit = dispatchKey(stage, '-');
+    expect(stageMinusAfterLimit.defaultPrevented).toBe(true);
+    expect(Number.parseFloat(img.style.width)).toBeLessThan(maxWidth);
+
+    const stageResetAfterLimit = dispatchKey(stage, '0');
+    expect(stageResetAfterLimit.defaultPrevented).toBe(true);
+    expect(fitBtn.getAttribute('aria-pressed')).toBe('true');
+
+    // Escape still closes when a toolbar button has focus
+    closeBtn.focus();
+    const escEv = dispatchKey(closeBtn, 'Escape');
+    expect(escEv.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });

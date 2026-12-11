@@ -262,8 +262,13 @@ export const ja: PartialMessages = {
   'library.filtersAriaLabel': 'ライブラリフィルター',
   'library.downloadedShort': 'DL済み',
   'library.downloadedOnly': 'ダウンロード済みのみ',
-  'library.hideDoneShort': '既読を隠す',
-  'library.hideCompleted': '読了を隠す',
+  'library.readingStatus': '読書状況',
+  'library.chipReadingStatus': '状況: {status}',
+  'library.readingStatusNotCompleted': '未完了',
+  'library.readingStatusAll': 'すべて',
+  'library.readingStatusUnread': '未読',
+  'library.readingStatusInProgress': '読書中',
+  'library.readingStatusCompleted': '読了',
   'library.showFilters': 'ライブラリフィルターを表示',
   'library.hideFilters': 'ライブラリフィルターを隠す',
   'library.moreFiltersTooltip': '詳細フィルターと並び替え',
@@ -290,8 +295,14 @@ export const ja: PartialMessages = {
   'library.allAuthors': 'すべての著者',
   'library.series': 'シリーズ',
   'library.allSeries': 'すべてのシリーズ',
+  'library.genre': 'ジャンル',
+  'library.allGenres': 'すべてのジャンル',
+  'library.tag': 'タグ',
+  'library.allTags': 'すべてのタグ',
   'library.clearAuthorChipAriaLabel': '著者: {author}、フィルターをクリア',
   'library.clearSeriesChipAriaLabel': 'シリーズ: {series}、フィルターをクリア',
+  'library.clearGenreChipAriaLabel': 'ジャンル: {genre}、フィルターをクリア',
+  'library.clearTagChipAriaLabel': 'タグ: {tag}、フィルターをクリア',
   'library.clearFilterValue': '{label}フィルターをクリア',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} 件の候補があります。',
@@ -307,6 +318,8 @@ export const ja: PartialMessages = {
   'library.removeSortFilter': '並び順を解除: {sort}',
   'library.chipAuthor': '著者: {author}',
   'library.chipSeries': 'シリーズ: {series}',
+  'library.chipGenre': 'ジャンル: {genre}',
+  'library.chipTag': 'タグ: {tag}',
   'library.viewAriaLabel': 'ライブラリ表示',
   'library.viewGrid': 'グリッド',
   'library.viewList': 'リスト',
@@ -352,6 +365,14 @@ export const ja: PartialMessages = {
   'library.conflictChooseWhere': '続きから読む位置を選択してください。',
   'library.reviewConflict': '競合を確認',
   'library.conflictBadge': '競合',
+  'library.conflictChooseBook': '読書位置を確認する書籍を選択してください。',
+  'library.reviewConflictShort': '確認',
+  'library.reviewConflictForBook': '{title} の競合を確認',
+  'library.conflictBadgeAriaLabel': '競合: {title} を確認',
+  'library.msg.conflictReviewOffline':
+    'オフラインのため Kavita の進捗を読み込めませんでした。Kavita に接続してもう一度お試しください。',
+  'library.msg.conflictReviewFailed':
+    '現在 Kavita の進捗を読み込めませんでした。接続を確認してもう一度お試しください。',
   'library.msg.syncConflictPaused':
     '読書位置の競合により同期が一時停止されました。競合を確認して続きから読む位置を選択してください。',
 
@@ -469,6 +490,7 @@ export const ja: PartialMessages = {
     'サーバーから削除済みです。ローカルのしおり、メモ、読書履歴はこの端末に保存されたままですが、Kavita から再ダウンロードできません。',
   'bookActions.outdatedWarning':
     'Kavita にこの書籍の更新された EPUB があります。更新するまで現在のオフラインコピーを引き続き読めます。',
+  'bookActions.conflictSummaryTitle': '読書の競合により同期が一時停止されています',
   'bookActions.openBook': '書籍を開く',
   'bookActions.downloadAndOpen': 'ダウンロードして開く',
   'bookActions.updateDownload': 'ダウンロードを更新',
@@ -477,6 +499,10 @@ export const ja: PartialMessages = {
   'bookActions.syncFurthestRead': '最も進んだ位置に同期',
   'bookActions.filterBySeries': 'シリーズで絞り込む: {series}',
   'bookActions.filterByAuthor': '著者で絞り込む: {author}',
+  'bookActions.genresLabel': 'ジャンル',
+  'bookActions.tagsLabel': 'タグ',
+  'bookActions.filterByGenre': 'ジャンルで絞り込む: {genre}',
+  'bookActions.filterByTag': 'タグで絞り込む: {tag}',
   'bookActions.markAsRead': '既読にする',
   'bookActions.removeDownload': 'ダウンロードを削除',
   'bookActions.showMoreSynopsis': 'あらすじをすべて表示',
@@ -485,21 +511,21 @@ export const ja: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
   'library.confirm.markDoneReplaceProgressHideOn':
-    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneReplaceProgressHideOff':
-    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置（{percent}% 完了）を 100% 完了に置き換え、Kavita に 100% を同期します。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置を 100% 完了で上書きし、Kavita に 100% を同期します。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置（{percent}% 完了）をこの端末のみで 100% 完了に置き換えます。複数 EPUB チャプターの進捗は Kavita と同期されません。この書籍はライブラリに表示されたままになります。',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が有効なため、この書籍は現在のライブラリ表示から非表示になります。',
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。現在の読書状況フィルターでは読了済みの書籍が非表示になるため、この書籍は現在のライブラリ表示から非表示になります。',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。「読了を隠す」が無効なため、この書籍はライブラリに表示されたままになります。',
+    '保存された読書位置をこの端末のみで 100% 完了で上書きします。複数 EPUB チャプターの進捗は Kavita と同期されません。この書籍はライブラリに表示されたままになります。',
   'library.confirm.removePermanentTitle': '「{title}」を完全に削除しますか？',
   'library.confirm.removePermanentBody':
     'Kavita でこの書籍が配信されなくなったため、Turnleaf はこの EPUB を再ダウンロードできません。唯一のローカルコピーを削除すると、ライブラリから完全に削除されます。',
@@ -535,6 +561,8 @@ export const ja: PartialMessages = {
   'conflict.section': 'セクション {section}',
   'conflict.continueLocal': 'この端末の位置から続ける',
   'conflict.continueKavita': 'Kavita の位置から続ける',
+  'conflict.keepLocal': 'この端末の位置を保持',
+  'conflict.useKavita': 'Kavita の位置を使用',
   'conflict.savingChoice': '選択を保存中…',
   'conflict.localChanged':
     'ローカルの読書位置が変更されました。選び直すには書籍を閉じて開き直してください。',
@@ -919,7 +947,7 @@ export const ja: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': '操作可能な挿絵キャンバス',
   'reader.imageViewer.captionAriaLabel': '挿絵のキャプション',
   'reader.imageViewer.keyboardHelp':
-    'プラス・マイナスキーまたはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
+    '挿絵キャンバスにフォーカスがあるときはプラス・マイナスキー、またはボタンで拡大縮小し、拡大時は矢印キー・移動ボタン・ドラッグで移動、Escape キーで閉じます。',
   'reader.imageViewer.illustrationAlt': '書籍の挿絵',
 
   // Book accessibility labels

@@ -269,8 +269,13 @@ export const de: PartialMessages = {
   'library.filtersAriaLabel': 'Bibliotheksfilter',
   'library.downloadedShort': 'Heruntergeladen',
   'library.downloadedOnly': 'Nur heruntergeladene',
-  'library.hideDoneShort': 'Gelesene ausbl.',
-  'library.hideCompleted': 'Abgeschlossene ausblenden',
+  'library.readingStatus': 'Lesestatus',
+  'library.chipReadingStatus': 'Status: {status}',
+  'library.readingStatusNotCompleted': 'Nicht abgeschlossen',
+  'library.readingStatusAll': 'Alle',
+  'library.readingStatusUnread': 'Ungelesen',
+  'library.readingStatusInProgress': 'In Bearbeitung',
+  'library.readingStatusCompleted': 'Abgeschlossen',
   'library.showFilters': 'Bibliotheksfilter anzeigen',
   'library.hideFilters': 'Bibliotheksfilter ausblenden',
   'library.moreFiltersTooltip': 'Weitere Filter und Sortierung',
@@ -297,8 +302,14 @@ export const de: PartialMessages = {
   'library.allAuthors': 'Alle Autoren',
   'library.series': 'Reihe',
   'library.allSeries': 'Alle Reihen',
+  'library.genre': 'Genre',
+  'library.allGenres': 'Alle Genres',
+  'library.tag': 'Schlagwort',
+  'library.allTags': 'Alle Schlagwörter',
   'library.clearAuthorChipAriaLabel': 'Autor: {author}, Filter zurücksetzen',
   'library.clearSeriesChipAriaLabel': 'Reihe: {series}, Filter zurücksetzen',
+  'library.clearGenreChipAriaLabel': 'Genre: {genre}, Filter zurücksetzen',
+  'library.clearTagChipAriaLabel': 'Schlagwort: {tag}, Filter zurücksetzen',
   'library.clearFilterValue': 'Filter {label} zurücksetzen',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} Optionen verfügbar.',
@@ -315,6 +326,8 @@ export const de: PartialMessages = {
   'library.removeSortFilter': 'Sortierung entfernen: {sort}',
   'library.chipAuthor': 'Autor: {author}',
   'library.chipSeries': 'Reihe: {series}',
+  'library.chipGenre': 'Genre: {genre}',
+  'library.chipTag': 'Schlagwort: {tag}',
   'library.viewAriaLabel': 'Bibliotheksansicht',
   'library.viewGrid': 'Raster',
   'library.viewList': 'Liste',
@@ -364,6 +377,14 @@ export const de: PartialMessages = {
   'library.conflictChooseWhere': 'Wähle aus, wo du weiterlesen möchtest.',
   'library.reviewConflict': 'Konflikt prüfen',
   'library.conflictBadge': 'Konflikt',
+  'library.conflictChooseBook': 'Wählen Sie ein Buch aus, um seine Leseposition zu prüfen.',
+  'library.reviewConflictShort': 'Prüfen',
+  'library.reviewConflictForBook': 'Konflikt für {title} prüfen',
+  'library.conflictBadgeAriaLabel': 'Konflikt: {title} prüfen',
+  'library.msg.conflictReviewOffline':
+    'Der Kavita-Fortschritt konnte offline nicht geladen werden. Stellen Sie eine Verbindung zu Kavita her und versuchen Sie es erneut.',
+  'library.msg.conflictReviewFailed':
+    'Der Kavita-Fortschritt konnte derzeit nicht geladen werden. Prüfen Sie Ihre Verbindung und versuchen Sie es erneut.',
   'library.msg.syncConflictPaused':
     'Lesekonflikt hat die Synchronisierung pausiert. Prüfe den Konflikt, um auszuwählen, wo du weiterlesen möchtest.',
 
@@ -487,6 +508,7 @@ export const de: PartialMessages = {
     'Vom Server entfernt. Lokale Lesezeichen, Notizen und der Leseverlauf bleiben auf diesem Gerät gespeichert, und das Buch kann nicht erneut von Kavita heruntergeladen werden.',
   'bookActions.outdatedWarning':
     'Kavita hat ein aktualisiertes EPUB für dieses Buch. Deine aktuelle Offline-Kopie bleibt lesbar, bis du aktualisierst.',
+  'bookActions.conflictSummaryTitle': 'Lesekonflikt hat die Synchronisierung pausiert',
   'bookActions.openBook': 'Buch öffnen',
   'bookActions.downloadAndOpen': 'Herunterladen und öffnen',
   'bookActions.updateDownload': 'Download aktualisieren',
@@ -496,6 +518,10 @@ export const de: PartialMessages = {
   'bookActions.syncFurthestRead': 'Weitesten Lesestand synchronisieren',
   'bookActions.filterBySeries': 'Nach Reihe filtern: {series}',
   'bookActions.filterByAuthor': 'Nach Autor filtern: {author}',
+  'bookActions.genresLabel': 'Genres',
+  'bookActions.tagsLabel': 'Schlagwörter',
+  'bookActions.filterByGenre': 'Nach Genre filtern: {genre}',
+  'bookActions.filterByTag': 'Nach Schlagwort filtern: {tag}',
   'bookActions.markAsRead': 'Als gelesen markieren',
   'bookActions.removeDownload': 'Download entfernen',
   'bookActions.showMoreSynopsis': 'Vollständige Beschreibung anzeigen',
@@ -504,21 +530,21 @@ export const de: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '„{title}“ als gelesen markieren?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) durch 100% ersetzt und mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird jede gespeicherte Leseposition mit 100% überschrieben und mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird deine gespeicherte Leseposition ({percent}% abgeschlossen) nur auf diesem Gerät durch 100% ersetzt. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist aktiv, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dein aktueller Lesestatus-Filter blendet abgeschlossene Bücher aus, daher wird dieses Buch in der aktuellen Bibliotheksansicht ausgeblendet.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. „Abgeschlossene ausblenden“ ist deaktiviert, daher bleibt dieses Buch in deiner Bibliothek sichtbar.',
+    'Dadurch wird jede gespeicherte Leseposition nur auf diesem Gerät mit 100% überschrieben. Der Fortschritt für Kapitel mit mehreren EPUB-Dateien wird nicht mit Kavita synchronisiert. Dieses Buch bleibt in deiner Bibliothek sichtbar.',
   'library.confirm.removePermanentTitle': '„{title}“ dauerhaft entfernen?',
   'library.confirm.removePermanentBody':
     'Kavita stellt dieses Buch nicht mehr bereit, sodass Turnleaf dieses EPUB nicht erneut herunterladen kann. Das Entfernen der einzigen lokalen Kopie entfernt dieses Buch dauerhaft aus deiner Bibliothek.',
@@ -555,6 +581,8 @@ export const de: PartialMessages = {
   'conflict.section': 'Abschnitt {section}',
   'conflict.continueLocal': 'Von diesem Gerät fortsetzen',
   'conflict.continueKavita': 'Von Kavita fortsetzen',
+  'conflict.keepLocal': 'Position dieses Geräts behalten',
+  'conflict.useKavita': 'Position von Kavita verwenden',
   'conflict.savingChoice': 'Auswahl wird gespeichert…',
   'conflict.localChanged':
     'Die lokale Leseposition hat sich geändert. Schließe und öffne das Buch erneut, um neu zu wählen.',
@@ -945,7 +973,7 @@ export const de: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Interaktive Abbildungsfläche',
   'reader.imageViewer.captionAriaLabel': 'Abbildungsbeschreibung',
   'reader.imageViewer.keyboardHelp':
-    'Verwende Plus und Minus oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
+    'Verwende Plus und Minus, wenn die Abbildungsfläche fokussiert ist, oder die Schaltflächen zum Zoomen, Pfeiltasten, die Verschiebeschaltflächen oder Ziehen zum Verschieben und Escape zum Schließen.',
   'reader.imageViewer.illustrationAlt': 'Buchabbildung',
 
   // Book accessibility labels

@@ -268,8 +268,13 @@ export const pt: PartialMessages = {
   'library.filtersAriaLabel': 'Filtros da biblioteca',
   'library.downloadedShort': 'Baixados',
   'library.downloadedOnly': 'Somente baixados',
-  'library.hideDoneShort': 'Ocultar lidos',
-  'library.hideCompleted': 'Ocultar concluídos',
+  'library.readingStatus': 'Status de leitura',
+  'library.chipReadingStatus': 'Status: {status}',
+  'library.readingStatusNotCompleted': 'Não concluídos',
+  'library.readingStatusAll': 'Todos',
+  'library.readingStatusUnread': 'Não lidos',
+  'library.readingStatusInProgress': 'Em andamento',
+  'library.readingStatusCompleted': 'Concluídos',
   'library.showFilters': 'Mostrar filtros da biblioteca',
   'library.hideFilters': 'Ocultar filtros da biblioteca',
   'library.moreFiltersTooltip': 'Mais filtros e ordenação',
@@ -296,8 +301,14 @@ export const pt: PartialMessages = {
   'library.allAuthors': 'Todos os autores',
   'library.series': 'Série',
   'library.allSeries': 'Todas as séries',
+  'library.genre': 'Gênero',
+  'library.allGenres': 'Todos os gêneros',
+  'library.tag': 'Tag',
+  'library.allTags': 'Todas as tags',
   'library.clearAuthorChipAriaLabel': 'Autor: {author}, limpar filtro',
   'library.clearSeriesChipAriaLabel': 'Série: {series}, limpar filtro',
+  'library.clearGenreChipAriaLabel': 'Gênero: {genre}, limpar filtro',
+  'library.clearTagChipAriaLabel': 'Tag: {tag}, limpar filtro',
   'library.clearFilterValue': 'Limpar filtro de {label}',
   'library.filterSelectedAnnouncement': '{label}: {value}',
   'library.filterMatchesShown': '{shown} opções disponíveis.',
@@ -313,6 +324,8 @@ export const pt: PartialMessages = {
   'library.removeSortFilter': 'Remover ordenação: {sort}',
   'library.chipAuthor': 'Autor: {author}',
   'library.chipSeries': 'Série: {series}',
+  'library.chipGenre': 'Gênero: {genre}',
+  'library.chipTag': 'Tag: {tag}',
   'library.viewAriaLabel': 'Visualização da biblioteca',
   'library.viewGrid': 'Grade',
   'library.viewList': 'Lista',
@@ -359,6 +372,14 @@ export const pt: PartialMessages = {
   'library.conflictChooseWhere': 'Escolha onde continuar.',
   'library.reviewConflict': 'Revisar conflito',
   'library.conflictBadge': 'Conflito',
+  'library.conflictChooseBook': 'Escolha um livro para revisar sua posição de leitura.',
+  'library.reviewConflictShort': 'Revisar',
+  'library.reviewConflictForBook': 'Revisar conflito de {title}',
+  'library.conflictBadgeAriaLabel': 'Conflito: revisar {title}',
+  'library.msg.conflictReviewOffline':
+    'Não foi possível carregar o progresso do Kavita offline. Conecte-se ao Kavita e tente novamente.',
+  'library.msg.conflictReviewFailed':
+    'Não foi possível carregar o progresso do Kavita agora. Verifique sua conexão e tente novamente.',
   'library.msg.syncConflictPaused':
     'Um conflito de leitura pausou a sincronização. Revise o conflito para escolher onde continuar.',
 
@@ -475,6 +496,7 @@ export const pt: PartialMessages = {
     'Removido do servidor. Marcadores, notas e histórico de leitura locais permanecem salvos neste dispositivo e não será possível baixá-lo novamente do Kavita.',
   'bookActions.outdatedWarning':
     'O Kavita tem um EPUB atualizado para este livro. Sua cópia offline atual continua legível até você atualizar.',
+  'bookActions.conflictSummaryTitle': 'Conflito de leitura pausou a sincronização',
   'bookActions.openBook': 'Abrir livro',
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
@@ -484,6 +506,10 @@ export const pt: PartialMessages = {
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
   'bookActions.filterBySeries': 'Filtrar por série: {series}',
   'bookActions.filterByAuthor': 'Filtrar por autor: {author}',
+  'bookActions.genresLabel': 'Gêneros',
+  'bookActions.tagsLabel': 'Tags',
+  'bookActions.filterByGenre': 'Filtrar por gênero: {genre}',
+  'bookActions.filterByTag': 'Filtrar por tag: {tag}',
   'bookActions.markAsRead': 'Marcar como lido',
   'bookActions.removeDownload': 'Remover download',
   'bookActions.showMoreSynopsis': 'Mostrar sinopse completa',
@@ -492,21 +518,21 @@ export const pt: PartialMessages = {
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Marcar “{title}” como lido?',
   'library.confirm.markDoneReplaceProgressHideOn':
-    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. Seu filtro atual de status de leitura oculta livros concluídos, então este livro ficará oculto na visualização atual da biblioteca.',
   'library.confirm.markDoneReplaceProgressHideOff':
-    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído e sincroniza 100% com o Kavita. Este livro continuará visível na sua biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOn':
-    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. Seu filtro atual de status de leitura oculta livros concluídos, então este livro ficará oculto na visualização atual da biblioteca.',
   'library.confirm.markDoneOverwriteProgressHideOff':
-    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+    'Isso substitui qualquer posição de leitura salva por 100% concluído e sincroniza 100% com o Kavita. Este livro continuará visível na sua biblioteca.',
   'library.confirm.markDoneLocalReplaceProgressHideOn':
-    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. Seu filtro atual de status de leitura oculta livros concluídos, então este livro ficará oculto na visualização atual da biblioteca.',
   'library.confirm.markDoneLocalReplaceProgressHideOff':
-    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+    'Isso substitui sua posição de leitura salva ({percent}% concluído) por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. Este livro continuará visível na sua biblioteca.',
   'library.confirm.markDoneLocalOverwriteProgressHideOn':
-    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está ativo, então este livro ficará oculto na visualização atual da biblioteca.',
+    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. Seu filtro atual de status de leitura oculta livros concluídos, então este livro ficará oculto na visualização atual da biblioteca.',
   'library.confirm.markDoneLocalOverwriteProgressHideOff':
-    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. “Ocultar concluídos” está desativado, então este livro continuará visível na sua biblioteca.',
+    'Isso substitui qualquer posição de leitura salva por 100% concluído apenas neste dispositivo. O progresso de capítulos com vários EPUBs não é sincronizado com o Kavita. Este livro continuará visível na sua biblioteca.',
   'library.confirm.removePermanentTitle': 'Remover “{title}” permanentemente?',
   'library.confirm.removePermanentBody':
     'O Kavita não disponibiliza mais este livro, então o Turnleaf não pode baixar este EPUB novamente. Remover a única cópia local remove este livro permanentemente da sua biblioteca.',
@@ -542,6 +568,8 @@ export const pt: PartialMessages = {
   'conflict.section': 'Seção {section}',
   'conflict.continueLocal': 'Continuar deste dispositivo',
   'conflict.continueKavita': 'Continuar do Kavita',
+  'conflict.keepLocal': 'Manter a posição deste dispositivo',
+  'conflict.useKavita': 'Usar a posição do Kavita',
   'conflict.savingChoice': 'Salvando escolha…',
   'conflict.localChanged':
     'A posição local mudou. Feche e reabra este livro para escolher novamente.',
@@ -931,7 +959,7 @@ export const pt: PartialMessages = {
   'reader.imageViewer.canvasAriaLabel': 'Área interativa da ilustração',
   'reader.imageViewer.captionAriaLabel': 'Legenda da ilustração',
   'reader.imageViewer.keyboardHelp':
-    'Use mais e menos ou os botões para aplicar zoom, as setas, os botões de movimento ou arraste para mover quando ampliado e Escape para fechar.',
+    'Use mais e menos quando a área da ilustração estiver em foco ou os botões para aplicar zoom, as setas, os botões de movimento ou arraste para mover quando ampliado e Escape para fechar.',
   'reader.imageViewer.illustrationAlt': 'Ilustração do livro',
 
   // Book accessibility labels
