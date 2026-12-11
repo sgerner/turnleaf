@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: classify storage-full errors, isolate CBZ siblings, and link to Storage settings
+- feat: add online Want to Read toggle and cover badge
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup

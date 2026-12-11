@@ -485,6 +485,8 @@ export const es: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'La posición de lectura guardada cambió. Sincroniza de nuevo para reintentar.',
   'library.msg.markedAsRead': '{title} marcado como leído.',
+  'library.msg.addedToWantToRead': 'Se añadió «{title}» a Quiero leer.',
+  'library.msg.removedFromWantToRead': 'Se quitó «{title}» de Quiero leer.',
   'library.msg.removedAllOne': 'Se eliminó {count} libro descargado. Kavita no se modificó.',
   'library.msg.removedAllOther': 'Se eliminaron {count} libros descargados. Kavita no se modificó.',
   'library.msg.removedPartialOne':
@@ -514,6 +516,14 @@ export const es: PartialMessages = {
   'bookActions.downloadAndOpen': 'Descargar y abrir',
   'bookActions.updateDownload': 'Actualizar descarga',
   'bookActions.downloadForOffline': 'Descargar para leer sin conexión',
+  'bookActions.addToWantToRead': 'Añadir a Quiero leer',
+  'bookActions.removeFromWantToRead': 'Quitar de Quiero leer',
+  'bookActions.addSeriesToWantToRead': 'Añadir serie a Quiero leer',
+  'bookActions.removeSeriesFromWantToRead': 'Quitar serie de Quiero leer',
+  'bookActions.addingToWantToRead': 'Añadiendo a Quiero leer…',
+  'bookActions.removingFromWantToRead': 'Quitando de Quiero leer…',
+  'bookActions.wantToReadOffline': 'Sin conexión: conéctate para actualizar Quiero leer.',
+  'bookActions.wantToReadFailed': 'No se pudo actualizar Quiero leer. Inténtalo de nuevo.',
   'bookActions.savedOnThisDevice':
     'El progreso de los capítulos con varios EPUB se guarda en este dispositivo.',
   'bookActions.syncFurthestRead': 'Sincronizar lectura más avanzada',

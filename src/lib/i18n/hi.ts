@@ -456,6 +456,8 @@ export const hi: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'सहेजी गई पठन स्थिति बदल गई। पुनः प्रयास के लिए फिर से सिंक करें।',
   'library.msg.markedAsRead': '{title} को पढ़ा हुआ चिह्नित किया गया।',
+  'library.msg.addedToWantToRead': '“{title}” को पढ़ना चाहते हैं में जोड़ा गया।',
+  'library.msg.removedFromWantToRead': '“{title}” को पढ़ना चाहते हैं से हटाया गया।',
   'library.msg.removedAllOne': '{count} डाउनलोड की गई पुस्तक हटाई गई। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedAllOther': '{count} डाउनलोड की गई पुस्तकें हटाई गईं। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedPartialOne':
@@ -484,6 +486,14 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.addToWantToRead': 'पढ़ना चाहते हैं में जोड़ें',
+  'bookActions.removeFromWantToRead': 'पढ़ना चाहते हैं से हटाएं',
+  'bookActions.addSeriesToWantToRead': 'श्रृंखला को पढ़ना चाहते हैं में जोड़ें',
+  'bookActions.removeSeriesFromWantToRead': 'श्रृंखला को पढ़ना चाहते हैं से हटाएं',
+  'bookActions.addingToWantToRead': 'पढ़ना चाहते हैं में जोड़ा जा रहा है…',
+  'bookActions.removingFromWantToRead': 'पढ़ना चाहते हैं से हटाया जा रहा है…',
+  'bookActions.wantToReadOffline': 'आप ऑफ़लाइन हैं। पढ़ना चाहते हैं अपडेट करने के लिए कनेक्ट करें।',
+  'bookActions.wantToReadFailed': 'पढ़ना चाहते हैं अपडेट नहीं हो सका। पुनः प्रयास करें।',
   'bookActions.savedOnThisDevice': 'मल्टी-EPUB अध्यायों की प्रगति केवल इस डिवाइस पर सहेजी जाती है।',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
