@@ -18,6 +18,8 @@ export const V19_MIGRATION_VERSION = 19;
 export const STAGED_READING_NOTES_MIGRATION_VERSION = V19_MIGRATION_VERSION;
 export const V20_MIGRATION_VERSION = 20;
 export const STAGED_READING_STATE_MIGRATION_VERSION = V20_MIGRATION_VERSION;
+export const V21_MIGRATION_VERSION = 21;
+export const TAXONOMY_MIGRATION_VERSION = V21_MIGRATION_VERSION;
 
 export const V8_BOOK_COLUMNS = [
   { name: 'remote_file_size', definition: 'INTEGER' },
@@ -90,6 +92,12 @@ export const STAGED_READING_NOTES_SERVER_INDEX_SQL = `CREATE INDEX IF NOT EXISTS
 
 export const V20_STAGED_READING_NOTES_COLUMNS = [
   { name: 'reading_state_json', definition: 'TEXT' },
+] as const;
+
+export const V21_BOOK_COLUMNS = [
+  { name: 'genres_json', definition: 'TEXT' },
+  { name: 'tags_json', definition: 'TEXT' },
+  { name: 'taxonomy_synced', definition: 'INTEGER NOT NULL DEFAULT 0' },
 ] as const;
 
 export const migrations = [
@@ -441,6 +449,14 @@ export const migrations = [
     version: V20_MIGRATION_VERSION,
     statements: `
       ALTER TABLE staged_reading_notes ADD COLUMN reading_state_json TEXT;
+    `,
+  },
+  {
+    version: V21_MIGRATION_VERSION,
+    statements: `
+      ALTER TABLE books ADD COLUMN genres_json TEXT;
+      ALTER TABLE books ADD COLUMN tags_json TEXT;
+      ALTER TABLE books ADD COLUMN taxonomy_synced INTEGER NOT NULL DEFAULT 0;
     `,
   },
 ] as const;
