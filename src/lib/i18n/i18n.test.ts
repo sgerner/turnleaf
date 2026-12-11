@@ -530,4 +530,36 @@ describe('i18n locale resolution and fallback', () => {
       }
     }
   });
+
+  it('keeps Genre and Tag filter chip aria-labels prefixed with their visible chip labels across all locales (WCAG 2.5.3)', () => {
+    const bundles: Array<[string, PartialMessages]> = [
+      ['en', en],
+      ['zh-Hans', zhHans],
+      ['zh-Hant', zhHant],
+      ['es', es],
+      ['fr', fr],
+      ['hi', hi],
+      ['pt', pt],
+      ['de', de],
+      ['ja', ja],
+    ];
+    for (const [locale, messages] of bundles) {
+      expect(
+        messages['library.clearGenreChipAriaLabel'],
+        `${locale} genre chip aria-label`,
+      ).toBeDefined();
+      expect(
+        messages['library.clearGenreChipAriaLabel']!.startsWith(messages['library.chipGenre']!),
+        `${locale} clearGenreChipAriaLabel must start with chipGenre`,
+      ).toBe(true);
+      expect(
+        messages['library.clearTagChipAriaLabel'],
+        `${locale} tag chip aria-label`,
+      ).toBeDefined();
+      expect(
+        messages['library.clearTagChipAriaLabel']!.startsWith(messages['library.chipTag']!),
+        `${locale} clearTagChipAriaLabel must start with chipTag`,
+      ).toBe(true);
+    }
+  });
 });
