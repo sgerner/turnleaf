@@ -372,6 +372,14 @@ export const pt: PartialMessages = {
   'library.conflictChooseWhere': 'Escolha onde continuar.',
   'library.reviewConflict': 'Revisar conflito',
   'library.conflictBadge': 'Conflito',
+  'library.conflictChooseBook': 'Escolha um livro para revisar sua posição de leitura.',
+  'library.reviewConflictShort': 'Revisar',
+  'library.reviewConflictForBook': 'Revisar conflito de {title}',
+  'library.conflictBadgeAriaLabel': 'Conflito: revisar {title}',
+  'library.msg.conflictReviewOffline':
+    'Não foi possível carregar o progresso do Kavita offline. Conecte-se ao Kavita e tente novamente.',
+  'library.msg.conflictReviewFailed':
+    'Não foi possível carregar o progresso do Kavita agora. Verifique sua conexão e tente novamente.',
   'library.msg.syncConflictPaused':
     'Um conflito de leitura pausou a sincronização. Revise o conflito para escolher onde continuar.',
 
@@ -488,6 +496,7 @@ export const pt: PartialMessages = {
     'Removido do servidor. Marcadores, notas e histórico de leitura locais permanecem salvos neste dispositivo e não será possível baixá-lo novamente do Kavita.',
   'bookActions.outdatedWarning':
     'O Kavita tem um EPUB atualizado para este livro. Sua cópia offline atual continua legível até você atualizar.',
+  'bookActions.conflictSummaryTitle': 'Conflito de leitura pausou a sincronização',
   'bookActions.openBook': 'Abrir livro',
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
@@ -559,6 +568,8 @@ export const pt: PartialMessages = {
   'conflict.section': 'Seção {section}',
   'conflict.continueLocal': 'Continuar deste dispositivo',
   'conflict.continueKavita': 'Continuar do Kavita',
+  'conflict.keepLocal': 'Manter a posição deste dispositivo',
+  'conflict.useKavita': 'Usar a posição do Kavita',
   'conflict.savingChoice': 'Salvando escolha…',
   'conflict.localChanged':
     'A posição local mudou. Feche e reabra este livro para escolher novamente.',
