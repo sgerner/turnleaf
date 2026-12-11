@@ -526,19 +526,13 @@ describe('Library notes backup hydrated metadata reuse and v2 import preservatio
       ]);
     });
     expect(steadyQueries.some((sql) => sql.includes('LIKE'))).toBe(false);
-    // Restore reuses hydrated books and updates hasLocalData in memory with zero full-catalog FROM books re-reads
-    expect(
-      steadyQueries.some(
-        (sql) =>
-          sql.includes('FROM books') &&
-          !sql.includes('SELECT id FROM books WHERE server_id = ? AND id IN ('),
-      ),
-    ).toBe(false);
-    expect(
-      steadyQueries.some((sql) =>
-        sql.includes('SELECT id FROM books WHERE server_id = ? AND id IN ('),
-      ),
-    ).toBe(true);
+    // Restore queries the full persisted server catalog once and updates hasLocalData in memory with zero extra FROM books re-reads
+    const restoreBookQueries = steadyQueries.filter((sql) => sql.includes('FROM books'));
+    expect(restoreBookQueries).toHaveLength(1);
+    expect(restoreBookQueries[0]).toContain(
+      'SELECT id, library_id, series_id, chapter_id, file_id, file_name, title, author, series, chapter_key',
+    );
+    expect(restoreBookQueries[0]).toContain('FROM books WHERE server_id = ?');
     await unmount(mountedInstances.pop()!);
 
     // 3. Startup export reuses seededBooks while download reconciliation is in flight,
