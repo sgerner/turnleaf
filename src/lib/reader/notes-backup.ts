@@ -1,5 +1,6 @@
 import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/index.svelte';
 import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme } from '../themes/themes';
+import { parseReadingSpeed, serializeReadingSpeed } from './reading-time';
 import {
   defaultAppearance,
   parseAppearance,
@@ -74,6 +75,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'libraryDownloadedOnly',
   'libraryReadingStatus',
   'libraryHideCompleted',
+  'readingSpeed',
 ] as const;
 
 export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
@@ -580,6 +582,11 @@ function normalizePortableAppPreference(
       return isReadingStatusFilter(value) ? value : DEFAULT_READING_STATUS_FILTER;
     case 'libraryHideCompleted':
       return normalizePortableBooleanString(value, true);
+    case 'readingSpeed':
+      // The learned words-per-minute samples; invalid samples are dropped.
+      return serializeReadingSpeed(
+        parseReadingSpeed(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
+      );
   }
 }
 
@@ -656,6 +663,11 @@ export function collectBackupPreferences(
     libraryHideCompleted: normalizePortableAppPreference(
       'libraryHideCompleted',
       readAppValue('libraryHideCompleted'),
+      resolvedShelf,
+    ),
+    readingSpeed: normalizePortableAppPreference(
+      'readingSpeed',
+      readAppValue('readingSpeed'),
       resolvedShelf,
     ),
   };
