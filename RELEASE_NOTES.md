@@ -3,6 +3,10 @@
 ## Unreleased
 
 - chore(ci): expand static manifest validator with Android lint policy allowlists
+- fix: include staged reading notes in startup recovery backup
+
+## 0.12.0
+
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
 - feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
