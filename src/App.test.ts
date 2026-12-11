@@ -1272,6 +1272,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
         },
       ]),
       annotationsJson: '[]',
+      readingStateJson: null,
       updatedAt: '2026-10-01T00:00:00.000Z',
     };
     const otherServerStaged: StagedReadingNoteRecord = {
@@ -1297,6 +1298,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
           createdAt: '2026-10-02T00:00:00.000Z',
         },
       ]),
+      readingStateJson: null,
       updatedAt: '2026-10-02T00:00:00.000Z',
     };
 
@@ -1472,6 +1474,7 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
           createdAt: '2026-10-03T00:00:00.000Z',
         },
       ]),
+      readingStateJson: null,
       updatedAt: '2026-10-03T00:00:00.000Z',
     };
     getServerMock.mockRejectedValue(new Error('corrupt database'));
