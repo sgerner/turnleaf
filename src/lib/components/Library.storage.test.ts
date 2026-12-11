@@ -4041,4 +4041,51 @@ describe('Library local EPUB reconciliation and server deletion gating', () => {
       expect(dds).toEqual(['5.0 MB', '0.0 MB', '5.0 MB']);
     });
   });
+
+  it('refreshes persisted serverIdentityBinding on complete catalog sync after a library rename for an already-bound server', async () => {
+    const book = createCatalogBook(1, 'Tehanu');
+    const initialLibraries = [{ id: 1, name: 'Books', type: 2 }];
+    await saveServer(server, {
+      serverIdentityBinding: serializeServerIdentityBinding({
+        serverId: server.id,
+        accountKey: '1:alice',
+        libraryFingerprint: createLibraryFingerprint(initialLibraries),
+        libraries: initialLibraries,
+        verifiedAt: '2026-09-01T00:00:00.000Z',
+      }),
+      pendingIdentityGate: null,
+    });
+    await reconcileBooks(server.id, [book]);
+
+    installCatalogHttp([book]);
+    const baseHandler = harness.httpHandler;
+    harness.httpHandler = async (req) => {
+      const parsed = new URL(req.url);
+      if (parsed.pathname === '/api/Library/libraries') {
+        return {
+          status: 200,
+          headers: {},
+          data: [
+            { id: 1, name: 'Novels', type: 2 },
+            { id: 2, name: 'Light Novels', type: 4 },
+          ],
+        };
+      }
+      return baseHandler(req);
+    };
+
+    const { target } = await mountLibrary();
+    await vi.waitFor(async () => {
+      expect(target.textContent).toContain('Tehanu');
+      const prefs = await getPreferences(['serverIdentityBinding']);
+      const binding = parseServerIdentityBinding(prefs.get('serverIdentityBinding'), server.id);
+      expect(binding?.corrupted).toBeUndefined();
+      expect(binding?.accountKey).toBe('1:alice');
+      expect(binding?.libraries).toEqual([
+        { id: 1, name: 'Novels', type: 2 },
+        { id: 2, name: 'Light Novels', type: 4 },
+      ]);
+      expect(binding?.libraryFingerprint).toBe('1:2:novels|2:4:light novels');
+    });
+  });
 });

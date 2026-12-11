@@ -37,6 +37,7 @@ export const en = {
     'Turnleaf could not open its local data. Retry first; resetting is a last resort and clears saved reading progress and settings.',
   'app.error.databaseResetFailed':
     'Local data could not be reset. Your downloaded EPUB files were left in place; try again or reinstall the app.',
+  'app.error.viewLoadFailed': 'Turnleaf could not load this screen. Retry or reload the app.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Books',
@@ -655,6 +656,11 @@ export const en = {
   'reader.appearance.title': 'Reading appearance',
   'reader.appearance.closeAriaLabel': 'Close reading appearance',
   'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.screenDimming': 'Screen dimming',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Reset',
+  'reader.appearance.resetDimmingAriaLabel': 'Reset screen dimming',
+  'reader.appearance.screenDimmingHint': 'Dims the page overlay on all devices',
   'reader.appearance.font': 'Font',
   'reader.appearance.fontBook': 'Book serif',
   'reader.appearance.fontSans': 'Modern sans',

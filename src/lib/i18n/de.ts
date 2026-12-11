@@ -126,6 +126,8 @@ export const de: PartialMessages = {
     'Turnleaf konnte lokale Daten nicht öffnen. Versuche es zuerst erneut; Zurücksetzen ist der letzte Ausweg und löscht Lesefortschritt und Einstellungen.',
   'app.error.databaseResetFailed':
     'Lokale Daten konnten nicht zurückgesetzt werden. Deine heruntergeladenen EPUB-Dateien wurden belassen; versuche es erneut oder installiere die App neu.',
+  'app.error.viewLoadFailed':
+    'Turnleaf konnte diesen Bildschirm nicht laden. Versuche es erneut oder lade die App neu.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Bücher',
@@ -772,6 +774,11 @@ export const de: PartialMessages = {
   'reader.appearance.title': 'Leseansicht',
   'reader.appearance.closeAriaLabel': 'Leseansicht schließen',
   'reader.appearance.colorModeAriaLabel': 'Lesefarbmodus',
+  'reader.appearance.screenDimming': 'Bildschirmabdunklung',
+  'reader.appearance.percent': '{value} %',
+  'reader.appearance.resetDimming': 'Zurücksetzen',
+  'reader.appearance.resetDimmingAriaLabel': 'Zurücksetzen der Bildschirmabdunklung',
+  'reader.appearance.screenDimmingHint': 'Dunkelt die Seitenüberlagerung auf allen Geräten ab',
   'reader.appearance.font': 'Schriftart',
   'reader.appearance.fontBook': 'Buch-Serifen',
   'reader.appearance.fontSans': 'Moderne Sans',
