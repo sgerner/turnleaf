@@ -1636,6 +1636,8 @@ describe('App cold-launch parallel hydration', () => {
       'librarySort',
       'libraryAuthor',
       'librarySeries',
+      'libraryGenre',
+      'libraryTag',
       'libraryView',
       'libraryDownloadedOnly',
       'libraryReadingStatus',
