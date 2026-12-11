@@ -3,6 +3,7 @@
 ## Unreleased
 
 - fix: key library continuity on ID and type
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
