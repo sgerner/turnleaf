@@ -3,6 +3,8 @@
 ## Unreleased
 
 - feat: add system appearance mode with live OS sync
+- docs: align Android validation docs and PR template with CI
+- refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
