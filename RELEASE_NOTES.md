@@ -3,6 +3,10 @@
 ## Unreleased
 
 - fix: route restored Android SAF results on startup error
+
+- feat: add v5 JSON backup preferences and preserve preferences in local recovery
+- feat(reader): add tap-zone presets and swipe-only mode to Reading appearance
+- feat: add system appearance mode with live OS sync
 - feat: add online Want to Read toggle and cover badge
 - fix: unify startup recovery shell and themed reset confirmation
 - perf: add targeted catalog indexing and reactive decoupling

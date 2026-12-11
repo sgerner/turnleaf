@@ -65,11 +65,14 @@
     type RestoredTransferEvent,
   } from '../native/restored-transfer';
 
+  import type { BackupAppPreferences } from '../reader/notes-backup';
+
   let {
     startupError,
     server,
     repairing,
     recoverableStartupNotes,
+    getFallbackAppPreferences,
     registerBackHandler,
     onRetry,
     onEnterAuthKey,
@@ -80,6 +83,7 @@
     server: ServerConfig | null;
     repairing: boolean;
     recoverableStartupNotes: ReadingNotesBookBackup[] | null;
+    getFallbackAppPreferences: () => Partial<BackupAppPreferences>;
     registerBackHandler: RegisterBackHandler;
     onRetry: () => void;
     onEnterAuthKey: () => void;
@@ -293,6 +297,7 @@
       const result = await executeStartupRecoveryBackup({
         mode,
         fallbackNotes: recoverableStartupNotes,
+        fallbackAppPreferences: getFallbackAppPreferences(),
       });
       if (destroyed) return false;
       if (result.error) {

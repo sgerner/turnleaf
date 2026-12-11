@@ -21,12 +21,14 @@
         ? cached.theme
         : null;
     const cachedMode =
-      cached && (cached.mode === 'light' || cached.mode === 'dark') ? cached.mode : null;
+      cached && (cached.mode === 'light' || cached.mode === 'dark' || cached.mode === 'system')
+        ? cached.mode
+        : null;
+    const prefersLight =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: light)').matches;
 
     if (!cachedTheme || !cachedMode) {
-      const prefersLight =
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-color-scheme: light)').matches;
       if (!prefersLight) return;
 
       const root = document.documentElement;
@@ -43,10 +45,12 @@
       return;
     }
 
+    const resolvedMode = cachedMode === 'system' ? (prefersLight ? 'light' : 'dark') : cachedMode;
+
     const root = document.documentElement;
     root.dataset.theme = cachedTheme;
-    root.dataset.mode = cachedMode;
-    root.style.colorScheme = cachedMode;
+    root.dataset.mode = resolvedMode;
+    root.style.colorScheme = resolvedMode;
 
     const safeColor = (value) =>
       typeof value === 'string' && /^[#a-z0-9.%(),/\s+-]+$/i.test(value) ? value : '';
@@ -61,7 +65,7 @@
     if (surfaceLight) root.style.setProperty('--color-surface-50', surfaceLight);
     if (surfaceDark) root.style.setProperty('--color-surface-950', surfaceDark);
 
-    const activeBg = cachedMode === 'light' ? rootBgLight : rootBgDark;
+    const activeBg = resolvedMode === 'light' ? rootBgLight : rootBgDark;
     if (activeBg) {
       root.style.backgroundColor = activeBg;
       const meta = document.querySelector('meta[name="theme-color"]');

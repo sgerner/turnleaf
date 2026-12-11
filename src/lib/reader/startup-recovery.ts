@@ -6,9 +6,9 @@ import {
   SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
 } from '../kavita/connection';
 import type * as DocumentExportModule from '../native/document-export';
-import { parseBookIdCoordinates, READING_NOTE_PREFERENCE_PREFIXES } from './note-meta';
+import { READING_NOTE_PREFERENCE_PREFIXES } from './note-meta';
 import type * as NotesBackupModule from './notes-backup';
-import type { ReadingNotesBookBackup } from './notes-backup';
+import type { BackupAppPreferences, ReadingNotesBookBackup } from './notes-backup';
 
 let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
 let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
@@ -86,22 +86,32 @@ export async function probeStartupRecoverableNotes(): Promise<ReadingNotesBookBa
 export async function executeStartupRecoveryBackup(options: {
   mode: 'export' | 'copy';
   fallbackNotes: readonly ReadingNotesBookBackup[] | null;
+  fallbackAppPreferences: Partial<BackupAppPreferences>;
 }): Promise<StartupRecoveryBackupResult> {
-  const { mode, fallbackNotes } = options;
+  const { mode, fallbackNotes, fallbackAppPreferences } = options;
   try {
+    const {
+      buildStartupRecoveryBackupJson,
+      copyTextWithExecFallback,
+      createNotesExportFileName,
+      PORTABLE_STORAGE_PREFERENCE_KEYS,
+    } = await loadNotesBackup();
     const saved = await getServer().catch(() => null);
     const canReadReadingStates =
       'getReadingStatesForServer' in database &&
       typeof database.getReadingStatesForServer === 'function';
     const canReadStagedNotes =
       'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
-    const [notePreferences, bindingPreferences, savedBooks, readingStates, stagedNotes] =
+    const [notePreferences, bindingAndPortablePreferences, savedBooks, readingStates, stagedNotes] =
       await Promise.all([
         'getPreferencesByPrefix' in database &&
         typeof database.getPreferencesByPrefix === 'function'
           ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
           : Promise.resolve(null),
-        getPreferences([SERVER_IDENTITY_BINDING_PREFERENCE_KEY]).catch(() => null),
+        getPreferences([
+          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+          ...PORTABLE_STORAGE_PREFERENCE_KEYS,
+        ]).catch(() => null),
         saved
           ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
           : Promise.resolve([]),
@@ -112,79 +122,29 @@ export async function executeStartupRecoveryBackup(options: {
           ? database.getStagedReadingNotes(saved?.id).catch(() => null)
           : Promise.resolve(null),
       ]);
-    const {
-      collectLibraryReadingNotes,
-      copyTextWithExecFallback,
-      createNotesExportFileName,
-      createReadingNotesServerBinding,
-      serializeReadingNotesBackup,
-    } = await loadNotesBackup();
-    let items =
-      notePreferences || readingStates || stagedNotes
-        ? collectLibraryReadingNotes(
-            notePreferences ?? {},
-            savedBooks,
-            saved?.id,
-            readingStates ?? undefined,
-            stagedNotes ?? undefined,
-          )
-        : [...(fallbackNotes ?? [])];
-    if (items.length === 0 && (notePreferences || canReadReadingStates || canReadStagedNotes)) {
-      const [allReadingStates, allStagedNotes] = await Promise.all([
-        canReadReadingStates
-          ? database.getReadingStatesForServer().catch(() => null)
-          : Promise.resolve(null),
-        canReadStagedNotes
-          ? database.getStagedReadingNotes().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      items = collectLibraryReadingNotes(
-        notePreferences ?? {},
-        savedBooks,
-        undefined,
-        allReadingStates ?? undefined,
-        allStagedNotes ?? undefined,
-      );
-    }
-    if (items.length === 0) {
-      return { statusMessage: t('notesBackup.emptyLibrary') };
-    }
-
-    const bindingRaw = bindingPreferences?.get(SERVER_IDENTITY_BINDING_PREFERENCE_KEY);
-    let parsedBinding =
-      saved && bindingRaw !== undefined ? parseServerIdentityBinding(bindingRaw, saved.id) : null;
-    if (!parsedBinding && !saved && bindingRaw !== undefined) {
-      const candidateNamespaces = [
-        ...new Set(
-          items
-            .map((item) => parseBookIdCoordinates(item.bookId)?.namespace ?? null)
-            .filter((namespace): namespace is string => Boolean(namespace)),
-        ),
-      ];
-      const unverifiedBinding = parseServerIdentityBinding(bindingRaw);
-      if (
-        unverifiedBinding &&
-        !unverifiedBinding.corrupted &&
-        (candidateNamespaces.length === 0 ||
-          candidateNamespaces.includes(unverifiedBinding.serverId))
-      ) {
-        parsedBinding = unverifiedBinding;
-      }
-    }
-    const identity =
-      parsedBinding &&
-      !parsedBinding.corrupted &&
-      (parsedBinding.accountKey || parsedBinding.libraryFingerprint.trim())
+    const content = await buildStartupRecoveryBackupJson({
+      savedServer: saved,
+      savedBooks,
+      notePreferences,
+      bindingAndPortablePreferences,
+      readingStates,
+      ...(canReadReadingStates
         ? {
-            accountKey: parsedBinding.accountKey,
-            libraryFingerprint: parsedBinding.libraryFingerprint,
+            loadAllReadingStates: () => database.getReadingStatesForServer().catch(() => null),
           }
-        : undefined;
-    const serverBinding = await createReadingNotesServerBinding(
-      saved?.baseUrl ?? 'https://turnleaf.local',
-      identity,
-    );
-    const content = serializeReadingNotesBackup(items, serverBinding);
+        : {}),
+      stagedNotes,
+      ...(canReadStagedNotes
+        ? {
+            loadAllStagedNotes: () => database.getStagedReadingNotes().catch(() => null),
+          }
+        : {}),
+      recoverableStartupNotes: fallbackNotes,
+      fallbackAppPreferences: fallbackAppPreferences,
+      bindingPreferenceKey: SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
+      parseServerIdentityBinding,
+    });
+    if (!content) return { statusMessage: t('notesBackup.emptyLibrary') };
 
     let statusMessage = '';
     if (mode === 'copy') {
