@@ -3,6 +3,9 @@
 ## Unreleased
 
 - ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
+- fix: reconcile superseded upload intents with baseline-guarded conflict holds
+- feat: expand multi-conflict banner and add card review actions
+- perf(reader): use indexed attribute buckets and baseline font cache for excluded publisher fonts
 - feat(library): persist genres and tags in SQLite with incremental backfill and filter panel
 - test(library): raise timeout for 10,000-book progressive sync test
 - feat(database): add schema v20 staged reading state and separate staged claims

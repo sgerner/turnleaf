@@ -336,6 +336,7 @@ async function run(
 ): Promise<void> {
   const failures = new Map<string, unknown>();
   const attempted = new Map<string, PendingSyncItem>();
+  const stoppedBooks = new Set<string>();
   let stoppedByTransport = false;
   while (!signal.aborted && !stoppedByTransport && isSyncStorageEpochCurrent(serverId, epoch)) {
     let pendingRows: PendingSyncItem[];
@@ -346,6 +347,7 @@ async function run(
       throw readError;
     }
     const pending = pendingRows.filter((item) => {
+      if (stoppedBooks.has(item.bookId)) return false;
       const previous = attempted.get(item.bookId);
       return previous?.revision !== item.revision || previous.updatedAt !== item.updatedAt;
     });
@@ -380,15 +382,29 @@ async function run(
       const cachedPayload = cached !== undefined ? parseJsonProgress(cached.payload) : null;
       const itemChapterId = chapterIdOf(payload);
       const cachedChapterId = chapterIdOf(cachedPayload);
-      const matchingUpload =
+      const sameChapterUpload =
         cached !== undefined &&
-        cached.revision === item.revision &&
-        cached.updatedAt === item.updatedAt &&
         (cached.payload === item.payload ||
-          (cachedPayload !== null && cachedChapterId !== null && cachedChapterId === itemChapterId))
+          (cachedPayload !== null &&
+            cachedChapterId !== null &&
+            cachedChapterId === itemChapterId));
+      const exactMatchingUpload =
+        cached !== undefined &&
+        sameChapterUpload &&
+        cached.revision === item.revision &&
+        cached.updatedAt === item.updatedAt
           ? cached
           : undefined;
-      if (cached && !matchingUpload) {
+      const supersededIntent: UnconfirmedUploadIntent | undefined =
+        !exactMatchingUpload &&
+        cached !== undefined &&
+        sameChapterUpload &&
+        cached.status === 'intent'
+          ? cached
+          : undefined;
+      const pendingIntent: UnconfirmedUploadIntent | undefined =
+        exactMatchingUpload?.status === 'intent' ? exactMatchingUpload : supersededIntent;
+      if (cached && !exactMatchingUpload && !supersededIntent) {
         try {
           await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
         } catch (journalDeleteError) {
@@ -402,16 +418,29 @@ async function run(
       }
 
       let confirmedPayload: KavitaProgress =
-        matchingUpload && cachedPayload !== null ? cachedPayload : payload;
+        exactMatchingUpload && cachedPayload !== null ? cachedPayload : payload;
       let serverUpdatedAt =
-        matchingUpload && isAcceptedUnconfirmedUpload(matchingUpload)
-          ? matchingUpload.serverUpdatedAt
+        exactMatchingUpload && isAcceptedUnconfirmedUpload(exactMatchingUpload)
+          ? exactMatchingUpload.serverUpdatedAt
           : undefined;
       let itemConflictHold = Boolean(item.conflictHold);
 
-      if (!serverUpdatedAt && matchingUpload?.status === 'intent') {
+      if (!serverUpdatedAt && pendingIntent) {
         if (signal.aborted || !isSyncStorageEpochCurrent(serverId, epoch)) break;
         if (typeof client.getProgress === 'function' && typeof payload.chapterId === 'number') {
+          let readingState: StoredReadingState | null;
+          try {
+            readingState = await getReadingState(item.bookId);
+          } catch (readingStateError) {
+            if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+            if (signal.aborted) break;
+            attempted.set(item.bookId, item);
+            failures.set(item.bookId, readingStateError);
+            continue;
+          }
+          if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+          if (signal.aborted) break;
+
           let remote: KavitaProgress;
           try {
             remote = await client.getProgress(payload.chapterId, signal);
@@ -442,13 +471,16 @@ async function run(
           if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
 
           const intentPayload = cachedPayload ?? payload;
+          const reconciledFromCurrent = resolveReconciledServerTimestamp(payload, remote);
           const reconciledFromIntent = resolveReconciledServerTimestamp(intentPayload, remote);
-          const reconciledAt =
-            reconciledFromIntent ?? resolveReconciledServerTimestamp(payload, remote);
+          const isSupersededIntent = supersededIntent !== undefined;
+          const reconciledAt = isSupersededIntent
+            ? reconciledFromCurrent
+            : (reconciledFromIntent ?? reconciledFromCurrent);
           if (reconciledAt !== null) {
-            const acceptedPayloadJson =
-              reconciledFromIntent !== null ? matchingUpload.payload : item.payload;
-            const acceptedPayload = reconciledFromIntent !== null ? intentPayload : payload;
+            const useIntentPayload = !isSupersededIntent && reconciledFromIntent !== null;
+            const acceptedPayloadJson = useIntentPayload ? pendingIntent.payload : item.payload;
+            const acceptedPayload = useIntentPayload ? intentPayload : payload;
             try {
               await recordUnconfirmedUpload(
                 serverId,
@@ -474,23 +506,42 @@ async function run(
               failures.set(item.bookId, receiptError);
               continue;
             }
-          } else {
-            let readingState: StoredReadingState | null;
+          } else if (isSupersededIntent && reconciledFromIntent !== null) {
+            if (signal.aborted) break;
             try {
-              readingState = await getReadingState(item.bookId);
-            } catch (readingStateError) {
+              await deleteUnconfirmedUpload(serverId, item.bookId, epoch);
+            } catch (journalDeleteError) {
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
               if (signal.aborted) break;
               attempted.set(item.bookId, item);
-              failures.set(item.bookId, readingStateError);
+              failures.set(item.bookId, journalDeleteError);
               continue;
             }
             if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
             if (signal.aborted) break;
+            if (itemConflictHold) {
+              try {
+                await clearSyncConflictHold(item.bookId, item.revision, item.updatedAt, {
+                  serverId,
+                  epoch,
+                });
+              } catch (holdClearError) {
+                if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+                if (signal.aborted) break;
+                attempted.set(item.bookId, item);
+                failures.set(item.bookId, holdClearError);
+                continue;
+              }
+              if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              if (signal.aborted) break;
+              itemConflictHold = false;
+            }
+          } else {
+            if (signal.aborted) break;
 
             const canRetryIntent =
               remoteMatchesSavedBaseline(readingState, remote) ||
-              remotePredatesIntent(remote, matchingUpload);
+              remotePredatesIntent(remote, pendingIntent);
             if (!canRetryIntent) {
               let holdPersisted: boolean;
               try {
@@ -513,6 +564,7 @@ async function run(
               } catch (holdWriteError) {
                 if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
                 if (signal.aborted) break;
+                stoppedBooks.add(item.bookId);
                 attempted.set(item.bookId, item);
                 failures.set(item.bookId, holdWriteError);
                 continue;
@@ -520,6 +572,8 @@ async function run(
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
               if (signal.aborted) break;
               if (!holdPersisted) {
+                stoppedBooks.add(item.bookId);
+                attempted.set(item.bookId, item);
                 continue;
               }
               try {
@@ -527,11 +581,13 @@ async function run(
               } catch (journalDeleteError) {
                 if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
                 if (signal.aborted) break;
+                stoppedBooks.add(item.bookId);
                 attempted.set(item.bookId, item);
                 failures.set(item.bookId, journalDeleteError);
                 continue;
               }
               if (!isSyncStorageEpochCurrent(serverId, epoch)) return;
+              stoppedBooks.add(item.bookId);
               attempted.set(item.bookId, item);
               continue;
             }
@@ -624,11 +680,12 @@ async function run(
         }
 
         const hadExistingIntent =
-          matchingUpload?.status === 'intent' && matchingUpload.payload === activePayloadJson;
+          exactMatchingUpload?.status === 'intent' &&
+          exactMatchingUpload.payload === activePayloadJson;
         if (!hadExistingIntent) {
           const preservedIntentAt =
-            matchingUpload?.status === 'intent' && matchingUpload.intentRecordedAt
-              ? matchingUpload.intentRecordedAt
+            exactMatchingUpload?.status === 'intent' && exactMatchingUpload.intentRecordedAt
+              ? exactMatchingUpload.intentRecordedAt
               : new Date().toISOString();
           try {
             await recordUnconfirmedUpload(
