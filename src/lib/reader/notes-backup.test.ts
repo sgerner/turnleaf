@@ -1,15 +1,20 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createRotatedServerId } from '../kavita/connection';
+import { defaultAppearance, serializeAppearance, type Appearance } from './appearance';
 import { toggleBookmark } from './bookmarks';
 import {
   annotationsPreferenceKey,
+  APPEARANCE_PREFERENCE_KEY,
   bookmarksPreferenceKey,
+  buildPortablePreferencesUpdates,
   buildRestorePreferencesUpdate,
+  collectBackupPreferences,
   collectLibraryReadingNotes,
   createReadingNotesServerBinding,
   createReadingNotesServerFingerprint,
   filterReadingNotesBackupForServer,
+  hasBackupPreferences,
   isCompatibleReadingNotesBackupServer,
   libraryReadingNotesMarkdown,
   MAX_ANNOTATIONS,
@@ -18,7 +23,9 @@ import {
   mergeBookmarks,
   NOTES_BACKUP_VERSION,
   noteMetaPreferenceKey,
+  parseBackupPreferences,
   parseReadingNotesBackup,
+  PORTABLE_APP_PREFERENCE_KEYS,
   READING_NOTES_BACKUP_PLACEHOLDER,
   remapReadingNotesBackupForCatalog,
   serializeReadingNotesBackup,
@@ -948,8 +955,8 @@ describe('reading notes backup', () => {
     }
   });
 
-  it('uses NOTES_BACKUP_VERSION = 4 while parsing v2, v3, and v4 backups including readingState-only entries', () => {
-    expect(NOTES_BACKUP_VERSION).toBe(4);
+  it('uses NOTES_BACKUP_VERSION = 5 while parsing v2, v3, v4, and v5 backups including readingState-only entries', () => {
+    expect(NOTES_BACKUP_VERSION).toBe(5);
 
     const v3Json = JSON.stringify({
       format: 'turnleaf-reading-notes',
@@ -967,7 +974,29 @@ describe('reading notes backup', () => {
         },
       ],
     });
-    expect(parseReadingNotesBackup(v3Json).version).toBe(3);
+    const parsedV3 = parseReadingNotesBackup(v3Json);
+    expect(parsedV3.version).toBe(3);
+    expect(parsedV3.preferences).toBeUndefined();
+
+    const v4Json = JSON.stringify({
+      format: 'turnleaf-reading-notes',
+      version: 4,
+      serverFingerprint: 'a'.repeat(64),
+      exportedAt: '2026-10-01T00:00:00.000Z',
+      books: [
+        {
+          bookId: 'primary:1:2',
+          title: 'Legacy v4 Book',
+          author: 'Author A',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ],
+    });
+    const parsedV4 = parseReadingNotesBackup(v4Json);
+    expect(parsedV4.version).toBe(4);
+    expect(parsedV4.preferences).toBeUndefined();
 
     const collected = collectLibraryReadingNotes(
       {},
@@ -1016,7 +1045,7 @@ describe('reading notes backup', () => {
 
     const serialized = serializeReadingNotesBackup(collected, 'a'.repeat(64));
     const parsed = parseReadingNotesBackup(serialized);
-    expect(parsed.version).toBe(4);
+    expect(parsed.version).toBe(5);
     expect(parsed.books).toHaveLength(1);
     expect(parsed.books[0]?.readingState?.percentage).toBe(0.68);
     expect(parsed.books[0]?.fileName).toBe('Omnibus Box - Part 1.epub');
@@ -1448,6 +1477,175 @@ describe('reading notes backup', () => {
     } finally {
       normalizeSpy.mockRestore();
     }
+  });
+
+  it('serializes and parses v5 reader & allowlisted app preferences while excluding sensitive keys', () => {
+    const customAppearance: Appearance = {
+      mode: 'dark',
+      flow: 'scrolled',
+      columns: 'two',
+      fontFamily: 'dyslexic',
+      fontSize: 22,
+      lineHeight: 1.8,
+      paragraphSpacing: 1.1,
+      letterSpacing: 0.08,
+      wordSpacing: 0.12,
+      textIndent: 1.25,
+      margin: 36,
+      bottomMargin: 24,
+      alignment: 'justify',
+      publisherStyles: false,
+      hyphenation: true,
+      progressBar: false,
+      readingShortcuts: false,
+      keepAwake: true,
+      volumeButtons: true,
+      invertHardwareButtons: true,
+    };
+
+    const rawPrefs = new Map<string, string>([
+      [APPEARANCE_PREFERENCE_KEY, serializeAppearance(customAppearance)],
+      ['uiTheme', 'catppuccin'],
+      ['uiMode', 'light'],
+      ['locale', 'ja'],
+      ['syncFurthest', 'false'],
+      ['libraryShelf', 'reading-list:42'],
+      ['librarySort', 'sequence'],
+      ['libraryAuthor', 'Ursula K. Le Guin'],
+      ['librarySeries', 'Earthsea'],
+      ['libraryView', 'list'],
+      ['libraryDownloadedOnly', 'true'],
+      ['libraryReadingStatus', 'in-progress'],
+      ['libraryHideCompleted', 'false'],
+      // Sensitive / non-portable keys that must never appear in backup output
+      ['staleCredentialRefs', '["cred_old"]'],
+      ['pendingCleanupJournal', '{"credentialRefs":["cred_1"],"rotatedNamespaces":["old"]}'],
+      ['pendingServerIdentityGate', '{"serverId":"primary"}'],
+      ['serverIdentityBinding', '{"serverId":"primary","accountKey":"1:alice"}'],
+      ['dismissedReleaseVersion', '0.9.9'],
+    ]);
+
+    const collected = collectBackupPreferences(rawPrefs);
+    expect(hasBackupPreferences(collected)).toBe(true);
+    expect(collected.reader).toEqual(customAppearance);
+    expect(Object.keys(collected.reader!).sort()).toEqual(Object.keys(defaultAppearance).sort());
+    expect(Object.keys(collected.app!).sort()).toEqual([...PORTABLE_APP_PREFERENCE_KEYS].sort());
+    expect(collected.app).toEqual({
+      uiTheme: 'catppuccin',
+      uiMode: 'light',
+      locale: 'ja',
+      syncFurthest: 'false',
+      libraryShelf: 'reading-list:42',
+      librarySort: 'sequence',
+      libraryAuthor: 'Ursula K. Le Guin',
+      librarySeries: 'Earthsea',
+      libraryView: 'list',
+      libraryDownloadedOnly: 'true',
+      libraryReadingStatus: 'in-progress',
+      libraryHideCompleted: 'false',
+    });
+
+    const json = serializeReadingNotesBackup(
+      [],
+      'c'.repeat(64),
+      '2026-12-10T00:00:00.000Z',
+      collected,
+    );
+    expect(json).not.toContain('staleCredentialRefs');
+    expect(json).not.toContain('pendingCleanupJournal');
+    expect(json).not.toContain('pendingServerIdentityGate');
+    expect(json).not.toContain('serverIdentityBinding');
+    expect(json).not.toContain('dismissedReleaseVersion');
+
+    const parsed = parseReadingNotesBackup(json);
+    expect(parsed.version).toBe(5);
+    expect(parsed.books).toEqual([]);
+    expect(parsed.preferences).toEqual(collected);
+
+    const updates = buildPortablePreferencesUpdates(parsed.preferences);
+    expect(updates.get(APPEARANCE_PREFERENCE_KEY)).toBe(serializeAppearance(customAppearance));
+    expect(updates.get('uiTheme')).toBe('catppuccin');
+    expect(updates.get('uiLocale')).toBe('ja');
+    expect(updates.get('libraryShelf')).toBe('reading-list:42');
+    expect(updates.get('librarySort')).toBe('sequence');
+    expect(updates.size).toBe(1 + PORTABLE_APP_PREFERENCE_KEYS.length);
+  });
+
+  it('falls back to safe defaults for invalid or out-of-range v5 preference values without aborting book restore', () => {
+    const raw = JSON.stringify({
+      format: 'turnleaf-reading-notes',
+      version: 5,
+      serverFingerprint: 'e'.repeat(64),
+      exportedAt: '2026-12-10T00:00:00.000Z',
+      books: [
+        {
+          bookId: 'primary:1:2',
+          title: 'Safe Restore Book',
+          author: 'Author',
+          series: null,
+          bookmarks: [bookmark],
+          annotations: [],
+        },
+      ],
+      preferences: {
+        reader: {
+          mode: 'ultraviolet',
+          flow: 'invalid',
+          columns: 'quad',
+          fontFamily: 'comic-sans',
+          fontSize: 999,
+          lineHeight: -5,
+          margin: 500,
+          bottomMargin: -20,
+          alignment: 'center',
+          volumeButtons: 'yes',
+        },
+        app: {
+          uiTheme: 'nonexistent-theme',
+          uiMode: 'sepia',
+          locale: 'xx-INVALID',
+          syncFurthest: 'maybe',
+          libraryShelf: 'javascript:alert(1)',
+          librarySort: 'sequence',
+          libraryView: 'carousel',
+          libraryDownloadedOnly: 123,
+          libraryReadingStatus: 'bogus-status',
+          libraryHideCompleted: null,
+          serverIdentityBinding: 'injected',
+          staleCredentialRefs: 'injected',
+        },
+      },
+    });
+
+    const parsed = parseReadingNotesBackup(raw);
+    expect(parsed.books).toHaveLength(1);
+    expect(parsed.preferences?.reader).toMatchObject({
+      mode: 'light',
+      flow: 'paginated',
+      columns: 'auto',
+      fontFamily: 'book',
+      fontSize: 34,
+      lineHeight: 1.2,
+      margin: 56,
+      bottomMargin: 0,
+      alignment: 'start',
+      volumeButtons: false,
+    });
+    expect(parsed.preferences?.app).toEqual({
+      uiTheme: 'fennec',
+      uiMode: 'dark',
+      locale: 'system',
+      syncFurthest: 'true',
+      libraryShelf: 'all',
+      librarySort: 'title',
+      libraryView: 'grid',
+      libraryDownloadedOnly: 'false',
+      libraryReadingStatus: 'not-completed',
+      libraryHideCompleted: 'true',
+    });
+    expect(Object.hasOwn(parsed.preferences?.app ?? {}, 'serverIdentityBinding')).toBe(false);
+    expect(parseBackupPreferences('not-an-object')).toBeUndefined();
+    expect(parseBackupPreferences([])).toBeUndefined();
   });
 
   it('exports pending staged reading positions (position-only and note-plus-position) in serialized backup JSON', () => {

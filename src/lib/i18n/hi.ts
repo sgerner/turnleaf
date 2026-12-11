@@ -1004,4 +1004,20 @@ export const hi: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} डाउनलोड्स',
   'continuity.detail.pendingSyncOne': '{count} लंबित सिंक',
   'continuity.detail.pendingSyncOther': '{count} लंबित सिंक अपडेट',
+  'notesBackup.scopeHeading': 'बैकअप और पुनर्स्थापना में शामिल करें',
+  'notesBackup.scopeNotesLabel': 'पठन नोट्स और प्रगति',
+  'notesBackup.scopeNotesHint': 'बुकमार्क, हाइलाइट, टिप्पणियां और स्थितियां',
+  'notesBackup.scopePreferencesLabel': 'रीडर और ऐप प्राथमिकताएं',
+  'notesBackup.scopePreferencesHint': 'टाइपोग्राफी और हार्डवेयर सेटिंग्स, थीम, भाषा, लाइब्रेरी दृश्य',
+  'notesBackup.restoredPreferencesOnly': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.summaryPreferencesIncluded': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित।',
+  'notesBackup.summaryPreferencesOnlyHeading': 'रीडर और ऐप प्राथमिकताएं पुनर्स्थापित',
 };

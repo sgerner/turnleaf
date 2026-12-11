@@ -951,4 +951,18 @@ export const zhHans: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} 个下载项',
   'continuity.detail.pendingSyncOne': '{count} 项待同步更新',
   'continuity.detail.pendingSyncOther': '{count} 项待同步更新',
+  'notesBackup.scopeHeading': '备份与恢复范围',
+  'notesBackup.scopeNotesLabel': '阅读笔记与进度',
+  'notesBackup.scopeNotesHint': '书签、高亮、批注和阅读位置',
+  'notesBackup.scopePreferencesLabel': '阅读器与应用偏好',
+  'notesBackup.scopePreferencesHint': '排版与硬件按键设置、主题、语言、书库视图',
+  'notesBackup.restoredPreferencesOnly': '已恢复阅读器设置和应用偏好。',
+  'notesBackup.restoredBooksAndPreferencesOne': '已恢复 {count} 本书、阅读器设置和应用偏好。',
+  'notesBackup.restoredBooksAndPreferencesOther': '已恢复 {count} 本书、阅读器设置和应用偏好。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '已恢复 {count} 本书、阅读器设置和应用偏好（已跳过 {skipped} 项未同步记录）。',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '已恢复 {count} 本书、阅读器设置和应用偏好（已跳过 {skipped} 项未同步记录）。',
+  'notesBackup.summaryPreferencesIncluded': '已恢复阅读器设置和应用偏好。',
+  'notesBackup.summaryPreferencesOnlyHeading': '已恢复阅读器与应用偏好',
 };

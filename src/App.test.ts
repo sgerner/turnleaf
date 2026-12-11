@@ -1219,6 +1219,154 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
     }
   });
 
+  it('preserves appearance, syncFurthest, and library view preferences across repairLocalData and includes preferences in startup recovery export', async () => {
+    getServerMock.mockRejectedValue(new Error('corrupt server table'));
+    getPreferencesByPrefixMock.mockResolvedValue(
+      new Map([
+        [
+          'readerAnnotations:primary:1:10',
+          JSON.stringify([
+            {
+              id: 'ann-rec',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              excerpt: 'Recovery highlight',
+              note: '',
+              createdAt: '2026-10-01T00:00:00.000Z',
+            },
+          ]),
+        ],
+      ]),
+    );
+    const savedAppearanceJson = JSON.stringify({
+      mode: 'dark',
+      flow: 'scrolled',
+      columns: 'single',
+      fontFamily: 'sans',
+      fontSize: 23,
+      lineHeight: 1.7,
+      paragraphSpacing: 0.8,
+      letterSpacing: 0.05,
+      wordSpacing: 0.05,
+      textIndent: 0,
+      margin: 32,
+      bottomMargin: 12,
+      alignment: 'start',
+      publisherStyles: false,
+      hyphenation: true,
+      progressBar: true,
+      readingShortcuts: true,
+      keepAwake: true,
+      volumeButtons: true,
+      invertHardwareButtons: true,
+    });
+    const storedPrefs = new Map<string, string>([
+      ['appearance', savedAppearanceJson],
+      ['syncFurthest', 'false'],
+      ['libraryShelf', 'want-to-read'],
+      ['librarySort', 'recent'],
+      ['libraryAuthor', 'Tamsyn Muir'],
+      ['librarySeries', 'Locked Tomb'],
+      ['libraryView', 'list'],
+      ['libraryDownloadedOnly', 'true'],
+      ['libraryHideCompleted', 'false'],
+    ]);
+    getPreferencesMock.mockImplementation(async (keys: string[]) => {
+      const result = new Map<string, string>();
+      for (const key of keys) {
+        const value = storedPrefs.get(key);
+        if (value !== undefined) result.set(key, value);
+      }
+      return result;
+    });
+    let exportedBlob: Blob | null = null;
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      exportedBlob = blob as Blob;
+      return 'blob:recovery-v5';
+    });
+    const revokeObjectUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      mounted = mount(App, { target });
+
+      const findButton = (label: string) =>
+        [...target.querySelectorAll<HTMLButtonElement>('button')].find(
+          (btn) => btn.textContent?.trim() === label,
+        ) ?? null;
+
+      await vi.waitFor(() => {
+        expect(findButton('Reset local data')).not.toBeNull();
+      });
+      await tick();
+      await Promise.resolve();
+      await tick();
+
+      findButton('Reset local data')?.click();
+      flushSync();
+
+      const dialog = target.querySelector('[role="alertdialog"]');
+      const exportFirstBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Export backup first');
+      exportFirstBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(createObjectUrlSpy).toHaveBeenCalledOnce();
+      });
+      const exportedText = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ''));
+        reader.onerror = () => reject(reader.error ?? new Error('Failed to read blob'));
+        reader.readAsText(exportedBlob!);
+      });
+      const parsedExport = JSON.parse(exportedText) as {
+        version: number;
+        preferences?: {
+          reader?: Record<string, unknown>;
+          app?: Record<string, unknown>;
+        };
+      };
+      expect(parsedExport.version).toBe(5);
+      expect(parsedExport.preferences?.reader).toMatchObject({
+        fontSize: 23,
+        volumeButtons: true,
+        invertHardwareButtons: true,
+      });
+      expect(parsedExport.preferences?.app).toMatchObject({
+        syncFurthest: 'false',
+        libraryShelf: 'want-to-read',
+        librarySort: 'recent',
+        libraryAuthor: 'Tamsyn Muir',
+        librarySeries: 'Locked Tomb',
+        libraryView: 'list',
+        libraryDownloadedOnly: 'true',
+        libraryHideCompleted: 'false',
+      });
+
+      setPreferenceMock.mockClear();
+      const confirmResetBtn = [
+        ...(dialog?.querySelectorAll<HTMLButtonElement>('button') ?? []),
+      ].find((btn) => btn.textContent?.trim() === 'Reset local data');
+      confirmResetBtn?.click();
+
+      await vi.waitFor(() => {
+        expect(resetLocalDatabaseMock).toHaveBeenCalledOnce();
+      });
+      for (const [key, value] of storedPrefs) {
+        expect(setPreferenceMock).toHaveBeenCalledWith(key, value);
+      }
+    } finally {
+      getServerMock.mockResolvedValue(savedServer);
+      getPreferencesByPrefixMock.mockResolvedValue(new Map());
+      getPreferencesMock.mockResolvedValue(new Map());
+      createObjectUrlSpy.mockRestore();
+      revokeObjectUrlSpy.mockRestore();
+      anchorClickSpy.mockRestore();
+    }
+  });
+
   it('offers Export backup first and exports staged reading notes when only staged_reading_notes exist', async () => {
     getServerMock.mockRejectedValue(new Error('corrupt server table'));
     getPreferencesByPrefixMock.mockResolvedValue(new Map());
@@ -1461,7 +1609,6 @@ describe('App.svelte static ambient glows and reader unmount behavior', () => {
       anchorClickSpy.mockRestore();
     }
   });
-
   it('hydrates Library from a single concurrent startup pass and discards stale loadLocalData generations', async () => {
     let resolveSlowBooks!: (books: BookRecord[]) => void;
     const slowBooksPromise = new Promise<BookRecord[]>((res) => {

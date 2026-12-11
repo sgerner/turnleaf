@@ -207,6 +207,7 @@
     type BookNoteMetadata,
   } from '../reader/note-meta';
   import type {
+    BackupPreferences,
     ReadingNotesBackup,
     ReadingNotesBookBackup,
     ReadingNotesServerBinding,
@@ -1541,6 +1542,8 @@
     | null;
   let settingsVisible = $state(false);
   let notesBackupBusy = $state(false);
+  let includeNotesInBackup = $state(true);
+  let includePreferencesInBackup = $state(true);
   let notesBackupMessage = $state('');
   let notesBackupError = $state('');
   let restoredExportError = $state('');
@@ -1551,6 +1554,7 @@
     skippedBookCount: number;
     restoredPositionCount: number;
     restoredBooks: RestoredBackupBookSummary[];
+    restoredPreferences?: boolean;
   };
   let lastRestoreSummary = $state<NotesBackupRestoreSummary | null>(null);
   let pasteRestoreText = $state('');
@@ -12803,6 +12807,91 @@
     }
   }
 
+  async function loadLibraryBackupPreferences(
+    collectBackupPreferencesFn: typeof NotesBackupModule.collectBackupPreferences,
+  ): Promise<BackupPreferences> {
+    const { PORTABLE_STORAGE_PREFERENCE_KEYS } = await preloadNotesBackup();
+    const stored = await getPreferences(PORTABLE_STORAGE_PREFERENCE_KEYS).catch(
+      () => new SvelteMap<string, string>(),
+    );
+    return collectBackupPreferencesFn(stored, {
+      uiTheme: pendingTheme,
+      uiMode: pendingMode,
+      locale: getLocalePreference(),
+      syncFurthest: String(pendingAutoSync),
+      libraryShelf: activeShelf,
+      librarySort: sortOrder,
+      libraryAuthor: authorFilter,
+      librarySeries: seriesFilter,
+      libraryView: viewMode,
+      libraryDownloadedOnly: String(downloadedOnly),
+      libraryReadingStatus: readingStatus,
+      libraryHideCompleted: String(hidesCompletedBooks(readingStatus)),
+    });
+  }
+
+  async function applyRestoredAppPreferences(
+    preferences: BackupPreferences | undefined,
+  ): Promise<void> {
+    const app = preferences?.app;
+    if (!app) return;
+    if (typeof app.uiTheme === 'string' && isSkeletonTheme(app.uiTheme)) {
+      const nextTheme = app.uiTheme;
+      const requestId = ++themeSwitchSequence;
+      try {
+        const loaded = await loadTheme(nextTheme);
+        if (loaded && requestId === themeSwitchSequence && !destroyed) {
+          appearanceError = '';
+          pendingTheme = nextTheme;
+          onThemeChange(nextTheme);
+        }
+      } catch {
+        // Leave current theme active if stylesheet chunk fails to load.
+      }
+    }
+    if (destroyed) return;
+    if (app.uiMode === 'light' || app.uiMode === 'dark') {
+      pendingMode = app.uiMode;
+      onModeChange(app.uiMode);
+    }
+    if (typeof app.locale === 'string') {
+      const requestId = ++localeSwitchSequence;
+      const nextLocale = normalizeLocalePreference(app.locale);
+      await setLocalePreference(nextLocale).catch(() => false);
+      if (requestId !== localeSwitchSequence || destroyed) return;
+    }
+    if (typeof app.syncFurthest === 'string') {
+      pendingAutoSync = app.syncFurthest === 'true';
+    }
+    if (typeof app.libraryShelf === 'string') {
+      activeShelf = parseShelfPreference(app.libraryShelf);
+    }
+    if (typeof app.librarySort === 'string') {
+      sortOrder = parseSortOrder(app.librarySort, activeShelf);
+    }
+    if (typeof app.libraryAuthor === 'string') {
+      authorFilter = app.libraryAuthor.trim();
+    }
+    if (typeof app.librarySeries === 'string') {
+      seriesFilter = app.librarySeries.trim();
+    }
+    if (typeof app.libraryView === 'string') {
+      viewMode = parseViewMode(app.libraryView);
+    }
+    if (typeof app.libraryDownloadedOnly === 'string') {
+      downloadedOnly = parseBooleanPreference(app.libraryDownloadedOnly, false);
+    }
+    if (
+      typeof app.libraryReadingStatus === 'string' ||
+      typeof app.libraryHideCompleted === 'string'
+    ) {
+      readingStatus = resolveReadingStatusPreference(
+        app.libraryReadingStatus,
+        app.libraryHideCompleted,
+      ).filter;
+    }
+  }
+
   async function exportBackupFromDeleteServerConfirm(
     initiatingConfirm: Extract<LibraryConfirmation, { kind: 'delete-server' }>,
   ): Promise<boolean> {
@@ -12816,11 +12905,19 @@
     }
     try {
       const [
-        { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
+        {
+          collectBackupPreferences,
+          copyTextWithExecFallback,
+          createNotesExportFileName,
+          serializeReadingNotesBackup,
+        },
         { exportTextDocument },
       ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
-      const items = await loadLibraryNotesBackupItems(session);
-      if (!items || items.length === 0) {
+      const [items, backupPreferences] = await Promise.all([
+        loadLibraryNotesBackupItems(session),
+        loadLibraryBackupPreferences(collectBackupPreferences),
+      ]);
+      if (!items || (items.length === 0 && !backupPreferences)) {
         if (
           libraryConfirm?.id === initiatingConfirm.id &&
           libraryConfirm.kind === 'delete-server'
@@ -12834,7 +12931,12 @@
       }
       const context = await getNotesBackupServerContext(session);
       if (!context) return false;
-      const content = serializeReadingNotesBackup(items, context.binding);
+      const content = serializeReadingNotesBackup(
+        items,
+        context.binding,
+        undefined,
+        backupPreferences,
+      );
       let statusMessage = '';
       try {
         const outcome = await exportTextDocument({
@@ -12920,6 +13022,7 @@
     copy = false,
     opener: HTMLElement | null = activeElement(),
   ): Promise<void> {
+    if (!includeNotesInBackup && !includePreferencesInBackup) return;
     await runNotesBackupAction(
       {
         opener: opener ?? activeElement(),
@@ -12927,6 +13030,8 @@
       },
       async () => {
         const session = captureNotesBackupSettingsSession();
+        const exportNotes = includeNotesInBackup;
+        const exportPreferences = includePreferencesInBackup;
         notesBackupMessage = '';
         notesBackupError = '';
         notesBackupFallback = '';
@@ -12936,22 +13041,37 @@
         }
         try {
           const [
-            { copyTextWithExecFallback, createNotesExportFileName, serializeReadingNotesBackup },
+            {
+              collectBackupPreferences,
+              copyTextWithExecFallback,
+              createNotesExportFileName,
+              serializeReadingNotesBackup,
+            },
             documentExportMod,
           ] = await Promise.all([
             preloadNotesBackup(),
             copy ? Promise.resolve(null) : preloadDocumentExport(),
           ]);
           if (!isCurrentNotesBackupSettingsSession(session)) return;
-          const items = await loadLibraryNotesBackupItems(session);
+          const [items, backupPreferences] = await Promise.all([
+            exportNotes ? loadLibraryNotesBackupItems(session) : Promise.resolve([]),
+            exportPreferences
+              ? loadLibraryBackupPreferences(collectBackupPreferences)
+              : Promise.resolve(undefined),
+          ]);
           if (!items || !isCurrentNotesBackupSettingsSession(session)) return;
-          if (items.length === 0) {
+          if (items.length === 0 && !backupPreferences) {
             notesBackupMessage = t('notesBackup.emptyLibrary');
             return;
           }
           const context = await getNotesBackupServerContext(session);
           if (!context || !isCurrentNotesBackupSettingsSession(session)) return;
-          const content = serializeReadingNotesBackup(items, context.binding);
+          const content = serializeReadingNotesBackup(
+            items,
+            context.binding,
+            undefined,
+            backupPreferences,
+          );
           if (copy) {
             const copied = await copyTextWithExecFallback(content);
             if (!isCurrentNotesBackupSettingsSession(session)) return;
@@ -13076,7 +13196,14 @@
 
   const MAX_RESTORE_SUMMARY_ITEMS = 10;
 
-  function formatRestoreSummaryHeading(bookCount: number, positionCount: number): string {
+  function formatRestoreSummaryHeading(
+    bookCount: number,
+    positionCount: number,
+    restoredPreferences = false,
+  ): string {
+    if (bookCount === 0 && restoredPreferences) {
+      return t('notesBackup.summaryPreferencesOnlyHeading');
+    }
     if (positionCount <= 0) {
       return bookCount === 1
         ? t('notesBackup.summaryHeadingBooksOnlyOne', { count: bookCount })
@@ -13135,7 +13262,24 @@
     return parts.join(' · ');
   }
 
-  function formatNotesBackupRestoredMessage(count: number, skipped: number): string {
+  function formatNotesBackupRestoredMessage(
+    count: number,
+    skipped: number,
+    restoredPreferences = false,
+  ): string {
+    if (restoredPreferences) {
+      if (count === 0) {
+        return t('notesBackup.restoredPreferencesOnly');
+      }
+      if (skipped > 0) {
+        return count === 1
+          ? t('notesBackup.restoredBooksAndPreferencesWithSkippedOne', { count, skipped })
+          : t('notesBackup.restoredBooksAndPreferencesWithSkippedOther', { count, skipped });
+      }
+      return count === 1
+        ? t('notesBackup.restoredBooksAndPreferencesOne', { count })
+        : t('notesBackup.restoredBooksAndPreferencesOther', { count });
+    }
     if (skipped > 0) {
       return count === 1
         ? t('notesBackup.restoredWithSkippedOne', { count, skipped })
@@ -13227,11 +13371,34 @@
   async function applyNotesBackupRestore(
     backup: ReadingNotesBackup,
     session: NotesBackupSettingsSession,
-    options: { stageUnmatchedBooks: boolean; allowLocalCoordinateFallback?: boolean },
+    options: {
+      stageUnmatchedBooks: boolean;
+      allowLocalCoordinateFallback?: boolean;
+      restoreNotes?: boolean;
+      restorePreferences?: boolean;
+    },
   ): Promise<void> {
-    const { hasPotentialServerNotesBooks } = await preloadNotesBackup();
+    const { hasBackupPreferences, hasPotentialServerNotesBooks } = await preloadNotesBackup();
     if (!isCurrentNotesBackupSettingsSession(session)) return;
-    if (options.stageUnmatchedBooks && !hasPotentialServerNotesBooks(backup, session.serverId)) {
+    const wantNotes = (options.restoreNotes ?? includeNotesInBackup) && backup.books.length > 0;
+    const wantPreferences =
+      (options.restorePreferences ?? includePreferencesInBackup) &&
+      hasBackupPreferences(backup.preferences);
+    if (!wantNotes && !wantPreferences) {
+      notesBackupMessage = t('notesBackup.emptyBackup');
+      return;
+    }
+    const effectiveBackup: ReadingNotesBackup = {
+      ...backup,
+      books: wantNotes ? backup.books : [],
+      ...(wantPreferences && backup.preferences ? { preferences: backup.preferences } : {}),
+    };
+    if (
+      wantNotes &&
+      options.stageUnmatchedBooks &&
+      !hasPotentialServerNotesBooks(effectiveBackup, session.serverId) &&
+      !wantPreferences
+    ) {
       notesBackupError = t('notesBackup.error.noMatchingBooks');
       return;
     }
@@ -13242,13 +13409,15 @@
       skippedBookCount,
       restoredPositionCount = 0,
       restoredBooks = [],
+      restoredPreferences = false,
     } = await restoreReadingNotesBackupForCatalog(
-      backup,
+      effectiveBackup,
       session.serverId,
       () => isCurrentNotesBackupSettingsSession(session),
       {
         stageUnmatchedBooks: options.stageUnmatchedBooks,
         includeSummary: true,
+        restorePreferences: wantPreferences,
         ...(options.allowLocalCoordinateFallback ? { allowLocalCoordinateFallback: true } : {}),
         onMatchedBookIds: (bookIds) => {
           matchedBookIds = bookIds;
@@ -13257,12 +13426,16 @@
     );
     if (!isCurrentNotesBackupSettingsSession(session)) return;
     const restoredBookCount = matchedBookCount + stagedBookCount;
-    if (restoredBookCount === 0) {
+    if (restoredBookCount === 0 && !restoredPreferences) {
       notesBackupError =
         options.stageUnmatchedBooks && skippedBookCount > 0
           ? t('notesBackup.error.noSyncedMatchingBooks', { skipped: skippedBookCount })
           : t('notesBackup.error.noMatchingBooks');
       return;
+    }
+    if (restoredPreferences) {
+      await applyRestoredAppPreferences(effectiveBackup.preferences);
+      if (!isCurrentNotesBackupSettingsSession(session)) return;
     }
     if (matchedBookCount > 0 && !localAccessBlocked) {
       const refreshed = await refreshBooksAfterNotesBackupRestore(
@@ -13272,13 +13445,18 @@
       );
       if (!refreshed) return;
     }
-    notesBackupMessage = formatNotesBackupRestoredMessage(restoredBookCount, skippedBookCount);
+    notesBackupMessage = formatNotesBackupRestoredMessage(
+      restoredBookCount,
+      skippedBookCount,
+      restoredPreferences,
+    );
     lastRestoreSummary = {
       matchedBookCount,
       stagedBookCount,
       skippedBookCount,
       restoredPositionCount,
       restoredBooks,
+      ...(restoredPreferences ? { restoredPreferences: true } : {}),
     };
     invalidateHighlightsCache();
     if (activeShelf === 'highlights') {
@@ -13354,12 +13532,26 @@
       libraryConfirm = null;
     }
     try {
-      const { isCompatibleReadingNotesBackupServer, parseReadingNotesBackup } =
-        await preloadNotesBackup();
+      const {
+        hasBackupPreferences,
+        isCompatibleReadingNotesBackupServer,
+        parseReadingNotesBackup,
+      } = await preloadNotesBackup();
       if (!isCurrentNotesBackupSettingsSession(session)) return;
       const backup = parseReadingNotesBackup(raw);
-      if (backup.books.length === 0) {
+      const wantNotes = includeNotesInBackup && backup.books.length > 0;
+      const wantPreferences =
+        includePreferencesInBackup && hasBackupPreferences(backup.preferences);
+      if (!wantNotes && !wantPreferences) {
         notesBackupMessage = t('notesBackup.emptyBackup');
+        return;
+      }
+      if (!wantNotes && wantPreferences) {
+        await applyNotesBackupRestore(backup, session, {
+          stageUnmatchedBooks: false,
+          restoreNotes: false,
+          restorePreferences: true,
+        });
         return;
       }
       const context = await getNotesBackupServerContext(session);
@@ -13381,7 +13573,11 @@
         };
         return;
       }
-      await applyNotesBackupRestore(backup, session, { stageUnmatchedBooks: true });
+      await applyNotesBackupRestore(backup, session, {
+        stageUnmatchedBooks: true,
+        restoreNotes: wantNotes,
+        restorePreferences: wantPreferences,
+      });
     } catch (cause) {
       if (isCurrentNotesBackupSettingsSession(session)) {
         notesBackupError = cause instanceof Error ? cause.message : t('notesBackup.restoreFailed');
@@ -17202,30 +17398,56 @@
       <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
         {t('settings.notesBackupDescription')}
       </p>
-      <div class="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div
+        class="card preset-tonal-surface border-surface-300-700 mt-3 overflow-hidden border"
+        role="group"
+        aria-labelledby="library-settings-backup-scope-title"
+      >
+        <div class="px-3.5 pt-3 pb-1.5">
+          <h4 id="library-settings-backup-scope-title" class="text-sm font-medium">
+            {t('notesBackup.scopeHeading')}
+          </h4>
+        </div>
+        <label
+          class="flex min-h-12 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-200-800/40"
+        >
+          <input
+            type="checkbox"
+            class="checkbox mt-0.5 shrink-0"
+            bind:checked={includeNotesInBackup}
+            disabled={notesBackupBusy}
+          />
+          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span class="text-sm font-medium">{t('notesBackup.scopeNotesLabel')}</span>
+            <span class="text-xs text-surface-700-300">{t('notesBackup.scopeNotesHint')}</span>
+          </span>
+        </label>
+        <div class="mx-3.5 border-t border-surface-300-700/60"></div>
+        <label
+          class="flex min-h-12 cursor-pointer items-start gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-200-800/40"
+        >
+          <input
+            type="checkbox"
+            class="checkbox mt-0.5 shrink-0"
+            bind:checked={includePreferencesInBackup}
+            disabled={notesBackupBusy}
+          />
+          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span class="text-sm font-medium">{t('notesBackup.scopePreferencesLabel')}</span>
+            <span class="text-xs text-surface-700-300">
+              {t('notesBackup.scopePreferencesHint')}
+            </span>
+          </span>
+        </label>
+      </div>
+      <div class="mt-3 flex flex-col gap-2">
         <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          class="btn btn-multiline min-h-11 w-full preset-filled-primary-700-300"
           type="button"
-          disabled={notesBackupBusy}
+          disabled={notesBackupBusy || (!includeNotesInBackup && !includePreferencesInBackup)}
           onclick={(event) => void exportLibraryNotesBackup(false, event.currentTarget)}
         >
           {t('notesBackup.exportJsonBackup')}
-        </button>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
-          type="button"
-          disabled={notesBackupBusy}
-          onclick={(event) => void exportLibraryNotesMarkdown(event.currentTarget)}
-        >
-          {t('notesBackup.exportMarkdown')}
-        </button>
-        <button
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
-          type="button"
-          disabled={notesBackupBusy}
-          onclick={(event) => void exportLibraryNotesBackup(true, event.currentTarget)}
-        >
-          {t('notesBackup.copyJsonBackup')}
         </button>
         <input
           bind:this={notesBackupFileInput}
@@ -17238,23 +17460,43 @@
         />
         <button
           bind:this={restoreFileBackupButton}
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          class="btn btn-multiline min-h-11 w-full preset-tonal-surface"
           type="button"
-          disabled={notesBackupBusy}
+          disabled={notesBackupBusy || (!includeNotesInBackup && !includePreferencesInBackup)}
           onclick={(event) => openNotesBackupRestorePicker(event.currentTarget)}
         >
           {t('notesBackup.restoreJsonBackup')}
         </button>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
+            type="button"
+            disabled={notesBackupBusy || (!includeNotesInBackup && !includePreferencesInBackup)}
+            onclick={(event) => void exportLibraryNotesBackup(true, event.currentTarget)}
+          >
+            {t('notesBackup.copyJsonBackup')}
+          </button>
+          <button
+            bind:this={pasteRestoreToggleButton}
+            class="btn btn-multiline min-h-11 preset-tonal-surface"
+            type="button"
+            disabled={notesBackupBusy || (!includeNotesInBackup && !includePreferencesInBackup)}
+            aria-expanded={showPasteRestore}
+            aria-controls="settings-notes-paste-panel"
+            onclick={() => (showPasteRestore = !showPasteRestore)}
+          >
+            {showPasteRestore
+              ? t('notesBackup.hidePasteRestore')
+              : t('notesBackup.pasteJsonBackup')}
+          </button>
+        </div>
         <button
-          bind:this={pasteRestoreToggleButton}
-          class="btn btn-multiline min-h-11 preset-tonal-surface"
+          class="btn btn-multiline min-h-11 w-full preset-tonal-surface"
           type="button"
           disabled={notesBackupBusy}
-          aria-expanded={showPasteRestore}
-          aria-controls="settings-notes-paste-panel"
-          onclick={() => (showPasteRestore = !showPasteRestore)}
+          onclick={(event) => void exportLibraryNotesMarkdown(event.currentTarget)}
         >
-          {showPasteRestore ? t('notesBackup.hidePasteRestore') : t('notesBackup.pasteJsonBackup')}
+          {t('notesBackup.exportMarkdown')}
         </button>
       </div>
       <div
@@ -17320,8 +17562,17 @@
           data-purpose="restore-summary-card"
         >
           <h4 id="restore-summary-title" class="text-sm font-medium tabular-nums">
-            {formatRestoreSummaryHeading(totalRestored, lastRestoreSummary.restoredPositionCount)}
+            {formatRestoreSummaryHeading(
+              totalRestored,
+              lastRestoreSummary.restoredPositionCount,
+              lastRestoreSummary.restoredPreferences === true,
+            )}
           </h4>
+          {#if lastRestoreSummary.restoredPreferences && totalRestored > 0}
+            <p class="mt-0.5 text-xs text-surface-700-300">
+              {t('notesBackup.summaryPreferencesIncluded')}
+            </p>
+          {/if}
           {#if lastRestoreSummary.skippedBookCount > 0}
             <p class="mt-0.5 text-xs text-surface-700-300 tabular-nums">
               {lastRestoreSummary.skippedBookCount === 1
