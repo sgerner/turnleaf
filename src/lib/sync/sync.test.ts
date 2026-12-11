@@ -1217,3 +1217,297 @@ it('leaves unconfirmed-uploads intact if persisting sync_queue conflict hold fai
   expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
   expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(1);
 });
+
+it('reconciles a superseded upload intent before uploading and holds conflicts without overwriting remote progress', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  // User turns a page offline before reconnect reconciliation runs
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  const remoteAhead = {
+    libraryId: heldBook.libraryId,
+    seriesId: heldBook.seriesId,
+    volumeId: heldBook.volumeId,
+    chapterId: heldBook.chapterId,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-01T02:00:00.000Z',
+  };
+  const client = {
+    getProgress: vi.fn().mockResolvedValue(remoteAhead),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(1);
+});
+
+it('deletes a superseded intent and uploads the newer local revision when Kavita already accepted the prior intent', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  // User turns to page 21 after the interrupted upload of page 20
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  const client = {
+    getProgress: vi.fn().mockResolvedValue({
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 20,
+      bookScrollId: '//body/p[20]',
+      lastModifiedUtc: '2026-09-01T01:00:05.000Z',
+    }),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 21, bookScrollId: '//body/p[21]' }),
+    expect.any(AbortSignal),
+  );
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(0);
+  expect(await database.getPendingSync(heldBook.serverId)).toEqual([]);
+  expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
+});
+
+it('confirms the current queued revision without re-uploading when remote matches the newer payload during superseded-intent reconciliation', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  const client = {
+    getProgress: vi.fn().mockResolvedValue({
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 21,
+      bookScrollId: '//body/p[21]',
+      lastModifiedUtc: '2026-09-01T01:05:00.000Z',
+    }),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(0);
+  expect(await database.getPendingSync(heldBook.serverId)).toEqual([]);
+  expect(await database.getReadingState(heldBook.id)).toMatchObject({
+    serverPageNum: 21,
+    pendingSync: false,
+  });
+});
+
+it('persists a conflict hold on the newer revision when a local page turn lands while getProgress is in flight', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  const remoteAhead = {
+    libraryId: heldBook.libraryId,
+    seriesId: heldBook.seriesId,
+    volumeId: heldBook.volumeId,
+    chapterId: heldBook.chapterId,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-01T02:00:00.000Z',
+  };
+  const client = {
+    getProgress: vi.fn(async () => {
+      // User turns a page while getProgress is in flight
+      await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+      return remoteAhead;
+    }),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  const holdSpy = vi.spyOn(database, 'markSyncConflictHold');
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(holdSpy).toHaveBeenCalledTimes(1);
+  await expect(holdSpy.mock.results[0]?.value).resolves.toBe(true);
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(1);
+  expect(unconfirmedUploads.getUnconfirmedUpload(heldBook.serverId, heldBook.id)).toBeUndefined();
+});
+
+it('discards a stale conflict hold and stops retrying in the same flush when concurrent resolution updates server baseline during getProgress', async () => {
+  const heldBook = { ...book, pages: 100 };
+  await database.reconcileBooks(heldBook.serverId, [heldBook]);
+  await database.saveRemoteProgress(
+    heldBook,
+    {
+      libraryId: heldBook.libraryId,
+      seriesId: heldBook.seriesId,
+      volumeId: heldBook.volumeId,
+      chapterId: heldBook.chapterId,
+      pageNum: 10,
+      bookScrollId: '//body/p[10]',
+      lastModifiedUtc: '2026-09-01T00:00:00.000Z',
+    },
+    null,
+  );
+  await database.saveLocalProgress(heldBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(heldBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(heldBook.serverId, heldBook.id, {
+    status: 'intent',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    intentRecordedAt: '2026-09-01T01:00:00.000Z',
+  });
+
+  const remoteAhead = {
+    libraryId: heldBook.libraryId,
+    seriesId: heldBook.seriesId,
+    volumeId: heldBook.volumeId,
+    chapterId: heldBook.chapterId,
+    pageNum: 80,
+    bookScrollId: '//body/p[80]',
+    lastModifiedUtc: '2026-09-01T02:00:00.000Z',
+  };
+  const client = {
+    getProgress: vi.fn(async () => {
+      // User resolves the conflict while getProgress is in flight
+      const currentState = (await database.getReadingState(heldBook.id))!;
+      await database.acknowledgeConflictBaseline(heldBook, remoteAhead, currentState);
+      return remoteAhead;
+    }),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  const holdSpy = vi.spyOn(database, 'markSyncConflictHold');
+
+  await expect(flushProgress(client as never, heldBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).not.toHaveBeenCalled();
+  expect(holdSpy).toHaveBeenCalledTimes(1);
+  await expect(holdSpy.mock.results[0]?.value).resolves.toBe(false);
+  expect((await database.getSyncStatus(heldBook.serverId)).conflictCount).toBe(0);
+  expect((await database.getPendingSync(heldBook.serverId))[0]?.conflictHold).toBeUndefined();
+});
+
+it('keeps accepted receipt invalidation unchanged and makes zero getProgress calls on normal flushes', async () => {
+  const normalBook = { ...book, pages: 100 };
+  await database.reconcileBooks(normalBook.serverId, [normalBook]);
+  await database.saveLocalProgress(normalBook, 'epubcfi(/6/6!/4/20)', '//body/p[20]', 0.2, 20);
+  const rev1 = (await database.getPendingSync(normalBook.serverId))[0]!;
+  await unconfirmedUploads.recordUnconfirmedUpload(normalBook.serverId, normalBook.id, {
+    status: 'accepted',
+    revision: rev1.revision,
+    updatedAt: rev1.updatedAt,
+    payload: rev1.payload,
+    serverUpdatedAt: '2026-09-01T01:00:00.000Z',
+  });
+  await database.saveLocalProgress(normalBook, 'epubcfi(/6/6!/4/21)', '//body/p[21]', 0.21, 21);
+
+  const client = {
+    getProgress: vi.fn(),
+    saveProgress: vi.fn().mockResolvedValue(undefined),
+  };
+
+  await expect(flushProgress(client as never, normalBook.serverId)).resolves.toBeUndefined();
+  expect(client.getProgress).not.toHaveBeenCalled();
+  expect(client.saveProgress).toHaveBeenCalledTimes(1);
+  expect(client.saveProgress).toHaveBeenCalledWith(
+    expect.objectContaining({ pageNum: 21 }),
+    expect.any(AbortSignal),
+  );
+});
