@@ -72,6 +72,7 @@ import {
   V14_MIGRATION_VERSION,
   V17_MIGRATION_VERSION,
   V19_MIGRATION_VERSION,
+  V21_BOOK_COLUMNS,
 } from './schema';
 import {
   migrateLegacyPreferenceEntries,
@@ -104,6 +105,9 @@ export interface BookRecord {
   title: string;
   author: string | null;
   writers?: string[];
+  genres?: string[];
+  tags?: string[];
+  taxonomySynced?: boolean;
   series: string | null;
   descriptionHtml: string | null;
   coverKey?: string | null;
@@ -197,24 +201,43 @@ export interface BrowserStoredShelfRow {
   items: BrowserStoredShelfItemRow[];
 }
 
-function serializeWritersJson(writers: string[] | undefined): string | null {
-  if (!writers || writers.length === 0) return null;
-  const normalized = writers.map((writer) => writer.trim()).filter(Boolean);
+function serializeStringListJson(values: readonly string[] | undefined): string | null {
+  if (!values || values.length === 0) return null;
+  const normalized = values.map((item) => item.trim()).filter(Boolean);
   return normalized.length > 0 ? JSON.stringify([...new Set(normalized)]) : null;
 }
 
-function parseWritersJson(value: unknown): string[] | undefined {
+function parseStringListJson(value: unknown): string[] | undefined {
   if (typeof value !== 'string' || value.length === 0) return undefined;
   try {
     const parsed: unknown = JSON.parse(value);
     if (!Array.isArray(parsed)) return undefined;
-    const writers = parsed
-      .filter((writer): writer is string => typeof writer === 'string')
-      .map((writer) => writer.trim())
+    const items = parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
       .filter(Boolean);
-    return writers.length > 0 ? [...new Set(writers)] : undefined;
+    return items.length > 0 ? [...new Set(items)] : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function assignBookTaxonomy<
+  T extends { genres?: string[]; tags?: string[]; taxonomySynced?: boolean },
+>(
+  target: T,
+  source: { genres?: string[]; tags?: string[]; taxonomySynced?: boolean } | null,
+): void {
+  if (source?.taxonomySynced === true) {
+    target.taxonomySynced = true;
+    if (source.genres?.length) target.genres = source.genres;
+    else delete target.genres;
+    if (source.tags?.length) target.tags = source.tags;
+    else delete target.tags;
+  } else {
+    delete target.taxonomySynced;
+    delete target.genres;
+    delete target.tags;
   }
 }
 
@@ -1438,6 +1461,9 @@ interface CompactBrowserBookRow {
   title: string;
   author?: string;
   writers?: string[];
+  genres?: string[];
+  tags?: string[];
+  taxonomySynced?: boolean;
   series?: string;
   coverKey?: string;
   hasCoverImage?: boolean;
@@ -1554,6 +1580,9 @@ function serializeCompactBrowserBook(
     ...(Array.isArray(book.writers) && book.writers.length > 0 && !omitRedundantSingleWriter
       ? { writers: book.writers }
       : {}),
+    ...(Array.isArray(book.genres) && book.genres.length > 0 ? { genres: book.genres } : {}),
+    ...(Array.isArray(book.tags) && book.tags.length > 0 ? { tags: book.tags } : {}),
+    ...(book.taxonomySynced === true ? { taxonomySynced: true } : {}),
     ...(book.series != null ? { series: book.series } : {}),
     ...(book.coverKey != null ? { coverKey: book.coverKey } : {}),
     ...(typeof book.hasCoverImage === 'boolean' ? { hasCoverImage: book.hasCoverImage } : {}),
@@ -1625,6 +1654,11 @@ function parseCompactBrowserBook(
     ...(Array.isArray(raw.writers) && raw.writers.length > 0
       ? { writers: raw.writers.map(String) }
       : {}),
+    ...(Array.isArray(raw.genres) && raw.genres.length > 0
+      ? { genres: raw.genres.map(String) }
+      : {}),
+    ...(Array.isArray(raw.tags) && raw.tags.length > 0 ? { tags: raw.tags.map(String) } : {}),
+    ...(raw.taxonomySynced === true ? { taxonomySynced: true } : {}),
     series: raw.series ?? null,
     descriptionHtml: null,
     ...(raw.coverKey != null ? { coverKey: String(raw.coverKey) } : {}),
@@ -2168,7 +2202,12 @@ async function runNativeWriteStatement(
 
 const SQLITE_DB_NAME = 'turnleaf';
 const SQLITE_DB_FILENAME = 'turnleafSQLite.db';
-const SERVER_SCOPED_PREFERENCE_KEYS = ['libraryAuthor', 'librarySeries'] as const;
+const SERVER_SCOPED_PREFERENCE_KEYS = [
+  'libraryAuthor',
+  'librarySeries',
+  'libraryGenre',
+  'libraryTag',
+] as const;
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 const WAL_TEARDOWN_MAX_ATTEMPTS = 3;
 const WAL_TEARDOWN_RETRY_BASE_MS = 25;
@@ -2829,6 +2868,7 @@ const REQUIRED_BOOK_COLUMNS = [
   ...V10_BOOK_COLUMNS,
   ...V12_BOOK_COLUMNS,
   ...V14_BOOK_COLUMNS,
+  ...V21_BOOK_COLUMNS,
 ] as const;
 const COORDINATED_PREDECESSOR_BOOK_COLUMNS = [
   ...V8_BOOK_COLUMNS,
@@ -4320,34 +4360,15 @@ function placeholders(count: number): string {
 }
 
 export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncState> {
-  if (!Capacitor.isNativePlatform()) {
+  const isNative = Capacitor.isNativePlatform();
+  const mod = await import('./taxonomy-storage');
+  if (!isNative) {
     const legacy = readLegacyBrowserState();
-    const seriesFingerprints = readBrowserFingerprintsSlice(legacy);
-    const books = readBrowserBooksSlice(legacy);
-    const fingerprints = new Map<number, SeriesFingerprint>();
-    for (const row of Object.values(seriesFingerprints)) {
-      if (row.serverId !== serverId) continue;
-      const coverToken = String(row.coverToken ?? '');
-      fingerprints.set(row.seriesId, {
-        seriesId: Number(row.seriesId),
-        libraryId: Number(row.libraryId),
-        name: row.name ?? null,
-        format: Number(row.format),
-        pages: Number(row.pages ?? 0),
-        pagesRead: row.pagesRead == null ? null : Number(row.pagesRead),
-        created: String(row.created ?? ''),
-        latestReadDate: String(row.latestReadDate ?? ''),
-        lastChapterAddedUtc: String(row.lastChapterAddedUtc ?? ''),
-        ...(coverToken ? { coverToken } : {}),
-      });
-    }
-    const seriesIdsWithBooks = new Set<number>();
-    for (const book of books) {
-      if (book.serverId === serverId && book.remoteAvailable !== false) {
-        seriesIdsWithBooks.add(book.seriesId);
-      }
-    }
-    return { fingerprints, seriesIdsWithBooks };
+    return mod.buildSeriesSyncStateFromBrowser(
+      serverId,
+      readBrowserFingerprintsSlice(legacy),
+      readBrowserBooksSlice(legacy),
+    );
   }
 
   const db = await openDatabase();
@@ -4365,27 +4386,36 @@ export async function getSeriesSyncState(serverId: string): Promise<SeriesSyncSt
       [serverId],
     ),
   ]);
-  const fingerprints = new Map<number, SeriesFingerprint>();
-  for (const row of fingerprintResult.values ?? []) {
-    const seriesId = Number(row.series_id);
-    const coverToken = String(row.cover_token ?? '');
-    fingerprints.set(seriesId, {
-      seriesId,
-      libraryId: Number(row.library_id),
-      name: row.name == null ? null : String(row.name),
-      format: Number(row.format),
-      pages: Number(row.pages ?? 0),
-      pagesRead: row.pages_read == null ? null : Number(row.pages_read),
-      created: String(row.created ?? ''),
-      latestReadDate: String(row.latest_read_date ?? ''),
-      lastChapterAddedUtc: String(row.last_chapter_added_utc ?? ''),
-      ...(coverToken ? { coverToken } : {}),
-    });
-  }
-  const seriesIdsWithBooks = new Set<number>(
-    (seriesResult.values ?? []).map((row) => Number(row.series_id)),
+  return mod.buildSeriesSyncStateFromNativeRows(
+    fingerprintResult.values ?? [],
+    seriesResult.values ?? [],
   );
-  return { fingerprints, seriesIdsWithBooks };
+}
+
+export interface SeriesTaxonomyUpdate {
+  seriesId: number;
+  genres: readonly string[];
+  tags: readonly string[];
+}
+
+export async function updateSeriesTaxonomy(
+  serverId: string,
+  updates: readonly SeriesTaxonomyUpdate[],
+): Promise<void> {
+  if (updates.length === 0) return;
+  const isNative = Capacitor.isNativePlatform();
+  const mod = await import('./taxonomy-storage');
+  if (!isNative) {
+    updateBrowserState((state) => {
+      state.books = mod.applySeriesTaxonomyToBrowserBooks(state.books, serverId, updates);
+    });
+    return;
+  }
+  const db = await openDatabase();
+  await runNativeStatementSet(
+    db,
+    mod.buildSeriesTaxonomyUpdateTasks(serverId, updates, serializeStringListJson),
+  );
 }
 
 export async function deleteSeriesFingerprint(serverId: string, seriesId: number): Promise<void> {
@@ -5103,6 +5133,10 @@ export async function reconcileBooks(
             : previous.seriesId === book.seriesId
               ? previous.hasCoverImage
               : undefined;
+        const preservePreviousTaxonomy =
+          book.taxonomySynced !== true &&
+          previous.seriesId === book.seriesId &&
+          previous.taxonomySynced === true;
         const mergedRecord: BookRecord = {
           ...withoutRemoteProgressMarkers(previous),
           ...book,
@@ -5127,6 +5161,10 @@ export async function reconcileBooks(
           minNumber: book.minNumber ?? null,
           volumeNumber: book.volumeNumber ?? null,
         };
+        assignBookTaxonomy(
+          mergedRecord,
+          preservePreviousTaxonomy ? previous : book.taxonomySynced === true ? book : null,
+        );
         if (typeof preservedCoverPresence === 'boolean') {
           mergedRecord.hasCoverImage = preservedCoverPresence;
         } else {
@@ -5240,86 +5278,7 @@ export async function reconcileBooks(
   );
 }
 
-// An upload can finish while the catalog is in flight and clear pending_sync.
-const preserveReadingProgress = `EXISTS (
-  SELECT 1 FROM reading_state WHERE book_id=excluded.id AND (
-    pending_sync=1 OR julianday(local_updated_at)>=julianday(?) OR
-    julianday(local_synced_at)>=julianday(?)
-  )
-) OR EXISTS (SELECT 1 FROM sync_queue WHERE book_id=excluded.id)`;
-
-const replaceBookStatement = `INSERT INTO books
-  (id, server_id, library_id, series_id, volume_id, chapter_id, title, author, writers_json, series,
-   description_html, format, metadata_refreshed_at, download_path, download_status, file_size,
-   pages, pages_read, created_at, last_read_at, remote_available,
-   remote_file_size, downloaded_bytes, downloaded_pages, chapter_key, cover_path, has_cover_image,
-   file_id, file_name, chapter_epub_index, multi_file_chapter, sync_progress,
-   sort_order, min_number, volume_number)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(id) DO UPDATE SET
-   library_id=excluded.library_id, series_id=excluded.series_id,
-   volume_id=excluded.volume_id, chapter_id=excluded.chapter_id,
-   title=excluded.title, author=excluded.author, writers_json=excluded.writers_json,
-   series=excluded.series,
-   description_html=excluded.description_html, format=excluded.format,
-   metadata_refreshed_at=excluded.metadata_refreshed_at,
-   download_path=COALESCE(books.download_path, excluded.download_path),
-   download_status=CASE
-     WHEN books.download_path IS NOT NULL OR books.download_status='available' THEN books.download_status
-     ELSE excluded.download_status
-   END,
-   file_size=CASE
-     WHEN books.download_path IS NOT NULL OR books.download_status='available'
-       OR excluded.download_path IS NOT NULL OR excluded.download_status='available'
-       THEN COALESCE(books.downloaded_bytes, excluded.downloaded_bytes, books.file_size, excluded.file_size)
-     ELSE COALESCE(excluded.remote_file_size, excluded.file_size, books.file_size)
-   END,
-   remote_file_size=COALESCE(excluded.remote_file_size, books.remote_file_size),
-   downloaded_bytes=COALESCE(
-     books.downloaded_bytes,
-     excluded.downloaded_bytes,
-     CASE WHEN books.download_path IS NOT NULL OR books.download_status='available' THEN books.file_size ELSE NULL END
-   ),
-   downloaded_pages=COALESCE(
-     books.downloaded_pages,
-     excluded.downloaded_pages,
-     CASE WHEN (books.download_path IS NOT NULL OR books.download_status='available') AND books.pages>0 THEN books.pages ELSE NULL END
-   ),
-   chapter_key=COALESCE(excluded.chapter_key, books.chapter_key),
-   pages=excluded.pages,
-   pages_read=CASE
-     WHEN books.sync_progress=0 OR excluded.sync_progress=0 OR ?=0 OR ${preserveReadingProgress} THEN
-       CASE
-         WHEN books.pages>0 AND books.pages_read>=books.pages AND excluded.pages>0
-           AND NOT (books.file_id IS NULL AND books.multi_file_chapter=0 AND excluded.multi_file_chapter=1)
-           THEN excluded.pages
-         WHEN books.pages>0 AND books.pages_read>0 AND books.pages_read<books.pages AND excluded.pages>0 AND excluded.pages<>books.pages
-           AND NOT (books.file_id IS NULL AND books.multi_file_chapter=0 AND excluded.multi_file_chapter=1)
-           THEN
-           MIN(
-             MAX(0, excluded.pages - 1),
-             MAX(1, CAST((CAST(books.pages_read AS REAL) * excluded.pages) / books.pages + 0.5 AS INTEGER))
-           )
-         ELSE books.pages_read
-       END
-     ELSE excluded.pages_read
-   END,
-   created_at=excluded.created_at,
-   last_read_at=CASE WHEN books.sync_progress=0 OR excluded.sync_progress=0 OR ?=0 OR ?=0 OR ${preserveReadingProgress}
-     THEN books.last_read_at ELSE excluded.last_read_at END,
-   remote_available=excluded.remote_available,
-   cover_path=excluded.cover_path,
-   has_cover_image=CASE
-     WHEN books.series_id=excluded.series_id THEN COALESCE(excluded.has_cover_image, books.has_cover_image)
-     ELSE excluded.has_cover_image
-   END,
-   file_id=COALESCE(excluded.file_id, books.file_id), file_name=excluded.file_name,
-   chapter_epub_index=excluded.chapter_epub_index,
-   multi_file_chapter=excluded.multi_file_chapter,
-   sync_progress=excluded.sync_progress,
-   sort_order=excluded.sort_order,
-   min_number=excluded.min_number,
-   volume_number=excluded.volume_number`;
+// replaceBookStatement and replaceBookTask are lazy-loaded from ./taxonomy-storage during catalog sync.
 
 const BASE_BOOK_COLUMNS_WITHOUT_ID = [
   'server_id',
@@ -5330,6 +5289,9 @@ const BASE_BOOK_COLUMNS_WITHOUT_ID = [
   'title',
   'author',
   'writers_json',
+  'genres_json',
+  'tags_json',
+  'taxonomy_synced',
   'series',
   'description_html',
   'cover_path',
@@ -5632,76 +5594,6 @@ async function queryExistingBookIdentities(
   }));
 }
 
-function replaceBookTask(
-  serverId: string,
-  book: BookRecord,
-  refreshedAt: string,
-  snapshotStartedAt: string | null = null,
-): capTask {
-  const normalizedSnapshotStartedAt = normalizeKavitaUtcTimestamp(snapshotStartedAt);
-  const hasDownload = Boolean(book.downloadPath) || book.downloadStatus === 'available';
-  const remoteFileSize = book.remoteFileSize !== undefined ? book.remoteFileSize : book.fileSize;
-  const downloadedBytes = hasDownload
-    ? book.downloadedBytes !== undefined
-      ? book.downloadedBytes
-      : book.fileSize
-    : null;
-  const downloadedPages = hasDownload
-    ? book.downloadedPages !== undefined
-      ? book.downloadedPages
-      : book.pages > 0
-        ? book.pages
-        : null
-    : null;
-  return {
-    statement: replaceBookStatement,
-    values: [
-      book.id,
-      serverId,
-      book.libraryId,
-      book.seriesId,
-      book.volumeId,
-      book.chapterId,
-      book.title,
-      book.author,
-      serializeWritersJson(book.writers),
-      book.series,
-      book.descriptionHtml,
-      book.format,
-      refreshedAt,
-      book.downloadPath,
-      book.downloadStatus,
-      book.fileSize,
-      book.pages,
-      book.pagesRead,
-      book.createdAt,
-      normalizeKavitaUtcTimestamp(book.lastReadAt),
-      book.remoteAvailable !== false ? 1 : 0,
-      remoteFileSize,
-      downloadedBytes,
-      downloadedPages,
-      book.chapterKey ?? null,
-      book.coverKey ?? null,
-      typeof book.hasCoverImage === 'boolean' ? (book.hasCoverImage ? 1 : 0) : null,
-      book.fileId ?? null,
-      sanitizeEpubFileName(book.fileName),
-      book.chapterEpubIndex ?? 0,
-      book.multiFileChapter ? 1 : 0,
-      book.syncProgress === false ? 0 : 1,
-      book.sortOrder ?? null,
-      book.minNumber ?? null,
-      book.volumeNumber ?? null,
-      book.remoteProgressKnown === false ? 0 : 1,
-      normalizedSnapshotStartedAt,
-      normalizedSnapshotStartedAt,
-      book.remoteProgressKnown === false ? 0 : 1,
-      book.remoteReadDateKnown === false ? 0 : 1,
-      normalizedSnapshotStartedAt,
-      normalizedSnapshotStartedAt,
-    ],
-  };
-}
-
 /**
  * Apply a native library refresh as one SQLite transaction. The UPSERT only
  * changes metadata and progress columns on existing rows, leaving downloaded
@@ -5715,6 +5607,7 @@ export async function replaceBooksInTransaction(
 ): Promise<void> {
   if (books.length === 0) return;
   if (books.every((book) => book.fileId == null)) {
+    const { replaceBookTask } = await import('./taxonomy-storage');
     await executeNativeTransaction(
       db,
       books.map((book) => replaceBookTask(serverId, book, refreshedAt)),
@@ -5722,6 +5615,7 @@ export async function replaceBooksInTransaction(
     return;
   }
   await enqueueNativeWrite(async () => {
+    const { replaceBookTask } = await import('./taxonomy-storage');
     let identityTasks: capTask[];
     if (typeof db.query === 'function') {
       const queryDb = { query: db.query.bind(db) };
@@ -5835,6 +5729,9 @@ interface ExistingBookSnapshot extends LineageCandidate {
   downloadedPages: number | null;
   remoteAvailable: boolean;
   hasCoverImage?: boolean;
+  genres?: string[];
+  tags?: string[];
+  taxonomySynced?: boolean;
 }
 
 export interface NativeReconcileSweepOptions {
@@ -5906,6 +5803,7 @@ export async function reconcileBooksInTransaction(
     ) {
       return new Map();
     }
+    const { replaceBookTask } = await import('./taxonomy-storage');
     const remapped = new Map<string, string>();
     let lineageRemapped = new Map<string, string>();
     let matchedOldIdByIncomingId: ReadonlyMap<string, string> | undefined;
@@ -5993,7 +5891,8 @@ export async function reconcileBooksInTransaction(
         const selectColumns = `id, library_id, series_id, volume_id, chapter_id, file_id, multi_file_chapter, sync_progress,
                 title, author, series, pages, pages_read, created_at, last_read_at,
                 download_path, download_status, file_size, remote_file_size,
-                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image`;
+                downloaded_bytes, downloaded_pages, chapter_key, remote_available, has_cover_image,
+                genres_json, tags_json, taxonomy_synced`;
         let existingRows: NonNullable<DBSQLiteValues['values']>;
         let stagedPrefRowsResult: DBSQLiteValues;
         let stagedTableRowsResult: DBSQLiteValues;
@@ -6128,6 +6027,8 @@ export async function reconcileBooksInTransaction(
           }
         }
         for (const row of existingRows) {
+          const snapshotGenres = parseStringListJson(row.genres_json);
+          const snapshotTags = parseStringListJson(row.tags_json);
           const snapshot: ExistingBookSnapshot = {
             id: String(row.id),
             libraryId: Number(row.library_id ?? 0),
@@ -6157,6 +6058,9 @@ export async function reconcileBooksInTransaction(
             ...(row.has_cover_image == null
               ? {}
               : { hasCoverImage: Number(row.has_cover_image) !== 0 }),
+            ...(snapshotGenres ? { genres: snapshotGenres } : {}),
+            ...(snapshotTags ? { tags: snapshotTags } : {}),
+            ...(Number(row.taxonomy_synced ?? 0) !== 0 ? { taxonomySynced: true } : {}),
           };
           existingById.set(snapshot.id, snapshot);
         }
@@ -7023,6 +6927,13 @@ export async function reconcileBooksInTransaction(
       } else {
         delete remappedBook.hasCoverImage;
       }
+      if (
+        remappedBook.taxonomySynced !== true &&
+        oldRow.seriesId === book.seriesId &&
+        oldRow.taxonomySynced === true
+      ) {
+        assignBookTaxonomy(remappedBook, oldRow);
+      }
       tasks.push(replaceBookTask(serverId, remappedBook, keepStamp, normalizedSnapshotStartedAt));
     }
 
@@ -7487,7 +7398,7 @@ function formatBrowserBook(
 
 function bookSelectColumns(includeDescription: boolean): string {
   return `id, server_id, library_id, series_id, volume_id, chapter_id, file_id, file_name,
-      title, author, writers_json, series, cover_path, format, pages, pages_read, created_at, last_read_at,
+      title, author, writers_json, genres_json, tags_json, taxonomy_synced, series, cover_path, format, pages, pages_read, created_at, last_read_at,
       download_path, download_status, file_size, remote_file_size, downloaded_bytes,
       downloaded_pages, chapter_key, chapter_epub_index, multi_file_chapter, sync_progress,
       remote_available, has_cover_image, sort_order, min_number, volume_number,
@@ -7519,7 +7430,10 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
   const rawDownloadedPages = parseNullableInteger(row.downloaded_pages);
   const downloadedPages =
     rawDownloadedPages == null ? (hasDownload && pages > 0 ? pages : null) : rawDownloadedPages;
-  const writers = parseWritersJson(row.writers_json);
+  const writers = parseStringListJson(row.writers_json);
+  const genres = parseStringListJson(row.genres_json);
+  const tags = parseStringListJson(row.tags_json);
+  const taxonomySynced = Number(row.taxonomy_synced ?? 0) !== 0;
   const localPercentage = parseNullableNumber(row.reading_percentage);
   const hasActiveLocator = row.has_active_locator != null && Number(row.has_active_locator) !== 0;
   return {
@@ -7534,6 +7448,9 @@ function parseBookRow(row: Record<string, unknown>): BookRecord {
     title: String(row.title),
     author: row.author ? String(row.author) : null,
     ...(writers ? { writers } : {}),
+    ...(genres ? { genres } : {}),
+    ...(tags ? { tags } : {}),
+    ...(taxonomySynced ? { taxonomySynced: true } : {}),
     series: row.series ? String(row.series) : null,
     descriptionHtml: row.description_html ? String(row.description_html) : null,
     coverKey: row.cover_path ? String(row.cover_path) : null,
@@ -7893,8 +7810,19 @@ const localOnlyReadingStateUpsertStatement = `INSERT INTO reading_state
   local_updated_at=excluded.local_updated_at,pending_sync=0,
   sync_revision=reading_state.sync_revision+1`;
 
-const syncQueueHoldMatchesSql =
-  'sync_queue.conflict_hold=1 AND EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS sync_queue.conflict_baseline_page_num AND rs.server_xpath IS sync_queue.conflict_baseline_xpath AND rs.server_updated_at IS sync_queue.conflict_baseline_updated_at)';
+function readingStateBaselineMatchesSql(
+  pageNumExpr: string,
+  xpathExpr: string,
+  updatedAtExpr: string,
+): string {
+  return `EXISTS (SELECT 1 FROM reading_state rs WHERE rs.book_id=sync_queue.book_id AND rs.server_page_num IS ${pageNumExpr} AND NULLIF(rs.server_xpath, '') IS NULLIF(${xpathExpr}, '') AND rs.server_updated_at IS ${updatedAtExpr})`;
+}
+
+const syncQueueHoldMatchesSql = `sync_queue.conflict_hold=1 AND ${readingStateBaselineMatchesSql(
+  'sync_queue.conflict_baseline_page_num',
+  'sync_queue.conflict_baseline_xpath',
+  'sync_queue.conflict_baseline_updated_at',
+)}`;
 
 const syncQueueUpsertStatement = `INSERT INTO sync_queue
   (book_id,payload_json,created_at,updated_at,revision)
@@ -9626,7 +9554,24 @@ export async function markSyncConflictHold(
   if (!Capacitor.isNativePlatform()) {
     return updateBrowserReadingStateSlice((state) => {
       const row = state.syncQueue[bookId];
-      if (!row || row.revision !== expectedRevision || row.updatedAt !== expectedUpdatedAt) {
+      const readingState = state.readingState[bookId];
+      if (
+        !row ||
+        !readingState ||
+        !(
+          row.revision > expectedRevision ||
+          (row.revision === expectedRevision && row.updatedAt === expectedUpdatedAt)
+        ) ||
+        !conflictHoldMatchesBaseline(
+          {
+            conflictHold: true,
+            conflictBaselinePageNum: hold.baselinePageNum,
+            conflictBaselineXpath: hold.baselineXpath,
+            conflictBaselineUpdatedAt: hold.baselineUpdatedAt,
+          },
+          readingState,
+        )
+      ) {
         return false;
       }
       row.conflictHold = true;
@@ -9648,15 +9593,20 @@ export async function markSyncConflictHold(
         SET conflict_hold=1, conflict_remote_json=?,
           conflict_baseline_page_num=?, conflict_baseline_xpath=?, conflict_baseline_updated_at=?,
           last_error=NULL, last_error_key=NULL, last_error_params=NULL
-        WHERE book_id=? AND updated_at=? AND revision=?`,
+        WHERE book_id=? AND (revision>? OR (revision=? AND updated_at=?))
+          AND ${readingStateBaselineMatchesSql('?', '?', '?')}`,
       [
         remoteJson,
         hold.baselinePageNum,
         hold.baselineXpath,
         hold.baselineUpdatedAt,
         bookId,
-        expectedUpdatedAt,
         expectedRevision,
+        expectedRevision,
+        expectedUpdatedAt,
+        hold.baselinePageNum,
+        hold.baselineXpath,
+        hold.baselineUpdatedAt,
       ],
     );
     return (result.changes?.changes ?? 0) > 0;
