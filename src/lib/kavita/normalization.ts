@@ -424,6 +424,33 @@ function writerName(value: unknown): string | undefined {
   return isRecord(value) && typeof value.name === 'string' ? value.name : undefined;
 }
 
+function taxonomyTitle(value: unknown): string | undefined {
+  return isRecord(value) && typeof value.title === 'string' ? value.title.trim() : undefined;
+}
+
+function normalizeTaxonomyList(raw: unknown, field: 'genres' | 'tags'): string[] {
+  const items: string[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(raw)) {
+    for (let index = 0; index < raw.length; index += 1) {
+      const entry = raw[index];
+      const title = taxonomyTitle(entry);
+      if (title !== undefined) {
+        const key = title.toLocaleLowerCase();
+        if (title && !seen.has(key)) {
+          seen.add(key);
+          items.push(title);
+        }
+      } else {
+        fallback(METADATA_ENDPOINT, `$.${field}[${index}]`, entry, 'object');
+      }
+    }
+  } else if (raw != null) {
+    fallback(METADATA_ENDPOINT, `$.${field}`, raw, 'array');
+  }
+  return items;
+}
+
 function trimmedMarker(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -879,9 +906,13 @@ export function normalizeSeriesMetadata(payload: unknown): KavitaSeriesMetadata 
   } else if (row.writers != null) {
     fallback(METADATA_ENDPOINT, '$.writers', row.writers, 'array');
   }
+  const genres = normalizeTaxonomyList(row.genres, 'genres');
+  const tags = normalizeTaxonomyList(row.tags, 'tags');
   return {
     summary,
     writers,
+    genres,
+    tags,
   };
 }
 
