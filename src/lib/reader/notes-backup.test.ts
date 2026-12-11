@@ -1504,6 +1504,8 @@ describe('reading notes backup', () => {
       tapZones: 'disabled',
       dimming: 0.35,
       pageAnimation: false,
+      showClock: false,
+      footerLeft: 'clock',
     };
 
     const rawPrefs = new Map<string, string>([

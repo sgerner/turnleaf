@@ -5,6 +5,8 @@ export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'pu
 export type ReaderFlow = 'paginated' | 'scrolled';
 export type ReaderColumns = 'auto' | 'single' | 'two';
 export type ReaderTapZones = 'right-handed' | 'left-handed' | 'top-bottom' | 'disabled';
+/** What the left slot of the reading-details footer shows; tapping it switches. */
+export type ReaderFooterLeft = 'chapter' | 'clock';
 
 const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'book',
@@ -70,6 +72,9 @@ export interface Appearance {
   /** Slide pages on turns and let paginated pages follow a horizontal drag. */
   pageAnimation: boolean;
   readingShortcuts: boolean;
+  /** Show the time of day in the reading-details footer. */
+  showClock: boolean;
+  footerLeft: ReaderFooterLeft;
   keepAwake: boolean;
   volumeButtons: boolean;
   invertHardwareButtons: boolean;
@@ -101,6 +106,8 @@ export const defaultAppearance: Appearance = {
   progressBar: true,
   pageAnimation: true,
   readingShortcuts: true,
+  showClock: true,
+  footerLeft: 'chapter',
   keepAwake: false,
   volumeButtons: false,
   invertHardwareButtons: false,
@@ -182,6 +189,7 @@ export function parseAppearance(value: string): Appearance {
   const rawProgressBar = readOwnField(parsed, 'progressBar');
   const rawReadingShortcuts = readOwnField(parsed, 'readingShortcuts');
   const rawPageAnimation = readOwnField(parsed, 'pageAnimation');
+  const rawShowClock = readOwnField(parsed, 'showClock');
   return {
     mode,
     flow,
@@ -235,6 +243,8 @@ export function parseAppearance(value: string): Appearance {
       typeof rawReadingShortcuts === 'boolean'
         ? rawReadingShortcuts
         : defaultAppearance.readingShortcuts,
+    showClock: typeof rawShowClock === 'boolean' ? rawShowClock : defaultAppearance.showClock,
+    footerLeft: readOwnField(parsed, 'footerLeft') === 'clock' ? 'clock' : 'chapter',
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
     invertHardwareButtons: readOwnField(parsed, 'invertHardwareButtons') === true,

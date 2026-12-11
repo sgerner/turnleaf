@@ -5,6 +5,7 @@
     Capacitor,
     SystemBars,
     type PluginListenerHandle,
+    type SystemBarType,
     type SystemBarsStyle,
   } from '@capacitor/core';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
@@ -44,6 +45,8 @@
   } from '../themes/themes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import { PageTurnAnimator, pageExitSign, type PageTurn } from '../reader/page-turn-animation';
+  import { formatReaderClock, startMinuteTicker } from '../reader/reader-clock';
+  import { createStatusBarReveal } from '../reader/status-bar-reveal';
   import {
     ReaderSession,
     parseExternalLinkUrl,
@@ -325,6 +328,7 @@
   let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
+  let progressRevealButton = $state<HTMLButtonElement | null>(null);
   let cornerBookmarkButton = $state<HTMLButtonElement | null>(null);
   let returnExcursionButton = $state<HTMLButtonElement | null>(null);
   let searchMatchBar = $state<HTMLElement | null>(null);
@@ -668,6 +672,7 @@
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
+  let clockLabel = $state('');
   let readingDirection = $state<ReaderReadingDirection>('ltr');
   type RevealSwipeState = {
     id: number | null;
@@ -745,8 +750,28 @@
           platform === 'android'
             ? (enabled) => ReaderChrome.setPageButtons?.({ enabled }) ?? Promise.resolve()
             : undefined,
+        setStatusBarVisible:
+          platform === 'android'
+            ? (visible) => ReaderChrome.setStatusBar?.({ visible }) ?? Promise.resolve()
+            : (visible) => {
+                const options = { bar: 'StatusBar' as SystemBarType, animation: 'NONE' as const };
+                return visible ? SystemBars.show(options) : SystemBars.hide(options);
+              },
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
+      })
+    : null;
+
+  // Opening the reader controls also shows the system status bar (time, battery,
+  // notifications). The viewport top is pinned meanwhile so the page never reflows.
+  const statusBarReveal = nativeFeatures
+    ? createStatusBarReveal({
+        apply: (visible) => nativeFeatures.setStatusBarVisible(visible),
+        lock: () => {
+          if (!readerShell || !viewport) return;
+          readerShell.style.setProperty('--reader-viewport-top', `${viewport.offsetTop}px`);
+        },
+        unlock: () => readerShell?.style.removeProperty('--reader-viewport-top'),
       })
     : null;
 
@@ -1496,6 +1521,27 @@
   });
 
   $effect(() => {
+    const revealStatusBar = controlsVisible && sessionReady;
+    untrack(() => statusBarReveal?.set(revealStatusBar));
+  });
+
+  $effect(() => {
+    // The footer clock only ticks while it is on screen.
+    if (
+      !footerVisible ||
+      controlsVisible ||
+      !appearance.showClock ||
+      appearance.footerLeft !== 'clock'
+    ) {
+      return;
+    }
+    const locale = getResolvedLocale();
+    return startMinuteTicker((now) => {
+      clockLabel = formatReaderClock(now, locale);
+    });
+  });
+
+  $effect(() => {
     void controlsVisible;
     void footerVisible;
     void selectedText;
@@ -1782,6 +1828,7 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
+    statusBarReveal?.dispose();
     void nativeFeatures?.disable(readingColorScheme(resolvedDefaultMode));
   });
 
@@ -2678,6 +2725,18 @@
   function previewText(value: string, limit: number): string {
     const normalized = value.trim().replace(/\s+/g, ' ');
     return normalized.length > limit ? `${normalized.slice(0, limit - 1).trimEnd()}…` : normalized;
+  }
+
+  /** Footer taps change what it shows without opening the reader controls. */
+  function updateFooterDisplay(patch: Partial<Appearance>): void {
+    appearance = { ...appearance, ...patch };
+    if (saveTimer !== null) window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(flushPendingPreferences, 500);
+    scheduleChromeHide();
+  }
+
+  function toggleFooterLeft(): void {
+    updateFooterDisplay({ footerLeft: appearance.footerLeft === 'clock' ? 'chapter' : 'clock' });
   }
 
   function showFooter(): void {
@@ -4608,9 +4667,15 @@
     hideTimer = window.setTimeout(() => {
       hideTimer = null;
       if (hasOpenReaderPanel()) return;
+      const focused = document.activeElement;
       const restoreToolbarFocus = Boolean(
-        readerToolbar && document.activeElement && readerToolbar.contains(document.activeElement),
+        readerToolbar && focused && readerToolbar.contains(focused),
       );
+      // The footer leaves the DOM too: move keyboard focus to the button that brings it back
+      // first, so it never falls to <body>.
+      if (!restoreToolbarFocus && footerVisible && focused?.closest('.reader-bottom')) {
+        (progressRevealButton ?? topRevealButton)?.focus({ preventScroll: true });
+      }
       hideControls();
       footerVisible = false;
       if (restoreToolbarFocus) void tick().then(() => topRevealButton?.focus());
@@ -9563,6 +9628,15 @@
               <input
                 class="checkbox shrink-0"
                 type="checkbox"
+                checked={appearance.showClock}
+                onchange={(event) => updateAppearance({ showClock: event.currentTarget.checked })}
+              />
+              {t('reader.appearance.showClock')}
+            </label>
+            <label class="mt-4 flex min-h-12 items-center gap-3">
+              <input
+                class="checkbox shrink-0"
+                type="checkbox"
                 checked={appearance.keepAwake}
                 onchange={(event) => updateAppearance({ keepAwake: event.currentTarget.checked })}
               />
@@ -10774,16 +10848,28 @@
       {/if}
       {#if footerVisible && !controlsVisible}
         <footer class="reader-bar reader-bottom" transition:motionFly={{ y: 8, duration: 140 }}>
-          <span
-            class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs"
-            dir="auto"
-          >
-            {activeSectionLabel}
-          </span>
-          <span
-            class="shrink-0 whitespace-nowrap rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums"
-            dir="ltr"
-          >
+          {#if appearance.showClock}
+            {@const showingClock = appearance.footerLeft === 'clock' && clockLabel !== ''}
+            <button
+              class="reader-footer-item reader-footer-left"
+              type="button"
+              aria-label={showingClock
+                ? t('reader.footer.clockAriaLabel', { time: clockLabel })
+                : t('reader.footer.chapterAriaLabel', { chapter: activeSectionLabel })}
+              onclick={toggleFooterLeft}
+            >
+              {#if showingClock}
+                <time class="reader-footer-clock">{clockLabel}</time>
+              {:else}
+                <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
+              {/if}
+            </button>
+          {:else}
+            <span class="reader-footer-item reader-footer-left">
+              <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
+            </span>
+          {/if}
+          <span class="reader-footer-item reader-footer-right" dir="ltr">
             {#if location}
               {t('reader.pageOfProgress', {
                 page: location.pageIndex + 1,
@@ -10800,7 +10886,8 @@
 
     {#if appearance.readingShortcuts}
       <button
-        class="reader-progress-reveal btn btn-sm preset-tonal-surface"
+        bind:this={progressRevealButton}
+        class="reader-progress-reveal"
         class:opacity-0={controlsVisible}
         class:pointer-events-none={controlsVisible}
         type="button"
@@ -11268,7 +11355,8 @@
 
   .reader-viewport {
     position: absolute;
-    top: var(--reader-safe-top);
+    /* Pinned while the status bar is revealed with the controls (see status-bar-reveal.ts). */
+    top: var(--reader-viewport-top, var(--reader-safe-top));
     right: var(--reader-inset-right);
     bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
     left: var(--reader-inset-left);
@@ -11320,12 +11408,25 @@
     border: 0 !important;
   }
 
-  /* Mirrors SEPIA_READER_TOKENS in src/lib/reader/color-contrast.ts. */
+  /* Mirrors SEPIA_READER_TOKENS and SEPIA_CHROME_TOKENS in src/lib/reader/color-contrast.ts.
+     The surface ramp makes every surface preset inside the reader warm, whatever the app theme. */
   .reader-shell[data-mode='sepia'] {
     --reader-background: #fbf0dc;
     --reader-text: #5b4636;
     --reader-bar-bg: #fbf0dc;
     --reader-bar-text: #5b4636;
+    --color-surface-50: #efe2c8;
+    --color-surface-100: #e9dabd;
+    --color-surface-200: #e6d5b5;
+    --color-surface-300: #d9c4a0;
+    --color-surface-400: #c4aa83;
+    --color-surface-500: #a68b68;
+    --color-surface-600: #8f7a63;
+    --color-surface-700: #76604b;
+    --color-surface-800: #6a5442;
+    --color-surface-900: #614c3b;
+    --color-surface-950: #5b4636;
+    --control-border: color-mix(in oklab, #5b4636 55%, transparent);
   }
 
   .reader-shell[data-mode='dark'] {
@@ -11898,6 +11999,58 @@
     border-top: 1px solid var(--control-border);
   }
 
+  /* Reading-details footer: plain text in the reading mode's own colors (no pills). */
+  .reader-footer-item {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding-inline: 0.5rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: var(--reader-bar-text);
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .reader-footer-left {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    margin-inline-start: -0.5rem;
+    text-align: start;
+  }
+
+  .reader-footer-right {
+    flex: 0 0 auto;
+    margin-inline-end: -0.5rem;
+  }
+
+  .reader-footer-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  button.reader-footer-item {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (hover: hover) {
+    button.reader-footer-item:hover {
+      background: color-mix(in oklab, var(--reader-bar-text) 10%, transparent);
+    }
+  }
+
+  button.reader-footer-item:focus-visible {
+    outline: 2px solid var(--reader-bar-text);
+    outline-offset: -2px;
+  }
+
   .reader-shell[data-direction='rtl'] .reader-bottom:not(.reader-controls-bottom) {
     flex-direction: row-reverse;
   }
@@ -12177,15 +12330,34 @@
     margin-left: auto;
   }
 
+  /* Same reading-mode outline treatment as .reader-bookmark-corner. */
   .reader-progress-reveal {
     position: absolute;
     right: var(--reader-safe-right);
     bottom: max(0.25rem, var(--reader-inset-bottom));
     z-index: 19;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
     min-width: 3rem;
     min-height: max(44px, 2.75rem);
-    padding-block: 0.25rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-base, 0.5rem);
+    border: 1px solid var(--control-border);
+    background: color-mix(in oklab, var(--reader-background) 86%, transparent);
+    color: var(--reader-text);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      opacity 120ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease;
   }
 
   .reader-shell[data-direction='rtl'] .reader-progress-reveal {

@@ -11,6 +11,7 @@ import {
   contrastRatio,
   parseCssColor,
   parseCssColorWithAlpha,
+  SEPIA_CHROME_TOKENS,
   SEPIA_READER_TOKENS,
   resolveReaderPalette,
   unmixTranslucentSurfaceTint,
@@ -330,6 +331,23 @@ describe('color-contrast utilities', () => {
       expect(appCss).toContain(
         `--color-${role}-contrast-50-950: var(--color-${role}-contrast-950);`,
       );
+    }
+  });
+
+  it('keeps sepia chrome surfaces warm and AA-readable with sepia text, mirrored in Reader.svelte', () => {
+    const text = parseCssColor(SEPIA_READER_TOKENS['--color-surface-950']!)!;
+    for (const step of ['50', '100', '200', '300']) {
+      const surface = parseCssColor(SEPIA_CHROME_TOKENS[`--color-surface-${step}`]!)!;
+      expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(SEPIA_CHROME_TOKENS['--color-surface-950']).toBe(
+      SEPIA_READER_TOKENS['--color-surface-950'],
+    );
+    const readerSource = readFileSync(resolve(__dirname, '../components/Reader.svelte'), 'utf8');
+    const sepiaBlock =
+      /\.reader-shell\[data-mode='sepia'\]\s*\{([^}]*)\}/.exec(readerSource)?.[1] ?? '';
+    for (const [token, value] of Object.entries(SEPIA_CHROME_TOKENS)) {
+      expect(sepiaBlock).toContain(`${token}: ${value};`);
     }
   });
 });

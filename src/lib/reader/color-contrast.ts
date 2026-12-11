@@ -546,6 +546,26 @@ export const SEPIA_READER_TOKENS: Readonly<Record<string, string>> = {
   '--color-warning-600': '#b45309',
 };
 
+/**
+ * Warm surface ramp for the reader chrome (toolbar, bars, floating buttons,
+ * panels, selection banner) in sepia mode, independent of the app theme.
+ * Mirrored by `.reader-shell[data-mode='sepia']` in Reader.svelte; text stays
+ * SEPIA_READER_TOKENS['--color-surface-950'] (#5b4636).
+ */
+export const SEPIA_CHROME_TOKENS: Readonly<Record<string, string>> = {
+  '--color-surface-50': '#efe2c8',
+  '--color-surface-100': '#e9dabd',
+  '--color-surface-200': '#e6d5b5',
+  '--color-surface-300': '#d9c4a0',
+  '--color-surface-400': '#c4aa83',
+  '--color-surface-500': '#a68b68',
+  '--color-surface-600': '#8f7a63',
+  '--color-surface-700': '#76604b',
+  '--color-surface-800': '#6a5442',
+  '--color-surface-900': '#614c3b',
+  '--color-surface-950': '#5b4636',
+};
+
 function readSepiaToken(token: string): string {
   return SEPIA_READER_TOKENS[token] ?? '';
 }

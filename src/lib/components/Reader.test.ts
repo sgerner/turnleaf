@@ -66,6 +66,7 @@ const {
   systemBarsShowMock,
   readerChromeSetEnabledMock,
   readerChromeSetPageButtonsMock,
+  readerChromeSetStatusBarMock,
   keepAwakeSetEnabledMock,
   volumeButtonsSetEnabledMock,
   getPreferencesMock,
@@ -239,6 +240,7 @@ const {
     systemBarsShowMock: vi.fn(async () => undefined),
     readerChromeSetEnabledMock: vi.fn(async () => undefined),
     readerChromeSetPageButtonsMock: vi.fn(async () => undefined),
+    readerChromeSetStatusBarMock: vi.fn(async (_options: { visible: boolean }) => undefined),
     keepAwakeSetEnabledMock: vi.fn(async () => undefined),
     volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
     getPreferencesMock: vi.fn(),
@@ -316,6 +318,7 @@ vi.mock('../native/reader-chrome', () => ({
   ReaderChrome: {
     setEnabled: readerChromeSetEnabledMock,
     setPageButtons: readerChromeSetPageButtonsMock,
+    setStatusBar: readerChromeSetStatusBarMock,
   },
 }));
 
@@ -2587,6 +2590,138 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
   });
 
+  it('shows the Android status bar with the controls while pinning the page position', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:status-bar',
+        bookId: 'book-status-bar',
+        title: 'Status Bar',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+    });
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(readerChromeSetStatusBarMock).not.toHaveBeenCalled();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: true });
+    });
+    expect(shell.style.getPropertyValue('--reader-viewport-top')).toMatch(/^\d+px$/);
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    window.dispatchEvent(escape);
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: false });
+      expect(shell.style.getPropertyValue('--reader-viewport-top')).toBe('');
+    });
+  });
+
+  it('shows a locale clock in the reading details footer unless turned off', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:clock',
+        bookId: 'book-clock',
+        title: 'Clock',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+    // The left slot shows the chapter by default and switches to the clock on tap.
+    const left = await vi.waitFor(() => {
+      const button = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      );
+      expect(button?.getAttribute('aria-label')).toMatch(/Tap to show the time/);
+      return button!;
+    });
+    expect(left.querySelector('time')).toBeNull();
+    left.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(left.querySelector('time.reader-footer-clock')?.textContent).toMatch(/\d/);
+    });
+    expect(left.getAttribute('aria-label')).toMatch(/Tap to show the chapter/);
+    // Tapping never opens the reader controls, and the choice is saved.
+    expect(target.querySelector('.reader-controls-bottom')).toBeNull();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!).footerLeft).toBe('clock');
+    });
+    left.click();
+    flushSync();
+    expect(left.querySelector('time')).toBeNull();
+  });
+
+  it('moves keyboard focus to the reveal button when the footer auto-hides with focus inside it', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-focus',
+        bookId: 'book-footer-focus',
+        title: 'Footer Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const reveal = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      reveal.focus();
+      reveal.click();
+      flushSync();
+      const left = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      )!;
+      expect(left).not.toBeNull();
+      // Keyboard user tabs into the footer and activates the chapter/clock toggle.
+      left.focus();
+      left.click();
+      flushSync();
+      expect(document.activeElement).toBe(left);
+
+      // The chrome auto-hide fires 5 s later and removes the footer.
+      vi.advanceTimersByTime(5_000);
+      flushSync();
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(target.querySelector('footer.reader-bottom')).toBeNull());
+
+    // Focus must not fall back to <body>; the reveal button that opened the footer is the
+    // natural place (like the toolbar hide path, which refocuses the top reveal button).
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(reveal);
+  });
+
   it('drags the real neighbouring column live and slides taps and drags from the scrolled position', async () => {
     const animateCalls: Array<{ target: Element; keyframes: Keyframe[] }> = [];
     Object.defineProperty(Element.prototype, 'animate', {
@@ -4783,7 +4918,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
   it('confines top-reveal tap strip to the reserved gutter and supports touch, keyboard, and TalkBack activation without intercepting EPUB content', async () => {
     expect(readerSource).toMatch(/--reader-bottom-gutter:\s*3rem;/);
     expect(readerSource).toMatch(
-      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-safe-top\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
+      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-viewport-top,\s*var\(--reader-safe-top\)\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
     );
     expect(readerSource).toMatch(
       /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*auto;/s,
