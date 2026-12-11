@@ -8,7 +8,7 @@ import {
 import { recordDiagnostic } from '../diagnostics/log';
 import { isServerBookDownloadPath } from '../downloads/book-paths';
 import type * as NativeDownloadModule from '../downloads/native-download';
-import { en, type MessageKey } from '../i18n/en';
+import type { MessageKey } from '../i18n/en';
 import { t } from '../i18n/index.svelte';
 import { removeApiKey, saveApiKey } from '../native/credentials';
 import { KavitaClient, KavitaError } from './client';
@@ -35,34 +35,10 @@ export interface SaveConnectionMessages {
   cleanupFailed: string;
 }
 
-export const ADDRESS_ROTATION_MESSAGES: SaveConnectionMessages = {
-  saveFailed: en['onboarding.error.reconnectSaveFailed'],
-  cleanupFailed: en['onboarding.error.reconnectCleanupFailed'],
-};
-
-export const INITIAL_SETUP_MESSAGES: SaveConnectionMessages = {
-  saveFailed: en['onboarding.error.setupSaveFailed'],
-  cleanupFailed: en['onboarding.error.setupCleanupFailed'],
-};
-
 export const STALE_CREDENTIAL_REFS_PREFERENCE_KEY = 'staleCredentialRefs';
 export const SERVER_IDENTITY_BINDING_PREFERENCE_KEY = 'serverIdentityBinding';
 export const PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY = 'pendingServerIdentityGate';
 export const PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY = 'pendingCleanupJournal';
-
-export const STALE_CREDENTIAL_CLEANUP_WARNING = en['settings.warning.staleCredentialCleanup'];
-
-export const STALE_CREDENTIAL_PERSIST_FAILED_WARNING =
-  en['settings.warning.staleCredentialPersistFailed'];
-
-export const STALE_CREDENTIAL_RETRY_FAILED_WARNING =
-  en['settings.warning.staleCredentialRetryFailed'];
-
-export const STALE_CREDENTIAL_RETRY_PERSIST_FAILED_WARNING =
-  en['settings.warning.staleCredentialRetryPersistFailed'];
-
-export const STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING =
-  en['settings.warning.staleCredentialStatusPersistFailed'];
 
 export interface PendingNamespaceCleanupEntry {
   serverId: string;
