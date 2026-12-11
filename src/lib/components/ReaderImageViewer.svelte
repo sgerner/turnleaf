@@ -682,6 +682,16 @@
     );
   }
 
+  function isStageEventOrFocus(event: KeyboardEvent): boolean {
+    if (!stageElement) return false;
+    const targetInStage = event.target instanceof Node && stageElement.contains(event.target);
+    const focusInStage =
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof Node &&
+      stageElement.contains(document.activeElement);
+    return targetInStage && focusInStage;
+  }
+
   function handleCaptionKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) {
       return;
@@ -733,17 +743,18 @@
     if (event.ctrlKey || event.metaKey || event.altKey) return;
 
     const inCaption = isCaptionEventOrFocus(event);
+    const inStage = isStageEventOrFocus(event);
     const step = event.shiftKey ? KEYBOARD_PAN_FAST_STEP_PX : KEYBOARD_PAN_STEP_PX;
-    if (event.key === '+' || event.key === '=') {
+    if (inStage && (event.key === '+' || event.key === '=')) {
       event.preventDefault();
       zoomIn();
-    } else if (event.key === '-' || event.key === '_') {
+    } else if (inStage && (event.key === '-' || event.key === '_')) {
       event.preventDefault();
       zoomOut();
-    } else if (event.key === '0') {
+    } else if (inStage && event.key === '0') {
       event.preventDefault();
       resetToFit();
-    } else if (event.key === '1') {
+    } else if (inStage && event.key === '1') {
       event.preventDefault();
       resetToActualSize();
     } else if (!inCaption && canPan && event.key === 'ArrowLeft') {
