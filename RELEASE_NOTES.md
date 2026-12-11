@@ -4,6 +4,9 @@
 
 - refactor(database): extract shared staged reconciliation helper
 
+- test(library): verify reading status filter persists across Highlights shelf switches
+- feat(library): add inline Highlights shelf tab
+
 - feat(reader): show anchored inline popover for EPUB 3 semantic footnotes
 
 - fix: reconcile superseded upload intents with baseline-guarded conflict holds
