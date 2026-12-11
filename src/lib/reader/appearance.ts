@@ -55,10 +55,13 @@ export interface Appearance {
   keepAwake: boolean;
   volumeButtons: boolean;
   invertHardwareButtons: boolean;
+  dimming: number;
 }
 
 export const MIN_PAGE_MARGIN = 8;
 export const MAX_PAGE_MARGIN = 56;
+export const MIN_SCREEN_DIMMING = 0;
+export const MAX_SCREEN_DIMMING = 0.75;
 
 export const defaultAppearance: Appearance = {
   mode: 'light',
@@ -82,6 +85,7 @@ export const defaultAppearance: Appearance = {
   keepAwake: false,
   volumeButtons: false,
   invertHardwareButtons: false,
+  dimming: 0,
 };
 
 const MIN_FONT_SIZE = 14;
@@ -116,6 +120,10 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
 
 export function clampPageMargin(value: unknown): number {
   return Math.round(clampNumber(value, MIN_PAGE_MARGIN, MAX_PAGE_MARGIN, defaultAppearance.margin));
+}
+
+export function clampScreenDimming(value: unknown): number {
+  return clampNumber(value, MIN_SCREEN_DIMMING, MAX_SCREEN_DIMMING, defaultAppearance.dimming);
 }
 
 export function serializeAppearance(value: Appearance): string {
@@ -208,5 +216,6 @@ export function parseAppearance(value: string): Appearance {
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
     invertHardwareButtons: readOwnField(parsed, 'invertHardwareButtons') === true,
+    dimming: clampScreenDimming(readOwnField(parsed, 'dimming')),
   };
 }
