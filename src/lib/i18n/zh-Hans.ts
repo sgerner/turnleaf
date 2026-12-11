@@ -339,6 +339,12 @@ export const zhHans: PartialMessages = {
   'library.conflictChooseWhere': '请选择继续阅读的位置。',
   'library.reviewConflict': '查看冲突',
   'library.conflictBadge': '冲突',
+  'library.conflictChooseBook': '选择一本书以查看其阅读位置。',
+  'library.reviewConflictShort': '查看',
+  'library.reviewConflictForBook': '查看 {title} 的冲突',
+  'library.conflictBadgeAriaLabel': '冲突：查看 {title}',
+  'library.msg.conflictReviewOffline': '离线时无法加载 Kavita 进度。请连接到 Kavita 后重试。',
+  'library.msg.conflictReviewFailed': '暂时无法加载 Kavita 进度。请检查网络连接后重试。',
   'library.msg.syncConflictPaused': '阅读进度冲突已暂停同步。请查看冲突以选择继续阅读的位置。',
 
   // Library status & error messages
@@ -423,6 +429,7 @@ export const zhHans: PartialMessages = {
     '已从服务器移除。本地书签、笔记和阅读历史仍保存在本设备，且无法再次从 Kavita 下载。',
   'bookActions.outdatedWarning':
     'Kavita 上有此书更新后的 EPUB。在您更新之前，当前的离线副本仍可继续阅读。',
+  'bookActions.conflictSummaryTitle': '阅读冲突已暂停同步',
   'bookActions.openBook': '打开书籍',
   'bookActions.downloadAndOpen': '下载并打开',
   'bookActions.updateDownload': '更新下载',
@@ -492,6 +499,8 @@ export const zhHans: PartialMessages = {
   'conflict.section': '第 {section} 节',
   'conflict.continueLocal': '从本设备位置继续',
   'conflict.continueKavita': '从 Kavita 位置继续',
+  'conflict.keepLocal': '保留本设备位置',
+  'conflict.useKavita': '使用 Kavita 位置',
   'conflict.savingChoice': '正在保存选择…',
   'conflict.localChanged': '本地阅读位置已更改。请关闭并重新打开此书以重新选择。',
   'conflict.confirmFailed': 'Turnleaf 无法确认该选择。请重新打开此书查看已保存的位置。',
