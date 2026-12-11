@@ -103,16 +103,19 @@
     isNonEinkSkeletonTheme,
     isSkeletonTheme,
     loadTheme,
-    normalizeUiMode,
+    normalizeUiModePreference,
     readBootThemeCache,
     readLastColorThemeCache,
     resolveSystemUiMode,
+    resolveUiMode,
+    subscribeSystemUiMode,
     syncShellAppearanceChrome,
     writeBootThemeCache,
     writeLastColorThemeCache,
     type NonEinkSkeletonTheme,
     type SkeletonTheme,
     type UiMode,
+    type UiModePreference,
   } from './lib/themes/themes';
 
   const themePreferenceKey = 'uiTheme';
@@ -145,28 +148,20 @@
     initialMode,
   }: {
     initialTheme?: SkeletonTheme | undefined;
-    initialMode?: UiMode | undefined;
+    initialMode?: UiModePreference | undefined;
   } = $props();
 
-  function resolveInitialAppearance(): { theme: SkeletonTheme; mode: UiMode } {
+  function resolveInitialAppearance(): { theme: SkeletonTheme; mode: UiModePreference } {
     const cached = readBootThemeCache();
     if (cached) return { theme: cached.theme, mode: cached.mode };
     if (typeof document !== 'undefined') {
       const domTheme = document.documentElement.dataset.theme;
-      const domMode = document.documentElement.dataset.mode;
-      const hasMatchMedia =
-        typeof window !== 'undefined' && typeof window.matchMedia === 'function';
       return {
         theme: domTheme && isSkeletonTheme(domTheme) ? domTheme : DEFAULT_THEME,
-        mode:
-          domMode === 'light'
-            ? 'light'
-            : hasMatchMedia
-              ? resolveSystemUiMode()
-              : normalizeUiMode(domMode),
+        mode: 'system',
       };
     }
-    return { theme: DEFAULT_THEME, mode: resolveSystemUiMode() };
+    return { theme: DEFAULT_THEME, mode: 'system' };
   }
 
   function resolveInitialLastColorTheme(startTheme: SkeletonTheme): NonEinkSkeletonTheme {
@@ -369,12 +364,18 @@
   let credentialCleanupWarning = $state<string | null>(null);
   let verifyServerIdentity = $state(false);
   let uiTheme = $state<SkeletonTheme>(untrack(() => initialTheme ?? bootAppearance.theme));
-  let uiMode = $state<UiMode>(untrack(() => initialMode ?? bootAppearance.mode));
+  let uiModePreference = $state<UiModePreference>(
+    untrack(() =>
+      initialMode !== undefined ? normalizeUiModePreference(initialMode) : bootAppearance.mode,
+    ),
+  );
+  let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  const resolvedUiMode = $derived<UiMode>(resolveUiMode(uiModePreference, systemUiMode));
   let lastColorTheme = $state<NonEinkSkeletonTheme>(
     untrack(() => resolveInitialLastColorTheme(initialTheme ?? bootAppearance.theme)),
   );
   let setupThemeOverride: SkeletonTheme | null = null;
-  let setupModeOverride: UiMode | null = null;
+  let setupModeOverride: UiModePreference | null = null;
   let setupLocaleOverride: LocalePreference | null = null;
   let hydratedLocalePreference: LocalePreference | null = untrack(() => {
     const cached = readBootLocaleCache();
@@ -474,8 +475,7 @@
       const savedTheme = preferences.get(themePreferenceKey) ?? setupThemeOverride ?? undefined;
       const savedMode = preferences.get(modePreferenceKey) ?? setupModeOverride ?? undefined;
       const requestedTheme = savedTheme && isSkeletonTheme(savedTheme) ? savedTheme : DEFAULT_THEME;
-      const resolvedMode: UiMode =
-        savedMode === 'light' || savedMode === 'dark' ? savedMode : resolveSystemUiMode();
+      const resolvedModePreference: UiModePreference = normalizeUiModePreference(savedMode);
       const themePromise = loadTheme(requestedTheme).catch(() => false);
 
       const savedStaleRefs = parseStaleCredentialRefs(
@@ -592,13 +592,13 @@
 
       const resolvedTheme: SkeletonTheme = themeLoaded ? requestedTheme : DEFAULT_THEME;
       uiTheme = resolvedTheme;
-      uiMode = resolvedMode;
+      uiModePreference = resolvedModePreference;
       if (isNonEinkSkeletonTheme(resolvedTheme)) {
         lastColorTheme = resolvedTheme;
         writeLastColorThemeCache(resolvedTheme);
       }
       if (savedTheme !== undefined || savedMode !== undefined) {
-        writeBootThemeCache(resolvedTheme, resolvedMode);
+        writeBootThemeCache(resolvedTheme, resolvedModePreference);
       }
 
       staleCredentialRefs = nextStaleRefs;
@@ -677,20 +677,34 @@
       })
       .catch(() => {});
 
+    const onSystemUiModeRefresh = (): void => {
+      if (!destroyed) systemUiMode = resolveSystemUiMode();
+    };
+    const unsubscribeSystemUiMode = subscribeSystemUiMode((mode) => {
+      if (!destroyed) systemUiMode = mode;
+    });
     const onLanguageChange = (): void => {
       if (!destroyed && !booting && !repairing) void refreshSystemLocale();
     };
+    const onWindowFocus = (): void => {
+      onLanguageChange();
+      onSystemUiModeRefresh();
+    };
     const onVisibilityChange = (): void => {
-      if (document.visibilityState === 'visible') onLanguageChange();
+      if (document.visibilityState === 'visible') {
+        onLanguageChange();
+        onSystemUiModeRefresh();
+      }
     };
     window.addEventListener('languagechange', onLanguageChange);
-    window.addEventListener('focus', onLanguageChange);
+    window.addEventListener('focus', onWindowFocus);
     document.addEventListener('visibilitychange', onVisibilityChange);
     void hydrateDiagnostics();
     void loadLocalData();
     return () => {
+      unsubscribeSystemUiMode();
       window.removeEventListener('languagechange', onLanguageChange);
-      window.removeEventListener('focus', onLanguageChange);
+      window.removeEventListener('focus', onWindowFocus);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       mounted = false;
       destroyed = true;
@@ -941,7 +955,7 @@
   async function repairLocalData(): Promise<void> {
     const preservedTheme = uiTheme;
     const preservedLastColorTheme = lastColorTheme;
-    const preservedMode = uiMode;
+    const preservedMode = uiModePreference;
     const preservedLocale = setupLocaleOverride ?? hydratedLocalePreference;
     repairing = true;
     try {
@@ -1113,9 +1127,9 @@
     );
   }
 
-  async function updateSetupMode(nextMode: UiMode): Promise<void> {
+  async function updateSetupMode(nextMode: UiModePreference): Promise<void> {
     setupModeOverride = nextMode;
-    uiMode = nextMode;
+    uiModePreference = nextMode;
     writeBootThemeCache(uiTheme, nextMode);
     if (canPersistSetupPreference()) {
       await database.setPreference(modePreferenceKey, nextMode).catch(() => {});
@@ -1133,7 +1147,7 @@
     if (requestId !== setupThemeSwitchSequence || destroyed || !mounted || !loaded) return;
     setupThemeOverride = targetTheme;
     uiTheme = targetTheme;
-    writeBootThemeCache(targetTheme, uiMode);
+    writeBootThemeCache(targetTheme, uiModePreference);
     if (canPersistSetupPreference()) {
       await database.setPreference(themePreferenceKey, targetTheme).catch(() => {});
     }
@@ -1157,9 +1171,9 @@
 
   $effect(() => {
     document.documentElement.dataset.theme = uiTheme;
-    document.documentElement.dataset.mode = uiMode;
+    document.documentElement.dataset.mode = resolvedUiMode;
     syncDocumentLang(getResolvedLocale());
-    syncShellAppearanceChrome(uiTheme, uiMode, { readerActive: readerOpen });
+    syncShellAppearanceChrome(uiTheme, resolvedUiMode, { readerActive: readerOpen });
   });
 </script>
 
@@ -1314,7 +1328,7 @@
             });
           }}
           theme={uiTheme}
-          mode={uiMode}
+          mode={uiModePreference}
           initialBooks={preloaded?.books}
           initialPreferences={preloaded?.preferences}
           initialShelves={preloaded?.shelves}
@@ -1327,7 +1341,7 @@
               writeLastColorThemeCache(value);
             }
           }}
-          onModeChange={(value) => (uiMode = value)}
+          onModeChange={(value) => (uiModePreference = value)}
           onApiKeyChange={(value) => (apiKey = value)}
           onServerChange={(updatedServer, nextKey) => {
             startupLibrary = null;
@@ -1384,49 +1398,32 @@
             class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--control-border)] preset-filled-surface-50-950 p-2"
           >
             <div
-              class="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+              class="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
               role="group"
               aria-label={t('settings.appearanceTitle')}
             >
-              <button
-                type="button"
-                data-setup-mode="light"
-                aria-pressed={uiMode === 'light'}
-                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'light'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('light')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
-                  />
-                </svg>
-                <span>{t('common.light')}</span>
-              </button>
-              <button
-                type="button"
-                data-setup-mode="dark"
-                aria-pressed={uiMode === 'dark'}
-                class="btn btn-sm btn-multiline min-h-11 {uiMode === 'dark'
-                  ? 'preset-filled-primary-700-300'
-                  : 'preset-tonal-surface'}"
-                onclick={() => void updateSetupMode('dark')}
-              >
-                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-                  <path
-                    fill="currentColor"
-                    d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"
-                  />
-                </svg>
-                <span>{t('common.dark')}</span>
-              </button>
+              {#each [['system', 'common.system', 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 0 1 0-16v16z'], ['light', 'common.light', 'M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z'], ['dark', 'common.dark', 'M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 0 1-4.4 2.26 5.4 5.4 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z']] as const as [modeOption, labelKey, iconPath] (modeOption)}
+                <button
+                  type="button"
+                  data-setup-mode={modeOption}
+                  aria-pressed={uiModePreference === modeOption}
+                  class="btn btn-sm btn-multiline min-h-11 gap-1 px-2 {uiModePreference ===
+                  modeOption
+                    ? 'preset-filled-primary-700-300'
+                    : 'preset-tonal-surface'}"
+                  onclick={() => void updateSetupMode(modeOption)}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                    <path fill="currentColor" d={iconPath} />
+                  </svg>
+                  <span>{t(labelKey)}</span>
+                </button>
+              {/each}
               <button
                 type="button"
                 data-setup-eink
                 aria-pressed={uiTheme === 'eink'}
-                class="btn btn-sm btn-multiline min-h-11 {uiTheme === 'eink'
+                class="btn btn-sm btn-multiline min-h-11 px-2 {uiTheme === 'eink'
                   ? 'preset-filled-primary-700-300'
                   : 'preset-tonal-surface'}"
                 onclick={() => void toggleSetupEink()}

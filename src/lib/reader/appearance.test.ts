@@ -11,6 +11,12 @@ describe('appearance serialization', () => {
       wordSpacing: 0.12,
     };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
+
+    const system = {
+      ...defaultAppearance,
+      mode: 'system' as const,
+    };
+    expect(parseAppearance(serializeAppearance(system))).toEqual(system);
   });
 
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {

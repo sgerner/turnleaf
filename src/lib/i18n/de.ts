@@ -96,6 +96,7 @@ export const de: PartialMessages = {
   'common.dismiss': 'Schließen',
   'common.retry': 'Erneut versuchen',
   'common.back': 'Zurück',
+  'common.system': 'System',
   'common.light': 'Hell',
   'common.dark': 'Dunkel',
   'common.eink': 'E-Ink',

@@ -28,8 +28,15 @@
     serializeAppearance,
     type Appearance,
     type ReadingMode,
+    type ResolvedReadingMode,
   } from '../reader/appearance';
   import { computeFootnotePopoverLayout, type FootnoteViewportBounds } from '../reader/footnotes';
+  import {
+    resolveSystemUiMode,
+    resolveUiMode,
+    subscribeSystemUiMode,
+    type UiMode,
+  } from '../themes/themes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
@@ -586,6 +593,14 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let hasCustomFontSize = $state(false);
   let systemTextScale = $state(resolveDynamicTypeScale());
+  let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  const resolvedReadingMode = $derived<ResolvedReadingMode>(
+    resolveUiMode(appearance.mode, systemUiMode),
+  );
+  const resolvedDefaultMode = $derived<ResolvedReadingMode>(
+    resolveUiMode(defaultMode, systemUiMode),
+  );
+  let unsubscribeSystemUiMode: (() => void) | null = null;
   const readerFontSize = $derived(
     hasCustomFontSize ? appearance.fontSize : defaultReaderFontSize(systemTextScale),
   );
@@ -688,7 +703,7 @@
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
 
-  function systemBarsStyleForMode(mode: ReadingMode): SystemBarsStyle {
+  function systemBarsStyleForMode(mode: ResolvedReadingMode): SystemBarsStyle {
     return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
   }
 
@@ -764,6 +779,9 @@
     window.addEventListener('keydown', handleKeyboardNavigation);
     window.addEventListener('turnleafDynamicType', handleDynamicTypeChange);
     systemTextScale = resolveDynamicTypeScale();
+    systemUiMode = resolveSystemUiMode();
+    unsubscribeSystemUiMode = subscribeSystemUiMode(handleSystemUiModeChange);
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focusin', handleFocusTransition);
     window.addEventListener('focusout', handleFocusTransition);
@@ -1365,7 +1383,7 @@
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
         nativePageButtonsEnabled,
-        appearance.mode,
+        resolvedReadingMode,
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -1373,7 +1391,7 @@
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore(defaultMode);
+    await nativeFeatures?.restore(resolvedDefaultMode);
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -1674,6 +1692,9 @@
     removeBeforeFlush = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     window.removeEventListener('turnleafDynamicType', handleDynamicTypeChange);
+    unsubscribeSystemUiMode?.();
+    unsubscribeSystemUiMode = null;
+    window.removeEventListener('focus', handleWindowFocus);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focusin', handleFocusTransition);
     window.removeEventListener('focusout', handleFocusTransition);
@@ -1725,7 +1746,7 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable(defaultMode);
+    void nativeFeatures?.disable(resolvedDefaultMode);
   });
 
   function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
@@ -4521,7 +4542,20 @@
   }
 
   function readerAppearance(): Appearance {
-    return { ...appearance, fontSize: readerFontSize };
+    return { ...appearance, mode: resolvedReadingMode, fontSize: readerFontSize };
+  }
+
+  function handleSystemUiModeChange(nextMode: UiMode): void {
+    if (destroyed || nextMode === systemUiMode) return;
+    systemUiMode = nextMode;
+    if (appearance.mode === 'system') {
+      session?.applyAppearance(readerAppearance());
+      void nativeFeatures?.setSystemBarsStyle(nextMode);
+    }
+  }
+
+  function handleWindowFocus(): void {
+    handleSystemUiModeChange(resolveSystemUiMode());
   }
 
   function handleDynamicTypeChange(): void {
@@ -4566,7 +4600,7 @@
       session?.applyAppearance(readerAppearance());
     }
     if (patch.mode !== undefined) {
-      void nativeFeatures?.setSystemBarsStyle(appearance.mode);
+      void nativeFeatures?.setSystemBarsStyle(resolveUiMode(appearance.mode, systemUiMode));
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -7475,7 +7509,12 @@
   }
 
   function handleVisibilityChange(): void {
-    if (destroyed || document.visibilityState !== 'hidden') return;
+    if (destroyed) return;
+    if (document.visibilityState === 'visible') {
+      handleSystemUiModeChange(resolveSystemUiMode());
+      return;
+    }
+    if (document.visibilityState !== 'hidden') return;
     flushPendingReaderState();
   }
 
@@ -8161,12 +8200,12 @@
   data-view-focus
   use:focusViewEntry
   data-reader-shell-tap="managed"
-  data-mode={appearance.mode}
+  data-mode={resolvedReadingMode}
   data-flow={appearance.flow}
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
-  style:color-scheme={appearance.mode}
+  style:color-scheme={resolvedReadingMode}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -8791,7 +8830,7 @@
               role="group"
               aria-label={t('reader.appearance.colorModeAriaLabel')}
             >
-              {#each ['light', 'dark'] as mode (mode)}
+              {#each ['system', 'light', 'dark'] as mode (mode)}
                 <button
                   class:active-mode={appearance.mode === mode}
                   class="btn btn-multiline capitalize {appearance.mode === mode
@@ -8801,7 +8840,11 @@
                   aria-pressed={appearance.mode === mode}
                   onclick={() => updateAppearance({ mode: mode as ReadingMode })}
                 >
-                  {mode === 'light' ? t('common.light') : t('common.dark')}
+                  {mode === 'system'
+                    ? t('common.system')
+                    : mode === 'light'
+                      ? t('common.light')
+                      : t('common.dark')}
                 </button>
               {/each}
             </div>

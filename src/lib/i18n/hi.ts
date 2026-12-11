@@ -87,6 +87,7 @@ export const hi: PartialMessages = {
   'common.dismiss': 'बंद करें',
   'common.retry': 'पुनः प्रयास करें',
   'common.back': 'वापस',
+  'common.system': 'सिस्टम',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
   'common.eink': 'ई-इंक',

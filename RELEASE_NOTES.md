@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat: add system appearance mode with live OS sync
 - feat: add online Want to Read toggle and cover badge
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import

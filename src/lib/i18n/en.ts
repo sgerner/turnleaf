@@ -7,6 +7,7 @@ export const en = {
   'common.dismiss': 'Dismiss',
   'common.retry': 'Retry',
   'common.back': 'Back',
+  'common.system': 'System',
   'common.light': 'Light',
   'common.dark': 'Dark',
   'common.eink': 'E-ink',
