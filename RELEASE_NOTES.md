@@ -4,7 +4,8 @@
 
 - Preserve staged note exports in lazy startup recovery
 - fix: unify startup recovery shell and themed reset confirmation
-
+- docs: align Android validation docs and PR template with CI
+- refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0

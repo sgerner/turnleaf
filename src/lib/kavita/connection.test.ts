@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../database/database';
 import { clearDiagnostics, exportDiagnostics } from '../diagnostics/log';
+import { en } from '../i18n/en';
 import { KavitaError } from './client';
 import {
   classifyConnectionError,
@@ -14,7 +15,6 @@ import {
   hasConflictingSavedChapters,
   hasIncompatibleLibraries,
   hasPendingServerIdentityGate,
-  INITIAL_SETUP_MESSAGES,
   parsePendingCleanupJournal,
   parsePendingServerIdentityGate,
   parseServerIdentityBinding,
@@ -23,13 +23,11 @@ import {
   remapBookIdForServer,
   rotateServerConnection,
   saveConnection,
+  type SaveConnectionMessages,
   serializePendingServerIdentityGate,
   serializeServerIdentityBinding,
   serverUrlErrorMessageKey,
-  STALE_CREDENTIAL_CLEANUP_WARNING,
-  STALE_CREDENTIAL_PERSIST_FAILED_WARNING,
   STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
-  STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING,
   verifyKavitaConnection,
 } from './connection';
 import { ServerUrlError } from './url';
@@ -80,6 +78,11 @@ vi.mock('./client', () => {
     },
   };
 });
+
+const initialSetupMessages: SaveConnectionMessages = {
+  saveFailed: en['onboarding.error.setupSaveFailed'],
+  cleanupFailed: en['onboarding.error.setupCleanupFailed'],
+};
 
 const existingServer: ServerConfig = {
   id: 'primary',
@@ -183,7 +186,7 @@ describe('connection helpers', () => {
     expect(rotation.server.baseUrl).toBe('https://books.example.com/kavita');
     expect(rotation.server.credentialRef).not.toBe(existingServer.credentialRef);
     expect(rotation.staleCredentialRefs).toEqual([existingServer.credentialRef]);
-    expect(rotation.cleanupWarning).toBe(STALE_CREDENTIAL_CLEANUP_WARNING);
+    expect(rotation.cleanupWarning).toBe(en['settings.warning.staleCredentialCleanup']);
     expect(rotation.cleanupPersisted).toBe(true);
     expect(mocks.setPreference).toHaveBeenCalledWith(
       STALE_CREDENTIAL_REFS_PREFERENCE_KEY,
@@ -221,7 +224,7 @@ describe('connection helpers', () => {
 
     expect(rotation.staleCredentialRefs).toEqual([existingServer.credentialRef]);
     expect(rotation.cleanupPersisted).toBe(false);
-    expect(rotation.cleanupWarning).toBe(STALE_CREDENTIAL_PERSIST_FAILED_WARNING);
+    expect(rotation.cleanupWarning).toBe(en['settings.warning.staleCredentialPersistFailed']);
 
     const diagnostics = exportDiagnostics({ appVersion: '0.3.5', platform: 'android' });
     expect(diagnostics).toContain(
@@ -253,7 +256,7 @@ describe('connection helpers', () => {
       'server_older_api_key',
       existingServer.credentialRef,
     ]);
-    expect(rotation.cleanupWarning).toBe(STALE_CREDENTIAL_STATUS_PERSIST_FAILED_WARNING);
+    expect(rotation.cleanupWarning).toBe(en['settings.warning.staleCredentialStatusPersistFailed']);
     expect(
       parseStaleCredentialRefs(
         JSON.stringify(['server_older_api_key', rotation.server.credentialRef]),
@@ -280,8 +283,8 @@ describe('connection helpers', () => {
     mocks.saveServer.mockRejectedValueOnce(new Error('DB write failed'));
     mocks.removeApiKey.mockRejectedValueOnce(new Error('Keystore error'));
 
-    await expect(saveConnection(existingServer, 'key', INITIAL_SETUP_MESSAGES)).rejects.toThrow(
-      INITIAL_SETUP_MESSAGES.cleanupFailed,
+    await expect(saveConnection(existingServer, 'key', initialSetupMessages)).rejects.toThrow(
+      initialSetupMessages.cleanupFailed,
     );
   });
 
@@ -894,8 +897,8 @@ describe('connection helpers', () => {
   it('journals new credentials before saveApiKey and recovers across force-stop and storage failures', async () => {
     // (a) Journal write failure aborts before writing secret to secure storage
     mocks.setPreference.mockRejectedValueOnce(new Error('SQLite locked'));
-    await expect(saveConnection(existingServer, 'secret', INITIAL_SETUP_MESSAGES)).rejects.toThrow(
-      INITIAL_SETUP_MESSAGES.saveFailed,
+    await expect(saveConnection(existingServer, 'secret', initialSetupMessages)).rejects.toThrow(
+      initialSetupMessages.saveFailed,
     );
     expect(mocks.saveApiKey).not.toHaveBeenCalled();
     expect(mocks.saveServer).not.toHaveBeenCalled();
