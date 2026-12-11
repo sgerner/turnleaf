@@ -3,6 +3,7 @@
 ## Unreleased
 
 - chore(ci): enforce 7-day Dependabot cooldown and grouped Gradle updates
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
