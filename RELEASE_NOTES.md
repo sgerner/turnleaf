@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Integrate lazy startup recovery and preserve the entry bundle budget
+- fix: unify startup recovery shell and themed reset confirmation
+
 - perf: add targeted catalog indexing and reactive decoupling
 - fix: key library continuity on ID and type
 - fix: harden sync conflict flow and add book-level conflict review

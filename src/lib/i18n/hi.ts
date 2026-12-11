@@ -117,6 +117,8 @@ export const hi: PartialMessages = {
     'Turnleaf अपना स्थानीय डेटा नहीं खोल सका। पहले पुनः प्रयास करें; रीसेट अंतिम विकल्प है और इससे सहेजी गई पठन प्रगति व सेटिंग्स हट जाती हैं।',
   'app.error.databaseResetFailed':
     'स्थानीय डेटा रीसेट नहीं किया जा सका। आपकी डाउनलोड की गई EPUB फ़ाइलें सुरक्षित हैं; पुनः प्रयास करें या ऐप पुनः इंस्टॉल करें।',
+  'app.error.viewLoadFailed':
+    'Turnleaf यह स्क्रीन लोड नहीं कर सका। पुनः प्रयास करें या ऐप को फिर से लोड करें।',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'पुस्तकें',

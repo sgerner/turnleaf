@@ -99,6 +99,7 @@ export const zhHant: PartialMessages = {
     'Turnleaf 無法開啟本機資料。請先重試；重設為最後手段，會清除已儲存的閱讀進度與設定。',
   'app.error.databaseResetFailed':
     '無法重設本機資料。您已下載的 EPUB 檔案仍保留在原位；請重試或重新安裝應用程式。',
+  'app.error.viewLoadFailed': 'Turnleaf 無法載入此畫面。請重試或重新載入應用程式。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',

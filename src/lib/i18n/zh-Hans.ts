@@ -114,6 +114,7 @@ export const zhHans: PartialMessages = {
     'Turnleaf 无法打开本地数据。请先重试；重置为最后手段，会清除已保存的阅读进度和设置。',
   'app.error.databaseResetFailed':
     '无法重置本地数据。您已下载的 EPUB 文件仍保留在原位；请重试或重新安装应用。',
+  'app.error.viewLoadFailed': 'Turnleaf 无法加载此页面。请重试或重新加载应用。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '书籍',

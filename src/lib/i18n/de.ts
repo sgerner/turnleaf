@@ -126,6 +126,8 @@ export const de: PartialMessages = {
     'Turnleaf konnte lokale Daten nicht öffnen. Versuche es zuerst erneut; Zurücksetzen ist der letzte Ausweg und löscht Lesefortschritt und Einstellungen.',
   'app.error.databaseResetFailed':
     'Lokale Daten konnten nicht zurückgesetzt werden. Deine heruntergeladenen EPUB-Dateien wurden belassen; versuche es erneut oder installiere die App neu.',
+  'app.error.viewLoadFailed':
+    'Turnleaf konnte diesen Bildschirm nicht laden. Versuche es erneut oder lade die App neu.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Bücher',
