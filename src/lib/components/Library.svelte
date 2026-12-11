@@ -92,6 +92,15 @@
   import { resolveContinueReading } from '../library/continue-reading';
   import { deriveReadingListNeighbors } from '../library/reading-list-neighbors';
   import {
+    LAST_OPEN_BOOK_PREFERENCE_KEY,
+    REOPEN_LAST_BOOK_PREFERENCE_KEY,
+    claimLaunchReopen,
+    parseLastOpenBook,
+    parseReopenLastBookSetting,
+    resolveReopenBook,
+    serializeLastOpenBook,
+  } from '../library/reopen-last-book';
+  import {
     DEFAULT_READING_STATUS_FILTER,
     hasReadingProgress,
     hidesCompletedBooks,
@@ -1683,6 +1692,8 @@
   let pendingTheme = $derived<SkeletonTheme>(isSkeletonTheme(theme) ? theme : DEFAULT_THEME);
   let pendingMode = $derived<UiModePreference>(mode);
   let pendingAutoSync = $state(false);
+  let reopenLastBookEnabled = $state(true);
+  let recordedOpenBookId: string | null = null;
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
   let appearanceError = $state('');
@@ -4019,6 +4030,8 @@
               PENDING_CLEANUP_JOURNAL_PREFERENCE_KEY,
               SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
               PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
+              LAST_OPEN_BOOK_PREFERENCE_KEY,
+              REOPEN_LAST_BOOK_PREFERENCE_KEY,
             ]),
             getBooks(mountServerId, { includeDescription: false }),
             getServerShelves(mountServerId).then(
@@ -4337,6 +4350,7 @@
         ),
       );
     }
+    void reopenLastBookOnLaunch(preferences, mountGeneration, mountServerId, mountCredentialRef);
     if (!destroyed && !reachability.offline) {
       if (!mountSyncTriggeredByListener) {
         await syncAndRefresh();
@@ -4346,6 +4360,58 @@
       if (!refreshWork) refreshing = false;
     }
   });
+
+  // A book still recorded as open at launch means the app was closed or killed mid-book.
+  $effect(() => {
+    const openBookId = reading?.book.id ?? null;
+    const serverId = activeServer.id;
+    untrack(() => {
+      if (openBookId && openBookId !== recordedOpenBookId) {
+        recordedOpenBookId = openBookId;
+        void setPreference(
+          LAST_OPEN_BOOK_PREFERENCE_KEY,
+          serializeLastOpenBook({ serverId, bookId: openBookId }),
+        ).catch(() => undefined);
+      } else if (!openBookId && recordedOpenBookId) {
+        recordedOpenBookId = null;
+        void setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, '').catch(() => undefined);
+      }
+    });
+  });
+
+  async function reopenLastBookOnLaunch(
+    values: ReadonlyMap<string, string>,
+    mountGeneration: number,
+    serverId: string,
+    credentialRef: string,
+  ): Promise<void> {
+    // Only the first library mount of a launch may reopen.
+    const launchReopenClaimed = claimLaunchReopen();
+    if (destroyed) return;
+    reopenLastBookEnabled = parseReopenLastBookSetting(values.get(REOPEN_LAST_BOOK_PREFERENCE_KEY));
+    const record = parseLastOpenBook(values.get(LAST_OPEN_BOOK_PREFERENCE_KEY));
+    if (!launchReopenClaimed || !record) return;
+    if (!reopenLastBookEnabled) {
+      // This launch does not reopen it, so a later launch must not either.
+      if (!reading) void setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, '').catch(() => undefined);
+      return;
+    }
+    if (reading || conflict || !isCurrentConnection(mountGeneration, serverId, credentialRef)) {
+      return;
+    }
+    const book = resolveReopenBook(record, books, { serverId, offline: reachability.offline });
+    if (!book) {
+      // The book is gone from this device and the server: stay in the library.
+      void setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, '').catch(() => undefined);
+      return;
+    }
+    await open(book);
+  }
+
+  async function updateReopenLastBook(next: boolean): Promise<void> {
+    reopenLastBookEnabled = next;
+    await setPreference(REOPEN_LAST_BOOK_PREFERENCE_KEY, String(next));
+  }
 
   async function registerListener(handle: {
     remove: () => Promise<void>;
@@ -13135,6 +13201,9 @@
       await setLocalePreference(nextLocale).catch(() => false);
       if (requestId !== localeSwitchSequence || destroyed) return;
     }
+    if (typeof app.reopenLastBook === 'string') {
+      reopenLastBookEnabled = parseReopenLastBookSetting(app.reopenLastBook);
+    }
     if (typeof app.syncFurthest === 'string') {
       pendingAutoSync = app.syncFurthest === 'true';
     }
@@ -17555,6 +17624,31 @@
         >
           <span
             class={`switch-track ${pendingAutoSync ? 'switch-checked' : ''}`}
+            aria-hidden="true"
+          >
+            <span class="switch-thumb"></span>
+          </span>
+        </button>
+      </div>
+      <div
+        class="mt-2 flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+      >
+        <span
+          class="min-w-0 flex-1 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]"
+        >
+          {t('settings.reopenLastBook')}
+        </span>
+        <button
+          class="switch-button"
+          type="button"
+          role="switch"
+          aria-checked={reopenLastBookEnabled}
+          aria-label={t('settings.reopenLastBook')}
+          data-setting="reopen-last-book"
+          onclick={() => void updateReopenLastBook(!reopenLastBookEnabled)}
+        >
+          <span
+            class={`switch-track ${reopenLastBookEnabled ? 'switch-checked' : ''}`}
             aria-hidden="true"
           >
             <span class="switch-thumb"></span>

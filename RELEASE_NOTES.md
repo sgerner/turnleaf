@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(library): reopen the last book on launch if the app closed mid-book
 - feat(library): show reading list neighbors in Book actions
 
 ## 0.13.0
