@@ -33,6 +33,7 @@ const themeStyles = {
 export type SkeletonTheme = keyof typeof themeStyles;
 export type NonEinkSkeletonTheme = Exclude<SkeletonTheme, 'eink'>;
 export type UiMode = 'light' | 'dark';
+export type UiModePreference = 'system' | UiMode;
 
 export interface ThemeSwatch {
   readonly primary: string;
@@ -51,7 +52,7 @@ export interface ThemeMetadata extends ThemeSwatch, ThemeSurfaceTokens {}
 
 export interface BootThemeCache extends ThemeSurfaceTokens {
   readonly theme: SkeletonTheme;
-  readonly mode: UiMode;
+  readonly mode: UiModePreference;
 }
 
 export const BOOT_THEME_STORAGE_KEY = 'turnleaf_boot_theme_v1';
@@ -285,6 +286,10 @@ export function normalizeUiMode(mode: string | null | undefined): UiMode {
   return mode === 'light' ? 'light' : 'dark';
 }
 
+export function normalizeUiModePreference(mode: string | null | undefined): UiModePreference {
+  return mode === 'light' || mode === 'dark' || mode === 'system' ? mode : 'system';
+}
+
 export function resolveSystemUiMode(): UiMode {
   if (
     typeof window !== 'undefined' &&
@@ -294,6 +299,39 @@ export function resolveSystemUiMode(): UiMode {
     return 'light';
   }
   return DEFAULT_MODE;
+}
+
+export function resolveUiMode(
+  mode: UiModePreference | string | null | undefined,
+  systemMode: UiMode = resolveSystemUiMode(),
+): UiMode {
+  if (mode === 'light' || mode === 'dark') return mode;
+  return systemMode;
+}
+
+export function subscribeSystemUiMode(listener: (mode: UiMode) => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return () => {};
+  }
+  const media = window.matchMedia('(prefers-color-scheme: light)');
+  if (!media) return () => {};
+  const handleChange = (event?: MediaQueryListEvent): void => {
+    const isLight = typeof event?.matches === 'boolean' ? event.matches : media.matches;
+    listener(isLight ? 'light' : 'dark');
+  };
+  if (typeof media.addEventListener === 'function') {
+    media.addEventListener('change', handleChange);
+    return () => {
+      media.removeEventListener('change', handleChange);
+    };
+  }
+  if (typeof media.addListener === 'function') {
+    media.addListener(handleChange);
+    return () => {
+      media.removeListener?.(handleChange);
+    };
+  }
+  return () => {};
 }
 
 export async function loadTheme(theme: string): Promise<boolean> {
@@ -314,7 +352,7 @@ export function readBootThemeCache(): BootThemeCache | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<BootThemeCache>;
     if (typeof parsed.theme !== 'string' || !isSkeletonTheme(parsed.theme)) return null;
-    if (parsed.mode !== 'light' && parsed.mode !== 'dark') return null;
+    if (parsed.mode !== 'light' && parsed.mode !== 'dark' && parsed.mode !== 'system') return null;
     const defaults = themeTokens[parsed.theme];
     return {
       theme: parsed.theme,
@@ -362,10 +400,10 @@ export function writeLastColorThemeCache(theme: string): void {
   }
 }
 
-export function writeBootThemeCache(theme: string, mode: UiMode): void {
+export function writeBootThemeCache(theme: string, mode: UiModePreference): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   const resolvedTheme = isSkeletonTheme(theme) ? theme : DEFAULT_THEME;
-  const resolvedMode = normalizeUiMode(mode);
+  const resolvedMode = normalizeUiModePreference(mode);
   const surfaces = themeTokens[resolvedTheme];
   const payload: BootThemeCache = {
     theme: resolvedTheme,
@@ -392,8 +430,8 @@ export function mirrorBootThemePreferences(
   if (!preferences.has('uiTheme') && !preferences.has('uiMode')) return;
   const cached = readBootThemeCache();
   const nextTheme = preferences.get('uiTheme') ?? cached?.theme ?? fallback?.theme ?? DEFAULT_THEME;
-  const nextMode = normalizeUiMode(
-    preferences.get('uiMode') ?? cached?.mode ?? fallback?.mode ?? resolveSystemUiMode(),
+  const nextMode = normalizeUiModePreference(
+    preferences.get('uiMode') ?? cached?.mode ?? fallback?.mode ?? 'system',
   );
   writeBootThemeCache(nextTheme, nextMode);
 }
@@ -411,7 +449,7 @@ export function clearBootThemeCache(): void {
 export function applyCachedBootTheme(): { theme: SkeletonTheme; mode: UiMode } {
   const cached = readBootThemeCache();
   const theme = cached?.theme ?? DEFAULT_THEME;
-  const mode = cached?.mode ?? resolveSystemUiMode();
+  const mode = resolveUiMode(cached?.mode ?? 'system');
 
   if (typeof document !== 'undefined') {
     const root = document.documentElement;
