@@ -101,6 +101,18 @@
     type ReadingStatusFilter,
   } from '../library/reading-status';
   import { normalizeLibrarySearch } from './library-search';
+  import {
+    calculateVariableVirtualWindow,
+    countHighlightsInPreferences,
+    estimateHighlightCardHeight,
+    filterLibraryHighlights,
+    flattenReadingNotesHighlights,
+    groupHighlightsForMarkdownExport,
+    highlightBookOptions,
+    HIGHLIGHT_CARD_GAP_PX,
+    type LibraryHighlightItem,
+  } from './library-highlights';
+  import { formatAnnotationDate } from '../reader/annotation-records';
   import LanguageSelect from './LanguageSelect.svelte';
   import { App } from '@capacitor/app';
   import { Capacitor } from '@capacitor/core';
@@ -186,6 +198,8 @@
   import { formatBookFileSize } from '../library/book-size';
   import type { EpubDownloadSession } from '../downloads/download-session';
   import {
+    ANNOTATIONS_PREFERENCE_PREFIX,
+    NOTE_META_PREFERENCE_PREFIX,
     READING_NOTE_PREFERENCE_PREFIXES,
     READING_NOTES_BACKUP_PLACEHOLDER,
     readingNotePreferencePrefixesForServer,
@@ -899,6 +913,30 @@
   let openCombobox = $state<'author' | 'series' | 'genre' | 'tag' | null>(null);
   let viewMode = $state<LibraryViewMode>('grid');
   let isReadingListShelf = $derived(activeShelf.startsWith('reading-list:'));
+  let isHighlightsShelf = $derived(activeShelf === 'highlights');
+  let savedHighlightCount = $state(0);
+  let highlightsItems = $state<LibraryHighlightItem[]>([]);
+  let highlightsLoading = $state(false);
+  let highlightsError = $state('');
+  let highlightBookFilter = $state('');
+  let highlightsWithNotesOnly = $state(false);
+  let exportingHighlightsMarkdown = $state(false);
+  let previousBookShelf = 'all';
+  let savedBookQuery = '';
+  let savedHighlightQuery = '';
+  let previousFiltersVisible = false;
+  let highlightsCache: { cacheKey: string; items: LibraryHighlightItem[] } | null = null;
+  let highlightsLoadSeq = 0;
+  let highlightsCountSeq = 0;
+  let highlightsScrollOffset = $state(0);
+  let highlightsViewportHeight = $state(800);
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- non-reactive measured card heights for highlight virtualization
+  const measuredHighlightHeights = new Map<string, number>();
+  let measuredHighlightRevision = $state(0);
+  let highlightCardResizeObserver: ResizeObserver | null = null;
+  let highlightFiltersActive = $derived(
+    Boolean(query.trim()) || Boolean(highlightBookFilter) || highlightsWithNotesOnly,
+  );
   let defaultSort = $derived<LibrarySortOrder>(isReadingListShelf ? 'sequence' : 'title');
   let advancedFiltersActive = $derived(
     sortOrder !== defaultSort ||
@@ -971,12 +1009,26 @@
     }
     return options;
   });
-  const inlineShelfOptions = $derived(shelfOptions.slice(0, MAX_INLINE_SHELVES));
+  const inlineShelfOptions = $derived.by(() => {
+    const base = shelfOptions.slice(0, MAX_INLINE_SHELVES);
+    if (savedHighlightCount > 0 || activeShelf === 'highlights') {
+      return [
+        ...base,
+        {
+          key: 'highlights',
+          label: t('library.shelfHighlights'),
+          count: savedHighlightCount,
+        },
+      ];
+    }
+    return base;
+  });
   const overflowShelfOptions = $derived(shelfOptions.slice(MAX_INLINE_SHELVES));
   const overflowShelfActive = $derived(
     overflowShelfOptions.some((option) => option.key === activeShelf),
   );
   const activeShelfLabel = $derived.by(() => {
+    if (activeShelf === 'highlights') return t('library.shelfHighlights');
     const matched = shelfOptions.find((option) => option.key === activeShelf)?.label;
     if (matched) return matched;
     if (activeShelf.startsWith('library:')) {
@@ -1125,6 +1177,42 @@
     if (tagFilter) options.push(tagFilter);
     return [...new Set(options)].sort(libraryCollator.compare);
   });
+  const displayableBooksById = $derived.by(() => {
+    const items = displayableBooks;
+    return untrack(() => new Map(items.map((book) => [book.id, book])));
+  });
+  const highlightBookFilterOptions = $derived(
+    highlightBookOptions(highlightsItems, libraryCollator),
+  );
+  const visibleHighlights = $derived(
+    filterLibraryHighlights(highlightsItems, {
+      queryTerms,
+      bookId: highlightBookFilter,
+      withNotesOnly: highlightsWithNotesOnly,
+    }),
+  );
+  const highlightsVirtualWindow = $derived.by(() => {
+    void measuredHighlightRevision;
+    const isOfflineUnavailable = offline || serverTransferBlocked;
+    const heights = visibleHighlights.map((item) => {
+      const measured = measuredHighlightHeights.get(item.key);
+      if (measured && measured > 0) return measured;
+      const book = displayableBooksById.get(item.bookId);
+      const hasNotice =
+        !book?.downloadPath && (isOfflineUnavailable || !book || book.remoteAvailable === false);
+      return estimateHighlightCardHeight(item, hasNotice);
+    });
+    return calculateVariableVirtualWindow(
+      heights,
+      highlightsScrollOffset,
+      highlightsViewportHeight,
+      3,
+      HIGHLIGHT_CARD_GAP_PX,
+    );
+  });
+  const renderedHighlights = $derived(
+    visibleHighlights.slice(highlightsVirtualWindow.startIndex, highlightsVirtualWindow.endIndex),
+  );
   const visibleBooks = $derived(
     sortLibraryBooks(
       matchingBooks.filter(
@@ -1263,14 +1351,14 @@
     percentage: number | null;
     remoteAdoption?: InitialRemoteAdoption | null;
     suppressCloseSync?: boolean;
-    launchSource?: 'continue-banner' | 'catalog' | undefined;
+    launchSource?: 'continue-banner' | 'catalog' | 'highlights' | undefined;
   } | null>(null);
   let conflict = $state<{
     book: BookRecord;
     url: string | null;
     local: StoredReadingState;
     remote: KavitaProgress;
-    launchSource?: 'continue-banner' | 'catalog' | undefined;
+    launchSource?: 'continue-banner' | 'catalog' | 'highlights' | undefined;
     remoteChapterLabel?: string | null;
   } | null>(null);
   let conflictRemoteUpdatedAt = $derived(
@@ -1785,6 +1873,7 @@
   }
 
   function fallbackShelfLabel(shelfKey: string): string {
+    if (shelfKey === 'highlights') return t('library.shelfHighlights');
     if (shelfKey === 'want-to-read') return t('library.shelfWantToRead');
     if (shelfKey.startsWith('library:')) {
       return t('library.fallbackLibraryName', { id: shelfKey.slice('library:'.length) });
@@ -1893,6 +1982,7 @@
       shelvesLoaded &&
       !localAccessBlocked &&
       activeShelf !== 'all' &&
+      activeShelf !== 'highlights' &&
       !shelfOptions.some((option) => option.key === activeShelf)
     ) {
       activeShelf = 'all';
@@ -2009,10 +2099,257 @@
     syncVirtualWindow();
   }
 
+  function highlightsConnectionKey(): string {
+    return `${connectionGeneration}:${activeServer.id}:${activeServer.credentialRef}`;
+  }
+
+  function invalidateHighlightsCache(options: { resetState?: boolean } = {}): void {
+    highlightsCache = null;
+    measuredHighlightHeights.clear();
+    if (options.resetState) {
+      highlightsItems = [];
+      highlightsError = '';
+      highlightsLoading = false;
+      highlightBookFilter = '';
+      highlightsWithNotesOnly = false;
+      savedHighlightQuery = '';
+      savedHighlightCount = 0;
+      if (activeShelf === 'highlights') {
+        activeShelf = parseShelfPreference(previousBookShelf);
+        query = savedBookQuery;
+        filtersVisible = previousFiltersVisible;
+      }
+    }
+  }
+
+  async function refreshSavedHighlightCount(): Promise<void> {
+    if (destroyed || localAccessBlocked) return;
+    const expectedGeneration = connectionGeneration;
+    const expectedServerId = activeServer.id;
+    const expectedCredentialRef = activeServer.credentialRef;
+    const seq = ++highlightsCountSeq;
+    try {
+      const prefixes = readingNotePreferencePrefixesForServer(expectedServerId, [
+        ANNOTATIONS_PREFERENCE_PREFIX,
+      ]);
+      const preferences = await getPreferencesByPrefix(prefixes);
+      if (
+        destroyed ||
+        seq !== highlightsCountSeq ||
+        !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+      ) {
+        return;
+      }
+      savedHighlightCount = countHighlightsInPreferences(preferences, expectedServerId);
+    } catch {
+      // Ignore background count failures; full load surfaces errors on demand.
+    }
+  }
+
+  async function ensureHighlightsLoaded(forceReload = false): Promise<void> {
+    if (destroyed || localAccessBlocked) return;
+    const cacheKey = highlightsConnectionKey();
+    if (!forceReload && highlightsCache?.cacheKey === cacheKey) {
+      highlightsItems = highlightsCache.items;
+      savedHighlightCount = highlightsCache.items.length;
+      highlightsError = '';
+      highlightsLoading = false;
+      return;
+    }
+    const expectedGeneration = connectionGeneration;
+    const expectedServerId = activeServer.id;
+    const expectedCredentialRef = activeServer.credentialRef;
+    const seq = ++highlightsLoadSeq;
+    highlightsLoading = true;
+    highlightsError = '';
+    try {
+      const { candidateReadingNoteBookIds, collectLibraryReadingNotes } =
+        await preloadNotesBackup();
+      if (
+        destroyed ||
+        seq !== highlightsLoadSeq ||
+        !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+      ) {
+        return;
+      }
+      const preferences = await getPreferencesByPrefix(
+        readingNotePreferencePrefixesForServer(expectedServerId, [
+          ANNOTATIONS_PREFERENCE_PREFIX,
+          NOTE_META_PREFERENCE_PREFIX,
+        ]),
+      );
+      if (
+        destroyed ||
+        seq !== highlightsLoadSeq ||
+        !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+      ) {
+        return;
+      }
+      const candidateIds = new SvelteSet<string>(
+        candidateReadingNoteBookIds(preferences, expectedServerId),
+      );
+      const hydratedById = new SvelteMap<string, BookNoteMetadata>();
+      if (!localAccessBlocked) {
+        for (const source of [seededBooks, books]) {
+          for (const book of source) {
+            if (book.serverId === expectedServerId && candidateIds.has(book.id)) {
+              hydratedById.set(book.id, book);
+            }
+          }
+        }
+      }
+      const missingIds = [...candidateIds].filter((bookId) => !hydratedById.has(bookId));
+      if (missingIds.length > 0) {
+        const fetchedMetadata = await getBookNoteMetadata(expectedServerId, missingIds);
+        if (
+          destroyed ||
+          seq !== highlightsLoadSeq ||
+          !isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+        ) {
+          return;
+        }
+        for (const book of fetchedMetadata) {
+          hydratedById.set(book.id, book);
+        }
+      }
+      const backups = collectLibraryReadingNotes(
+        preferences,
+        [...hydratedById.values()],
+        expectedServerId,
+      );
+      const flattened = flattenReadingNotesHighlights(backups);
+      highlightsCache = { cacheKey, items: flattened };
+      highlightsItems = flattened;
+      savedHighlightCount = flattened.length;
+      if (highlightBookFilter && !flattened.some((item) => item.bookId === highlightBookFilter)) {
+        highlightBookFilter = '';
+      }
+      highlightsError = '';
+    } catch {
+      if (
+        !destroyed &&
+        seq === highlightsLoadSeq &&
+        isCurrentConnection(expectedGeneration, expectedServerId, expectedCredentialRef)
+      ) {
+        highlightsError = t('library.highlightsLoadFailed');
+      }
+    } finally {
+      if (seq === highlightsLoadSeq) {
+        highlightsLoading = false;
+      }
+    }
+  }
+
+  function observeHighlightCard(node: HTMLElement, key: string) {
+    let currentKey = key;
+    if (typeof ResizeObserver !== 'undefined') {
+      if (!highlightCardResizeObserver) {
+        highlightCardResizeObserver = new ResizeObserver((entries) => {
+          let changed = false;
+          for (const entry of entries) {
+            const target = entry.target as HTMLElement;
+            const itemKey = target.dataset.highlightId;
+            if (!itemKey) continue;
+            const height = Math.ceil(entry.contentRect.height || target.offsetHeight);
+            if (height > 0 && measuredHighlightHeights.get(itemKey) !== height) {
+              measuredHighlightHeights.set(itemKey, height);
+              changed = true;
+            }
+          }
+          if (changed) {
+            measuredHighlightRevision += 1;
+          }
+        });
+      }
+      highlightCardResizeObserver.observe(node);
+    }
+    return {
+      update(nextKey: string) {
+        currentKey = nextKey;
+      },
+      destroy() {
+        highlightCardResizeObserver?.unobserve(node);
+        void currentKey;
+      },
+    };
+  }
+
+  function clearHighlightFilters(event?: MouseEvent): void {
+    const hadFocus = Boolean(event && document.activeElement === event.currentTarget);
+    query = '';
+    highlightBookFilter = '';
+    highlightsWithNotesOnly = false;
+    resetResultsScroll();
+    focusResultsAfterClear(hadFocus);
+  }
+
+  async function exportFilteredHighlightsMarkdown(): Promise<void> {
+    if (exportingHighlightsMarkdown || visibleHighlights.length === 0) return;
+    exportingHighlightsMarkdown = true;
+    const snapshot = [...visibleHighlights];
+    try {
+      const [
+        { copyTextWithExecFallback, createNotesExportFileName, libraryReadingNotesMarkdown },
+        { exportTextDocument },
+      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
+      const grouped = groupHighlightsForMarkdownExport(snapshot);
+      if (grouped.length === 0) {
+        message = t('notesBackup.emptyLibrary');
+        return;
+      }
+      const content = libraryReadingNotesMarkdown(grouped, {
+        locale: getResolvedLocale(),
+        heading: t('notesBackup.markdownHeading'),
+        bookmarksHeading: t('reader.bookmarks.title'),
+        defaultChapter: t('reader.annotations.savedTitle'),
+      });
+      try {
+        const outcome = await exportTextDocument({
+          fileName: createNotesExportFileName('md'),
+          content,
+          mimeType: 'text/markdown',
+        });
+        if (outcome.kind === 'saved') {
+          message = t('notesBackup.savedMarkdown', { filename: outcome.fileName });
+        } else if (outcome.kind === 'downloaded') {
+          message = t('notesBackup.downloadedMarkdown');
+        }
+      } catch {
+        const copied = await copyTextWithExecFallback(content);
+        message = copied ? t('notesBackup.markdownCopied') : t('notesBackup.readFailed');
+      }
+    } catch {
+      message = t('notesBackup.readFailed');
+    } finally {
+      exportingHighlightsMarkdown = false;
+    }
+  }
+
   function selectShelf(nextShelf: string, event?: MouseEvent): void {
     const hadFocus = Boolean(event && document.activeElement === event.currentTarget);
+    if (nextShelf === 'highlights') {
+      if (activeShelf !== 'highlights') {
+        previousBookShelf = activeShelf;
+        savedBookQuery = query;
+        previousFiltersVisible = filtersVisible;
+        filtersVisible = false;
+        openCombobox = null;
+        query = savedHighlightQuery;
+        activeShelf = 'highlights';
+      }
+      void ensureHighlightsLoaded();
+      resetResultsScroll();
+      focusResultsAfterClear(hadFocus);
+      return;
+    }
+    if (activeShelf === 'highlights') {
+      savedHighlightQuery = query;
+      query = savedBookQuery;
+      filtersVisible = previousFiltersVisible;
+    }
     const parsed = parseShelfPreference(nextShelf);
     activeShelf = parsed;
+    previousBookShelf = parsed;
     void setPreference('libraryShelf', parsed);
     if (parsed.startsWith('reading-list:')) {
       sortOrder = 'sequence';
@@ -2525,6 +2862,12 @@
     }
 
     const scrollOffset = effectiveRawScrollTop - cachedListTop;
+    if (isHighlightsShelf) {
+      highlightsScrollOffset = Math.max(0, scrollOffset);
+      if (effectiveViewportHeight > 0) {
+        highlightsViewportHeight = effectiveViewportHeight;
+      }
+    }
     const nextWindow = calculateVirtualWindow(
       nextBookCount,
       nextColumns,
@@ -2624,6 +2967,16 @@
         );
     target?.focus();
   }
+
+  $effect(() => {
+    const connKey = highlightsConnectionKey();
+    untrack(() => {
+      if (highlightsCache && highlightsCache.cacheKey !== connKey) {
+        invalidateHighlightsCache({ resetState: true });
+        void refreshSavedHighlightCount();
+      }
+    });
+  });
 
   $effect.pre(() => {
     void visibleBooks;
@@ -3785,6 +4138,7 @@
     }
     loading = false;
     void refreshSyncStatus();
+    void refreshSavedHighlightCount();
     if (reachability.offline) {
       bannerCause = 'offline';
       offlineState = disconnectedLibraryState();
@@ -4986,6 +5340,8 @@
     clearReconnectSettleTimer();
     clearReconnectSyncRetryTimer();
     if (virtualizationFrame !== null) window.cancelAnimationFrame(virtualizationFrame);
+    highlightCardResizeObserver?.disconnect();
+    highlightCardResizeObserver = null;
     scrollTarget?.removeEventListener('scroll', scheduleVirtualWindow);
     window.removeEventListener('resize', handleWindowResize);
     window.removeEventListener('online', handleWindowConnectivityEvent);
@@ -8674,7 +9030,8 @@
     options: {
       preferFurthest?: boolean;
       handoff?: FocusHandoff;
-      launchSource?: 'continue-banner' | 'catalog';
+      launchSource?: 'continue-banner' | 'catalog' | 'highlights';
+      initialCfi?: string | null;
     } = {},
   ): Promise<void> {
     const previousWork = openWork;
@@ -8697,7 +9054,8 @@
     options: {
       preferFurthest?: boolean;
       handoff?: FocusHandoff;
-      launchSource?: 'continue-banner' | 'catalog';
+      launchSource?: 'continue-banner' | 'catalog' | 'highlights';
+      initialCfi?: string | null;
     } = {},
   ): Promise<void> {
     const hasDialogHandoff = Boolean(options.handoff);
@@ -8705,11 +9063,15 @@
     const handoff =
       options.handoff ??
       beginFocusHandoff(initialActive && initialActive !== document.body ? initialActive : null);
-    const launchSource: 'continue-banner' | 'catalog' =
-      options.launchSource === 'continue-banner' ||
-      Boolean((options.handoff?.opener ?? initialActive)?.closest?.('[data-continue-reading]'))
-        ? 'continue-banner'
-        : 'catalog';
+    const launchSource: 'continue-banner' | 'catalog' | 'highlights' =
+      options.launchSource === 'highlights'
+        ? 'highlights'
+        : options.launchSource === 'continue-banner' ||
+            Boolean(
+              (options.handoff?.opener ?? initialActive)?.closest?.('[data-continue-reading]'),
+            )
+          ? 'continue-banner'
+          : 'catalog';
     let handedOffToConflict = false;
     let delegatedHandoff = false;
     let openController: AbortController | null = null;
@@ -8930,6 +9292,24 @@
         local = await getReadingState(resolvedBook.id);
       }
       if (isOpenCancelled() || reading || conflict || deletingServer) return;
+      if (options.initialCfi) {
+        readingSessionSeq += 1;
+        reading = {
+          book: resolvedBook,
+          url: file.webViewUrl,
+          cfi: options.initialCfi,
+          xpath: null,
+          percentage: null,
+          launchSource,
+        };
+        if (activeOpenController === controller) {
+          activeOpenController = null;
+          openingBookId = null;
+          openingBookStartedDownloaded = false;
+        }
+        resolvingOpenProgress = false;
+        return;
+      }
       const preferFurthest = shouldPreferFurthest(pendingAutoSync, options.preferFurthest);
       const openProgress = chooseOpenProgress(
         local,
@@ -10191,6 +10571,14 @@
     const bookId = await closeWork;
     if (!skipCloseSync) {
       replayDeferredSync();
+    }
+    invalidateHighlightsCache();
+    if (!destroyed && !localAccessBlocked) {
+      if (activeShelf === 'highlights') {
+        void ensureHighlightsLoaded(true);
+      } else {
+        void refreshSavedHighlightCount();
+      }
     }
     if (
       bookId &&
@@ -12786,6 +13174,12 @@
       restoredPositionCount,
       restoredBooks,
     };
+    invalidateHighlightsCache();
+    if (activeShelf === 'highlights') {
+      void ensureHighlightsLoaded(true);
+    } else {
+      void refreshSavedHighlightCount();
+    }
     pasteRestoreText = '';
     showPasteRestore = false;
   }
@@ -14130,7 +14524,11 @@
 
       <div class="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <div class="relative min-w-[min(100%,14rem)] flex-1">
-          <label class="sr-only" for="library-search">{t('library.searchLabel')}</label>
+          <label class="sr-only" for="library-search">
+            {isHighlightsShelf
+              ? t('library.highlightsSearchPlaceholder')
+              : t('library.searchLabel')}
+          </label>
           <svg
             aria-hidden="true"
             viewBox="0 0 24 24"
@@ -14147,7 +14545,9 @@
               ? 'pr-14'
               : 'pr-3'} text-sm"
             type="search"
-            placeholder={t('library.searchPlaceholder')}
+            placeholder={isHighlightsShelf
+              ? t('library.highlightsSearchPlaceholder')
+              : t('library.searchPlaceholder')}
             value={query}
             oninput={handleSearchInput}
           />
@@ -14168,87 +14568,171 @@
             </button>
           {/if}
         </div>
-        <div
-          class="flex flex-wrap items-stretch gap-1.5"
-          role="group"
-          aria-label={t('library.filtersAriaLabel')}
-        >
-          <button
-            class="btn btn-sm btn-multiline min-h-11 shrink-0 px-3 py-1.5 !text-xs sm:!text-sm {downloadedOnly
-              ? 'preset-filled-primary-700-300'
-              : 'preset-filled-tertiary-100-900'}"
-            type="button"
-            data-pressed-indicator
-            aria-pressed={downloadedOnly}
-            onclick={toggleDownloadedOnly}
+        {#if isHighlightsShelf}
+          <div
+            class="flex flex-wrap items-stretch gap-1.5"
+            role="group"
+            aria-label={t('library.highlightsFiltersAriaLabel')}
           >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
-              {#if downloadedOnly}
-                <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
-              {:else}
-                <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
-              {/if}
-            </svg>
-            <span class="sm:hidden">{t('library.downloadedShort')}</span>
-            <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
-          </button>
-          <div class="flex min-w-[7.5rem] flex-1 basis-0 sm:min-w-0 sm:flex-initial sm:basis-auto">
-            <label class="sr-only" for="library-reading-status-filter">
-              {t('library.readingStatus')}
-            </label>
-            <select
-              id="library-reading-status-filter"
-              data-reading-status-filter
-              class="select min-h-11 w-full min-w-0 truncate px-2.5 py-1.5 !text-xs font-medium sm:w-auto sm:px-3 sm:!text-sm {readingStatus !==
-              'all'
+            <div class="min-w-[8.5rem] max-w-full flex-1 sm:flex-initial">
+              <label class="sr-only" for="library-highlights-book-filter">
+                {t('library.highlightsBookFilterAriaLabel')}
+              </label>
+              <select
+                id="library-highlights-book-filter"
+                data-highlights-book-filter
+                class="select preset-tonal-surface min-h-11 min-w-0 max-w-full py-2 pr-9 text-xs sm:max-w-[14rem] sm:text-sm"
+                value={highlightBookFilter}
+                onchange={(event) => {
+                  highlightBookFilter = event.currentTarget.value;
+                  resetResultsScroll();
+                }}
+              >
+                <option value="">{t('library.shelfAll')}</option>
+                {#each highlightBookFilterOptions as option (option.bookId)}
+                  <option value={option.bookId}>{option.title}</option>
+                {/each}
+              </select>
+            </div>
+            <button
+              class="btn btn-sm btn-multiline min-h-11 shrink-0 px-3 py-1.5 !text-xs sm:!text-sm {highlightsWithNotesOnly
                 ? 'preset-filled-primary-700-300'
                 : 'preset-filled-tertiary-100-900'}"
-              value={readingStatus}
-              onchange={handleReadingStatusChange}
-            >
-              {#each READING_STATUS_FILTER_OPTIONS as option (option)}
-                <option value={option}>
-                  {t('library.chipReadingStatus', { status: readingStatusLabelFor(option) })}
-                </option>
-              {/each}
-            </select>
-          </div>
-          <button
-            class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible ||
-            advancedFiltersActive
-              ? 'preset-filled-primary-700-300'
-              : 'preset-filled-tertiary-100-900'}"
-            type="button"
-            aria-expanded={filtersVisible}
-            aria-controls="library-filter-panel"
-            aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
-            title={t('library.moreFiltersTooltip')}
-            onclick={() => {
-              openCombobox = null;
-              filtersVisible = !filtersVisible;
-            }}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
-              <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
-            </svg>
-          </button>
-          {#if libraryFiltersActive}
-            <button
-              class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
               type="button"
-              onclick={clearFilters}
-              aria-label={t('library.clearFiltersAriaLabel')}
-              title={t('library.clearFiltersTooltip')}
+              data-pressed-indicator
+              data-highlights-with-notes
+              aria-pressed={highlightsWithNotesOnly}
+              onclick={() => {
+                highlightsWithNotesOnly = !highlightsWithNotesOnly;
+                resetResultsScroll();
+              }}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                {#if highlightsWithNotesOnly}
+                  <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                {:else}
+                  <path
+                    fill="currentColor"
+                    d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"
+                  />
+                {/if}
+              </svg>
+              <span>{t('library.highlightsWithNotes')}</span>
+            </button>
+            <button
+              class="btn btn-sm btn-multiline min-h-11 shrink-0 px-3 py-1.5 !text-xs sm:!text-sm preset-tonal-surface"
+              type="button"
+              data-highlights-export-markdown
+              disabled={exportingHighlightsMarkdown || visibleHighlights.length === 0}
+              onclick={() => void exportFilteredHighlightsMarkdown()}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+              </svg>
+              <span>{t('notesBackup.exportMarkdown')}</span>
+            </button>
+            {#if highlightFiltersActive}
+              <button
+                class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
+                type="button"
+                onclick={clearHighlightFilters}
+                aria-label={t('library.clearHighlightFilters')}
+                title={t('library.clearFiltersTooltip')}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+                  <path
+                    fill="currentColor"
+                    d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                  />
+                </svg>
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <div
+            class="flex flex-wrap items-stretch gap-1.5"
+            role="group"
+            aria-label={t('library.filtersAriaLabel')}
+          >
+            <button
+              class="btn btn-sm btn-multiline min-h-11 shrink-0 px-3 py-1.5 !text-xs sm:!text-sm {downloadedOnly
+                ? 'preset-filled-primary-700-300'
+                : 'preset-filled-tertiary-100-900'}"
+              type="button"
+              data-pressed-indicator
+              aria-pressed={downloadedOnly}
+              onclick={toggleDownloadedOnly}
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                {#if downloadedOnly}
+                  <path fill="currentColor" d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+                {:else}
+                  <path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" />
+                {/if}
+              </svg>
+              <span class="sm:hidden">{t('library.downloadedShort')}</span>
+              <span class="hidden sm:inline">{t('library.downloadedOnly')}</span>
+            </button>
+            <div
+              class="flex min-w-[7.5rem] flex-1 basis-0 sm:min-w-0 sm:flex-initial sm:basis-auto"
+            >
+              <label class="sr-only" for="library-reading-status-filter">
+                {t('library.readingStatus')}
+              </label>
+              <select
+                id="library-reading-status-filter"
+                data-reading-status-filter
+                class="select min-h-11 w-full min-w-0 truncate px-2.5 py-1.5 !text-xs font-medium sm:w-auto sm:px-3 sm:!text-sm {readingStatus !==
+                'all'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-filled-tertiary-100-900'}"
+                value={readingStatus}
+                onchange={handleReadingStatusChange}
+              >
+                {#each READING_STATUS_FILTER_OPTIONS as option (option)}
+                  <option value={option}>
+                    {t('library.chipReadingStatus', { status: readingStatusLabelFor(option) })}
+                  </option>
+                {/each}
+              </select>
+            </div>
+            <button
+              class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 {filtersVisible ||
+              advancedFiltersActive
+                ? 'preset-filled-primary-700-300'
+                : 'preset-filled-tertiary-100-900'}"
+              type="button"
+              aria-expanded={filtersVisible}
+              aria-controls="library-filter-panel"
+              aria-label={filtersVisible ? t('library.hideFilters') : t('library.showFilters')}
+              title={t('library.moreFiltersTooltip')}
+              onclick={() => {
+                openCombobox = null;
+                filtersVisible = !filtersVisible;
+              }}
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
-                <path
-                  fill="currentColor"
-                  d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
-                />
+                <path fill="currentColor" d="M3 5h18v2H3V5zm3 6h12v2H6v-2zm3 6h6v2H9v-2z" />
               </svg>
             </button>
-          {/if}
-        </div>
+            {#if libraryFiltersActive}
+              <button
+                class="btn btn-sm min-h-11 min-w-11 shrink-0 !p-0 preset-tonal-surface"
+                type="button"
+                onclick={clearFilters}
+                aria-label={t('library.clearFiltersAriaLabel')}
+                title={t('library.clearFiltersTooltip')}
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5 shrink-0">
+                  <path
+                    fill="currentColor"
+                    d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                  />
+                </svg>
+              </button>
+            {/if}
+          </div>
+        {/if}
       </div>
 
       {#if !loading && displayableBooks.length > 0}
@@ -14308,7 +14792,7 @@
           {/if}
         </div>
       {/if}
-      {#if continueBook && continueSelection}
+      {#if !isHighlightsShelf && continueBook && continueSelection}
         {@const continueCover = covers.get(bookCoverKey(continueBook) ?? '')}
         {@const continueSeries = distinctBookSeries(continueBook)}
         {@const continueUnavailableOffline =
@@ -14432,7 +14916,7 @@
         </div>
       {/if}
 
-      {#if activeChips.length > 0}
+      {#if !isHighlightsShelf && activeChips.length > 0}
         <div
           class="mt-3 flex flex-wrap items-center gap-2"
           role="region"
@@ -14459,7 +14943,7 @@
           {/each}
         </div>
       {/if}
-      {#if filtersVisible}
+      {#if !isHighlightsShelf && filtersVisible}
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <div
           id="library-filter-panel"
@@ -14560,38 +15044,47 @@
         <div
           class="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-surface-700-300"
         >
-          <p>
-            {t('library.booksCount', {
-              visible: visibleBooks.length,
-              total: displayableBooks.length,
-            })}
-          </p>
-          <div
-            class="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('library.viewAriaLabel')}
-          >
-            <button
-              class="btn btn-sm btn-multiline min-h-11 {viewMode === 'grid'
-                ? 'preset-filled-primary-700-300'
-                : 'preset-tonal-surface'}"
-              type="button"
-              aria-pressed={viewMode === 'grid'}
-              onclick={() => handleViewModeChange('grid')}
+          {#if isHighlightsShelf}
+            <p data-highlights-count>
+              {t('library.highlightsCount', {
+                visible: visibleHighlights.length,
+                total: highlightsItems.length,
+              })}
+            </p>
+          {:else}
+            <p>
+              {t('library.booksCount', {
+                visible: visibleBooks.length,
+                total: displayableBooks.length,
+              })}
+            </p>
+            <div
+              class="flex flex-wrap items-center gap-1"
+              role="group"
+              aria-label={t('library.viewAriaLabel')}
             >
-              {t('library.viewGrid')}
-            </button>
-            <button
-              class="btn btn-sm btn-multiline min-h-11 {viewMode === 'list'
-                ? 'preset-filled-primary-700-300'
-                : 'preset-tonal-surface'}"
-              type="button"
-              aria-pressed={viewMode === 'list'}
-              onclick={() => handleViewModeChange('list')}
-            >
-              {t('library.viewList')}
-            </button>
-          </div>
+              <button
+                class="btn btn-sm btn-multiline min-h-11 {viewMode === 'grid'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface'}"
+                type="button"
+                aria-pressed={viewMode === 'grid'}
+                onclick={() => handleViewModeChange('grid')}
+              >
+                {t('library.viewGrid')}
+              </button>
+              <button
+                class="btn btn-sm btn-multiline min-h-11 {viewMode === 'list'
+                  ? 'preset-filled-primary-700-300'
+                  : 'preset-tonal-surface'}"
+                type="button"
+                aria-pressed={viewMode === 'list'}
+                onclick={() => handleViewModeChange('list')}
+              >
+                {t('library.viewList')}
+              </button>
+            </div>
+          {/if}
         </div>
       {/if}
 
@@ -15005,6 +15498,179 @@
           {refreshing ? t('library.refreshingButton') : t('library.refreshLibraryButton')}
         </button>
       </div>
+    {:else if isHighlightsShelf}
+      {#if highlightsLoading}
+        <div
+          id="library-results"
+          role="region"
+          aria-label={t('library.shelfHighlights')}
+          tabindex="-1"
+          class="mt-20 flex flex-col items-center gap-4 text-surface-700-300"
+          in:motionFade
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            class="h-8 w-8 animate-spin text-primary-500-700"
+          >
+            <path
+              fill="currentColor"
+              d="M12 4V2a10 10 0 0 0-7.07 17.07l1.42-1.42A8 8 0 1 1 12 4Z"
+            />
+          </svg>
+          <p class="text-sm">{t('library.loadingHighlights')}</p>
+        </div>
+      {:else if highlightsError}
+        <div
+          id="library-results"
+          role="region"
+          aria-label={t('library.shelfHighlights')}
+          tabindex="-1"
+          class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
+          in:motionFade
+        >
+          <p role="alert">{highlightsError}</p>
+          <button
+            class="btn preset-tonal-surface mt-2 min-h-11"
+            type="button"
+            onclick={() => void ensureHighlightsLoaded(true)}
+          >
+            {t('library.retryLoadHighlights')}
+          </button>
+        </div>
+      {:else if highlightsItems.length === 0}
+        <div
+          id="library-results"
+          role="region"
+          aria-label={t('library.shelfHighlights')}
+          tabindex="-1"
+          class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
+          in:motionFade
+        >
+          <p>{t('library.noHighlightsYet')}</p>
+        </div>
+      {:else if visibleHighlights.length === 0}
+        <div
+          id="library-results"
+          role="region"
+          aria-label={t('library.shelfHighlights')}
+          tabindex="-1"
+          class="mt-20 flex flex-col items-center gap-3 text-center text-surface-700-300"
+          in:motionFade
+        >
+          <p>{t('library.noHighlightsMatch')}</p>
+          {#if highlightFiltersActive}
+            <button
+              class="btn preset-tonal-surface mt-2 min-h-11 h-auto !whitespace-normal"
+              type="button"
+              onclick={clearHighlightFilters}
+            >
+              {t('library.clearHighlightFilters')}
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <section
+          id="library-results"
+          bind:this={virtualGrid}
+          data-highlights-feed
+          class="mt-6"
+          tabindex="-1"
+          aria-label={t('library.shelfHighlights')}
+        >
+          {#if highlightsVirtualWindow.topSpacerPx > 0}
+            <div
+              aria-hidden="true"
+              style={`height: ${highlightsVirtualWindow.topSpacerPx}px;`}
+            ></div>
+          {/if}
+          <div class="space-y-3">
+            {#each renderedHighlights as item (item.key)}
+              {@const highlightBook = displayableBooksById.get(item.bookId) ?? null}
+              {@const highlightUnavailableOffline =
+                !highlightBook?.downloadPath && (offline || serverTransferBlocked)}
+              {@const highlightRemovedUnavailable =
+                !highlightBook?.downloadPath &&
+                (!highlightBook || highlightBook.remoteAvailable === false)}
+              {@const highlightOpenDisabled =
+                !highlightBook ||
+                downloadingBookId === highlightBook.id ||
+                highlightUnavailableOffline ||
+                highlightRemovedUnavailable}
+              {@const savedDateLabel = formatAnnotationDate(item.savedAt, getResolvedLocale())}
+              <article
+                use:observeHighlightCard={item.key}
+                class="preset-tonal-surface rounded-xl border border-surface-300-700/60 p-4 space-y-3 text-left"
+                data-highlight-id={item.key}
+                data-highlight-book-id={item.bookId}
+              >
+                <p class="text-xs font-medium text-surface-700-300" data-highlight-meta>
+                  {item.chapter ? `${item.bookTitle} · ${item.chapter}` : item.bookTitle}
+                </p>
+                <blockquote
+                  class="text-sm leading-relaxed text-surface-950-50 sm:text-base"
+                  data-highlight-excerpt
+                >
+                  “{item.excerpt}”
+                </blockquote>
+                {#if item.note}
+                  <p
+                    class="rounded-lg border-l-2 border-primary-500 bg-surface-200-800/60 px-3 py-2 text-xs text-surface-800-200 sm:text-sm"
+                    data-highlight-note
+                  >
+                    {item.note}
+                  </p>
+                {/if}
+                {#if highlightUnavailableOffline}
+                  <p class="text-xs font-medium text-warning-700-300" data-highlight-offline-notice>
+                    {t('library.highlightOfflineUnavailable')}
+                  </p>
+                {:else if highlightRemovedUnavailable}
+                  <p class="text-xs font-medium text-warning-700-300" data-highlight-offline-notice>
+                    {t('library.highlightRemovedUnavailable')}
+                  </p>
+                {/if}
+                <div class="flex items-center justify-between gap-2 pt-1">
+                  <span class="text-xs text-surface-700-300" data-highlight-date>
+                    {savedDateLabel}
+                  </span>
+                  <button
+                    class="btn btn-sm min-h-11 gap-1 px-3 text-xs font-semibold text-primary-700-300 hover:preset-tonal-primary sm:text-sm"
+                    type="button"
+                    data-highlight-open
+                    disabled={highlightOpenDisabled}
+                    aria-label={t('library.openHighlightInBookAriaLabel', {
+                      title: item.bookTitle,
+                    })}
+                    onclick={() => {
+                      if (highlightBook) {
+                        void open(highlightBook, {
+                          initialCfi: item.annotation.cfi,
+                          launchSource: 'highlights',
+                        });
+                      }
+                    }}
+                  >
+                    <span>{t('library.openInBook')}</span>
+                    <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 shrink-0">
+                      <path
+                        fill="currentColor"
+                        d="m12 4-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8z"
+                      />
+                    </svg>
+                  </button>
+                </div>
+              </article>
+            {/each}
+          </div>
+          {#if highlightsVirtualWindow.bottomSpacerPx > 0}
+            <div
+              aria-hidden="true"
+              style={`height: ${highlightsVirtualWindow.bottomSpacerPx}px;`}
+            ></div>
+          {/if}
+        </section>
+      {/if}
     {:else if visibleBooks.length === 0}
       <div
         id="library-results"
