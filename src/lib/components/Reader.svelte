@@ -202,6 +202,15 @@
   import DialogShell from './DialogShell.svelte';
   import { readTypographyMetrics } from './library-virtualization';
   import ReaderImageViewer from './ReaderImageViewer.svelte';
+  import ReaderDictionaryDialog from './ReaderDictionaryDialog.svelte';
+  import ReaderDictionarySettings from './ReaderDictionarySettings.svelte';
+  import { normalizeLookupTerm } from '../dictionary/dictionary-format';
+  import {
+    defineTerm,
+    getDictionaryStore,
+    loadDictionarySettings,
+    saveDictionarySettings,
+  } from '../dictionary/dictionary-service';
 
   import {
     getResolvedLocale,
@@ -270,6 +279,11 @@
         kind: 'open-external-link';
         url: string;
         host: string;
+        opener: HTMLElement | null;
+      }
+    | {
+        kind: 'define-word';
+        term: string;
         opener: HTMLElement | null;
       };
 
@@ -2818,6 +2832,26 @@
     anchor.target = '_blank';
     anchor.rel = 'noopener noreferrer';
     anchor.click();
+  }
+
+  const selectedLookupTerm = $derived(selectedText ? normalizeLookupTerm(selectedText.text) : null);
+
+  function defineSelection(event: MouseEvent & { currentTarget: HTMLButtonElement }): void {
+    const term = selectedLookupTerm;
+    if (!term || error || pendingSyncLocation || readerConfirm) return;
+    dismissFootnotePopover(false);
+    pauseChromeHide();
+    readerConfirm = { kind: 'define-word', term, opener: event.currentTarget };
+  }
+
+  async function lookUpDefinition(term: string, signal: AbortSignal) {
+    const [settings, store] = await Promise.all([loadDictionarySettings(), getDictionaryStore()]);
+    return defineTerm(term, { settings, store, signal });
+  }
+
+  async function allowOnlineDictionary(): Promise<void> {
+    const settings = await loadDictionarySettings();
+    await saveDictionarySettings({ ...settings, onlineLookup: true });
   }
 
   function cancelReaderConfirm(): void {
@@ -9813,6 +9847,7 @@
                 {t('reader.appearance.invertHardwareButtons')}
               </label>
             {/if}
+            <ReaderDictionarySettings />
           </DialogShell>
         {/if}
 
@@ -10961,6 +10996,17 @@
           >
             {t('reader.copyText')}
           </button>
+          {#if selectedLookupTerm}
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
+              type="button"
+              data-reader-define
+              onpointerdown={(event) => event.preventDefault()}
+              onclick={defineSelection}
+            >
+              {t('reader.define')}
+            </button>
+          {/if}
         </div>
       {/if}
       {#if returnStack.length > 0 && !hasOpenReaderPanel() && !selectedText}
@@ -11326,6 +11372,17 @@
           </p>
         {/if}
       </ConfirmDialog>
+    {:else if readerConfirm.kind === 'define-word'}
+      <ReaderDictionaryDialog
+        bind:dialogElement={readerConfirmPanel}
+        term={readerConfirm.term}
+        define={lookUpDefinition}
+        allowOnline={allowOnlineDictionary}
+        inert={Boolean(error)}
+        opener={readerConfirm.opener}
+        fallbackFocus={() => readerToolbar ?? topRevealButton}
+        onClose={cancelReaderConfirm}
+      />
     {:else if readerConfirm.kind === 'open-external-link'}
       {@const targetLink = readerConfirm}
       <ConfirmDialog

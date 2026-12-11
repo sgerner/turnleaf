@@ -1,0 +1,30 @@
+{"word": "fox", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A small wild animal of the dog family with a pointed snout, upright ears, and a bushy tail."], "examples": [{"text": "The fox slipped through the hedge."}]}, {"glosses": ["A sly or crafty person."]}]}
+{"word": "fox", "pos": "verb", "lang_code": "en", "senses": [{"glosses": ["To trick or confuse someone."], "examples": [{"text": "The riddle foxed everyone."}]}]}
+{"word": "stone", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["The hard, solid mineral matter that rock is made of."]}, {"glosses": ["A small piece of rock."], "examples": [{"text": "She skipped a stone across the pond."}]}]}
+{"word": "river", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A large natural stream of water flowing toward the sea, a lake, or another river."], "examples": [{"text": "They walked along the river at dusk."}]}]}
+{"word": "quiet", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Making little or no noise."], "examples": [{"text": "a quiet street"}]}, {"glosses": ["Calm and peaceful."]}]}
+{"word": "quiet", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["Absence of noise or disturbance."], "examples": [{"text": "the quiet of the library"}]}]}
+{"word": "evening", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["The period of the day from late afternoon until night."], "examples": [{"text": "We met in the evening."}]}]}
+{"word": "lazy", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Unwilling to work or use energy."]}, {"glosses": ["Moving slowly and gently."], "examples": [{"text": "a lazy river"}]}]}
+{"word": "bell", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A hollow metal instrument that makes a ringing sound when struck."], "examples": [{"text": "The church bells rang at noon."}]}]}
+{"word": "distant", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Far away in space or time."], "examples": [{"text": "distant hills"}]}, {"glosses": ["Not friendly or close in manner."]}]}
+{"word": "ring", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A small circular band worn on a finger."]}, {"glosses": ["A clear, resonant sound, like that of a bell."]}]}
+{"word": "ring", "pos": "verb", "lang_code": "en", "senses": [{"glosses": ["To make a clear, resonant sound."], "examples": [{"text": "The bells ring every hour."}]}, {"glosses": ["To call someone by telephone."]}]}
+{"word": "brown", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Of a colour like that of earth or wood."], "examples": [{"text": "brown leaves"}]}]}
+{"word": "jump", "pos": "verb", "lang_code": "en", "senses": [{"glosses": ["To push oneself off the ground into the air using the legs."], "examples": [{"text": "The cat jumped onto the wall."}]}]}
+{"word": "jump", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["An act of jumping."]}]}
+{"word": "softly", "pos": "adverb", "lang_code": "en", "senses": [{"glosses": ["In a quiet or gentle way."], "examples": [{"text": "She spoke softly."}]}]}
+{"word": "fall", "pos": "verb", "lang_code": "en", "senses": [{"glosses": ["To move downward, typically quickly and freely."], "examples": [{"text": "Leaves fall in autumn."}]}]}
+{"word": "fall", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["An act of falling."]}, {"glosses": ["A waterfall; usually in the plural."], "examples": [{"text": "the falls of the river"}]}]}
+{"word": "dog", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A domesticated meat-eating mammal kept as a pet or for work."], "examples": [{"text": "The dog barked at the gate."}]}]}
+{"word": "light", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["The natural agent that makes things visible."], "examples": [{"text": "morning light"}]}]}
+{"word": "light", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Having little weight."]}, {"glosses": ["Pale in colour."], "examples": [{"text": "light blue"}]}]}
+{"word": "air", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["The invisible mixture of gases surrounding the earth."], "examples": [{"text": "fresh air"}]}]}
+{"word": "quick", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Moving fast or doing something in a short time."], "examples": [{"text": "a quick reply"}]}]}
+{"word": "through", "pos": "preposition", "lang_code": "en", "senses": [{"glosses": ["Moving in one side and out of the other side of."], "examples": [{"text": "They drove through the tunnel."}]}]}
+{"word": "across", "pos": "preposition", "lang_code": "en", "senses": [{"glosses": ["From one side to the other of."], "examples": [{"text": "a bridge across the river"}]}]}
+{"word": "while", "pos": "conjunction", "lang_code": "en", "senses": [{"glosses": ["During the time that."], "examples": [{"text": "She read while he cooked."}]}]}
+{"word": "while", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A period of time."], "examples": [{"text": "Stay a while."}]}]}
+{"word": "serendipity", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["The occurrence of happy events by chance."], "examples": [{"text": "It was pure serendipity that we met."}]}]}
+{"word": "ephemeral", "pos": "adjective", "lang_code": "en", "senses": [{"glosses": ["Lasting for a very short time."], "examples": [{"text": "ephemeral fashions"}]}]}
+{"word": "chapter", "pos": "noun", "lang_code": "en", "senses": [{"glosses": ["A main division of a book."], "examples": [{"text": "Chapter 1"}]}]}

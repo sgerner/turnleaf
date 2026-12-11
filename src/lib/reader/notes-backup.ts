@@ -2,6 +2,10 @@ import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/ind
 import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme } from '../themes/themes';
 import { parseReadingSpeed, serializeReadingSpeed } from './reading-time';
 import {
+  parseDictionarySettings,
+  serializeDictionarySettings,
+} from '../dictionary/dictionary-settings';
+import {
   defaultAppearance,
   parseAppearance,
   serializeAppearance,
@@ -76,6 +80,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'libraryReadingStatus',
   'libraryHideCompleted',
   'readingSpeed',
+  'dictionarySettings',
 ] as const;
 
 export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
@@ -587,6 +592,11 @@ function normalizePortableAppPreference(
       return serializeReadingSpeed(
         parseReadingSpeed(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
       );
+    case 'dictionarySettings':
+      // Online-lookup consent and manifest URL only; the downloaded dictionary is never included.
+      return serializeDictionarySettings(
+        parseDictionarySettings(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
+      );
   }
 }
 
@@ -668,6 +678,11 @@ export function collectBackupPreferences(
     readingSpeed: normalizePortableAppPreference(
       'readingSpeed',
       readAppValue('readingSpeed'),
+      resolvedShelf,
+    ),
+    dictionarySettings: normalizePortableAppPreference(
+      'dictionarySettings',
+      readAppValue('dictionarySettings'),
       resolvedShelf,
     ),
   };
