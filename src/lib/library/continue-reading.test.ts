@@ -618,4 +618,50 @@ describe('Continue reading', () => {
     expect(visibleUnderHideCompleted.map((item) => item.id)).toEqual([volumeTwo.id]);
     expect(selectContinueBook(finishedBooks, false)?.id).toBe(volumeTwo.id);
   });
+
+  it('preserves same-series volume tie-breaking in reading lists when series name is absent and IDs are custom', () => {
+    const vol1 = createTestBook({
+      id: 'custom-vol-1',
+      seriesId: 55,
+      chapterId: 1,
+      volumeNumber: 1,
+      series: null,
+      title: 'Zebra Title',
+      pages: 100,
+      pagesRead: 100,
+      lastReadAt: '2026-04-01T00:00:00Z',
+    });
+    const vol2 = createTestBook({
+      id: 'custom-vol-2',
+      seriesId: 55,
+      chapterId: 2,
+      volumeNumber: 2,
+      series: null,
+      title: 'Alpha Title',
+      pages: 100,
+      pagesRead: 0,
+    });
+    const vol3 = createTestBook({
+      id: 'custom-vol-3',
+      seriesId: 55,
+      chapterId: 3,
+      volumeNumber: 3,
+      series: null,
+      title: 'Beta Title',
+      pages: 100,
+      pagesRead: 0,
+    });
+
+    const membership = new Map<string, number>([
+      [vol1.id, 0],
+      [vol2.id, 0],
+      [vol3.id, 0],
+    ]);
+
+    expect(resolveContinueReading([vol3, vol2, vol1], false, membership)).toEqual({
+      book: vol2,
+      source: 'reading-list',
+      available: true,
+    });
+  });
 });

@@ -15,6 +15,9 @@ import {
 } from '../database/database';
 import { SUPPORTED_LOCALES, setLocalePreference, t } from '../i18n/index.svelte';
 import type { RegisterBackHandler } from '../native/back-button';
+import * as ShelvesModule from '../database/shelves';
+import * as SeriesMetadataModule from '../library/series-metadata';
+import * as LibrarySearchModule from './library-search';
 import Library from './Library.svelte';
 
 vi.mock('@capacitor/network', () => ({
@@ -1768,6 +1771,91 @@ describe('Library filter preference persistence', () => {
     } finally {
       Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnLine });
     }
+  });
+
+  it('filters pre-sorted books on #library-search keystrokes without re-sorting or re-normalizing unchanged books', async () => {
+    await mountLibrary();
+
+    const sortSpy = vi.spyOn(SeriesMetadataModule, 'sortLibraryBooks');
+    const shelfSpy = vi.spyOn(ShelvesModule, 'deriveShelfCatalog');
+    const normalizeSpy = vi.spyOn(LibrarySearchModule, 'normalizeLibrarySearch');
+    const writersSpy = vi.spyOn(ShelvesModule, 'writersOfBook');
+
+    const searchInput = target.querySelector<HTMLInputElement>('#library-search')!;
+    expect(searchInput).not.toBeNull();
+
+    // First search keystroke lazily populates WeakMap caches once per book and never re-sorts
+    flushSync(() => {
+      searchInput.value = 'a';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(sortSpy).not.toHaveBeenCalled();
+    expect(shelfSpy).not.toHaveBeenCalled();
+    expect(writersSpy).toHaveBeenCalledTimes(3);
+
+    // Subsequent keystrokes only normalize the query string itself (zero book re-normalizations, zero writersOfBook, zero re-sorts)
+    normalizeSpy.mockClear();
+    writersSpy.mockClear();
+    flushSync(() => {
+      searchInput.value = 'al';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    flushSync(() => {
+      searchInput.value = 'alpha';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(sortSpy).not.toHaveBeenCalled();
+    expect(shelfSpy).not.toHaveBeenCalled();
+    expect(writersSpy).not.toHaveBeenCalled();
+    expect(normalizeSpy.mock.calls.map(([arg]) => arg)).toEqual(['al', 'alpha']);
+    expect(
+      [...target.querySelectorAll<HTMLElement>('[data-book-id]')].map((el) =>
+        el.getAttribute('data-book-id'),
+      ),
+    ).toEqual([downloadedInProgress.id]);
+  });
+
+  it('does not recompute deriveShelfCatalog or re-sort catalog on progress-only mark-done updates', async () => {
+    await mountLibrary();
+
+    const sortSpy = vi.spyOn(SeriesMetadataModule, 'sortLibraryBooks');
+    const shelfSpy = vi.spyOn(ShelvesModule, 'deriveShelfCatalog');
+
+    const card = target.querySelector<HTMLElement>(`[data-book-id="${downloadedInProgress.id}"]`)!;
+    flushSync(() => {
+      card.querySelector<HTMLButtonElement>('[data-book-actions]')!.click();
+    });
+
+    const dialog = target.querySelector<HTMLElement>('[role="dialog"]')!;
+    const markDoneBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === t('bookActions.markAsRead'),
+    )!;
+    expect(markDoneBtn).toBeDefined();
+
+    flushSync(() => {
+      markDoneBtn.click();
+    });
+    await tick();
+
+    // Confirm the mark-as-read confirmation dialog
+    const confirmDialog = target.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    expect(confirmDialog).not.toBeNull();
+    const confirmBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === t('bookActions.markAsRead'),
+    )!;
+    expect(confirmBtn).toBeDefined();
+
+    shelfSpy.mockClear();
+    sortSpy.mockClear();
+    flushSync(() => {
+      confirmBtn.click();
+    });
+    await vi.waitFor(() => {
+      expect(target.querySelector(`[data-book-id="${downloadedInProgress.id}"]`)).toBeNull();
+    });
+
+    expect(shelfSpy).not.toHaveBeenCalled();
+    expect(sortSpy).not.toHaveBeenCalled();
   });
 
   it('filters by Genre and Tag with cross-faceting, removable chips, search indexing, and book action pivot chips offline', async () => {
