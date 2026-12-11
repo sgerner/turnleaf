@@ -3,7 +3,6 @@
 ## Unreleased
 
 - chore(ci): enforce Dependabot and Android lint policy
-- chore(ci): enforce Dependabot and Android lint policy
 - ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
 - ci(android): enforce Gradle SHA-256 verification and remove release cache
 - feat: add online Want to Read toggle and cover badge
