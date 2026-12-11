@@ -3784,6 +3784,8 @@ it('fetches and normalizes /api/Series/metadata and records scoped diagnostics o
         seriesId: 82,
         summary: '<p>Series-level curated summary.</p>',
         writers: [{ name: 'Ursula K. Le Guin' }],
+        genres: [{ id: 1, title: 'Fantasy' }],
+        tags: [{ id: 2, title: 'Classic' }],
       });
     })
     .mockImplementationOnce(async () => Response.json(['unexpected-array']));
@@ -3792,6 +3794,8 @@ it('fetches and normalizes /api/Series/metadata and records scoped diagnostics o
   await expect(client.getSeriesMetadata(82, controller.signal)).resolves.toEqual({
     summary: '<p>Series-level curated summary.</p>',
     writers: [{ name: 'Ursula K. Le Guin' }],
+    genres: ['Fantasy'],
+    tags: ['Classic'],
   });
   expect(getDiagnosticCount()).toBe(0);
 
