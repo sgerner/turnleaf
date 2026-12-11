@@ -5,6 +5,8 @@
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 
+- fix: reconcile superseded upload intents with baseline-guarded conflict holds
+
 - feat: expand multi-conflict banner and add card review actions
 - perf(reader): use indexed attribute buckets and baseline font cache for excluded publisher fonts
 
