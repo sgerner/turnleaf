@@ -861,7 +861,7 @@
         recoverableStartupNotes,
         fallbackAppPreferences: {
           uiTheme,
-          uiMode,
+          uiMode: uiModePreference,
           locale: setupLocaleOverride ?? hydratedLocalePreference ?? getLocalePreference(),
         },
         bindingPreferenceKey: SERVER_IDENTITY_BINDING_PREFERENCE_KEY,

@@ -1,5 +1,5 @@
 import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/index.svelte';
-import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme, normalizeUiMode } from '../themes/themes';
+import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme } from '../themes/themes';
 import {
   defaultAppearance,
   parseAppearance,
@@ -560,7 +560,7 @@ function normalizePortableAppPreference(
     case 'uiTheme':
       return typeof value === 'string' && isSkeletonTheme(value) ? value : DEFAULT_THEME;
     case 'uiMode':
-      return value === 'light' || value === 'dark' ? value : normalizeUiMode(undefined);
+      return value === 'light' || value === 'dark' || value === 'system' ? value : DEFAULT_MODE;
     case 'locale':
       return typeof value === 'string' ? normalizeLocalePreference(value) : 'system';
     case 'syncFurthest':
@@ -612,10 +612,7 @@ export function collectBackupPreferences(
   const resolvedShelf = normalizePortableShelf(readAppValue('libraryShelf'));
   const app: BackupAppPreferences = {
     uiTheme: normalizePortableAppPreference('uiTheme', readAppValue('uiTheme'), resolvedShelf),
-    uiMode:
-      readAppValue('uiMode') === 'light' || readAppValue('uiMode') === 'dark'
-        ? (readAppValue('uiMode') as 'light' | 'dark')
-        : DEFAULT_MODE,
+    uiMode: normalizePortableAppPreference('uiMode', readAppValue('uiMode'), resolvedShelf),
     locale: normalizePortableAppPreference('locale', readAppValue('locale'), resolvedShelf),
     syncFurthest: normalizePortableAppPreference(
       'syncFurthest',

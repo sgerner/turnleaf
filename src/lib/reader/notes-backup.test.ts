@@ -1501,12 +1501,13 @@ describe('reading notes backup', () => {
       keepAwake: true,
       volumeButtons: true,
       invertHardwareButtons: true,
+      tapZones: 'disabled',
     };
 
     const rawPrefs = new Map<string, string>([
       [APPEARANCE_PREFERENCE_KEY, serializeAppearance(customAppearance)],
       ['uiTheme', 'catppuccin'],
-      ['uiMode', 'light'],
+      ['uiMode', 'system'],
       ['locale', 'ja'],
       ['syncFurthest', 'false'],
       ['libraryShelf', 'reading-list:42'],
@@ -1532,7 +1533,7 @@ describe('reading notes backup', () => {
     expect(Object.keys(collected.app!).sort()).toEqual([...PORTABLE_APP_PREFERENCE_KEYS].sort());
     expect(collected.app).toEqual({
       uiTheme: 'catppuccin',
-      uiMode: 'light',
+      uiMode: 'system',
       locale: 'ja',
       syncFurthest: 'false',
       libraryShelf: 'reading-list:42',
@@ -1563,8 +1564,9 @@ describe('reading notes backup', () => {
     expect(parsed.preferences).toEqual(collected);
 
     const updates = buildPortablePreferencesUpdates(parsed.preferences);
-    expect(updates.get(APPEARANCE_PREFERENCE_KEY)).toBe(serializeAppearance(customAppearance));
+    expect(JSON.parse(updates.get(APPEARANCE_PREFERENCE_KEY) ?? 'null')).toEqual(customAppearance);
     expect(updates.get('uiTheme')).toBe('catppuccin');
+    expect(updates.get('uiMode')).toBe('system');
     expect(updates.get('uiLocale')).toBe('ja');
     expect(updates.get('libraryShelf')).toBe('reading-list:42');
     expect(updates.get('librarySort')).toBe('sequence');
