@@ -139,6 +139,8 @@
     'librarySort',
     'libraryAuthor',
     'librarySeries',
+    'libraryGenre',
+    'libraryTag',
     'libraryView',
     'libraryDownloadedOnly',
     'libraryReadingStatus',
