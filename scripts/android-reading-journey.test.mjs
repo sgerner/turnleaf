@@ -25,11 +25,13 @@ import {
   chapterLinkClick,
   chapterPosition,
   continueReadingNextVolume,
+  createExternalPickerReturnCheck,
   createJourneyChapterArchive,
   createJourneyEpub,
   excursionControlsVisible,
   followChapterLinkExcursion,
   installCspMonitor,
+  isAppWindowFocused,
   isExternalPickerFocused,
   isLaterChapterPosition,
   isSameChapterPosition,
@@ -1508,12 +1510,187 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     ).toBe(true);
     expect(
       isExternalPickerFocused(
+        [
+          '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+          '  mFocusedApp=ActivityRecord{789 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity t12}',
+        ].join('\n'),
+        pkg,
+      ),
+    ).toBe(true);
+    expect(
+      isExternalPickerFocused(
+        [
+          '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+          '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+        ].join('\n'),
+        pkg,
+      ),
+    ).toBe(false);
+    expect(
+      isExternalPickerFocused(
         '  mCurrentFocus=Window{456 u0 app.turnleaf.reader/app.turnleaf.reader.MainActivity}',
         pkg,
       ),
     ).toBe(false);
     expect(isExternalPickerFocused('  mCurrentFocus=null', pkg)).toBe(false);
     expect(isExternalPickerFocused('', pkg)).toBe(false);
+
+    expect(
+      isAppWindowFocused(
+        [
+          '  mCurrentFocus=Window{456 u0 app.turnleaf.reader/app.turnleaf.reader.MainActivity}',
+          '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+        ].join('\n'),
+        pkg,
+      ),
+    ).toBe(true);
+    expect(
+      isAppWindowFocused(
+        [
+          '  mCurrentFocus=null',
+          '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+        ].join('\n'),
+        pkg,
+      ),
+    ).toBe(false);
+    expect(
+      isAppWindowFocused(
+        [
+          '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+          '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+        ].join('\n'),
+        pkg,
+      ),
+    ).toBe(false);
+  });
+
+  it('avoids stray KEYCODE_BACK presses that close Settings during SAF export cancel transitions', async () => {
+    const pkg = 'app.turnleaf.reader';
+    const pickerFocused = [
+      '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+      '  mFocusedApp=ActivityRecord{789 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity t12}',
+    ].join('\n');
+    const returningStaleFocus = [
+      '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+      '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+    ].join('\n');
+    const returningNullFocus = [
+      '  mCurrentFocus=null',
+      '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+    ].join('\n');
+    const appFocused = [
+      '  mCurrentFocus=Window{456 u0 app.turnleaf.reader/app.turnleaf.reader.MainActivity}',
+      '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+    ].join('\n');
+
+    let clock = 0;
+    let backPresses = 0;
+    let settingsOpen = true;
+    let restoreUnlocked = false;
+    const focusFrames = [
+      pickerFocused,
+      pickerFocused,
+      pickerFocused,
+      returningStaleFocus,
+      returningNullFocus,
+      appFocused,
+      appFocused,
+    ];
+    let frameIndex = 0;
+
+    const check = createExternalPickerReturnCheck({
+      packageName: pkg,
+      readPid: async () => '1234',
+      readFocusedWindow: async () => focusFrames[Math.min(frameIndex++, focusFrames.length - 1)],
+      sendBack: async () => {
+        backPresses += 1;
+        // Simulate a stray second back arriving in MainActivity closing Settings.
+        if (backPresses > 1) settingsOpen = false;
+      },
+      isReady: async () => {
+        if (!settingsOpen) return false;
+        if (!restoreUnlocked) {
+          restoreUnlocked = true;
+          return false;
+        }
+        return true;
+      },
+      backCooldownMs: 1_500,
+      now: () => clock,
+    });
+
+    // t=0: sends first KEYCODE_BACK to dismiss SAF export picker.
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    // t=500, 1000: picker still animating out; cooldown prevents a stray second KEYCODE_BACK.
+    clock = 500;
+    expect(await check()).toBe(false);
+    clock = 1_000;
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    // t=1500: mFocusedApp already returned to Turnleaf while mCurrentFocus lags; must NOT send back.
+    clock = 1_500;
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    // t=1750: mCurrentFocus=null mid-transition; waits without evaluating Settings yet.
+    clock = 1_750;
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    // t=2000: MainActivity focused, notesBackupBusy still clearing on first tick.
+    clock = 2_000;
+    expect(await check()).toBe(false);
+
+    // t=2250: Settings still open and Restore JSON backup re-enabled.
+    clock = 2_250;
+    expect(await check()).toBe(true);
+    expect(backPresses).toBe(1);
+    expect(settingsOpen).toBe(true);
+  });
+
+  it('retries KEYCODE_BACK after cooldown when first back only dismisses the SAF keyboard', async () => {
+    const pkg = 'app.turnleaf.reader';
+    const pickerFocused = [
+      '  mCurrentFocus=Window{123 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity}',
+      '  mFocusedApp=ActivityRecord{789 u0 com.google.android.documentsui/com.android.documentsui.picker.PickActivity t12}',
+    ].join('\n');
+    const appFocused = [
+      '  mCurrentFocus=Window{456 u0 app.turnleaf.reader/app.turnleaf.reader.MainActivity}',
+      '  mFocusedApp=ActivityRecord{789 u0 app.turnleaf.reader/.MainActivity t12}',
+    ].join('\n');
+
+    let clock = 0;
+    let backPresses = 0;
+
+    const check = createExternalPickerReturnCheck({
+      packageName: pkg,
+      readPid: async () => '1234',
+      readFocusedWindow: async () => (backPresses >= 2 ? appFocused : pickerFocused),
+      sendBack: async () => {
+        backPresses += 1;
+      },
+      isReady: async () => true,
+      backCooldownMs: 1_500,
+      now: () => clock,
+    });
+
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    clock = 1_000;
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(1);
+
+    clock = 1_500;
+    expect(await check()).toBe(false);
+    expect(backPresses).toBe(2);
+
+    clock = 1_750;
+    expect(await check()).toBe(true);
+    expect(backPresses).toBe(2);
   });
 
   it('rejects chapters where h1 loses TurnleafSample font-family and passes when publisher h1 font-family is preserved alongside prose overrides', async () => {

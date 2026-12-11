@@ -84,18 +84,6 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     if (!state.libraryConfirmBusy) actions.cancelLibraryConfirm?.();
     return true;
   }
-  if (state.hasConflict) {
-    if (!state.acceptingRemoteProgress) actions.closeConflict();
-    return true;
-  }
-  if (state.hasActionMenu) {
-    if (!state.actionMenuBusy) actions.closeMenu();
-    return true;
-  }
-  if (state.hasOpenReader) {
-    actions.closeReader();
-    return true;
-  }
   if (state.settingsVisible && state.editingServerAddress) {
     if (!state.savingServerAddress) actions.cancelServerAddressEdit?.();
     return true;
@@ -108,6 +96,18 @@ export function handleLibraryBack(state: LibraryBackState, actions: LibraryBackA
     if (!state.savingServerAddress && !state.settingsBusy && !state.retryingCredentialCleanup) {
       actions.closeSettings();
     }
+    return true;
+  }
+  if (state.hasConflict) {
+    if (!state.acceptingRemoteProgress) actions.closeConflict();
+    return true;
+  }
+  if (state.hasActionMenu) {
+    if (!state.actionMenuBusy) actions.closeMenu();
+    return true;
+  }
+  if (state.hasOpenReader) {
+    actions.closeReader();
     return true;
   }
   if (state.retryingCredentialCleanup) {
