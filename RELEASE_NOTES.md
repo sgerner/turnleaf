@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: gate sync on backup restore and clear stale conflicts
+
 - test(android): extend reading journey fixtures for CBZ, conflicts, and RTL/vertical-rl
 
 - feat: add v5 JSON backup preferences and preserve preferences in local recovery

@@ -184,6 +184,142 @@ describe('restored-transfer coordinator', () => {
       received.push(event);
     });
     expect(received).toHaveLength(0);
+    await unsubscribe.drained;
     unsubscribe();
+  });
+
+  it('awaits async subscribers via drained in order and stops if unsubscribed mid-drain', async () => {
+    const stop = startRestoredTransferListener();
+    await vi.waitFor(() => {
+      expect(appMocks.listeners.size).toBe(1);
+    });
+
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'importJsonDocument',
+        success: true,
+        data: { imported: true, content: '{"books":[]}', fileName: 'first.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'second.json' },
+      });
+    }
+
+    let resolveFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const order: string[] = [];
+    let drainedSettled = false;
+
+    const subscription = subscribeRestoredTransfer(async (event) => {
+      order.push(`start:${event.methodName}`);
+      if (event.methodName === 'importJsonDocument') {
+        await firstGate;
+      }
+      order.push(`end:${event.methodName}`);
+    });
+    void subscription.drained.then(() => {
+      drainedSettled = true;
+    });
+
+    await Promise.resolve();
+    expect(order).toEqual(['start:importJsonDocument']);
+    expect(drainedSettled).toBe(false);
+
+    resolveFirst();
+    await subscription.drained;
+    expect(drainedSettled).toBe(true);
+    expect(order).toEqual([
+      'start:importJsonDocument',
+      'end:importJsonDocument',
+      'start:exportDocument',
+      'end:exportDocument',
+    ]);
+    subscription();
+
+    // Unsubscribing while the first buffered event is still pending skips remaining events.
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'importJsonDocument',
+        success: true,
+        data: { imported: true, content: '{"books":[]}', fileName: 'one.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportText',
+        success: true,
+        data: { exported: true, fileName: 'two.txt' },
+      });
+    }
+
+    let resolveCancelGate!: () => void;
+    const cancelGate = new Promise<void>((resolve) => {
+      resolveCancelGate = resolve;
+    });
+    const receivedAfterCancel: string[] = [];
+    const secondSub = subscribeRestoredTransfer(async (event) => {
+      receivedAfterCancel.push(event.methodName);
+      if (event.methodName === 'importJsonDocument') {
+        await cancelGate;
+      }
+    });
+    secondSub();
+    resolveCancelGate();
+    await secondSub.drained;
+    expect(receivedAfterCancel).toEqual(['importJsonDocument']);
+
+    stop();
+  });
+
+  it('always resolves drained and continues draining when a buffered subscriber throws or rejects', async () => {
+    const stop = startRestoredTransferListener();
+    await vi.waitFor(() => {
+      expect(appMocks.listeners.size).toBe(1);
+    });
+
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'importJsonDocument',
+        success: true,
+        data: { imported: true, content: '{"books":[]}', fileName: 'sync-throw.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'async-reject.json' },
+      });
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportText',
+        success: true,
+        data: { exported: true, fileName: 'after-errors.txt' },
+      });
+    }
+
+    const visited: string[] = [];
+    const subscription = subscribeRestoredTransfer((event) => {
+      visited.push(event.methodName);
+      if (event.methodName === 'importJsonDocument') {
+        throw new Error('sync boom');
+      }
+      if (event.methodName === 'exportDocument') {
+        return Promise.reject(new Error('async boom'));
+      }
+      return undefined;
+    });
+
+    await expect(subscription.drained).resolves.toBeUndefined();
+    expect(visited).toEqual(['importJsonDocument', 'exportDocument', 'exportText']);
+
+    subscription();
+    stop();
   });
 });

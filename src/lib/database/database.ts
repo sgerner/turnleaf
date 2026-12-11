@@ -10559,7 +10559,7 @@ interface NativeNotesBackupPlan<TResult> {
   updates: Map<string, string>;
   extraTasks?: NativeStatementUnit[];
   result: TResult;
-  afterCommit?: () => void;
+  afterCommit?: () => void | Promise<void>;
 }
 
 interface NativeNotesBackupRestoreHooks<TResult, TContext> {
@@ -10639,7 +10639,7 @@ async function restoreReadingNotesBackupNative<TResult, TContext = undefined>(
     if (!plan || !isEpochActive()) return abortedResult;
     const { updates, extraTasks = [], result, afterCommit } = plan;
     if (updates.size === 0 && extraTasks.length === 0) {
-      afterCommit?.();
+      await afterCommit?.();
       return result;
     }
 
@@ -10687,7 +10687,7 @@ async function restoreReadingNotesBackupNative<TResult, TContext = undefined>(
       }
     }
     mirrorBootThemePreferences(updates);
-    afterCommit?.();
+    await afterCommit?.();
     return result;
   });
 }
@@ -10827,10 +10827,12 @@ export async function restoreReadingNotesBackupForCatalog(
   const bookIdPrefix = `${serverId}:`;
   const providedCatalogBooks =
     options?.catalogBooks && options.catalogBooks.length > 0 ? options.catalogBooks : null;
+  const syncEpoch = getSyncStorageEpoch(serverId);
   if (!Capacitor.isNativePlatform()) {
     let outcome: RestoreReadingNotesBackupResult = emptyResult;
     let activeSession = false;
     let matchedBookIds: string[] = [];
+    let committedRestoredPositionBookIds: string[] = [];
     let nextTheme: string | undefined;
     let nextMode: string | undefined;
     const hasSplitBooksStorage =
@@ -10913,6 +10915,7 @@ export async function restoreReadingNotesBackupForCatalog(
       if (!readingChanged && !stagedChanged) {
         return { readingChanged: false, stagedChanged: false };
       }
+      committedRestoredPositionBookIds = [...restoredPositionBookIds];
       for (const [key, value] of result.updates) state.preferences[key] = value;
       nextTheme = state.preferences.uiTheme;
       nextMode = state.preferences.uiMode;
@@ -10970,6 +10973,12 @@ export async function restoreReadingNotesBackupForCatalog(
       });
     }
     if (!activeSession || !shouldCommit()) return emptyResult;
+    if (committedRestoredPositionBookIds.length > 0) {
+      await rekeyUnconfirmedUploads(serverId, new Map(), {
+        deleteBookIds: committedRestoredPositionBookIds,
+        expectedEpoch: syncEpoch,
+      });
+    }
     if (hasPortableUpdates) {
       mirrorBootThemePreferences(portableUpdates, { theme: nextTheme, mode: nextMode });
     }
@@ -11185,7 +11194,13 @@ export async function restoreReadingNotesBackupForCatalog(
           [...counts.restoredBooks, ...stagedOutcome.restoredBooks],
           hasPortableUpdates,
         ),
-        afterCommit: () => {
+        afterCommit: async () => {
+          if (restoredPositionBookIds.size > 0) {
+            await rekeyUnconfirmedUploads(serverId, new Map(), {
+              deleteBookIds: restoredPositionBookIds,
+              expectedEpoch: syncEpoch,
+            });
+          }
           if (counts.matchedBookIds.length > 0) {
             options?.onMatchedBookIds?.(counts.matchedBookIds);
           }
