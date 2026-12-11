@@ -2971,17 +2971,16 @@ async function run() {
     }
 
     // Phase 1: Download and open the renamed revised chapter from the library UI after manual refresh.
-    const toggleHideCompleted = (targetPressed) => `(() => {
-      const button = Array.from(document.querySelectorAll('button[data-pressed-indicator]')).find(
-        (candidate) => candidate.textContent?.includes('Hide'),
-      );
-      if (!button || button.disabled) return false;
-      if (button.getAttribute('aria-pressed') === ${JSON.stringify(String(targetPressed))}) return true;
-      button.click();
+    const setReadingStatusFilter = (targetStatus) => `(() => {
+      const select = document.querySelector('[data-reading-status-filter]');
+      if (!select || select.disabled) return false;
+      if (select.value === ${JSON.stringify(targetStatus)}) return true;
+      select.value = ${JSON.stringify(targetStatus)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
       return false;
     })()`;
-    await waitFor('disable Hide completed filter to reveal revised chapter card', () =>
-      web.evaluate(toggleHideCompleted(false)),
+    await waitFor('set reading status filter to all to reveal revised chapter card', () =>
+      web.evaluate(setReadingStatusFilter('all')),
     );
     const downloadsBeforeRevised = fixture.downloads;
     await waitFor('open renamed revised chapter from library UI', () =>
@@ -2999,8 +2998,9 @@ async function run() {
       await web.evaluate(click('[aria-label="Show reading controls"]'));
       return false;
     });
-    await waitFor('re-enable Hide completed filter after revised chapter check', () =>
-      web.evaluate(toggleHideCompleted(true)),
+    await waitFor(
+      'restore reading status filter to not-completed after revised chapter check',
+      () => web.evaluate(setReadingStatusFilter('not-completed')),
     );
 
     // Phase 2: Enable mixedFormatSeries, download a .cbz-packaged chapter, open the extracted EPUB,

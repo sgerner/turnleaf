@@ -4728,3 +4728,153 @@ it('persists browser sync_queue conflict holds across progress writes, completio
   expect((await getSyncStatus(testServer.id)).conflictCount).toBe(0);
   expect((await getPendingSync(testServer.id))[0]?.conflictHold).toBeUndefined();
 });
+
+it('stages position-only and note-plus-position backup entries in browser storage and promotes them across progressive batches + final sweep when all server IDs change', async () => {
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: new MemoryStorage(),
+  });
+  const { parseReadingNotesBackup, serializeReadingNotesBackup } =
+    await import('../reader/notes-backup');
+  const { getStagedReadingNotes, restoreReadingNotesBackupForCatalog } = await import('./database');
+
+  await saveServer(testServer);
+  const serverId = testServer.id;
+
+  const backup = parseReadingNotesBackup(
+    serializeReadingNotesBackup(
+      [
+        {
+          bookId: `${serverId}:10:100:1000`,
+          title: 'Foundation',
+          author: 'Isaac Asimov',
+          series: 'Foundation',
+          chapterKey: 'number:1',
+          fileName: 'foundation.epub',
+          readingState: {
+            cfi: 'epubcfi(/6/6!/4/12/1:0)',
+            xpath: '/body/p[12]',
+            percentage: 0.44,
+            chapterLabel: 'The Psychohistorians',
+            localUpdatedAt: '2026-11-15T10:00:00.000Z',
+          },
+          bookmarks: [],
+          annotations: [],
+        },
+        {
+          bookId: `${serverId}:20:200:2000`,
+          title: 'Neuromancer',
+          author: 'William Gibson',
+          series: 'Sprawl',
+          chapterKey: 'number:1',
+          fileName: 'neuromancer.epub',
+          readingState: {
+            cfi: 'epubcfi(/6/8!/4/16/1:0)',
+            xpath: '/body/p[16]',
+            percentage: 0.71,
+            chapterLabel: 'Chiba City Blues',
+            localUpdatedAt: '2026-11-16T10:00:00.000Z',
+          },
+          bookmarks: [
+            {
+              id: 'bm-neuro-1',
+              cfi: 'epubcfi(/6/8!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.15,
+              label: 'Sky color of TV',
+              savedAt: '2026-11-14T08:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      'c'.repeat(64),
+    ),
+  );
+
+  const restoreOutcome = await restoreReadingNotesBackupForCatalog(backup, serverId, () => true, {
+    stageUnmatchedBooks: true,
+    includeSummary: true,
+  });
+  expect(restoreOutcome.matchedBookCount).toBe(0);
+  expect(restoreOutcome.stagedBookCount).toBe(2);
+  expect(restoreOutcome.skippedBookCount).toBe(0);
+  expect(restoreOutcome.restoredPositionCount).toBe(2);
+  expect(await getStagedReadingNotes(serverId)).toHaveLength(2);
+
+  const rebuiltFoundation: BookRecord = {
+    ...existingBook,
+    id: `${serverId}:801:8101:8901`,
+    serverId,
+    seriesId: 801,
+    volumeId: 810,
+    chapterId: 8101,
+    fileId: 8901,
+    title: 'Foundation',
+    author: 'Isaac Asimov',
+    series: 'Foundation',
+    chapterKey: 'number:1',
+    fileName: 'foundation.epub',
+  };
+  const rebuiltNeuromancer: BookRecord = {
+    ...existingBook,
+    id: `${serverId}:802:8102:8902`,
+    serverId,
+    seriesId: 802,
+    volumeId: 820,
+    chapterId: 8102,
+    fileId: 8902,
+    title: 'Neuromancer',
+    author: 'William Gibson',
+    series: 'Sprawl',
+    chapterKey: 'number:1',
+    fileName: 'neuromancer.epub',
+  };
+
+  // Progressive batches with preserveMissing: true insert both books before final sweep
+  await reconcileBooks(serverId, [rebuiltFoundation], { preserveMissing: true });
+  await reconcileBooks(serverId, [rebuiltNeuromancer], { preserveMissing: true });
+  expect(await getStagedReadingNotes(serverId)).toHaveLength(2);
+
+  // Seed an older local reading state + syncQueue item on rebuiltFoundation
+  await saveLocalProgress(
+    rebuiltFoundation,
+    'epubcfi(/6/2!/4/1)',
+    '/body/p[1]',
+    0.02,
+    1,
+    'Opening',
+  );
+  // Force localUpdatedAt to be older than staged timestamp
+  const rawReading = JSON.parse(
+    window.localStorage.getItem(BROWSER_READING_STATE_STORAGE_KEY) ?? '{}',
+  );
+  rawReading.readingState[rebuiltFoundation.id].localUpdatedAt = '2026-11-01T00:00:00.000Z';
+  window.localStorage.setItem(BROWSER_READING_STATE_STORAGE_KEY, JSON.stringify(rawReading));
+  expect(await getPendingSync(serverId)).toHaveLength(1);
+
+  // Final sweep with preserveMissing: false promotes both staged rows and clears stale syncQueue
+  await reconcileBooks(serverId, [rebuiltFoundation, rebuiltNeuromancer], {
+    preserveMissing: false,
+  });
+  expect(await getStagedReadingNotes(serverId)).toEqual([]);
+  expect(await getPendingSync(serverId)).toEqual([]);
+  expect(await getReadingState(rebuiltFoundation.id)).toMatchObject({
+    cfi: 'epubcfi(/6/6!/4/12/1:0)',
+    percentage: 0.44,
+    chapterLabel: 'The Psychohistorians',
+    localUpdatedAt: '2026-11-15T10:00:00.000Z',
+    pendingSync: false,
+  });
+  expect(await getReadingState(rebuiltNeuromancer.id)).toMatchObject({
+    cfi: 'epubcfi(/6/8!/4/16/1:0)',
+    percentage: 0.71,
+    chapterLabel: 'Chiba City Blues',
+    localUpdatedAt: '2026-11-16T10:00:00.000Z',
+    pendingSync: false,
+  });
+  const prefs = await getPreferences([`readerBookmarks:${rebuiltNeuromancer.id}`]);
+  expect(JSON.parse(prefs.get(`readerBookmarks:${rebuiltNeuromancer.id}`) ?? '[]')).toEqual([
+    expect.objectContaining({ id: 'bm-neuro-1', label: 'Sky color of TV' }),
+  ]);
+});

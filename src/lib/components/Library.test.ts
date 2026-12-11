@@ -1522,13 +1522,11 @@ describe('Library reading progress helpers and reconciliation flows', () => {
   }
 
   function toggleHideCompletedFilter(): void {
-    const group = target.querySelector('[role="group"][aria-label="Library filters"]');
-    const button = [...(group?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find((item) =>
-      item.textContent?.includes('Hide completed'),
-    );
-    expect(button).toBeDefined();
+    const select = target.querySelector<HTMLSelectElement>('#library-reading-status-filter');
+    expect(select).not.toBeNull();
+    select!.value = select!.value === 'all' ? 'not-completed' : 'all';
     flushSync(() => {
-      button!.click();
+      select!.dispatchEvent(new Event('change', { bubbles: true }));
     });
   }
 
