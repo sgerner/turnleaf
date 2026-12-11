@@ -1,7 +1,7 @@
 export const BOOKMARKS_PREFERENCE_PREFIX = 'readerBookmarks:';
 export const ANNOTATIONS_PREFERENCE_PREFIX = 'readerAnnotations:';
 export const NOTE_META_PREFERENCE_PREFIX = 'readerNoteMeta:';
-export const NOTES_BACKUP_VERSION = 4;
+export const NOTES_BACKUP_VERSION = 5;
 
 export const READING_NOTE_PREFERENCE_PREFIXES = [
   BOOKMARKS_PREFERENCE_PREFIX,
