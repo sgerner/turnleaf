@@ -2155,7 +2155,35 @@ it('detects when EPUB chapters need SeriesMetadataDto and applies series fallbac
     ],
   };
 
-  expect(seriesDetailNeedsMetadata(completeDetail)).toBe(false);
+  expect(seriesDetailNeedsMetadata(completeDetail)).toBe(true);
+  expect(
+    seriesDetailNeedsMetadata({
+      chapters: [],
+      specials: [],
+      storylineChapters: [],
+      volumes: [
+        {
+          id: 20,
+          number: 1,
+          minNumber: 1,
+          chapters: [
+            {
+              id: 201,
+              volumeId: 20,
+              format: 1,
+              files: [{ id: 2001, format: 1, extension: '.cbz', bytes: 4096 }],
+              writers: [],
+              title: 'Archive Issue',
+              titleName: 'Archive Issue',
+              summary: '',
+              pages: 24,
+              lastReadingProgressUtc: null,
+            },
+          ],
+        },
+      ],
+    }),
+  ).toBe(false);
   expect(
     seriesDetailNeedsMetadata({
       chapters: [],
@@ -2242,6 +2270,8 @@ it('detects when EPUB chapters need SeriesMetadataDto and applies series fallbac
       { name: 'Le Guin, Ursula K.' },
       { name: 'Margaret Atwood' },
     ],
+    genres: ['Fantasy', 'Coming of Age'],
+    tags: ['Archipelago', 'Magic'],
   };
 
   const mapped = mapSeriesToBooks('primary', series, mixedDetail, seriesMetadata);
@@ -2252,9 +2282,22 @@ it('detects when EPUB chapters need SeriesMetadataDto and applies series fallbac
     id: 'primary:42:101',
     author: 'Le Guin, Ursula K., Margaret Atwood',
     writers: ['Le Guin, Ursula K.', 'Margaret Atwood'],
+    genres: ['Fantasy', 'Coming of Age'],
+    tags: ['Archipelago', 'Magic'],
+    taxonomySynced: true,
     descriptionHtml: '<p>Series-wide curated Earthsea synopsis.</p>',
   });
   expect(writersOfBook(mapped[0]!)).toEqual(['Le Guin, Ursula K.', 'Margaret Atwood']);
+
+  // OPF-complete series also receives genres, tags, and taxonomySynced without overwriting chapter fields
+  const mappedComplete = mapSeriesToBooks('primary', series, completeDetail, seriesMetadata);
+  expect(mappedComplete[0]).toMatchObject({
+    author: 'Ursula K. Le Guin',
+    descriptionHtml: '<p>Chapter OPF summary.</p>',
+    genres: ['Fantasy', 'Coming of Age'],
+    tags: ['Archipelago', 'Magic'],
+    taxonomySynced: true,
+  });
 
   // Volume 2 keeps chapter writers and inherits series summary
   expect(mapped[1]).toMatchObject({

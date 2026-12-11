@@ -4,6 +4,9 @@
 
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
+- feat(library): persist genres and tags in SQLite with incremental backfill and filter panel
+- test(library): raise timeout for 10,000-book progressive sync test
+- feat(database): add schema v20 staged reading state and separate staged claims
 
 ## 0.11.0
 
