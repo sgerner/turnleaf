@@ -318,7 +318,12 @@ const harness = vi.hoisted(() => {
     resize: vi.fn(),
     flow: vi.fn(),
     spread: vi.fn(),
-    destroy: vi.fn(),
+    destroy: vi.fn(() => {
+      for (const contents of activeContents) {
+        contents.destroy();
+      }
+      activeContents = [];
+    }),
   };
 
   const spineContentHook = createMockSpineContentHook();
