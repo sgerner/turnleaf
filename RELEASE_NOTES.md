@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Use Contents to reach the Android layout test passage
 - test(android): extend reading journey fixtures for CBZ, conflicts, and RTL/vertical-rl
+- docs: align Android validation docs and PR template with CI
+- refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
