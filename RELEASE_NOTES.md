@@ -5,6 +5,9 @@
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 
+- feat: expand multi-conflict banner and add card review actions
+- perf(reader): use indexed attribute buckets and baseline font cache for excluded publisher fonts
+
 - feat(library): persist genres and tags in SQLite with incremental backfill and filter panel
 
 - test(library): raise timeout for 10,000-book progressive sync test
