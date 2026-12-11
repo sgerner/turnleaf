@@ -15,7 +15,9 @@ import {
 } from '../src/lib/kavita/mapper';
 import { normalizeSeriesDetail, normalizeSeriesPage } from '../src/lib/kavita/normalization';
 import { resolveContinueReading } from '../src/lib/library/continue-reading';
+import { NOTES_BACKUP_VERSION } from '../src/lib/reader/note-meta';
 import {
+  EXPECTED_BACKUP_VERSION,
   assertLaunchMode,
   attachNetworkMonitor,
   chapterIsolated,
@@ -1743,5 +1745,9 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     } finally {
       window.close();
     }
+  });
+
+  it('matches NOTES_BACKUP_VERSION in the Android journey backup round-trip check', () => {
+    expect(EXPECTED_BACKUP_VERSION).toBe(NOTES_BACKUP_VERSION);
   });
 });

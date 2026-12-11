@@ -16,7 +16,9 @@ import {
   type Appearance,
   type ReaderColumns,
   type ReaderFlow,
+  type ReaderTapZones,
   type ReadingMode,
+  type ResolvedReadingMode,
 } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -271,8 +273,16 @@ export function resolveReaderTapZone(
   xRatio: number,
   yRatio: number,
   direction: ReaderReadingDirection = 'ltr',
+  tapZones: ReaderTapZones = 'right-handed',
 ): ReaderTapZone {
-  const inlineRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
+  if (tapZones === 'disabled') return 'center';
+  if (tapZones === 'top-bottom') {
+    if (yRatio < 0.3) return 'previous';
+    if (yRatio <= 0.7) return 'center';
+    return 'next';
+  }
+  const baseRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
+  const inlineRatio = tapZones === 'left-handed' ? 1 - baseRatio : baseRatio;
   if (inlineRatio < 0.25) return 'previous';
   if (inlineRatio <= 0.58 && yRatio <= 0.65) return 'center';
   return 'next';
@@ -8433,7 +8443,12 @@ export class ReaderSession {
       if (bounds.width <= 0) return;
       const xRatio = (clientX - bounds.left) / bounds.width;
       const yRatio = bounds.height > 0 ? (clientY - bounds.top) / bounds.height : 0;
-      const zone = resolveReaderTapZone(xRatio, yRatio, this.readingDirection(contents));
+      const zone = resolveReaderTapZone(
+        xRatio,
+        yRatio,
+        this.readingDirection(contents),
+        this.appearance?.tapZones ?? defaultAppearance.tapZones,
+      );
       if (zone !== 'center') this.illustrationGeneration += 1;
       onTap(zone);
     };
@@ -20258,18 +20273,26 @@ export class ReaderSession {
   }
 
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
+    const resolvedMode: ResolvedReadingMode =
+      mode === 'light' || mode === 'dark'
+        ? mode
+        : typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: light)').matches
+          ? 'light'
+          : 'dark';
     const root = document.documentElement;
     const theme = root.dataset.theme ?? '';
-    const cacheKey = `${mode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
+    const cacheKey = `${resolvedMode}\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
     const cached = this.paletteCache.get(cacheKey);
     if (cached) return cached;
     const computed = getComputedStyle(root);
     const readToken = (token: string) => computed.getPropertyValue(token);
-    const resolved = resolveReaderPalette(mode, readToken, {
+    const resolved = resolveReaderPalette(resolvedMode, readToken, {
       eink: theme === 'eink',
     });
     this.paletteCache.set(cacheKey, resolved);
-    if (mode === 'dark') {
+    if (resolvedMode === 'dark') {
       const lightKey = `light\0${theme}\0${root.dataset.mode ?? ''}\0${root.getAttribute('style') ?? ''}`;
       if (!this.paletteCache.has(lightKey)) {
         this.paletteCache.set(
