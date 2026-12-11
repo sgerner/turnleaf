@@ -117,13 +117,13 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
         if (existing) {
           existing.title = String(values[6]);
           existing.author = (values[7] as string | null) ?? null;
-          existing.series = (values[9] as string | null) ?? null;
-          existing.descriptionHtml = (values[10] as string | null) ?? null;
-          existing.format = String(values[11]);
-          existing.pages = Number(values[16]);
-          existing.pagesRead = Number(values[17]);
-          existing.createdAt = String(values[18]);
-          existing.lastReadAt = (values[19] as string | null) ?? null;
+          existing.series = (values[12] as string | null) ?? null;
+          existing.descriptionHtml = (values[13] as string | null) ?? null;
+          existing.format = String(values[14]);
+          existing.pages = Number(values[19]);
+          existing.pagesRead = Number(values[20]);
+          existing.createdAt = String(values[21]);
+          existing.lastReadAt = (values[22] as string | null) ?? null;
           return;
         }
         rows.push({
@@ -135,16 +135,16 @@ function createDatabase(initialRows: BookRecord[], failAt?: number) {
           chapterId: Number(values[5]),
           title: String(values[6]),
           author: (values[7] as string | null) ?? null,
-          series: (values[9] as string | null) ?? null,
-          descriptionHtml: (values[10] as string | null) ?? null,
-          format: String(values[11]),
-          pages: Number(values[16]),
-          pagesRead: Number(values[17]),
-          createdAt: String(values[18]),
-          lastReadAt: (values[19] as string | null) ?? null,
-          downloadPath: (values[13] as string | null) ?? null,
-          downloadStatus: String(values[14]),
-          fileSize: (values[15] as number | null) ?? null,
+          series: (values[12] as string | null) ?? null,
+          descriptionHtml: (values[13] as string | null) ?? null,
+          format: String(values[14]),
+          pages: Number(values[19]),
+          pagesRead: Number(values[20]),
+          createdAt: String(values[21]),
+          lastReadAt: (values[22] as string | null) ?? null,
+          downloadPath: (values[16] as string | null) ?? null,
+          downloadStatus: String(values[17]),
+          fileSize: (values[18] as number | null) ?? null,
         });
       });
     } catch (error) {
