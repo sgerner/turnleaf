@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Capacitor } from '@capacitor/core';
 import * as databaseModule from './database';
 import {
   BROWSER_BOOKS_STORAGE_KEY,
@@ -23,6 +24,7 @@ import {
   saveServerLibraries,
   saveServerShelves,
   saveWantToReadShelf,
+  updateWantToReadSeries,
   writersOfBook,
 } from './shelves';
 
@@ -547,5 +549,67 @@ describe('offline shelf and co-author persistence', () => {
     expect(partialFallback.snapshot.readingLists).toEqual(countUpdated.snapshot.readingLists);
     expect(partialFallback.snapshot.collections).toEqual(countUpdated.snapshot.collections);
     expect(await getServerShelves(server.id)).toEqual(partialFallback.snapshot);
+  });
+
+  it('updateWantToReadSeries mutates only the want-to-read shelf in browser storage and SQLite', async () => {
+    const seeded = await saveServerShelves(
+      server.id,
+      {
+        libraries: [{ id: 1, name: 'Fiction', type: 2 }],
+        wantToReadSeriesIds: [10],
+        readingLists: [
+          {
+            id: 5,
+            title: 'Starter',
+            promoted: false,
+            items: [{ order: 0, seriesId: 10, chapterId: 100 }],
+          },
+        ],
+        collections: [{ id: 8, title: 'Classics', promoted: true, seriesIds: [10] }],
+      },
+      emptyServerShelves(),
+    );
+
+    const added = await updateWantToReadSeries(server.id, 20, true, seeded.snapshot);
+    expect(added.changed).toBe(true);
+    expect(added.snapshot.wantToReadSynced).toBe(true);
+    expect(added.snapshot.wantToReadSeriesIds).toEqual([10, 20]);
+    expect(added.snapshot.libraries).toEqual(seeded.snapshot.libraries);
+    expect(added.snapshot.readingLists).toEqual(seeded.snapshot.readingLists);
+    expect(added.snapshot.collections).toEqual(seeded.snapshot.collections);
+    expect(await getServerShelves(server.id)).toEqual(added.snapshot);
+
+    // Duplicate add is a no-op with zero browser writes
+    const updateBrowserSpy = vi.spyOn(databaseModule, 'updateBrowserShelfData');
+    const dupAdd = await updateWantToReadSeries(server.id, 20, true, added.snapshot);
+    expect(dupAdd.changed).toBe(false);
+    expect(updateBrowserSpy).not.toHaveBeenCalled();
+
+    // Remove without passing previousSnapshot loads current snapshot and preserves other shelves
+    const removed = await updateWantToReadSeries(server.id, 10, false, null);
+    expect(removed.changed).toBe(true);
+    expect(removed.snapshot.wantToReadSeriesIds).toEqual([20]);
+    expect(removed.snapshot.libraries).toEqual(seeded.snapshot.libraries);
+    expect(removed.snapshot.readingLists).toEqual(seeded.snapshot.readingLists);
+    expect(removed.snapshot.collections).toEqual(seeded.snapshot.collections);
+    expect(await getServerShelves(server.id)).toEqual(removed.snapshot);
+
+    // Native SQLite path writes only the want-to-read shelf kind, never touching libraries/lists/collections
+    vi.spyOn(Capacitor, 'isNativePlatform').mockReturnValue(true);
+    const nativeTxSpy = vi
+      .spyOn(databaseModule, 'runNativeShelfTransaction')
+      .mockResolvedValue(undefined);
+    const nativeResult = await updateWantToReadSeries(server.id, 20, false, removed.snapshot);
+    expect(nativeResult.changed).toBe(true);
+    expect(nativeResult.snapshot.wantToReadSeriesIds).toEqual([]);
+    expect(nativeTxSpy).toHaveBeenCalledTimes(1);
+    const tasks = nativeTxSpy.mock.calls[0]?.[0] ?? [];
+    expect(tasks.some((task) => task.statement.includes('server_libraries'))).toBe(false);
+    const deleteTask = tasks.find((task) => task.statement.includes('DELETE FROM shelves'));
+    expect(deleteTask?.values).toEqual([server.id, 'want-to-read']);
+    const insertShelfTask = tasks.find((task) => task.statement.includes('INSERT INTO shelves'));
+    expect(insertShelfTask?.values).toContain('want-to-read');
+    expect(insertShelfTask?.values).not.toContain('reading-list');
+    expect(insertShelfTask?.values).not.toContain('collection');
   });
 });
