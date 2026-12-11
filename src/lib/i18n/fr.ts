@@ -631,6 +631,7 @@ export const fr: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf enregistre toujours votre dernière position sur cet appareil. La synchronisation automatique de la lecture la plus avancée permet aussi à une position locale plus récente de remplacer une position Kavita plus ancienne lors de l’envoi.',
   'settings.autoSyncFurthest': 'Synchroniser automatiquement la lecture la plus avancée',
+  'settings.reopenLastBook': 'Rouvrir le dernier livre au démarrage',
   'settings.connectionTitle': 'Connexion',
   'settings.connectionDescription':
     'Modifiez l’adresse du serveur ou remplacez la clé utilisée pour accéder à cette bibliothèque.',

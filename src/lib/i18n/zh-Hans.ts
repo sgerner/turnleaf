@@ -548,6 +548,7 @@ export const zhHans: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf 始终会在本设备保存您的最新阅读位置。开启“自动同步最远阅读进度”后，上传进度时也会允许较新的本地位置覆盖较旧的 Kavita 位置。',
   'settings.autoSyncFurthest': '自动同步最远阅读进度',
+  'settings.reopenLastBook': '启动时重新打开上次的书',
   'settings.connectionTitle': '连接',
   'settings.connectionDescription': '更新服务器地址或替换访问此书库所使用的密钥。',
   'settings.serverLabel': '服务器',
