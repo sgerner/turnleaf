@@ -7769,9 +7769,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return Boolean(refreshBtn && !refreshBtn.disabled);
     });
 
-    // Only OPF-sparse series 101 requested /api/Series/metadata; OPF-complete series 102 skipped it
+    // Both EPUB series 101 and 102 fetch /api/Series/metadata so genres/tags are synced; OPF-complete series 102 keeps chapter author/summary
     expect(detailRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
-    expect(metadataRequestedIds).toEqual([101]);
+    expect(metadataRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
 
     // Card renders curated SeriesMetadataDto author, and OPF-complete book preserves chapter author
     const sparseCard = firstMount.target.querySelector<HTMLElement>(
@@ -7842,7 +7842,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(detailRequestedIds).toEqual([]);
     expect(metadataRequestedIds).toEqual([]);
 
-    // Tapping header Refresh ({ forceFull: true }) bypasses series_fingerprints, updates coverKey and metadata, and still skips metadata on complete series 102
+    // Tapping header Refresh ({ forceFull: true }) bypasses series_fingerprints, updates coverKey and metadata, and refreshes metadata for both EPUB series
     secondMount.target.querySelector<HTMLButtonElement>('[aria-label="Refresh library"]')!.click();
     flushSync();
 
@@ -7855,7 +7855,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     });
 
     expect(detailRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
-    expect(metadataRequestedIds).toEqual([101]);
+    expect(metadataRequestedIds.sort((a, b) => a - b)).toEqual([101, 102]);
 
     const refreshedBooks = await getBooks('primary');
     const refreshedSparse = refreshedBooks.find((b) => b.id === 'primary:101:5001')!;
@@ -8218,6 +8218,125 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await synced!.stay!();
     await waitForCondition(() => saveProgressCalls > saveCallsBefore);
     expect((await getSyncStatus(server.id)).conflictCount).toBe(0);
+  });
+
+  it('backfills genres and tags in background batches for unchanged upgraded series without re-fetching series-detail', async () => {
+    const upgradedSeries = [201, 202].map((id) => ({
+      id,
+      libraryId: 1,
+      name: `Upgraded Series ${id}`,
+      format: 3,
+      pages: 120,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-10T00:00:00Z',
+    }));
+
+    await reconcileBooks(
+      server.id,
+      upgradedSeries.map((item) => ({
+        ...seededBook,
+        id: `${server.id}:${item.id}:${item.id * 10}`,
+        seriesId: item.id,
+        volumeId: item.id,
+        chapterId: item.id * 10,
+        title: item.name,
+        downloadPath: null,
+        downloadStatus: 'none',
+        fileSize: 1024,
+      })),
+      {
+        preserveMissing: false,
+        seriesFingerprints: upgradedSeries.map((item) => ({
+          seriesId: item.id,
+          libraryId: item.libraryId,
+          name: item.name,
+          format: item.format,
+          pages: item.pages,
+          pagesRead: item.pagesRead,
+          created: item.created,
+          latestReadDate: item.latestReadDate,
+          lastChapterAddedUtc: item.lastChapterAddedUtc,
+        })),
+      },
+    );
+
+    const detailRequestedIds: number[] = [];
+    const metadataRequestedIds: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? upgradedSeries : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        detailRequestedIds.push(Number(url.searchParams.get('seriesId')));
+        return jsonResponse(seriesDetailPayload(0));
+      }
+      if (url.pathname === '/api/Series/metadata') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        metadataRequestedIds.push(seriesId);
+        return jsonResponse({
+          summary: '',
+          writers: [],
+          genres: [{ title: seriesId === 201 ? 'Sci-Fi' : 'Fantasy' }],
+          tags: [{ title: seriesId === 201 ? 'Space Opera' : 'Epic' }],
+        });
+      }
+      if (url.pathname === '/api/Image/series-cover') {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse({});
+    });
+
+    const firstMount = await mountLibrary();
+    await waitForCondition(async () => {
+      const stored = (await getBooks(server.id)).filter(
+        (item) => item.seriesId === 201 || item.seriesId === 202,
+      );
+      return (
+        stored.length === 2 &&
+        stored.every((item) => item.taxonomySynced === true && (item.genres?.length ?? 0) > 0)
+      );
+    });
+
+    expect(detailRequestedIds).toEqual([]);
+    expect(metadataRequestedIds.sort((a, b) => a - b)).toEqual([201, 202]);
+
+    const storedAfterBackfill = await getBooks(server.id);
+    expect(storedAfterBackfill.find((b) => b.seriesId === 201)).toMatchObject({
+      genres: ['Sci-Fi'],
+      tags: ['Space Opera'],
+      taxonomySynced: true,
+    });
+    expect(storedAfterBackfill.find((b) => b.seriesId === 202)).toMatchObject({
+      genres: ['Fantasy'],
+      tags: ['Epic'],
+      taxonomySynced: true,
+    });
+
+    // Unmount and remount: already-backfilled series must not re-fetch /api/Series/metadata
+    const mountedIndex = mountedInstances.indexOf(firstMount.instance);
+    if (mountedIndex >= 0) mountedInstances.splice(mountedIndex, 1);
+    await unmount(firstMount.instance);
+    firstMount.target.remove();
+    metadataRequestedIds.length = 0;
+
+    const secondMount = await mountLibrary();
+    await waitForCondition(() => {
+      const refreshBtn = secondMount.target.querySelector<HTMLButtonElement>(
+        '[aria-label="Refresh library"]',
+      );
+      return Boolean(refreshBtn && !refreshBtn.disabled);
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(detailRequestedIds).toEqual([]);
+    expect(metadataRequestedIds).toEqual([]);
   });
 
   it('expands the conflict banner for multiple held conflicts and lets readers review any book from the banner, grid/list cards, or Book Action Menu', async () => {

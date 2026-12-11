@@ -110,6 +110,8 @@ export interface KavitaSeriesDetail {
 export interface KavitaSeriesMetadata {
   summary: string;
   writers: KavitaPerson[];
+  genres: string[];
+  tags: string[];
 }
 
 export interface KavitaReadingList {
