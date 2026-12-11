@@ -1501,6 +1501,7 @@ describe('reading notes backup', () => {
       keepAwake: true,
       volumeButtons: true,
       invertHardwareButtons: true,
+      dimming: 0.35,
     };
 
     const rawPrefs = new Map<string, string>([
@@ -1599,6 +1600,7 @@ describe('reading notes backup', () => {
           bottomMargin: -20,
           alignment: 'center',
           volumeButtons: 'yes',
+          dimming: 5,
         },
         app: {
           uiTheme: 'nonexistent-theme',
@@ -1630,6 +1632,7 @@ describe('reading notes backup', () => {
       bottomMargin: 0,
       alignment: 'start',
       volumeButtons: false,
+      dimming: 0.75,
     });
     expect(parsed.preferences?.app).toEqual({
       uiTheme: 'fennec',
