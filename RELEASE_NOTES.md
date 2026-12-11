@@ -4,6 +4,8 @@
 
 - fix: recover staged reading notes and route restored SAF results on startup error
 
+## 0.12.0
+
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
 
