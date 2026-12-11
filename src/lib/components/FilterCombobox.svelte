@@ -49,6 +49,13 @@
     hasTyped ? normalizeLibrarySearch(draftQuery).split(' ').filter(Boolean) : [],
   );
 
+  const normalizedOptions = $derived(
+    options.map((option) => ({
+      option,
+      normalized: normalizeLibrarySearch(option),
+    })),
+  );
+
   const optionMatches = $derived.by<{ items: ComboboxOption[]; total: number }>(() => {
     if (!isOpen) return { items: [], total: options.length };
 
@@ -73,12 +80,11 @@
 
     const matches: ComboboxOption[] = [];
     let total = 0;
-    for (const option of options) {
-      const normalized = normalizeLibrarySearch(option);
-      if (queryTerms.every((term) => normalized.includes(term))) {
+    for (const entry of normalizedOptions) {
+      if (queryTerms.every((term) => entry.normalized.includes(term))) {
         total += 1;
         if (matches.length < optionCap) {
-          matches.push({ value: option, label: option });
+          matches.push({ value: entry.option, label: entry.option });
         }
       }
     }

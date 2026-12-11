@@ -1,5 +1,5 @@
 import { clampByte, formatHexColor, parseCssColor, type RgbColor } from '../themes/color';
-import type { ReadingMode } from './appearance';
+import type { ResolvedReadingMode } from './appearance';
 
 export { formatHexColor, parseCssColor, type RgbColor };
 
@@ -33,7 +33,7 @@ type ModeFallbackColors = {
   selection: RgbColor;
 };
 
-const FALLBACK_COLORS: Record<ReadingMode, ModeFallbackColors> = {
+const FALLBACK_COLORS: Record<ResolvedReadingMode, ModeFallbackColors> = {
   light: {
     background: [255, 255, 255],
     text: [17, 24, 39],
@@ -50,7 +50,7 @@ const FALLBACK_COLORS: Record<ReadingMode, ModeFallbackColors> = {
   },
 };
 
-const EINK_FALLBACK_COLORS: Record<ReadingMode, ModeFallbackColors> = {
+const EINK_FALLBACK_COLORS: Record<ResolvedReadingMode, ModeFallbackColors> = {
   light: {
     background: [255, 255, 255],
     text: [0, 0, 0],
@@ -532,7 +532,7 @@ export function computeSearchHighlightSvgStyles(
 }
 
 export function resolveReaderPalette(
-  mode: ReadingMode,
+  mode: ResolvedReadingMode,
   getPropertyValue: (token: string) => string,
   options?: { eink?: boolean },
 ): ResolvedReaderPalette {

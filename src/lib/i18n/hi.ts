@@ -87,6 +87,7 @@ export const hi: PartialMessages = {
   'common.dismiss': 'बंद करें',
   'common.retry': 'पुनः प्रयास करें',
   'common.back': 'वापस',
+  'common.system': 'सिस्टम',
   'common.light': 'हल्का',
   'common.dark': 'गहरा',
   'common.eink': 'ई-इंक',
@@ -117,6 +118,8 @@ export const hi: PartialMessages = {
     'Turnleaf अपना स्थानीय डेटा नहीं खोल सका। पहले पुनः प्रयास करें; रीसेट अंतिम विकल्प है और इससे सहेजी गई पठन प्रगति व सेटिंग्स हट जाती हैं।',
   'app.error.databaseResetFailed':
     'स्थानीय डेटा रीसेट नहीं किया जा सका। आपकी डाउनलोड की गई EPUB फ़ाइलें सुरक्षित हैं; पुनः प्रयास करें या ऐप पुनः इंस्टॉल करें।',
+  'app.error.viewLoadFailed':
+    'Turnleaf यह स्क्रीन लोड नहीं कर सका। पुनः प्रयास करें या ऐप को फिर से लोड करें।',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'पुस्तकें',
@@ -455,6 +458,8 @@ export const hi: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'सहेजी गई पठन स्थिति बदल गई। पुनः प्रयास के लिए फिर से सिंक करें।',
   'library.msg.markedAsRead': '{title} को पढ़ा हुआ चिह्नित किया गया।',
+  'library.msg.addedToWantToRead': '“{title}” को पढ़ना चाहते हैं में जोड़ा गया।',
+  'library.msg.removedFromWantToRead': '“{title}” को पढ़ना चाहते हैं से हटाया गया।',
   'library.msg.removedAllOne': '{count} डाउनलोड की गई पुस्तक हटाई गई। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedAllOther': '{count} डाउनलोड की गई पुस्तकें हटाई गईं। Kavita में कोई बदलाव नहीं हुआ।',
   'library.msg.removedPartialOne':
@@ -483,6 +488,14 @@ export const hi: PartialMessages = {
   'bookActions.downloadAndOpen': 'डाउनलोड करें और खोलें',
   'bookActions.updateDownload': 'डाउनलोड अपडेट करें',
   'bookActions.downloadForOffline': 'ऑफ़लाइन पढ़ने के लिए डाउनलोड करें',
+  'bookActions.addToWantToRead': 'पढ़ना चाहते हैं में जोड़ें',
+  'bookActions.removeFromWantToRead': 'पढ़ना चाहते हैं से हटाएं',
+  'bookActions.addSeriesToWantToRead': 'श्रृंखला को पढ़ना चाहते हैं में जोड़ें',
+  'bookActions.removeSeriesFromWantToRead': 'श्रृंखला को पढ़ना चाहते हैं से हटाएं',
+  'bookActions.addingToWantToRead': 'पढ़ना चाहते हैं में जोड़ा जा रहा है…',
+  'bookActions.removingFromWantToRead': 'पढ़ना चाहते हैं से हटाया जा रहा है…',
+  'bookActions.wantToReadOffline': 'आप ऑफ़लाइन हैं। पढ़ना चाहते हैं अपडेट करने के लिए कनेक्ट करें।',
+  'bookActions.wantToReadFailed': 'पढ़ना चाहते हैं अपडेट नहीं हो सका। पुनः प्रयास करें।',
   'bookActions.savedOnThisDevice': 'मल्टी-EPUB अध्यायों की प्रगति केवल इस डिवाइस पर सहेजी जाती है।',
   'bookActions.syncFurthestRead': 'सबसे आगे की पठन स्थिति सिंक करें',
   'bookActions.filterBySeries': 'श्रृंखला के अनुसार फ़िल्टर करें: {series}',
@@ -705,6 +718,11 @@ export const hi: PartialMessages = {
   'reader.appearance.title': 'पठन रूप-रंग',
   'reader.appearance.closeAriaLabel': 'पठन रूप-रंग बंद करें',
   'reader.appearance.colorModeAriaLabel': 'पठन रंग मोड',
+  'reader.appearance.screenDimming': 'स्क्रीन डिमिंग',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'रीसेट',
+  'reader.appearance.resetDimmingAriaLabel': 'रीसेट स्क्रीन डिमिंग',
+  'reader.appearance.screenDimmingHint': 'सभी डिवाइस पर पृष्ठ ओवरले को मंद करता है',
   'reader.appearance.font': 'फ़ॉन्ट',
   'reader.appearance.fontBook': 'बुक सेरिफ़',
   'reader.appearance.fontSans': 'आधुनिक सैंस',
@@ -731,6 +749,20 @@ export const hi: PartialMessages = {
   'reader.appearance.columnsAuto': 'स्वचालित',
   'reader.appearance.columnsSingle': 'एक कॉलम',
   'reader.appearance.columnsTwo': 'दो कॉलम',
+  'reader.appearance.tapZones': 'टैप क्षेत्र',
+  'reader.appearance.tapZonesRightHanded': 'दायाँ हाथ',
+  'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
+  'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
+  'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
+  'reader.tapZones.menu': 'मेनू',
+  'reader.tapZones.swipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
+  'reader.tapZones.nextRight':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए बाईं ओर, मेनू के लिए ऊपर बीच में, अगले पृष्ठ के लिए दाईं ओर और नीचे बीच में',
+  'reader.tapZones.nextLeft':
+    'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर और नीचे बीच में, मेनू के लिए ऊपर बीच में, पिछले पृष्ठ के लिए दाईं ओर',
+  'reader.tapZones.topBottom':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए ऊपर, मेनू के लिए बीच में, अगले पृष्ठ के लिए नीचे',
+  'reader.tapZones.disabled': 'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',
@@ -979,4 +1011,20 @@ export const hi: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} डाउनलोड्स',
   'continuity.detail.pendingSyncOne': '{count} लंबित सिंक',
   'continuity.detail.pendingSyncOther': '{count} लंबित सिंक अपडेट',
+  'notesBackup.scopeHeading': 'बैकअप और पुनर्स्थापना में शामिल करें',
+  'notesBackup.scopeNotesLabel': 'पठन नोट्स और प्रगति',
+  'notesBackup.scopeNotesHint': 'बुकमार्क, हाइलाइट, टिप्पणियां और स्थितियां',
+  'notesBackup.scopePreferencesLabel': 'रीडर और ऐप प्राथमिकताएं',
+  'notesBackup.scopePreferencesHint': 'टाइपोग्राफी और हार्डवेयर सेटिंग्स, थीम, भाषा, लाइब्रेरी दृश्य',
+  'notesBackup.restoredPreferencesOnly': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    '{count} पुस्तक, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    '{count} पुस्तकें, रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित की गईं ({skipped} असिंक छोड़े गए)।',
+  'notesBackup.summaryPreferencesIncluded': 'रीडर सेटिंग्स और ऐप प्राथमिकताएं पुनर्स्थापित।',
+  'notesBackup.summaryPreferencesOnlyHeading': 'रीडर और ऐप प्राथमिकताएं पुनर्स्थापित',
 };

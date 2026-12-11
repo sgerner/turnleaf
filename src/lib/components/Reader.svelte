@@ -19,17 +19,26 @@
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
     clampPageMargin,
+    clampScreenDimming,
     defaultAppearance,
     defaultReaderFontSize,
     MAX_PAGE_MARGIN,
+    MAX_SCREEN_DIMMING,
     MIN_PAGE_MARGIN,
     parseAppearance,
     resolveDynamicTypeScale,
     serializeAppearance,
     type Appearance,
     type ReadingMode,
+    type ResolvedReadingMode,
   } from '../reader/appearance';
   import { computeFootnotePopoverLayout, type FootnoteViewportBounds } from '../reader/footnotes';
+  import {
+    resolveSystemUiMode,
+    resolveUiMode,
+    subscribeSystemUiMode,
+    type UiMode,
+  } from '../themes/themes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
@@ -586,6 +595,14 @@
   let appearance = $state<Appearance>({ ...defaultAppearance });
   let hasCustomFontSize = $state(false);
   let systemTextScale = $state(resolveDynamicTypeScale());
+  let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  const resolvedReadingMode = $derived<ResolvedReadingMode>(
+    resolveUiMode(appearance.mode, systemUiMode),
+  );
+  const resolvedDefaultMode = $derived<ResolvedReadingMode>(
+    resolveUiMode(defaultMode, systemUiMode),
+  );
+  let unsubscribeSystemUiMode: (() => void) | null = null;
   const readerFontSize = $derived(
     hasCustomFontSize ? appearance.fontSize : defaultReaderFontSize(systemTextScale),
   );
@@ -688,7 +705,7 @@
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
 
-  function systemBarsStyleForMode(mode: ReadingMode): SystemBarsStyle {
+  function systemBarsStyleForMode(mode: ResolvedReadingMode): SystemBarsStyle {
     return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
   }
 
@@ -764,6 +781,9 @@
     window.addEventListener('keydown', handleKeyboardNavigation);
     window.addEventListener('turnleafDynamicType', handleDynamicTypeChange);
     systemTextScale = resolveDynamicTypeScale();
+    systemUiMode = resolveSystemUiMode();
+    unsubscribeSystemUiMode = subscribeSystemUiMode(handleSystemUiModeChange);
+    window.addEventListener('focus', handleWindowFocus);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focusin', handleFocusTransition);
     window.addEventListener('focusout', handleFocusTransition);
@@ -1365,7 +1385,7 @@
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
         nativePageButtonsEnabled,
-        appearance.mode,
+        resolvedReadingMode,
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -1373,7 +1393,7 @@
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore(defaultMode);
+    await nativeFeatures?.restore(resolvedDefaultMode);
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -1674,6 +1694,9 @@
     removeBeforeFlush = null;
     window.removeEventListener('keydown', handleKeyboardNavigation);
     window.removeEventListener('turnleafDynamicType', handleDynamicTypeChange);
+    unsubscribeSystemUiMode?.();
+    unsubscribeSystemUiMode = null;
+    window.removeEventListener('focus', handleWindowFocus);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('focusin', handleFocusTransition);
     window.removeEventListener('focusout', handleFocusTransition);
@@ -1725,7 +1748,7 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable(defaultMode);
+    void nativeFeatures?.disable(resolvedDefaultMode);
   });
 
   function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
@@ -2668,6 +2691,24 @@
   const keyboardHelpText = $derived(
     activeDirection === 'rtl' ? t('reader.keyboardHelpRtl') : t('reader.keyboardHelp'),
   );
+  const tapZonesMirrored = $derived(
+    appearance.tapZones === 'left-handed' ? activeDirection !== 'rtl' : activeDirection === 'rtl',
+  );
+  const firstTapZoneAction = $derived<'previous' | 'next'>(
+    appearance.tapZones === 'top-bottom' ? 'previous' : tapZonesMirrored ? 'next' : 'previous',
+  );
+  const lastTapZoneAction = $derived<'previous' | 'next'>(
+    firstTapZoneAction === 'next' ? 'previous' : 'next',
+  );
+  const tapZonesPreviewAriaLabel = $derived(
+    appearance.tapZones === 'disabled'
+      ? t('reader.tapZones.disabled')
+      : appearance.tapZones === 'top-bottom'
+        ? t('reader.tapZones.topBottom')
+        : tapZonesMirrored
+          ? t('reader.tapZones.nextLeft')
+          : t('reader.tapZones.nextRight'),
+  );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
       minimumFractionDigits: 1,
@@ -2680,6 +2721,7 @@
       maximumFractionDigits: 2,
     }),
   );
+  const dimmingPercent = $derived(Math.round(appearance.dimming * 100));
   const bookmarkVirtualLayout = $derived.by(() => {
     void bookmarkHeightsVersion;
     return computeVariableHeightLayout(
@@ -4521,7 +4563,20 @@
   }
 
   function readerAppearance(): Appearance {
-    return { ...appearance, fontSize: readerFontSize };
+    return { ...appearance, mode: resolvedReadingMode, fontSize: readerFontSize };
+  }
+
+  function handleSystemUiModeChange(nextMode: UiMode): void {
+    if (destroyed || nextMode === systemUiMode) return;
+    systemUiMode = nextMode;
+    if (appearance.mode === 'system') {
+      session?.applyAppearance(readerAppearance());
+      void nativeFeatures?.setSystemBarsStyle(nextMode);
+    }
+  }
+
+  function handleWindowFocus(): void {
+    handleSystemUiModeChange(resolveSystemUiMode());
   }
 
   function handleDynamicTypeChange(): void {
@@ -4544,6 +4599,7 @@
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
+      dimming: patch.dimming === undefined ? appearance.dimming : clampScreenDimming(patch.dimming),
     };
     if (flowChanged) {
       if (appearanceFrame !== null) {
@@ -4566,7 +4622,7 @@
       session?.applyAppearance(readerAppearance());
     }
     if (patch.mode !== undefined) {
-      void nativeFeatures?.setSystemBarsStyle(appearance.mode);
+      void nativeFeatures?.setSystemBarsStyle(resolveUiMode(appearance.mode, systemUiMode));
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -7475,7 +7531,12 @@
   }
 
   function handleVisibilityChange(): void {
-    if (destroyed || document.visibilityState !== 'hidden') return;
+    if (destroyed) return;
+    if (document.visibilityState === 'visible') {
+      handleSystemUiModeChange(resolveSystemUiMode());
+      return;
+    }
+    if (document.visibilityState !== 'hidden') return;
     flushPendingReaderState();
   }
 
@@ -7861,6 +7922,7 @@
         (event.clientX - shell.left) / shell.width,
         (event.clientY - shell.top) / shell.height,
         currentReadingDirection(),
+        appearance.tapZones,
       ),
     );
   }
@@ -8161,12 +8223,12 @@
   data-view-focus
   use:focusViewEntry
   data-reader-shell-tap="managed"
-  data-mode={appearance.mode}
+  data-mode={resolvedReadingMode}
   data-flow={appearance.flow}
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
-  style:color-scheme={appearance.mode}
+  style:color-scheme={resolvedReadingMode}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -8174,6 +8236,15 @@
   <h1 class="sr-only" inert={hasOpenReaderPanel()}>{title}</h1>
   <div bind:this={readerStage} class="reader-stage">
     <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
+
+    {#if appearance.dimming > 0}
+      <div
+        class="reader-dimming-overlay pointer-events-none"
+        data-reader-dimming-overlay
+        aria-hidden="true"
+        style:background-color={`rgba(0, 0, 0, ${appearance.dimming})`}
+      ></div>
+    {/if}
 
     <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
     <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
@@ -8193,27 +8264,45 @@
 
     <nav
       class="tap-zones"
+      data-tap-zones={appearance.tapZones}
       aria-label={t('reader.pageNavigationAriaLabel')}
       inert={hasOpenReaderPanel()}
     >
-      <button
-        type="button"
-        aria-label={activeDirection === 'rtl' ? t('reader.nextPage') : t('reader.previousPage')}
-        aria-keyshortcuts={activeDirection === 'rtl' ? nextPageShortcuts : previousPageShortcuts}
-        onclick={() => turn(activeDirection === 'rtl' ? 'next' : 'previous')}
-      ></button>
-      <button
-        type="button"
-        aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
-        aria-keyshortcuts="Escape"
-        onclick={() => (controlsVisible ? hideControls() : showControls())}
-      ></button>
-      <button
-        type="button"
-        aria-label={activeDirection === 'rtl' ? t('reader.previousPage') : t('reader.nextPage')}
-        aria-keyshortcuts={activeDirection === 'rtl' ? previousPageShortcuts : nextPageShortcuts}
-        onclick={() => turn(activeDirection === 'rtl' ? 'previous' : 'next')}
-      ></button>
+      {#if appearance.tapZones === 'disabled'}
+        <button
+          type="button"
+          aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
+          aria-keyshortcuts="Escape"
+          onclick={() => (controlsVisible ? hideControls() : showControls())}
+        ></button>
+      {:else}
+        <button
+          type="button"
+          aria-label={firstTapZoneAction === 'next'
+            ? t('reader.nextPage')
+            : t('reader.previousPage')}
+          aria-keyshortcuts={firstTapZoneAction === 'next'
+            ? nextPageShortcuts
+            : previousPageShortcuts}
+          onclick={() => turn(firstTapZoneAction)}
+        ></button>
+        <button
+          type="button"
+          aria-label={controlsVisible ? t('reader.hideControls') : t('reader.showControls')}
+          aria-keyshortcuts="Escape"
+          onclick={() => (controlsVisible ? hideControls() : showControls())}
+        ></button>
+        <button
+          type="button"
+          aria-label={lastTapZoneAction === 'next'
+            ? t('reader.nextPage')
+            : t('reader.previousPage')}
+          aria-keyshortcuts={lastTapZoneAction === 'next'
+            ? nextPageShortcuts
+            : previousPageShortcuts}
+          onclick={() => turn(lastTapZoneAction)}
+        ></button>
+      {/if}
     </nav>
 
     {#if appearance.progressBar}
@@ -8791,7 +8880,7 @@
               role="group"
               aria-label={t('reader.appearance.colorModeAriaLabel')}
             >
-              {#each ['light', 'dark'] as mode (mode)}
+              {#each ['system', 'light', 'dark'] as mode (mode)}
                 <button
                   class:active-mode={appearance.mode === mode}
                   class="btn btn-multiline capitalize {appearance.mode === mode
@@ -8801,11 +8890,50 @@
                   aria-pressed={appearance.mode === mode}
                   onclick={() => updateAppearance({ mode: mode as ReadingMode })}
                 >
-                  {mode === 'light' ? t('common.light') : t('common.dark')}
+                  {mode === 'system'
+                    ? t('common.system')
+                    : mode === 'light'
+                      ? t('common.light')
+                      : t('common.dark')}
                 </button>
               {/each}
             </div>
-            <label class="label mt-5">
+            <div class="mt-4 space-y-2 border-b border-[var(--control-border)] pb-4">
+              <div class="flex items-center justify-between gap-2">
+                <label class="label-text" for="reader-dimming-slider">
+                  {t('reader.appearance.screenDimming')}:
+                  <span class="tabular-nums" aria-hidden="true">
+                    {t('reader.appearance.percent', { value: dimmingPercent })}
+                  </span>
+                </label>
+                <button
+                  class="btn preset-tonal-surface min-h-11 shrink-0 px-3"
+                  type="button"
+                  disabled={appearance.dimming === 0}
+                  aria-label={t('reader.appearance.resetDimmingAriaLabel')}
+                  onclick={() => updateAppearance({ dimming: 0 })}
+                >
+                  {t('reader.appearance.resetDimming')}
+                </button>
+              </div>
+              <input
+                id="reader-dimming-slider"
+                class="range"
+                type="range"
+                aria-label={t('reader.appearance.screenDimming')}
+                aria-valuetext={t('reader.appearance.percent', { value: dimmingPercent })}
+                min="0"
+                max={Math.round(MAX_SCREEN_DIMMING * 100)}
+                step="5"
+                value={dimmingPercent}
+                oninput={(event) =>
+                  updateAppearance({ dimming: Number(event.currentTarget.value) / 100 }, true)}
+                onchange={(event) =>
+                  commitSliderAppearance({ dimming: Number(event.currentTarget.value) / 100 })}
+              />
+              <p class="text-xs opacity-75">{t('reader.appearance.screenDimmingHint')}</p>
+            </div>
+            <label class="label mt-4">
               <span class="label-text">{t('reader.appearance.font')}</span>
               <select
                 class="select"
@@ -9046,6 +9174,84 @@
                   <option value="two">{t('reader.appearance.columnsTwo')}</option>
                 </select>
               </label>
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.tapZones')}</span>
+                <select
+                  class="select"
+                  value={appearance.tapZones}
+                  onchange={(event) =>
+                    updateAppearance({
+                      tapZones: event.currentTarget.value as Appearance['tapZones'],
+                    })}
+                >
+                  <option value="right-handed">
+                    {t('reader.appearance.tapZonesRightHanded')}
+                  </option>
+                  <option value="left-handed">
+                    {t('reader.appearance.tapZonesLeftHanded')}
+                  </option>
+                  <option value="top-bottom">
+                    {t('reader.appearance.tapZonesTopBottom')}
+                  </option>
+                  <option value="disabled">
+                    {t('reader.appearance.tapZonesDisabled')}
+                  </option>
+                </select>
+              </label>
+              <div
+                class="tap-zones-preview mt-3"
+                dir="ltr"
+                role="img"
+                data-tap-zones-preview={appearance.tapZones}
+                aria-label={tapZonesPreviewAriaLabel}
+              >
+                {#if appearance.tapZones === 'disabled'}
+                  <div class="tap-zones-preview-disabled">
+                    <span class="tap-zones-preview-label">
+                      {t('reader.tapZones.menu')}
+                    </span>
+                    <span class="tap-zones-preview-hint">
+                      {t('reader.tapZones.swipeHint')}
+                    </span>
+                  </div>
+                {:else if appearance.tapZones === 'top-bottom'}
+                  <div class="tap-zones-preview-vertical">
+                    <div class="tap-zones-preview-band is-previous">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.search.previousMatch')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-menu">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.tapZones.menu')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-next">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.search.nextMatch')}
+                      </span>
+                    </div>
+                  </div>
+                {:else}
+                  <div class="tap-zones-preview-horizontal" class:is-mirrored={tapZonesMirrored}>
+                    <div class="tap-zones-preview-prev-strip">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.search.previousMatch')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-next-region">
+                      <div class="tap-zones-preview-menu-cutout">
+                        <span class="tap-zones-preview-label">
+                          {t('reader.tapZones.menu')}
+                        </span>
+                      </div>
+                      <span class="tap-zones-preview-label tap-zones-preview-next-label">
+                        {t('reader.search.nextMatch')}
+                      </span>
+                    </div>
+                  </div>
+                {/if}
+              </div>
             {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
@@ -10759,6 +10965,13 @@
     width: 100%;
   }
 
+  .reader-dimming-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    pointer-events: none;
+  }
+
   .reader-shell[data-search-docked='true'] .reader-stage {
     --reader-safe-bottom: 4px;
     --reader-bottom-gutter: 48px;
@@ -10859,13 +11072,167 @@
     pointer-events: none;
   }
 
-  .reader-shell[data-direction='rtl'] .tap-zones {
+  .reader-shell[data-direction='rtl'] .tap-zones[data-tap-zones='right-handed'],
+  .reader-shell:not([data-direction='rtl']) .tap-zones[data-tap-zones='left-handed'] {
     grid-template-columns: 42fr 33fr 25fr;
+  }
+
+  .tap-zones[data-tap-zones='top-bottom'] {
+    grid-template-columns: 1fr;
+    grid-template-rows: 30fr 40fr 30fr;
+  }
+
+  .tap-zones[data-tap-zones='disabled'] {
+    grid-template-columns: 1fr;
   }
 
   .tap-zones button:nth-child(2) {
     height: 65%;
     align-self: start;
+  }
+
+  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2) {
+    height: auto;
+    align-self: stretch;
+  }
+
+  .tap-zones-preview {
+    position: relative;
+    height: 7.5rem;
+    width: 100%;
+    overflow: hidden;
+    border-radius: var(--radius-container, 0.75rem);
+    border: 1px solid var(--control-border);
+    background: var(--color-surface-50-950);
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .tap-zones-preview-label {
+    font-size: 0.75rem;
+    font-weight: 500;
+    line-height: 1rem;
+    letter-spacing: 0.01em;
+  }
+
+  .tap-zones-preview-hint {
+    font-size: 0.75rem;
+    line-height: 1rem;
+    color: var(--color-surface-600-400);
+  }
+
+  .tap-zones-preview-disabled {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    height: 100%;
+    width: 100%;
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+  }
+
+  .tap-zones-preview-vertical {
+    display: grid;
+    grid-template-rows: 30fr 40fr 30fr;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-band {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .tap-zones-preview-band.is-previous {
+    background: color-mix(in oklab, var(--color-tertiary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-tertiary-800-200);
+    border-bottom: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-band.is-menu {
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+    border-bottom: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-band.is-next {
+    background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-horizontal {
+    display: flex;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored {
+    flex-direction: row-reverse;
+  }
+
+  .tap-zones-preview-prev-strip {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28%;
+    height: 100%;
+    background: color-mix(in oklab, var(--color-tertiary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-tertiary-800-200);
+    border-right: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-prev-strip {
+    border-right: 0;
+    border-left: 1px solid var(--control-border);
+  }
+
+  .tap-zones-preview-next-region {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 72%;
+    height: 100%;
+    background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
+    color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-menu-cutout {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46%;
+    height: 45%;
+    background: var(--color-surface-100-900);
+    color: var(--color-surface-800-200);
+    border-right: 1px solid var(--control-border);
+    border-bottom: 1px solid var(--control-border);
+    border-bottom-right-radius: 0.5rem;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-menu-cutout {
+    left: auto;
+    right: 0;
+    border-right: 0;
+    border-left: 1px solid var(--control-border);
+    border-bottom-right-radius: 0;
+    border-bottom-left-radius: 0.5rem;
+  }
+
+  .tap-zones-preview-next-label {
+    margin-top: 1.25rem;
+    margin-left: 1.5rem;
+  }
+
+  .tap-zones-preview-horizontal.is-mirrored .tap-zones-preview-next-label {
+    margin-left: 0;
+    margin-right: 1.5rem;
   }
 
   .reader-top-reveal {

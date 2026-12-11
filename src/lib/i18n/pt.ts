@@ -95,6 +95,7 @@ export const pt: PartialMessages = {
   'common.dismiss': 'Dispensar',
   'common.retry': 'Tentar novamente',
   'common.back': 'Voltar',
+  'common.system': 'Sistema',
   'common.light': 'Claro',
   'common.dark': 'Escuro',
   'common.eink': 'Tinta eletrônica',
@@ -125,6 +126,8 @@ export const pt: PartialMessages = {
     'O Turnleaf não conseguiu abrir seus dados locais. Tente novamente primeiro; redefinir é o último recurso e apaga o progresso de leitura e as configurações salvos.',
   'app.error.databaseResetFailed':
     'Não foi possível redefinir os dados locais. Seus arquivos EPUB baixados foram mantidos; tente novamente ou reinstale o aplicativo.',
+  'app.error.viewLoadFailed':
+    'O Turnleaf não conseguiu carregar esta tela. Tente novamente ou recarregue o aplicativo.',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': 'Livros',
@@ -487,6 +490,8 @@ export const pt: PartialMessages = {
   'library.msg.savedPositionChangedResync':
     'A posição de leitura salva mudou. Sincronize novamente para tentar outra vez.',
   'library.msg.markedAsRead': '{title} marcado como lido.',
+  'library.msg.addedToWantToRead': '“{title}” adicionado a Quero ler.',
+  'library.msg.removedFromWantToRead': '“{title}” removido de Quero ler.',
   'library.msg.removedAllOne': '{count} livro baixado removido. O Kavita não foi alterado.',
   'library.msg.removedAllOther': '{count} livros baixados removidos. O Kavita não foi alterado.',
   'library.msg.removedPartialOne':
@@ -517,6 +522,14 @@ export const pt: PartialMessages = {
   'bookActions.downloadAndOpen': 'Baixar e abrir',
   'bookActions.updateDownload': 'Atualizar download',
   'bookActions.downloadForOffline': 'Baixar para leitura offline',
+  'bookActions.addToWantToRead': 'Adicionar a Quero ler',
+  'bookActions.removeFromWantToRead': 'Remover de Quero ler',
+  'bookActions.addSeriesToWantToRead': 'Adicionar série a Quero ler',
+  'bookActions.removeSeriesFromWantToRead': 'Remover série de Quero ler',
+  'bookActions.addingToWantToRead': 'Adicionando a Quero ler…',
+  'bookActions.removingFromWantToRead': 'Removendo de Quero ler…',
+  'bookActions.wantToReadOffline': 'Você está offline. Conecte-se para atualizar Quero ler.',
+  'bookActions.wantToReadFailed': 'Não foi possível atualizar Quero ler. Tente novamente.',
   'bookActions.savedOnThisDevice':
     'O progresso de capítulos com vários EPUBs é salvo neste dispositivo.',
   'bookActions.syncFurthestRead': 'Sincronizar leitura mais avançada',
@@ -748,6 +761,12 @@ export const pt: PartialMessages = {
   'reader.appearance.title': 'Aparência de leitura',
   'reader.appearance.closeAriaLabel': 'Fechar aparência de leitura',
   'reader.appearance.colorModeAriaLabel': 'Modo de cor de leitura',
+  'reader.appearance.screenDimming': 'Escurecimento da tela',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Redefinir',
+  'reader.appearance.resetDimmingAriaLabel': 'Redefinir escurecimento da tela',
+  'reader.appearance.screenDimmingHint':
+    'Escurece a sobreposição da página em todos os dispositivos',
   'reader.appearance.font': 'Fonte',
   'reader.appearance.fontBook': 'Serifa de livro',
   'reader.appearance.fontSans': 'Sans moderna',
@@ -774,6 +793,21 @@ export const pt: PartialMessages = {
   'reader.appearance.columnsAuto': 'Automático',
   'reader.appearance.columnsSingle': 'Uma coluna',
   'reader.appearance.columnsTwo': 'Duas colunas',
+  'reader.appearance.tapZones': 'Zonas de toque',
+  'reader.appearance.tapZonesRightHanded': 'Destro',
+  'reader.appearance.tapZonesLeftHanded': 'Canhoto',
+  'reader.appearance.tapZonesTopBottom': 'Topo e base',
+  'reader.appearance.tapZonesDisabled': 'Apenas deslizar',
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Deslize para virar páginas',
+  'reader.tapZones.nextRight':
+    'Pré-visualização das zonas de toque: esquerda para Anterior, centro superior para Menu, direita e centro inferior para Próxima',
+  'reader.tapZones.nextLeft':
+    'Pré-visualização das zonas de toque: esquerda e centro inferior para Próxima, centro superior para Menu, direita para Anterior',
+  'reader.tapZones.topBottom':
+    'Pré-visualização das zonas de toque: topo para Anterior, meio para Menu, base para Próxima',
+  'reader.tapZones.disabled':
+    'Pré-visualização das zonas de toque: toque em qualquer lugar para Menu, deslize para virar páginas',
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',
   'reader.appearance.progressBar': 'Barra de progresso',
@@ -1028,4 +1062,23 @@ export const pt: PartialMessages = {
   'continuity.detail.downloadsOther': '{count} arquivos baixados',
   'continuity.detail.pendingSyncOne': '{count} sincronização pendente',
   'continuity.detail.pendingSyncOther': '{count} sincronizações pendentes',
+  'notesBackup.scopeHeading': 'Incluir no backup e restauração',
+  'notesBackup.scopeNotesLabel': 'Notas de leitura e progresso',
+  'notesBackup.scopeNotesHint': 'Marcadores, destaques, anotações e posições',
+  'notesBackup.scopePreferencesLabel': 'Preferências do leitor e do app',
+  'notesBackup.scopePreferencesHint':
+    'Tipografia e ajustes de hardware, tema, idioma, visualização da biblioteca',
+  'notesBackup.restoredPreferencesOnly':
+    'Configurações do leitor e preferências do app restauradas.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    'Restaurado {count} livro, configurações do leitor e preferências do app.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    'Restaurados {count} livros, configurações do leitor e preferências do app.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    'Restaurado {count} livro, configurações do leitor e preferências do app ({skipped} não sincronizados ignorados).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    'Restaurados {count} livros, configurações do leitor e preferências do app ({skipped} não sincronizados ignorados).',
+  'notesBackup.summaryPreferencesIncluded':
+    'Configurações do leitor e preferências do app restauradas.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Preferências do leitor e do app restauradas',
 };

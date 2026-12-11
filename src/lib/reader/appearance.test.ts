@@ -11,6 +11,12 @@ describe('appearance serialization', () => {
       wordSpacing: 0.12,
     };
     expect(parseAppearance(serializeAppearance(dark))).toEqual(dark);
+
+    const system = {
+      ...defaultAppearance,
+      mode: 'system' as const,
+    };
+    expect(parseAppearance(serializeAppearance(system))).toEqual(system);
   });
 
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
@@ -99,6 +105,7 @@ describe('appearance serialization', () => {
           mode: 'sepia',
           flow: 'infinite',
           columns: 'three',
+          tapZones: 'diagonal',
           fontFamily: 'cursive',
           fontSize: null,
           lineHeight: 'invalid',
@@ -202,6 +209,38 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"columns":""}').columns).toBe('auto');
     expect(parseAppearance('{"columns":null}').columns).toBe('auto');
     expect(parseAppearance('{"columns":2}').columns).toBe('auto');
+  });
+
+  it('defaults screen dimming to 0, round trips valid values, and clamps out-of-range values to 0..0.75', () => {
+    expect(defaultAppearance.dimming).toBe(0);
+    expect(parseAppearance('{}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":0.4}').dimming).toBe(0.4);
+    expect(parseAppearance('{"dimming":0.75}').dimming).toBe(0.75);
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, dimming: 0.45 })).dimming,
+    ).toBe(0.45);
+    expect(parseAppearance('{"dimming":-0.25}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":0.95}').dimming).toBe(0.75);
+    expect(parseAppearance('{"dimming":2}').dimming).toBe(0.75);
+    expect(parseAppearance('{"dimming":"0.5"}').dimming).toBe(0.5);
+    expect(parseAppearance('{"dimming":""}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":null}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":"nan"}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":1e400}').dimming).toBe(0);
+    expect(parseAppearance('{"dimming":true}').dimming).toBe(0);
+  });
+
+  it('defaults tap zones to right-handed, round trips all presets, and falls back on unknown values', () => {
+    expect(defaultAppearance.tapZones).toBe('right-handed');
+    expect(parseAppearance('{}').tapZones).toBe('right-handed');
+    for (const tapZones of ['right-handed', 'left-handed', 'top-bottom', 'disabled'] as const) {
+      const next = { ...defaultAppearance, tapZones };
+      expect(parseAppearance(serializeAppearance(next)).tapZones).toBe(tapZones);
+    }
+    expect(parseAppearance('{"tapZones":"diagonal"}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":""}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":null}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":true}').tapZones).toBe('right-handed');
   });
 });
 

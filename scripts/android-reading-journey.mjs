@@ -25,6 +25,7 @@ export const secondaryTitle = 'Zz Pending EPUB';
 export const mixedFormatSeriesTitle = 'Mixed Format Collected Editions';
 export const mixedFormatVolumeOneTitle = 'Mixed Format Volume 1';
 export const mixedFormatVolumeTwoTitle = 'Mixed Format Volume 2';
+export const EXPECTED_BACKUP_VERSION = 5;
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -1544,12 +1545,65 @@ export async function readSqliteSeriesFingerprints(web) {
   return Array.isArray(response?.values) ? response.values : [];
 }
 
+function parseFocusedWindowLines(focusOutput) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim()) {
+    return { currentFocus: '', focusedApp: '' };
+  }
+  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
+  const focusedAppMatch = focusOutput.match(/mFocusedApp=([^\r\n]+)/);
+  return {
+    currentFocus: currentFocusMatch ? currentFocusMatch[1].trim() : '',
+    focusedApp: focusedAppMatch ? focusedAppMatch[1].trim() : '',
+  };
+}
+
 export function isExternalPickerFocused(focusOutput, pkg) {
   if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
-  const currentFocusMatch = focusOutput.match(/mCurrentFocus=([^\r\n]+)/);
-  const currentFocus = currentFocusMatch ? currentFocusMatch[1] : focusOutput;
-  if (currentFocus.includes('null')) return false;
-  return !currentFocus.includes(pkg);
+  const { currentFocus, focusedApp } = parseFocusedWindowLines(focusOutput);
+  if (focusedApp && focusedApp.includes(pkg)) return false;
+  const effectiveFocus = currentFocus || focusOutput;
+  if (effectiveFocus.includes('null')) return false;
+  return !effectiveFocus.includes(pkg);
+}
+
+export function isAppWindowFocused(focusOutput, pkg) {
+  if (typeof focusOutput !== 'string' || !focusOutput.trim() || !pkg) return false;
+  const { currentFocus, focusedApp } = parseFocusedWindowLines(focusOutput);
+  if (currentFocus) {
+    if (currentFocus.includes('null') || !currentFocus.includes(pkg)) return false;
+  }
+  if (focusedApp) {
+    return focusedApp.includes(pkg);
+  }
+  return currentFocus ? currentFocus.includes(pkg) : focusOutput.includes(pkg);
+}
+
+export function createExternalPickerReturnCheck({
+  packageName: pkg,
+  readPid: checkPid,
+  readFocusedWindow: getFocusedWindow,
+  sendBack,
+  isReady = () => true,
+  backCooldownMs = 1_500,
+  now = () => Date.now(),
+}) {
+  let lastBackSentAt = Number.NEGATIVE_INFINITY;
+  return async () => {
+    if (!(await checkPid())) return false;
+    const focus = await getFocusedWindow();
+    if (isExternalPickerFocused(focus, pkg)) {
+      const currentTime = now();
+      if (currentTime - lastBackSentAt >= backCooldownMs) {
+        lastBackSentAt = currentTime;
+        await sendBack();
+      }
+      return false;
+    }
+    if (!isAppWindowFocused(focus, pkg)) {
+      return false;
+    }
+    return Boolean(await isReady());
+  };
 }
 
 async function readFocusedWindow() {
@@ -1812,20 +1866,21 @@ async function run() {
     await waitFor('native SAF export picker visible', async () =>
       isExternalPickerFocused(await readFocusedWindow(), packageName),
     );
-    await waitFor('return to settings after canceling SAF export without crashing', async () => {
-      if (!(await readPid(adb, packageName))) return false;
-      const focus = await readFocusedWindow();
-      if (isExternalPickerFocused(focus, packageName)) {
-        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-        await delay(500);
-        return false;
-      }
-      return web.evaluate(`(() => {
-        const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
-        const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
-        return Boolean(btn && !btn.disabled);
-      })()`);
-    });
+    await waitFor(
+      'return to settings after canceling SAF export without crashing',
+      createExternalPickerReturnCheck({
+        packageName,
+        readPid: () => readPid(adb, packageName),
+        readFocusedWindow,
+        sendBack: () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'),
+        isReady: () =>
+          web.evaluate(`(() => {
+            const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
+            const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Restore JSON backup');
+            return Boolean(btn && !btn.disabled);
+          })()`),
+      }),
+    );
     // Force MainActivity destruction while the SAF import picker is open to verify appRestoredResult recovery.
     previousAlwaysFinishActivities = (
       await adb('shell', 'settings', 'get', 'global', 'always_finish_activities')
@@ -1847,16 +1902,15 @@ async function run() {
     await delay(500);
     await web.close();
     web = null;
-    await waitFor('return to recreated MainActivity after canceling SAF import', async () => {
-      if (!(await readPid(adb, packageName))) return false;
-      const focus = await readFocusedWindow();
-      if (isExternalPickerFocused(focus, packageName)) {
-        await adb('shell', 'input', 'keyevent', 'KEYCODE_BACK');
-        await delay(500);
-        return false;
-      }
-      return focus.includes(packageName);
-    });
+    await waitFor(
+      'return to recreated MainActivity after canceling SAF import',
+      createExternalPickerReturnCheck({
+        packageName,
+        readPid: () => readPid(adb, packageName),
+        readFocusedWindow,
+        sendBack: () => adb('shell', 'input', 'keyevent', 'KEYCODE_BACK'),
+      }),
+    );
     if (!previousAlwaysFinishActivities || previousAlwaysFinishActivities === 'null') {
       await adb('shell', 'settings', 'delete', 'global', 'always_finish_activities');
     } else {
@@ -1904,7 +1958,7 @@ async function run() {
       }
       return true;
     })()`);
-    await waitFor('copy real v4 JSON backup before offline restore check', () =>
+    await waitFor('copy real v5 JSON backup before offline restore check', () =>
       web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
@@ -1914,7 +1968,7 @@ async function run() {
       })()`),
     );
     const capturedBackupJson = await waitFor(
-      'captured v4 backup JSON from Copy JSON backup',
+      'captured v5 backup JSON from Copy JSON backup',
       async () => {
         const value = await web.evaluate('window.__turnleafCapturedBackupJson');
         return typeof value === 'string' && value.length > 0 ? value : false;
@@ -1934,9 +1988,9 @@ async function run() {
       : null;
     // No page has been turned yet, so the backup holds the bookmark but no readingState; one is
     // added below from the Chapter 1 bookmark.
-    if (capturedBackup?.version !== 4 || !primaryBackupBook?.bookId) {
+    if (capturedBackup?.version !== EXPECTED_BACKUP_VERSION || !primaryBackupBook?.bookId) {
       throw new Error(
-        `Expected v4 backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
+        `Expected v${EXPECTED_BACKUP_VERSION} backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
       );
     }
     await waitFor('close settings before offline backup restore check', () =>
@@ -1946,7 +2000,7 @@ async function run() {
       web.evaluate("!document.querySelector('#library-settings-title')"),
     );
 
-    // Go offline, queue a real offline page turn in sync_queue, restore a newer v4 backup over it,
+    // Go offline, queue a real offline page turn in sync_queue, restore a newer v5 backup over it,
     // and verify reconnect sync sends zero stale uploads and preserves the restored position.
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
@@ -2099,7 +2153,7 @@ async function run() {
     });
     if (fixture.uploads.length !== uploadsBeforeBackupRestore) {
       throw new Error(
-        `Expected zero stale progress uploads after restoring a newer v4 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
+        `Expected zero stale progress uploads after restoring a newer v5 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
       );
     }
     const postReconnectStateRes = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
