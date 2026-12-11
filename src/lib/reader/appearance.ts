@@ -8,6 +8,10 @@ export type ReaderTapZones = 'right-handed' | 'left-handed' | 'top-bottom' | 'di
 /** What the left slot of the reading-details footer shows; tapping it switches. */
 export type ReaderFooterLeft = 'chapter' | 'clock';
 export type ReaderOrientation = 'auto' | 'portrait' | 'landscape';
+/** What the reading-details footer shows on the right: page, chapter time, or book time. */
+export type ReaderProgressDisplay = 'page' | 'chapterTime' | 'bookTime';
+
+const PROGRESS_DISPLAYS: ReadonlySet<string> = new Set(['page', 'chapterTime', 'bookTime']);
 
 export const READER_ORIENTATIONS: readonly ReaderOrientation[] = ['auto', 'portrait', 'landscape'];
 
@@ -88,6 +92,7 @@ export interface Appearance {
   dimming: number;
   /** Android: lock the screen orientation while the reader is open. */
   orientation: ReaderOrientation;
+  progressDisplay: ReaderProgressDisplay;
 }
 
 export const MIN_PAGE_MARGIN = 8;
@@ -122,6 +127,7 @@ export const defaultAppearance: Appearance = {
   invertHardwareButtons: false,
   dimming: 0,
   orientation: 'auto',
+  progressDisplay: 'page',
 };
 
 const MIN_FONT_SIZE = 14;
@@ -201,6 +207,7 @@ export function parseAppearance(value: string): Appearance {
   const rawPageAnimation = readOwnField(parsed, 'pageAnimation');
   const rawShowClock = readOwnField(parsed, 'showClock');
   const rawOrientation = readOwnField(parsed, 'orientation');
+  const rawProgressDisplay = readOwnField(parsed, 'progressDisplay');
   return {
     mode,
     flow,
@@ -263,5 +270,9 @@ export function parseAppearance(value: string): Appearance {
     orientation: isReaderOrientation(rawOrientation)
       ? rawOrientation
       : defaultAppearance.orientation,
+    progressDisplay:
+      typeof rawProgressDisplay === 'string' && PROGRESS_DISPLAYS.has(rawProgressDisplay)
+        ? (rawProgressDisplay as ReaderProgressDisplay)
+        : defaultAppearance.progressDisplay,
   };
 }

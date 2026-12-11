@@ -376,6 +376,46 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('counts section words from sanitized content and unloads the temporary section', async () => {
+    const rawChapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ignored title words</title></head><body><form><p>Removed form text</p></form><p>One two three, four.</p><p>Five</p></body></html>',
+      'application/xhtml+xml',
+    );
+    const unload = vi.fn();
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      hooks: mockBook.spine.hooks,
+      async load() {
+        section.document = rawChapter;
+        section.contents = rawChapter.documentElement;
+        await mockBook.spine.hooks.content.trigger(rawChapter, section);
+        return section.contents;
+      },
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      unload() {
+        unload();
+        section.document = undefined;
+        section.contents = undefined;
+      },
+    };
+    mockBook.spine.sections = [section as unknown as MockSpineSection];
+    const session = new ReaderSession('book.epub');
+
+    try {
+      expect(await session.countSectionWords(0)).toBe(5);
+      expect(unload).toHaveBeenCalled();
+      expect(await session.countSectionWords(7)).toBeNull();
+      const aborted = new AbortController();
+      aborted.abort();
+      expect(await session.countSectionWords(0, aborted.signal)).toBeNull();
+    } finally {
+      session.destroy();
+    }
+  });
+
   it('resolves a safe nested same-origin blob stylesheet import', async () => {
     const blobStyles = new Map([
       [

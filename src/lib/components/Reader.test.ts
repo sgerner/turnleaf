@@ -2661,6 +2661,66 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     );
   });
 
+  it('cycles the reading details between page, chapter time, and book time', async () => {
+    sessionConfig.spineHrefs = ['c1.xhtml', 'c2.xhtml'];
+    const countSectionWords = vi.fn(async () => 2_000);
+    (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords =
+      countSectionWords;
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:time-left',
+          bookId: 'book-time-left',
+          title: 'Time Left',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      sessionHooks.onLocation?.(
+        {
+          cfi: 'epubcfi(/6/2!/4/2)',
+          xpath: null,
+          percentage: 0,
+          href: 'c1.xhtml',
+          spineIndex: 0,
+          pageIndex: 0,
+          pageCount: 10,
+        },
+        'page',
+      );
+      await settle();
+      await vi.waitFor(() => expect(countSectionWords).toHaveBeenCalledTimes(2), {
+        timeout: 3_000,
+      });
+      await settle();
+
+      target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+      flushSync();
+      const detail = await vi.waitFor(() => {
+        const button = target.querySelector<HTMLButtonElement>('.reader-progress-detail');
+        expect(button?.textContent).toContain('Page 1 of 10');
+        return button!;
+      });
+      detail.click();
+      flushSync();
+      // 2,000 words at the default 238 wpm.
+      expect(detail.textContent?.trim()).toBe('9 min left in chapter');
+      detail.click();
+      flushSync();
+      expect(detail.textContent?.trim()).toBe('17 min left in book');
+      // Cycling keeps the controls closed.
+      expect(target.querySelector('.reader-controls-bottom')).toBeNull();
+      detail.click();
+      flushSync();
+      expect(detail.textContent).toContain('Page 1 of 10');
+    } finally {
+      delete (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords;
+    }
+  });
+
   it('shows a locale clock in the reading details footer unless turned off', async () => {
     getPreferencesMock.mockResolvedValue(
       new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),

@@ -54,6 +54,15 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"orientation":"sideways"}').orientation).toBe('auto');
   });
 
+  it('defaults the reading-details progress display to the page', () => {
+    expect(parseAppearance('{}').progressDisplay).toBe('page');
+    expect(parseAppearance('{"progressDisplay":"bookTime"}').progressDisplay).toBe('bookTime');
+    expect(parseAppearance('{"progressDisplay":"chapterTime"}').progressDisplay).toBe(
+      'chapterTime',
+    );
+    expect(parseAppearance('{"progressDisplay":"location"}').progressDisplay).toBe('page');
+  });
+
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
     for (const fontFamily of ['book', 'sans', 'accessible', 'dyslexic', 'publisher'] as const) {
       const next = { ...defaultAppearance, fontFamily };
@@ -155,6 +164,7 @@ describe('appearance serialization', () => {
           showClock: 'off',
           footerLeft: 1,
           orientation: 'upside-down',
+          progressDisplay: 7,
           readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',

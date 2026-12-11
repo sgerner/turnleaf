@@ -48,6 +48,18 @@
   import { formatReaderClock, startMinuteTicker } from '../reader/reader-clock';
   import { createStatusBarReveal } from '../reader/status-bar-reveal';
   import {
+    nextProgressDisplay,
+    timeLeft,
+    wordsLeftInBook,
+    wordsLeftInChapter,
+    type TimeLeft,
+  } from '../reader/reading-time';
+  import {
+    createReadingTimeController,
+    type ReadingTimeController,
+    type ReadingTimeSnapshot,
+  } from '../reader/reading-time-controller';
+  import {
     ReaderSession,
     parseExternalLinkUrl,
     resolveReaderHardwareAction,
@@ -673,6 +685,8 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let clockLabel = $state('');
+  let readingTime = $state.raw<ReadingTimeSnapshot | null>(null);
+  let readingTimeController: ReadingTimeController | null = null;
   let readingDirection = $state<ReaderReadingDirection>('ltr');
   type RevealSwipeState = {
     id: number | null;
@@ -1400,6 +1414,7 @@
       const nextSpineHrefs = nextSession.spineHrefs?.() ?? [];
       toc = nextToc;
       spineHrefs = nextSpineHrefs;
+      startReadingTime(nextSession, nextSpineHrefs);
       const backfilled = backfillLegacyAnnotations(
         annotations,
         nextSession,
@@ -1534,6 +1549,86 @@
     const revealStatusBar = controlsVisible && sessionReady;
     untrack(() => statusBarReveal?.set(revealStatusBar));
   });
+
+  function startReadingTime(target: ReaderSession, hrefs: string[]): void {
+    readingTimeController?.dispose();
+    readingTimeController = null;
+    readingTime = null;
+    if (hrefs.length === 0 || typeof target.countSectionWords !== 'function') return;
+    const controller = createReadingTimeController({
+      bookId,
+      spineHrefs: hrefs,
+      countSection: (spineIndex, signal) => target.countSectionWords(spineIndex, signal),
+      loadPreferences: (keys) => getPreferences(keys),
+      savePreference: (key, value) => {
+        void setPreferences(new Map([[key, value]])).catch(() => undefined);
+      },
+      onChange: (snapshot) => {
+        if (readingTimeController === controller) readingTime = snapshot;
+      },
+    });
+    readingTimeController = controller;
+    void controller.start();
+  }
+
+  $effect(() => {
+    const current = location;
+    if (!current) return;
+    const paginated = appearance.flow === 'paginated';
+    untrack(() =>
+      readingTimeController?.observe(
+        {
+          spineIndex: current.spineIndex,
+          pageIndex: current.pageIndex,
+          pageCount: current.pageCount,
+        },
+        paginated,
+      ),
+    );
+  });
+
+  $effect(() => {
+    // Page timing only counts uninterrupted reading.
+    const paused = controlsVisible || hasOpenReaderPanel();
+    untrack(() => (paused ? readingTimeController?.interrupt() : readingTimeController?.resume()));
+  });
+
+  $effect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') readingTimeController?.interrupt();
+      else if (!controlsVisible && !hasOpenReaderPanel()) readingTimeController?.resume();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  });
+
+  function formatTimeLeft(value: TimeLeft | null): string | null {
+    if (!value) return null;
+    if (value.hours === 0 && value.minutes === 0) return t('reader.timeLeft.lessThanMinute');
+    if (value.hours === 0) return t('reader.timeLeft.minutes', { minutes: value.minutes });
+    return t('reader.timeLeft.hoursMinutes', { hours: value.hours, minutes: value.minutes });
+  }
+
+  const progressDetailLabel = $derived.by(() => {
+    const display = appearance.progressDisplay;
+    if (display === 'page' || !location) return null;
+    const position = location;
+    const snapshot = readingTime;
+    if (!snapshot) return t('reader.timeLeft.calculating');
+    const words =
+      display === 'chapterTime'
+        ? wordsLeftInChapter(position, snapshot.counts)
+        : wordsLeftInBook(position, snapshot.counts);
+    const formatted = formatTimeLeft(timeLeft(words, snapshot.wordsPerMinute));
+    if (!formatted) return t('reader.timeLeft.calculating');
+    return display === 'chapterTime'
+      ? t('reader.timeLeft.chapter', { time: formatted })
+      : t('reader.timeLeft.book', { time: formatted });
+  });
+
+  function cycleProgressDisplay(): void {
+    updateFooterDisplay({ progressDisplay: nextProgressDisplay(appearance.progressDisplay) });
+  }
 
   $effect(() => {
     // The footer clock only ticks while it is on screen.
@@ -1839,6 +1934,8 @@
     resumeHandle = null;
     void handle?.remove();
     statusBarReveal?.dispose();
+    readingTimeController?.dispose();
+    readingTimeController = null;
     void nativeFeatures?.disable(readingColorScheme(resolvedDefaultMode));
   });
 
@@ -10896,17 +10993,28 @@
               <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
             </span>
           {/if}
-          <span class="reader-footer-item reader-footer-right" dir="ltr">
-            {#if location}
-              {t('reader.pageOfProgress', {
-                page: location.pageIndex + 1,
-                total: location.pageCount,
-                progress: currentProgressLabel(),
-              })}
+          <button
+            class="reader-footer-item reader-footer-right reader-progress-detail"
+            type="button"
+            aria-label={t('reader.timeLeft.cycleAriaLabel', {
+              current: progressDetailLabel ?? currentProgressLabel(),
+            })}
+            onclick={cycleProgressDisplay}
+          >
+            {#if progressDetailLabel}
+              {progressDetailLabel}
+            {:else if location}
+              <span dir="ltr">
+                {t('reader.pageOfProgress', {
+                  page: location.pageIndex + 1,
+                  total: location.pageCount,
+                  progress: currentProgressLabel(),
+                })}
+              </span>
             {:else}
-              {currentProgressLabel()}
+              <span dir="ltr">{currentProgressLabel()}</span>
             {/if}
-          </span>
+          </button>
         </footer>
       {/if}
     </div>

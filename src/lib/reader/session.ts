@@ -1,3 +1,4 @@
+import { countWords } from './reading-time';
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
 import { getResolvedLocale, t, translate, type MessageDescriptor } from '../i18n/index.svelte';
@@ -9830,6 +9831,32 @@ export class ReaderSession {
       });
     } finally {
       this.unloadTemporarySection(section, wasLoaded);
+    }
+  }
+
+  /**
+   * Counts the words in one spine section, loading it temporarily like search
+   * does. Resolves null when the section cannot be read.
+   */
+  async countSectionWords(spineIndex: number, signal?: AbortSignal): Promise<number | null> {
+    if (this.destroyed || signal?.aborted) return null;
+    try {
+      this.assertSpineSanitizerReady();
+      const { sections } = this.getSpine();
+      const section =
+        sections.find((candidate) => candidate.index === spineIndex) ?? sections[spineIndex];
+      if (!section) return null;
+      const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+      const wasLoaded = Boolean(section.contents);
+      try {
+        await section.load(request);
+        if (this.destroyed || signal?.aborted) return null;
+        return countWords(section.document?.body?.textContent ?? '');
+      } finally {
+        this.unloadTemporarySection(section, wasLoaded);
+      }
+    } catch {
+      return null;
     }
   }
 
