@@ -3,6 +3,8 @@
 ## Unreleased
 
 - fix: classify storage-full errors, isolate CBZ siblings, and link to Storage settings
+- test(android): extend reading journey fixtures for CBZ, conflicts, and RTL/vertical-rl
+
 - feat: add v5 JSON backup preferences and preserve preferences in local recovery
 - feat(reader): add tap-zone presets and swipe-only mode to Reading appearance
 - feat: add system appearance mode with live OS sync
