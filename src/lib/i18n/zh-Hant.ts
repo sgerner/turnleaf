@@ -99,6 +99,7 @@ export const zhHant: PartialMessages = {
     'Turnleaf 無法開啟本機資料。請先重試；重設為最後手段，會清除已儲存的閱讀進度與設定。',
   'app.error.databaseResetFailed':
     '無法重設本機資料。您已下載的 EPUB 檔案仍保留在原位；請重試或重新安裝應用程式。',
+  'app.error.viewLoadFailed': 'Turnleaf 無法載入此畫面。請重試或重新載入應用程式。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
@@ -647,6 +648,11 @@ export const zhHant: PartialMessages = {
   'reader.appearance.title': '閱讀外觀',
   'reader.appearance.closeAriaLabel': '關閉閱讀外觀',
   'reader.appearance.colorModeAriaLabel': '閱讀色彩模式',
+  'reader.appearance.screenDimming': '螢幕調暗',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': '重設',
+  'reader.appearance.resetDimmingAriaLabel': '重設螢幕調暗',
+  'reader.appearance.screenDimmingHint': '在所有裝置上調暗頁面遮罩層',
   'reader.appearance.font': '字體',
   'reader.appearance.fontBook': '書籍襯線',
   'reader.appearance.fontSans': '現代無襯線',
