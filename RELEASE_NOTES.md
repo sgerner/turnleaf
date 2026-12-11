@@ -3,8 +3,11 @@
 ## Unreleased
 
 - chore(ci): enforce Dependabot and Android lint policy
+- chore(ci): enforce Dependabot and Android lint policy
 - ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
 - ci(android): enforce Gradle SHA-256 verification and remove release cache
+- docs: align Android validation docs and PR template with CI
+- refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
