@@ -19,9 +19,11 @@
   import { createReaderNativeFeatures } from '../native/reader-native-features';
   import {
     clampPageMargin,
+    clampScreenDimming,
     defaultAppearance,
     defaultReaderFontSize,
     MAX_PAGE_MARGIN,
+    MAX_SCREEN_DIMMING,
     MIN_PAGE_MARGIN,
     parseAppearance,
     resolveDynamicTypeScale,
@@ -2680,6 +2682,7 @@
       maximumFractionDigits: 2,
     }),
   );
+  const dimmingPercent = $derived(Math.round(appearance.dimming * 100));
   const bookmarkVirtualLayout = $derived.by(() => {
     void bookmarkHeightsVersion;
     return computeVariableHeightLayout(
@@ -4544,6 +4547,7 @@
       ...appearance,
       ...patch,
       margin: patch.margin === undefined ? appearance.margin : clampPageMargin(patch.margin),
+      dimming: patch.dimming === undefined ? appearance.dimming : clampScreenDimming(patch.dimming),
     };
     if (flowChanged) {
       if (appearanceFrame !== null) {
@@ -8175,6 +8179,15 @@
   <div bind:this={readerStage} class="reader-stage">
     <div class="reader-viewport" bind:this={viewport} inert={hasOpenReaderPanel()}></div>
 
+    {#if appearance.dimming > 0}
+      <div
+        class="reader-dimming-overlay pointer-events-none"
+        data-reader-dimming-overlay
+        aria-hidden="true"
+        style:background-color={`rgba(0, 0, 0, ${appearance.dimming})`}
+      ></div>
+    {/if}
+
     <p class="sr-only" role="status" inert={hasOpenReaderPanel()}>{selectionMessage}</p>
     <p class="sr-only" aria-live="polite" aria-atomic="true" inert={hasOpenReaderPanel()}>
       {#if location}
@@ -8805,7 +8818,42 @@
                 </button>
               {/each}
             </div>
-            <label class="label mt-5">
+            <div class="mt-4 space-y-2 border-b border-[var(--control-border)] pb-4">
+              <div class="flex items-center justify-between gap-2">
+                <label class="label-text" for="reader-dimming-slider">
+                  {t('reader.appearance.screenDimming')}:
+                  <span class="tabular-nums" aria-hidden="true">
+                    {t('reader.appearance.percent', { value: dimmingPercent })}
+                  </span>
+                </label>
+                <button
+                  class="btn preset-tonal-surface min-h-11 shrink-0 px-3"
+                  type="button"
+                  disabled={appearance.dimming === 0}
+                  aria-label={t('reader.appearance.resetDimmingAriaLabel')}
+                  onclick={() => updateAppearance({ dimming: 0 })}
+                >
+                  {t('reader.appearance.resetDimming')}
+                </button>
+              </div>
+              <input
+                id="reader-dimming-slider"
+                class="range"
+                type="range"
+                aria-label={t('reader.appearance.screenDimming')}
+                aria-valuetext={t('reader.appearance.percent', { value: dimmingPercent })}
+                min="0"
+                max={Math.round(MAX_SCREEN_DIMMING * 100)}
+                step="5"
+                value={dimmingPercent}
+                oninput={(event) =>
+                  updateAppearance({ dimming: Number(event.currentTarget.value) / 100 }, true)}
+                onchange={(event) =>
+                  commitSliderAppearance({ dimming: Number(event.currentTarget.value) / 100 })}
+              />
+              <p class="text-xs opacity-75">{t('reader.appearance.screenDimmingHint')}</p>
+            </div>
+            <label class="label mt-4">
               <span class="label-text">{t('reader.appearance.font')}</span>
               <select
                 class="select"
@@ -10757,6 +10805,13 @@
     flex: 1 1 0%;
     min-height: 0;
     width: 100%;
+  }
+
+  .reader-dimming-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    pointer-events: none;
   }
 
   .reader-shell[data-search-docked='true'] .reader-stage {

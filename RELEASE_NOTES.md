@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(reader): add cross-platform CSS screen dimming overlay in appearance sheet
 - fix: synchronize restored-transfer Settings mount, scroll-to-alert, overlay guards, and serial queue
 - refactor(database): extract shared staged reconciliation helper
 - fix: include staged reading notes in startup recovery backup

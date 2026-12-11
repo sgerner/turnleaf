@@ -741,6 +741,12 @@ export const es: PartialMessages = {
   'reader.appearance.title': 'Apariencia de lectura',
   'reader.appearance.closeAriaLabel': 'Cerrar apariencia de lectura',
   'reader.appearance.colorModeAriaLabel': 'Modo de color de lectura',
+  'reader.appearance.screenDimming': 'Atenuación de pantalla',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'Restablecer',
+  'reader.appearance.resetDimmingAriaLabel': 'Restablecer atenuación de pantalla',
+  'reader.appearance.screenDimmingHint':
+    'Atenúa la superposición de página en todos los dispositivos',
   'reader.appearance.font': 'Fuente',
   'reader.appearance.fontBook': 'Serif de libro',
   'reader.appearance.fontSans': 'Sans moderna',
