@@ -170,25 +170,10 @@ jobs:
           echo "TURNLEAF_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
           echo "TURNLEAF_VERSION_CODE=${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
-      - name: Verify Android Gradle lockfiles and wrapper
+      - name: Verify Android build, lint, unit tests, and lockfiles
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
-        run: npm run android:check
-
-      - name: Build Android debug APK
-        env:
-          TURNLEAF_REUSE_WEB_BUILD: 'true'
-        run: npm run android:debug
-
-      - name: Run Android lint
-        env:
-          TURNLEAF_REUSE_WEB_BUILD: 'true'
-        run: npm run android:lint
-
-      - name: Run Android unit tests
-        env:
-          TURNLEAF_REUSE_WEB_BUILD: 'true'
-        run: npm run android:test
+        run: npm run android:verify
 
       - name: Generate and upload Gradle dependency graph
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
