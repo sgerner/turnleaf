@@ -143,6 +143,7 @@
     saveServer,
     ServerCasMismatchError,
     setPreference,
+    updateSeriesTaxonomy,
     type BookRecord,
     type HeldSyncConflict,
     type RestoredBackupBookSummary,
@@ -892,13 +893,19 @@
   let sortOrder = $state<LibrarySortOrder>('title');
   let authorFilter = $state('');
   let seriesFilter = $state('');
+  let genreFilter = $state('');
+  let tagFilter = $state('');
   let filtersVisible = $state(false);
-  let openCombobox = $state<'author' | 'series' | null>(null);
+  let openCombobox = $state<'author' | 'series' | 'genre' | 'tag' | null>(null);
   let viewMode = $state<LibraryViewMode>('grid');
   let isReadingListShelf = $derived(activeShelf.startsWith('reading-list:'));
   let defaultSort = $derived<LibrarySortOrder>(isReadingListShelf ? 'sequence' : 'title');
   let advancedFiltersActive = $derived(
-    sortOrder !== defaultSort || Boolean(authorFilter) || Boolean(seriesFilter),
+    sortOrder !== defaultSort ||
+      Boolean(authorFilter) ||
+      Boolean(seriesFilter) ||
+      Boolean(genreFilter) ||
+      Boolean(tagFilter),
   );
   let libraryFiltersActive = $derived(
     Boolean(query.trim()) ||
@@ -1019,16 +1026,42 @@
     const items = displayableBooks;
     return untrack(() => new Map(items.map((book) => [book.id, writersOfBook(book)])));
   });
+  const bookGenres = $derived.by(() => {
+    const items = displayableBooks;
+    return untrack(
+      () =>
+        new Map(
+          items.map((book) => [
+            book.id,
+            (book.genres ?? []).map((genre) => genre.trim()).filter(Boolean),
+          ]),
+        ),
+    );
+  });
+  const bookTags = $derived.by(() => {
+    const items = displayableBooks;
+    return untrack(
+      () =>
+        new Map(
+          items.map((book) => [
+            book.id,
+            (book.tags ?? []).map((tag) => tag.trim()).filter(Boolean),
+          ]),
+        ),
+    );
+  });
   const searchableText = $derived.by(() => {
     const items = displayableBooks;
     const writersMap = bookWriters;
+    const genresMap = bookGenres;
+    const tagsMap = bookTags;
     return untrack(
       () =>
         new Map(
           items.map((book) => [
             book.id,
             normalizeLibrarySearch(
-              `${book.title} ${book.author ?? ''} ${(writersMap.get(book.id) ?? []).join(' ')} ${book.series ?? ''}`,
+              `${book.title} ${book.author ?? ''} ${(writersMap.get(book.id) ?? []).join(' ')} ${book.series ?? ''} ${(genresMap.get(book.id) ?? []).join(' ')} ${(tagsMap.get(book.id) ?? []).join(' ')}`,
             ),
           ]),
         ),
@@ -1045,17 +1078,51 @@
   );
   const authors = $derived.by(() => {
     const options = matchingBooks
-      .filter((book) => !seriesFilter || book.series?.trim() === seriesFilter)
+      .filter(
+        (book) =>
+          (!seriesFilter || book.series?.trim() === seriesFilter) &&
+          (!genreFilter || bookGenres.get(book.id)?.includes(genreFilter)) &&
+          (!tagFilter || bookTags.get(book.id)?.includes(tagFilter)),
+      )
       .flatMap((book) => bookWriters.get(book.id) ?? []);
     if (authorFilter) options.push(authorFilter);
     return [...new Set(options)].sort(libraryCollator.compare);
   });
   const seriesNames = $derived.by(() => {
     const options = matchingBooks
-      .filter((book) => !authorFilter || bookWriters.get(book.id)?.includes(authorFilter))
+      .filter(
+        (book) =>
+          (!authorFilter || bookWriters.get(book.id)?.includes(authorFilter)) &&
+          (!genreFilter || bookGenres.get(book.id)?.includes(genreFilter)) &&
+          (!tagFilter || bookTags.get(book.id)?.includes(tagFilter)),
+      )
       .map((book) => book.series?.trim())
       .filter((series): series is string => Boolean(series));
     if (seriesFilter) options.push(seriesFilter);
+    return [...new Set(options)].sort(libraryCollator.compare);
+  });
+  const genreNames = $derived.by(() => {
+    const options = matchingBooks
+      .filter(
+        (book) =>
+          (!authorFilter || bookWriters.get(book.id)?.includes(authorFilter)) &&
+          (!seriesFilter || book.series?.trim() === seriesFilter) &&
+          (!tagFilter || bookTags.get(book.id)?.includes(tagFilter)),
+      )
+      .flatMap((book) => bookGenres.get(book.id) ?? []);
+    if (genreFilter) options.push(genreFilter);
+    return [...new Set(options)].sort(libraryCollator.compare);
+  });
+  const tagNames = $derived.by(() => {
+    const options = matchingBooks
+      .filter(
+        (book) =>
+          (!authorFilter || bookWriters.get(book.id)?.includes(authorFilter)) &&
+          (!seriesFilter || book.series?.trim() === seriesFilter) &&
+          (!genreFilter || bookGenres.get(book.id)?.includes(genreFilter)),
+      )
+      .flatMap((book) => bookTags.get(book.id) ?? []);
+    if (tagFilter) options.push(tagFilter);
     return [...new Set(options)].sort(libraryCollator.compare);
   });
   const visibleBooks = $derived(
@@ -1063,7 +1130,9 @@
       matchingBooks.filter(
         (book) =>
           (!authorFilter || bookWriters.get(book.id)?.includes(authorFilter)) &&
-          (!seriesFilter || book.series?.trim() === seriesFilter),
+          (!seriesFilter || book.series?.trim() === seriesFilter) &&
+          (!genreFilter || bookGenres.get(book.id)?.includes(genreFilter)) &&
+          (!tagFilter || bookTags.get(book.id)?.includes(tagFilter)),
       ),
       sortOrder,
       getResolvedLocale(),
@@ -1072,7 +1141,7 @@
   );
   const activeChips = $derived.by(() => {
     const chips: Array<{
-      id: 'shelf' | 'sort' | 'author' | 'series';
+      id: 'shelf' | 'sort' | 'author' | 'series' | 'genre' | 'tag';
       label: string;
       removeLabel: string;
       onRemove: (chipIndex: number) => void;
@@ -1110,6 +1179,22 @@
         onRemove: (chipIndex) => dismissFilterChip('series', chipIndex),
       });
     }
+    if (genreFilter) {
+      chips.push({
+        id: 'genre',
+        label: t('library.chipGenre', { genre: genreFilter }),
+        removeLabel: t('library.clearGenreChipAriaLabel', { genre: genreFilter }),
+        onRemove: (chipIndex) => dismissFilterChip('genre', chipIndex),
+      });
+    }
+    if (tagFilter) {
+      chips.push({
+        id: 'tag',
+        label: t('library.chipTag', { tag: tagFilter }),
+        removeLabel: t('library.clearTagChipAriaLabel', { tag: tagFilter }),
+        onRemove: (chipIndex) => dismissFilterChip('tag', chipIndex),
+      });
+    }
     return chips;
   });
   const activeFilterCount = $derived(
@@ -1117,6 +1202,8 @@
       (sortOrder !== defaultSort ? 1 : 0) +
       (authorFilter ? 1 : 0) +
       (seriesFilter ? 1 : 0) +
+      (genreFilter ? 1 : 0) +
+      (tagFilter ? 1 : 0) +
       (downloadedOnly ? 1 : 0) +
       (readingStatus !== 'all' ? 1 : 0),
   );
@@ -1144,6 +1231,12 @@
     }
     if (seriesFilter) {
       names.push(t('library.chipSeries', { series: seriesFilter }));
+    }
+    if (genreFilter) {
+      names.push(t('library.chipGenre', { genre: genreFilter }));
+    }
+    if (tagFilter) {
+      names.push(t('library.chipTag', { tag: tagFilter }));
     }
     if (downloadedOnly) {
       names.push(t('library.downloadedOnly'));
@@ -1190,6 +1283,8 @@
   let refreshing = $state(false);
   let refreshWork: Promise<boolean> | null = null;
   let refreshController: AbortController | null = null;
+  let taxonomyBackfillController: AbortController | null = null;
+  let taxonomyBackfillWork: Promise<void> | null = null;
   let activeRefreshForcedFull = false;
   let pendingForceFullRefresh: {
     preserveMessage: boolean;
@@ -1549,7 +1644,7 @@
     return () => observer.disconnect();
   });
   let conflictDialog = $state<HTMLElement | null>(null);
-  let pendingMenuCloseFilterFocus: 'series' | 'author' | null = null;
+  let pendingMenuCloseFilterFocus: 'series' | 'author' | 'genre' | 'tag' | null = null;
   let pendingChipDismissFocusIndex: number | null = null;
   let cardFocusedBeforeResultsUpdate = false;
   let settingsDialog = $state<HTMLElement | null>(null);
@@ -1779,6 +1874,20 @@
       void setPreference('librarySeries', '');
     }
     if (
+      genreFilter &&
+      !displayableBooks.some((book) => (bookGenres.get(book.id) ?? []).includes(genreFilter))
+    ) {
+      genreFilter = '';
+      void setPreference('libraryGenre', '');
+    }
+    if (
+      tagFilter &&
+      !displayableBooks.some((book) => (bookTags.get(book.id) ?? []).includes(tagFilter))
+    ) {
+      tagFilter = '';
+      void setPreference('libraryTag', '');
+    }
+    if (
       includeShelf &&
       shelvesLoaded &&
       !localAccessBlocked &&
@@ -1797,7 +1906,10 @@
     }
   }
 
-  function dismissFilterChip(kind: 'shelf' | 'sort' | 'author' | 'series', chipIndex = 0): void {
+  function dismissFilterChip(
+    kind: 'shelf' | 'sort' | 'author' | 'series' | 'genre' | 'tag',
+    chipIndex = 0,
+  ): void {
     pendingChipDismissFocusIndex = chipIndex;
     if (kind === 'shelf') {
       selectShelf('all');
@@ -1805,6 +1917,10 @@
       setSortOrder(defaultSort);
     } else if (kind === 'series') {
       selectSeriesFilter('');
+    } else if (kind === 'genre') {
+      selectGenreFilter('');
+    } else if (kind === 'tag') {
+      selectTagFilter('');
     } else {
       selectAuthorFilter('');
     }
@@ -1836,6 +1952,24 @@
     if (!trimmed) return;
     pendingMenuCloseFilterFocus = 'author';
     selectAuthorFilter(trimmed);
+    closeMenu();
+  }
+
+  function pivotFromMenuByGenre(genre: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = genre.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'genre';
+    selectGenreFilter(trimmed);
+    closeMenu();
+  }
+
+  function pivotFromMenuByTag(tag: string): void {
+    if (actionMenuBusy) return;
+    const trimmed = tag.trim();
+    if (!trimmed) return;
+    pendingMenuCloseFilterFocus = 'tag';
+    selectTagFilter(trimmed);
     closeMenu();
   }
 
@@ -1930,6 +2064,18 @@
     resetResultsScroll();
   }
 
+  function selectGenreFilter(next: string): void {
+    genreFilter = next;
+    void setPreference('libraryGenre', genreFilter);
+    resetResultsScroll();
+  }
+
+  function selectTagFilter(next: string): void {
+    tagFilter = next;
+    void setPreference('libraryTag', tagFilter);
+    resetResultsScroll();
+  }
+
   function handleViewModeChange(next: LibraryViewMode): void {
     viewMode = next;
     void setPreference('libraryView', next);
@@ -1951,11 +2097,15 @@
     readingStatus = 'all';
     authorFilter = '';
     seriesFilter = '';
+    genreFilter = '';
+    tagFilter = '';
     openCombobox = null;
     void setPreference('libraryDownloadedOnly', 'false');
     void setPreference(READING_STATUS_PREFERENCE_KEY, 'all');
     void setPreference('libraryAuthor', '');
     void setPreference('librarySeries', '');
+    void setPreference('libraryGenre', '');
+    void setPreference('libraryTag', '');
     resetResultsScroll();
     focusResultsAfterClear(hadFocus);
   }
@@ -1968,6 +2118,8 @@
     readingStatus = 'all';
     authorFilter = '';
     seriesFilter = '';
+    genreFilter = '';
+    tagFilter = '';
     sortOrder = 'title';
     openCombobox = null;
     void setPreference('libraryShelf', 'all');
@@ -1976,6 +2128,8 @@
     void setPreference('librarySort', sortOrder);
     void setPreference('libraryAuthor', authorFilter);
     void setPreference('librarySeries', seriesFilter);
+    void setPreference('libraryGenre', genreFilter);
+    void setPreference('libraryTag', tagFilter);
     resetResultsScroll();
     focusResultsAfterClear(hadFocus);
   }
@@ -2476,6 +2630,8 @@
     void sortOrder;
     void authorFilter;
     void seriesFilter;
+    void genreFilter;
+    void tagFilter;
     untrack(() => {
       const currentActive = activeElement();
       cardFocusedBeforeResultsUpdate = Boolean(
@@ -2490,6 +2646,8 @@
     void sortOrder;
     void authorFilter;
     void seriesFilter;
+    void genreFilter;
+    void tagFilter;
     untrack(() => {
       const restoreChipIndex = pendingChipDismissFocusIndex;
       pendingChipDismissFocusIndex = null;
@@ -3374,6 +3532,8 @@
               'librarySort',
               'libraryAuthor',
               'librarySeries',
+              'libraryGenre',
+              'libraryTag',
               'libraryView',
               'libraryDownloadedOnly',
               READING_STATUS_PREFERENCE_KEY,
@@ -3542,6 +3702,8 @@
     sortOrder = parseSortOrder(preferences.get('librarySort') ?? null, activeShelf);
     authorFilter = preferences.get('libraryAuthor')?.trim() ?? '';
     seriesFilter = preferences.get('librarySeries')?.trim() ?? '';
+    genreFilter = preferences.get('libraryGenre')?.trim() ?? '';
+    tagFilter = preferences.get('libraryTag')?.trim() ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
     let mountConnectivityReady = false;
     let preloadedHandoffUnsettled = false;
@@ -3834,6 +3996,7 @@
 
   function abortActiveNetworkProbes(): void {
     refreshController?.abort();
+    taxonomyBackfillController?.abort();
     openProgressProbe?.abort();
     abortReaderSyncControllers();
     abortSeriesRecoveryControllers();
@@ -4827,6 +4990,7 @@
     window.removeEventListener('online', handleWindowConnectivityEvent);
     window.removeEventListener('offline', handleWindowConnectivityEvent);
     refreshController?.abort();
+    taxonomyBackfillController?.abort();
     abortSeriesRecoveryControllers();
     cancelProgressFlush(activeServer.id);
     cancelCoverLoading();
@@ -4999,6 +5163,7 @@
     refreshing = true;
     const controller = new AbortController();
     refreshController = controller;
+    taxonomyBackfillController?.abort();
     const snapshotStartedAt = new Date().toISOString();
     let gateCatalogApplied = false;
     let diagnosticEndpoint = '/api/unknown';
@@ -6041,6 +6206,98 @@
       ) {
         shelvesLoaded = true;
         clearUnavailableFacets();
+      }
+      if (
+        !pendingServerIdentityVerification &&
+        !controller.signal.aborted &&
+        !destroyed &&
+        isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
+      ) {
+        const fetchedSeriesIds = new SvelteSet(seriesToFetch.map((item) => item.id));
+        const seriesIdsNeedingTaxonomy = [
+          ...new SvelteSet(
+            books
+              .filter(
+                (book) =>
+                  book.serverId === targetServerId &&
+                  book.remoteAvailable !== false &&
+                  book.taxonomySynced !== true &&
+                  remoteSeriesIds.has(book.seriesId) &&
+                  !fetchedSeriesIds.has(book.seriesId),
+              )
+              .map((book) => book.seriesId),
+          ),
+        ];
+        if (seriesIdsNeedingTaxonomy.length > 0) {
+          taxonomyBackfillController?.abort();
+          const backfillController = new AbortController();
+          taxonomyBackfillController = backfillController;
+          const isStillCurrent = (): boolean =>
+            !destroyed &&
+            isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef);
+          let work: Promise<void> | null = null;
+          work = (async () => {
+            try {
+              await new Promise<void>((resolve) => {
+                if (backfillController.signal.aborted) {
+                  resolve();
+                  return;
+                }
+                const timer = setTimeout(() => {
+                  backfillController.signal.removeEventListener('abort', onAbort);
+                  resolve();
+                }, 25);
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+                backfillController.signal.addEventListener('abort', onAbort, { once: true });
+              });
+              if (backfillController.signal.aborted || !isStillCurrent()) return;
+              const { applyTaxonomyUpdatesToBooks, runTaxonomyBackfill } =
+                await import('../kavita/taxonomy-backfill');
+              if (backfillController.signal.aborted || !isStillCurrent()) return;
+              await runTaxonomyBackfill({
+                seriesIds: seriesIdsNeedingTaxonomy,
+                batchSize: SERIES_DETAIL_BATCH_SIZE,
+                refreshClient,
+                signal: backfillController.signal,
+                isCurrent: isStillCurrent,
+                ensureTransport: refreshTransportGuard,
+                persistBatch: async (batchUpdates) => {
+                  let skipped = false;
+                  await enqueueCatalogMutationWork(async () => {
+                    if (backfillController.signal.aborted || !isStillCurrent()) {
+                      skipped = true;
+                      return;
+                    }
+                    await updateSeriesTaxonomy(targetServerId, batchUpdates);
+                  });
+                  return !skipped;
+                },
+                applyBatchToState: (batchUpdates) => {
+                  books = applyTaxonomyUpdatesToBooks(books, targetServerId, batchUpdates);
+                  if (actionMenuBook && actionMenuBook.serverId === targetServerId) {
+                    const updatedActionBook = books.find((item) => item.id === actionMenuBook?.id);
+                    if (updatedActionBook) actionMenuBook = updatedActionBook;
+                  }
+                },
+                recordDiagnostic: recordRefreshDiagnostic,
+              });
+            } catch {
+              // Taxonomy backfill is best-effort and will resume on the next refresh.
+            } finally {
+              if (taxonomyBackfillController === backfillController) {
+                taxonomyBackfillController = null;
+              }
+              if (taxonomyBackfillWork === work) {
+                taxonomyBackfillWork = null;
+              }
+            }
+          })();
+          taxonomyBackfillWork = work;
+          void work;
+        }
       }
       return completeSweep;
     } catch (cause) {
@@ -11061,6 +11318,8 @@
       refreshController?.abort();
       await refreshWork;
     }
+    taxonomyBackfillController?.abort();
+    await taxonomyBackfillWork;
     abortSeriesRecoveryControllers();
     await seriesRecoveryWork;
     await waitForPendingLocalProgress();
@@ -13364,6 +13623,7 @@
       });
       cleanupInProgress = false;
       refreshController?.abort();
+      taxonomyBackfillController?.abort();
       abortSeriesRecoveryControllers();
       cancelCoverLoading();
       sharedCoverLoader.retain(new Set());
@@ -14225,6 +14485,30 @@
               }}
               onChange={selectSeriesFilter}
             />
+            <FilterCombobox
+              id="library-genre-filter"
+              label={t('library.genre')}
+              allLabel={t('library.allGenres')}
+              options={genreNames}
+              value={genreFilter}
+              open={openCombobox === 'genre'}
+              onOpenChange={(nextOpen) => {
+                openCombobox = nextOpen ? 'genre' : openCombobox === 'genre' ? null : openCombobox;
+              }}
+              onChange={selectGenreFilter}
+            />
+            <FilterCombobox
+              id="library-tag-filter"
+              label={t('library.tag')}
+              allLabel={t('library.allTags')}
+              options={tagNames}
+              value={tagFilter}
+              open={openCombobox === 'tag'}
+              onOpenChange={(nextOpen) => {
+                openCombobox = nextOpen ? 'tag' : openCombobox === 'tag' ? null : openCombobox;
+              }}
+              onChange={selectTagFilter}
+            />
           </div>
         </div>
       {/if}
@@ -14688,7 +14972,7 @@
               {t('library.clearSearchAndFilters')}
             </button>
           {/if}
-        {:else if activeShelf !== 'all' && shelfBooks.length === 0 && !downloadedOnly && !authorFilter && !seriesFilter}
+        {:else if activeShelf !== 'all' && shelfBooks.length === 0 && !downloadedOnly && !authorFilter && !seriesFilter && !genreFilter && !tagFilter}
           <p>{t('library.noBooksInShelf', { shelf: activeShelfLabel })}</p>
           <button
             class="btn preset-tonal-surface mt-2 min-h-11 h-auto !whitespace-normal"
@@ -14713,7 +14997,7 @@
                 {t('library.showAllBooks')}
               </button>
             {/if}
-            {#if downloadedOnly || readingStatus !== 'all' || authorFilter || seriesFilter}
+            {#if downloadedOnly || readingStatus !== 'all' || authorFilter || seriesFilter || genreFilter || tagFilter}
               <button
                 class="btn preset-tonal-surface min-h-11 h-auto !whitespace-normal"
                 type="button"
@@ -15324,6 +15608,58 @@
         </button>
       {/if}
     </div>
+
+    {#if (actionMenuBook.genres?.length ?? 0) > 0 || (actionMenuBook.tags?.length ?? 0) > 0}
+      <div
+        class="mt-4 space-y-2.5 border-t border-surface-300-700/60 pt-3"
+        data-book-actions-taxonomy
+      >
+        {#if (actionMenuBook.genres?.length ?? 0) > 0}
+          <div>
+            <p class="mb-1.5 text-xs font-medium text-surface-700-300">
+              {t('bookActions.genresLabel')}
+            </p>
+            <div class="flex flex-wrap gap-1.5">
+              {#each actionMenuBook.genres ?? [] as genre (genre)}
+                <button
+                  type="button"
+                  class="btn btn-sm preset-tonal-primary min-h-11 h-auto max-w-full !whitespace-normal break-words px-3 py-1.5 text-left text-xs sm:text-sm"
+                  data-book-action-filter-genre={genre}
+                  aria-label={t('bookActions.filterByGenre', { genre })}
+                  title={t('bookActions.filterByGenre', { genre })}
+                  disabled={actionMenuBusy}
+                  onclick={() => pivotFromMenuByGenre(genre)}
+                >
+                  {genre}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+        {#if (actionMenuBook.tags?.length ?? 0) > 0}
+          <div>
+            <p class="mb-1.5 text-xs font-medium text-surface-700-300">
+              {t('bookActions.tagsLabel')}
+            </p>
+            <div class="flex flex-wrap gap-1.5">
+              {#each actionMenuBook.tags ?? [] as tag (tag)}
+                <button
+                  type="button"
+                  class="btn btn-sm preset-tonal-surface min-h-11 h-auto max-w-full !whitespace-normal break-words px-3 py-1.5 text-left text-xs sm:text-sm"
+                  data-book-action-filter-tag={tag}
+                  aria-label={t('bookActions.filterByTag', { tag })}
+                  title={t('bookActions.filterByTag', { tag })}
+                  disabled={actionMenuBusy}
+                  onclick={() => pivotFromMenuByTag(tag)}
+                >
+                  {tag}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    {/if}
 
     {#if actionMenuSynopsis}
       <div class="mt-4 border-t border-surface-300-700/60 pt-3">
