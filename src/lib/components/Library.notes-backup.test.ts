@@ -1132,7 +1132,7 @@ describe('Library Settings reading notes backup and native export', () => {
         };
       }>;
     };
-    expect(exportedPayload.version).toBe(4);
+    expect(exportedPayload.version).toBe(5);
     expect(exportedPayload.books).toHaveLength(1);
     expect(exportedPayload.books[0]).toMatchObject({
       bookId: omnibusPart1.id,
@@ -2031,6 +2031,226 @@ describe('Library Settings reading notes backup and native export', () => {
       resetRestoredTransferCoordinator();
       restoredListeners.clear();
     }
+  });
+
+  it('exports v5 preferences with zero books, restores and applies live theme/mode/locale/library preferences, and respects the preferences checkbox', async () => {
+    const db = await import('../database/database');
+    const {
+      APPEARANCE_PREFERENCE_KEY,
+      PORTABLE_APP_PREFERENCE_KEYS,
+      createReadingNotesServerBinding,
+      serializeReadingNotesBackup,
+    } = await import('../reader/notes-backup');
+    const { defaultAppearance, serializeAppearance } = await import('../reader/appearance');
+    const { getLocalePreference, setLocalePreference } = await import('../i18n/index.svelte');
+
+    const server = makeServer();
+    const book = makeBook(server.id);
+    await db.saveServer(server);
+    await db.reconcileBooks(server.id, [book]);
+
+    const savedAppearance = {
+      ...defaultAppearance,
+      mode: 'dark' as const,
+      fontFamily: 'accessible' as const,
+      fontSize: 21,
+      volumeButtons: true,
+      invertHardwareButtons: true,
+    };
+    await db.setPreference(APPEARANCE_PREFERENCE_KEY, serializeAppearance(savedAppearance));
+    await db.setPreference('uiTheme', 'fennec');
+    await db.setPreference('uiMode', 'dark');
+    await db.setPreference('locale', 'en');
+    await db.setPreference('syncFurthest', 'true');
+    await db.setPreference('libraryView', 'grid');
+    await db.setPreference('libraryDownloadedOnly', 'false');
+    await db.setPreference('libraryHideCompleted', 'true');
+
+    let copiedJson = '';
+    const writeTextSpy = vi.fn(async (text: string) => {
+      copiedJson = text;
+    });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextSpy },
+    });
+
+    const onThemeChange = vi.fn();
+    const onModeChange = vi.fn();
+
+    component = mount(Library, {
+      target,
+      props: {
+        server,
+        apiKey: 'secret-key',
+        theme: 'fennec',
+        mode: 'dark',
+        onThemeChange,
+        onModeChange,
+        onApiKeyChange: vi.fn(),
+        onServerDeleted: vi.fn(),
+        onServerChange: vi.fn(),
+      },
+    });
+    await flushUi();
+
+    await vi.waitFor(() => {
+      expect(target.querySelector('[aria-label="Open settings"]')).not.toBeNull();
+    });
+    target.querySelector<HTMLButtonElement>('[aria-label="Open settings"]')?.click();
+    await flushUi();
+
+    const backupSection = target.querySelector<HTMLElement>(
+      '[aria-labelledby="library-settings-notes-backup-title"]',
+    );
+    expect(backupSection).not.toBeNull();
+    const checkboxes = [
+      ...backupSection!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
+    ];
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]!.checked).toBe(true);
+    expect(checkboxes[1]!.checked).toBe(true);
+
+    // Copy JSON backup with zero bookmarks/annotations succeeds because preferences are included.
+    const copyBtn = [...backupSection!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Copy JSON backup',
+    );
+    expect(copyBtn).toBeDefined();
+    copyBtn!.click();
+    await vi.waitFor(() => {
+      expect(writeTextSpy).toHaveBeenCalledOnce();
+    });
+
+    const exported = JSON.parse(copiedJson) as {
+      version: number;
+      books: unknown[];
+      preferences?: {
+        reader?: Record<string, unknown>;
+        app?: Record<string, unknown>;
+      };
+    };
+    expect(exported.version).toBe(5);
+    expect(exported.books).toEqual([]);
+    expect(exported.preferences?.reader).toEqual(savedAppearance);
+    expect(Object.keys(exported.preferences?.app ?? {}).sort()).toEqual(
+      [...PORTABLE_APP_PREFERENCE_KEYS].sort(),
+    );
+    expect(copiedJson).not.toContain('serverIdentityBinding');
+    expect(copiedJson).not.toContain('staleCredentialRefs');
+
+    // Paste a v5 preferences backup with updated theme/mode/locale/library view and verify live apply.
+    const binding = await createReadingNotesServerBinding(server.baseUrl);
+    const incomingJson = serializeReadingNotesBackup([], binding, '2026-12-10T02:00:00.000Z', {
+      reader: { ...defaultAppearance, fontSize: 26, keepAwake: true },
+      app: {
+        uiTheme: 'catppuccin',
+        uiMode: 'light',
+        locale: 'de',
+        syncFurthest: 'false',
+        libraryView: 'list',
+        libraryDownloadedOnly: 'true',
+        libraryHideCompleted: 'false',
+      },
+    });
+
+    const pasteToggle = [...backupSection!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Paste JSON backup',
+    );
+    pasteToggle!.click();
+    await flushUi();
+
+    const textarea = backupSection!.querySelector<HTMLTextAreaElement>(
+      '#settings-notes-paste-input',
+    );
+    expect(textarea).not.toBeNull();
+    textarea!.value = incomingJson;
+    textarea!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+
+    const restorePastedBtn = [...backupSection!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.textContent?.trim() === 'Restore pasted JSON',
+    );
+    restorePastedBtn!.click();
+
+    await vi.waitFor(() => {
+      expect(onThemeChange).toHaveBeenCalledWith('catppuccin');
+      expect(onModeChange).toHaveBeenCalledWith('light');
+      expect(getLocalePreference()).toBe('de');
+    });
+    const prefsAfterRestore = await db.getPreferences([
+      'libraryView',
+      'syncFurthest',
+      APPEARANCE_PREFERENCE_KEY,
+    ]);
+    expect(prefsAfterRestore.get('libraryView')).toBe('list');
+    expect(prefsAfterRestore.get('syncFurthest')).toBe('false');
+    expect(JSON.parse(prefsAfterRestore.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toMatchObject({
+      fontSize: 26,
+      keepAwake: true,
+    });
+
+    // Reset locale back to English for subsequent assertions.
+    await setLocalePreference('en');
+    await flushUi();
+
+    // Unchecking "Reader & app preferences" leaves local preferences unchanged on restore.
+    checkboxes[1]!.checked = false;
+    checkboxes[1]!.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushUi();
+
+    const skippedPrefsJson = serializeReadingNotesBackup(
+      [
+        {
+          bookId: book.id,
+          title: book.title,
+          author: book.author,
+          series: book.series,
+          bookmarks: [
+            {
+              id: 'bm-skip-prefs',
+              cfi: 'epubcfi(/6/4!/4/2)',
+              href: 'ch1.xhtml',
+              percentage: 0.3,
+              label: 'Ch 1',
+              savedAt: '2026-12-10T03:00:00.000Z',
+            },
+          ],
+          annotations: [],
+        },
+      ],
+      binding,
+      '2026-12-10T03:00:00.000Z',
+      {
+        reader: { ...defaultAppearance, fontSize: 14 },
+        app: { uiTheme: 'eink', uiMode: 'dark', libraryView: 'grid' },
+      },
+    );
+
+    const pasteToggleAgain = [...backupSection!.querySelectorAll<HTMLButtonElement>('button')].find(
+      (btn) => btn.getAttribute('aria-controls') === 'settings-notes-paste-panel',
+    );
+    pasteToggleAgain!.click();
+    await flushUi();
+    const textarea2 = backupSection!.querySelector<HTMLTextAreaElement>(
+      '#settings-notes-paste-input',
+    );
+    textarea2!.value = skippedPrefsJson;
+    textarea2!.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const restorePastedBtn2 = [
+      ...backupSection!.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((btn) => btn.textContent?.trim() === 'Restore pasted JSON');
+    restorePastedBtn2!.click();
+
+    await vi.waitFor(() => {
+      expect(backupSection!.querySelector('p[role="status"]')?.textContent).toContain('Restored');
+    });
+    expect(onThemeChange).not.toHaveBeenCalledWith('eink');
+    const prefsAfterSkip = await db.getPreferences(['libraryView', APPEARANCE_PREFERENCE_KEY]);
+    expect(prefsAfterSkip.get('libraryView')).toBe('list');
+    expect(JSON.parse(prefsAfterSkip.get(APPEARANCE_PREFERENCE_KEY) ?? '{}')).toMatchObject({
+      fontSize: 26,
+    });
   });
 
   it('matches already-synced persisted books directly instead of staging when Library.svelte holds only a partial in-memory book list', async () => {

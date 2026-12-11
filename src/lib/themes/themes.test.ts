@@ -37,9 +37,12 @@ import {
   clearBootThemeCache,
   cssColorToHex,
   mirrorBootThemePreferences,
+  normalizeUiModePreference,
   readBootThemeCache,
   readLastColorThemeCache,
+  resolveUiMode,
   skeletonThemes,
+  subscribeSystemUiMode,
   syncShellAppearanceChrome,
   themeSwatches,
   themeTokens,
@@ -244,6 +247,132 @@ describe('boot theme cache and pre-paint script', () => {
     expect(document.documentElement.dataset.theme).toBe('fennec');
     expect(document.documentElement.dataset.mode).toBe('light');
     expect(document.documentElement.style.getPropertyValue('--color-root-bg-light')).toBe('');
+  });
+
+  it('persists system mode in boot cache and resolves it dynamically in boot-theme.js and bootstrapBootTheme', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let prefersLight = true;
+    try {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(prefers-color-scheme: light)' && prefersLight,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+
+      writeBootThemeCache('eink', 'system');
+      expect(readBootThemeCache()).toMatchObject({ theme: 'eink', mode: 'system' });
+
+      const bootScript = readFileSync(join(repoRoot, 'public/boot-theme.js'), 'utf8');
+      new Function(bootScript)();
+      expect(document.documentElement.dataset.theme).toBe('eink');
+      expect(document.documentElement.dataset.mode).toBe('light');
+      expect(document.documentElement.style.colorScheme).toBe('light');
+      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
+        'oklch(1 0 0)',
+      );
+
+      prefersLight = false;
+      new Function(bootScript)();
+      expect(document.documentElement.dataset.theme).toBe('eink');
+      expect(document.documentElement.dataset.mode).toBe('dark');
+      expect(document.documentElement.style.colorScheme).toBe('dark');
+      expect(document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content).toBe(
+        'oklch(0 0 0)',
+      );
+
+      const resolved = await bootstrapBootTheme(async () => true);
+      expect(resolved).toEqual({ theme: 'eink', mode: 'dark' });
+
+      mirrorBootThemePreferences(new Map([['uiMode', 'system']]));
+      expect(readBootThemeCache()?.mode).toBe('system');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it('normalizes and resolves mode preferences and subscribes safely across matchMedia implementations', () => {
+    expect(normalizeUiModePreference(undefined)).toBe('system');
+    expect(normalizeUiModePreference(null)).toBe('system');
+    expect(normalizeUiModePreference('invalid')).toBe('system');
+    expect(normalizeUiModePreference('system')).toBe('system');
+    expect(normalizeUiModePreference('light')).toBe('light');
+    expect(normalizeUiModePreference('dark')).toBe('dark');
+
+    expect(resolveUiMode('light', 'dark')).toBe('light');
+    expect(resolveUiMode('dark', 'light')).toBe('dark');
+    expect(resolveUiMode('system', 'light')).toBe('light');
+    expect(resolveUiMode('system', 'dark')).toBe('dark');
+
+    const originalMatchMedia = window.matchMedia;
+    try {
+      // Modern addEventListener / removeEventListener
+      const modernHandlers: Array<(event: MediaQueryListEvent) => void> = [];
+      const addEventListener = vi.fn(
+        (_type: string, handler: (event: MediaQueryListEvent) => void) => {
+          modernHandlers.push(handler);
+        },
+      );
+      const removeEventListener = vi.fn();
+      window.matchMedia = vi.fn().mockReturnValue({
+        matches: false,
+        media: '(prefers-color-scheme: light)',
+        addEventListener,
+        removeEventListener,
+      });
+
+      const observed: string[] = [];
+      const stopModern = subscribeSystemUiMode((mode) => observed.push(mode));
+      expect(addEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+      for (const handler of modernHandlers) {
+        handler({ matches: true } as MediaQueryListEvent);
+        handler({ matches: false } as MediaQueryListEvent);
+      }
+      stopModern();
+      expect(removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+      expect(observed).toEqual(['light', 'dark']);
+
+      // Legacy addListener / removeListener fallback
+      const legacyHandlers: Array<(event: MediaQueryListEvent) => void> = [];
+      const addListener = vi.fn((handler: (event: MediaQueryListEvent) => void) => {
+        legacyHandlers.push(handler);
+      });
+      const removeListener = vi.fn();
+      window.matchMedia = vi.fn().mockReturnValue({
+        matches: true,
+        media: '(prefers-color-scheme: light)',
+        addListener,
+        removeListener,
+      });
+
+      const legacyObserved: string[] = [];
+      const stopLegacy = subscribeSystemUiMode((mode) => legacyObserved.push(mode));
+      expect(addListener).toHaveBeenCalledWith(expect.any(Function));
+      for (const handler of legacyHandlers) {
+        handler({ matches: true } as MediaQueryListEvent);
+      }
+      stopLegacy();
+      expect(removeListener).toHaveBeenCalledWith(expect.any(Function));
+      expect(legacyObserved).toEqual(['light']);
+
+      // Missing matchMedia fallback
+      Object.defineProperty(window, 'matchMedia', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      expect(() => {
+        const stopMissing = subscribeSystemUiMode(() => {});
+        stopMissing();
+      }).not.toThrow();
+      expect(resolveUiMode('system')).toBe('dark');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });
 

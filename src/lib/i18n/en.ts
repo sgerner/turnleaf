@@ -7,6 +7,7 @@ export const en = {
   'common.dismiss': 'Dismiss',
   'common.retry': 'Retry',
   'common.back': 'Back',
+  'common.system': 'System',
   'common.light': 'Light',
   'common.dark': 'Dark',
   'common.eink': 'E-ink',
@@ -593,9 +594,9 @@ export const en = {
   'settings.error.deleteServerGeneric':
     'Could not remove the server safely. The connection was left in place; retry Delete server.',
 
-  'settings.notesBackupTitle': 'Reading notes & progress backup',
+  'settings.notesBackupTitle': 'Backup & restore',
   'settings.notesBackupDescription':
-    'Save bookmarks, highlights, notes, and local reading positions to a JSON backup, or export notes as Markdown.',
+    'Export bookmarks, highlights, reading positions, and your reader and app preferences in one JSON file.',
 
   // Reader shell, toolbar & navigation
   'reader.openingBook': 'Opening book...',
@@ -686,6 +687,20 @@ export const en = {
   'reader.appearance.columnsAuto': 'Automatic',
   'reader.appearance.columnsSingle': 'Single column',
   'reader.appearance.columnsTwo': 'Two columns',
+  'reader.appearance.tapZones': 'Tap zones',
+  'reader.appearance.tapZonesRightHanded': 'Right-handed',
+  'reader.appearance.tapZonesLeftHanded': 'Left-handed',
+  'reader.appearance.tapZonesTopBottom': 'Top and bottom',
+  'reader.appearance.tapZonesDisabled': 'Swipe only',
+  'reader.tapZones.menu': 'Menu',
+  'reader.tapZones.swipeHint': 'Swipe to turn pages',
+  'reader.tapZones.nextRight':
+    'Tap zones preview: left for Previous, upper center for Menu, right and bottom center for Next',
+  'reader.tapZones.nextLeft':
+    'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
+  'reader.tapZones.topBottom':
+    'Tap zones preview: top for Previous, middle for Menu, bottom for Next',
+  'reader.tapZones.disabled': 'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
@@ -917,9 +932,14 @@ export const en = {
   'notesBackup.restoreJsonBackup': 'Restore JSON backup',
   'notesBackup.pasteJsonBackup': 'Paste JSON backup',
   'notesBackup.hidePasteRestore': 'Hide JSON paste restore',
+  'notesBackup.scopeHeading': 'Include in backup & restore',
+  'notesBackup.scopeNotesLabel': 'Reading notes & progress',
+  'notesBackup.scopeNotesHint': 'Bookmarks, highlights, annotations, and positions',
+  'notesBackup.scopePreferencesLabel': 'Reader & app preferences',
+  'notesBackup.scopePreferencesHint': 'Typography & hardware settings, theme, locale, library view',
   'notesBackup.pasteJsonLabel': 'Paste Turnleaf reading notes JSON',
   'notesBackup.pasteJsonHint':
-    'Paste a version 2 or 3 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
+    'Paste a version 2–5 Turnleaf backup JSON object exported from this Kavita server (includes serverFingerprint and books).',
   'notesBackup.restorePastedJson': 'Restore pasted JSON',
   'notesBackup.exportedReadingNotes': 'Exported reading notes',
   'notesBackup.selectAll': 'Select all',
@@ -939,6 +959,17 @@ export const en = {
     'Restored bookmarks and notes for {count} book ({skipped} unsynced skipped).',
   'notesBackup.restoredWithSkippedOther':
     'Restored bookmarks and notes for {count} books ({skipped} unsynced skipped).',
+  'notesBackup.restoredPreferencesOnly': 'Restored reader settings and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesOne':
+    'Restored {count} book, reader settings, and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesOther':
+    'Restored {count} books, reader settings, and app preferences.',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOne':
+    'Restored {count} book, reader settings, and app preferences ({skipped} unsynced skipped).',
+  'notesBackup.restoredBooksAndPreferencesWithSkippedOther':
+    'Restored {count} books, reader settings, and app preferences ({skipped} unsynced skipped).',
+  'notesBackup.summaryPreferencesIncluded': 'Reader settings and app preferences restored.',
+  'notesBackup.summaryPreferencesOnlyHeading': 'Restored reader & app preferences',
   'notesBackup.summaryHeadingBooksOnlyOne': 'Restored {count} book',
   'notesBackup.summaryHeadingBooksOnlyOther': 'Restored {count} books',
   'notesBackup.summaryHeadingWithPositionsOneBookOnePos':

@@ -689,3 +689,185 @@ export function mergeStagedReadingNotesWithBackup(
     restoredBooks,
   };
 }
+
+export function partitionRestoredNotesBooks(
+  remappedBackup: ReadingNotesBackup,
+  existingPreferences: ReadonlyMap<string, string>,
+  activeBookIds: ReadonlySet<string>,
+  hasSavedNotes: typeof NotesBackupModule.hasSavedNotesInPreferences,
+  restoredPositionBookIds: ReadonlySet<string>,
+): {
+  matchedBookCount: number;
+  stagedBookCount: number;
+  matchedBookIds: string[];
+  restoredBooks: RestoredBackupBookSummary[];
+} {
+  let matchedBookCount = 0;
+  let stagedBookCount = 0;
+  const matchedBookIds: string[] = [];
+  const restoredBooks: RestoredBackupBookSummary[] = [];
+  for (const book of remappedBackup.books) {
+    const isActive = activeBookIds.has(book.bookId);
+    const hasNotes =
+      book.bookmarks.length > 0 ||
+      book.annotations.length > 0 ||
+      hasSavedNotes(existingPreferences, book.bookId);
+    const hasActiveReadingState = isActive && book.readingState !== undefined;
+    if (!hasNotes && !hasActiveReadingState) {
+      continue;
+    }
+    const restoredPosition = restoredPositionBookIds.has(book.bookId);
+    if (isActive) {
+      matchedBookCount += 1;
+      matchedBookIds.push(book.bookId);
+    } else {
+      stagedBookCount += 1;
+    }
+    restoredBooks.push({
+      bookId: book.bookId,
+      title: book.title,
+      author: book.author,
+      series: book.series,
+      ...(book.fileName ? { fileName: book.fileName } : {}),
+      noteCount: book.bookmarks.length + book.annotations.length,
+      ...(restoredPosition && book.readingState
+        ? {
+            readingPercentage: book.readingState.percentage,
+            chapterLabel: book.readingState.chapterLabel ?? null,
+          }
+        : {}),
+      restoredPosition,
+      staged: !isActive,
+    });
+  }
+  return { matchedBookCount, stagedBookCount, matchedBookIds, restoredBooks };
+}
+
+export function buildNativeReadingStateRestorePlan(
+  matchedBooks: ReadingNotesBackup['books'],
+  existingReadingUpdatedAt: ReadonlyMap<string, string>,
+  isStrictlyNewerTimestamp: typeof NotesBackupModule.isStrictlyNewerTimestamp,
+  createReadingStateTask: (
+    bookId: string,
+    cfi: string,
+    xpath: string | null,
+    percentage: number,
+    chapterLabel: string | null,
+    localUpdatedAt: string,
+    isDirty: boolean,
+  ) => capTask,
+  normalizeChapterLabel: (label: string | null | undefined) => string | null,
+): {
+  readingStateTasks: Array<[capTask, capTask]>;
+  restoredPositionBookIds: Set<string>;
+} {
+  const readingStateTasks: Array<[capTask, capTask]> = [];
+  const restoredPositionBookIds = new Set<string>();
+  for (const book of matchedBooks) {
+    if (!book.readingState) continue;
+    const currentUpdatedAt = existingReadingUpdatedAt.get(book.bookId);
+    if (
+      !currentUpdatedAt ||
+      isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentUpdatedAt)
+    ) {
+      readingStateTasks.push([
+        createReadingStateTask(
+          book.bookId,
+          book.readingState.cfi,
+          book.readingState.xpath,
+          book.readingState.percentage,
+          normalizeChapterLabel(book.readingState.chapterLabel),
+          book.readingState.localUpdatedAt,
+          false,
+        ),
+        {
+          statement: 'DELETE FROM sync_queue WHERE book_id=?',
+          values: [book.bookId],
+        },
+      ]);
+      restoredPositionBookIds.add(book.bookId);
+    }
+  }
+  return { readingStateTasks, restoredPositionBookIds };
+}
+
+export interface BrowserReadingStateRecordLike {
+  cfi: string;
+  xpath: string | null;
+  percentage: number;
+  chapterLabel?: string | null;
+  localUpdatedAt: string;
+  syncedLocalUpdatedAt: string | null;
+  localSyncedAt?: string | null;
+  serverPageNum?: number | null;
+  serverXpath?: string | null;
+  serverUpdatedAt: string | null;
+  pendingSync: boolean;
+  syncRevision?: number | null;
+}
+
+export function buildBrowserReadingStateRestorePlan(
+  matchedBooks: ReadingNotesBackup['books'],
+  existingReadingState: Readonly<Record<string, BrowserReadingStateRecordLike>>,
+  isStrictlyNewerTimestamp: typeof NotesBackupModule.isStrictlyNewerTimestamp,
+): {
+  readingStateUpdates: Array<{
+    bookId: string;
+    readingState: PortableReadingState;
+  }>;
+  restoredPositionBookIds: Set<string>;
+} {
+  const readingStateUpdates: Array<{
+    bookId: string;
+    readingState: PortableReadingState;
+  }> = [];
+  const restoredPositionBookIds = new Set<string>();
+  for (const book of matchedBooks) {
+    if (!book.readingState) continue;
+    const currentReading = existingReadingState[book.bookId];
+    if (
+      !currentReading ||
+      !currentReading.localUpdatedAt ||
+      isStrictlyNewerTimestamp(book.readingState.localUpdatedAt, currentReading.localUpdatedAt)
+    ) {
+      readingStateUpdates.push({ bookId: book.bookId, readingState: book.readingState });
+      restoredPositionBookIds.add(book.bookId);
+    }
+  }
+  return { readingStateUpdates, restoredPositionBookIds };
+}
+
+export function applyBrowserReadingStateUpdates(
+  state: {
+    readingState: Record<string, BrowserReadingStateRecordLike>;
+    syncQueue: Record<string, { revision?: number }>;
+  },
+  readingStateUpdates: ReadonlyArray<{
+    bookId: string;
+    readingState: PortableReadingState;
+  }>,
+  normalizeChapterLabel: (label: string | null | undefined) => string | null,
+): void {
+  for (const { bookId, readingState: rs } of readingStateUpdates) {
+    const previous = state.readingState[bookId];
+    state.readingState[bookId] = {
+      cfi: rs.cfi,
+      xpath: rs.xpath,
+      percentage: rs.percentage,
+      chapterLabel: normalizeChapterLabel(rs.chapterLabel),
+      localUpdatedAt: rs.localUpdatedAt,
+      syncedLocalUpdatedAt: previous?.syncedLocalUpdatedAt ?? null,
+      localSyncedAt: previous?.localSyncedAt ?? previous?.syncedLocalUpdatedAt ?? null,
+      serverPageNum: previous?.serverPageNum ?? null,
+      serverXpath: previous?.serverXpath ?? null,
+      serverUpdatedAt: previous?.serverUpdatedAt ?? null,
+      pendingSync: false,
+      syncRevision:
+        Math.max(
+          Number(previous?.syncRevision ?? 0),
+          Number(state.syncQueue[bookId]?.revision ?? 0),
+        ) + 1,
+    };
+    delete state.syncQueue[bookId];
+  }
+}

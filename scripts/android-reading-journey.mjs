@@ -25,6 +25,9 @@ export const secondaryTitle = 'Zz Pending EPUB';
 export const mixedFormatSeriesTitle = 'Mixed Format Collected Editions';
 export const mixedFormatVolumeOneTitle = 'Mixed Format Volume 1';
 export const mixedFormatVolumeTwoTitle = 'Mixed Format Volume 2';
+export const rtlBookTitle = 'Turnleaf RTL EPUB';
+export const verticalBookTitle = 'Turnleaf Vertical EPUB';
+export const EXPECTED_BACKUP_VERSION = 5;
 const key = 'turnleaf-ci-only';
 const ONE_PIXEL_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
@@ -116,7 +119,216 @@ function makeStoredZip(entries) {
   return Buffer.concat([...localParts, centralDirectory, endOfCentralDirectory]);
 }
 
-export function createJourneyEpub(hostileBaseUrl) {
+export function createJourneyEpub(
+  hostileBaseUrl,
+  { layout = 'ltr', title: customTitle, identifier: customIdentifier } = {},
+) {
+  const normalizedLayout =
+    layout === 'rtl' || layout === 'vertical-rl' || layout === 'ltr' ? layout : 'ltr';
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+`;
+
+  if (normalizedLayout === 'rtl' || normalizedLayout === 'vertical-rl') {
+    const isVertical = normalizedLayout === 'vertical-rl';
+    const lang = isVertical ? 'ja' : 'ar';
+    const bookTitle = customTitle ?? (isVertical ? 'Sample Vertical-RL Book' : 'Sample RTL Book');
+    const pubId =
+      customIdentifier ??
+      (isVertical
+        ? 'urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-vertical-rl'
+        : 'urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-rtl');
+    const htmlDirAttr = isVertical ? '' : ' dir="rtl"';
+    const bookCss = isVertical
+      ? `html, body {
+  writing-mode: vertical-rl;
+  -epub-writing-mode: vertical-rl;
+  -webkit-writing-mode: vertical-rl;
+  line-height: 1.8;
+}
+h1 {
+  font-size: 1.4em;
+  margin-left: 1em;
+}
+p {
+  margin: 0 0 0 0.8em;
+}
+`
+      : `html, body {
+  direction: rtl;
+  text-align: right;
+  line-height: 1.7;
+}
+h1 {
+  font-size: 1.4em;
+  border-bottom: 2px solid rgb(180, 83, 9);
+}
+p.lead {
+  border-right: 3px solid rgb(180, 83, 9);
+  padding-right: 0.75em;
+}
+`;
+    const chapter1Paragraphs = isVertical
+      ? [
+          'これは縦書き電子書籍のテスト用サンプル本文です。右から左へページが進み、行が縦方向に流れます。',
+          '読書位置の保存と復元が正しく動作することを確認するために、複数の段落を収録しています。',
+        ]
+      : [
+          'هذا نص تجريبي لاختبار القراءة من اليمين إلى اليسار في الكتب الإلكترونية وتخطيط الصفحات المتعددة.',
+          'تساعد هذه الفقرة في التحقق من انتقال الصفحات وحفظ موضع القراءة واستعادته بعد إعادة التحميل.',
+        ];
+    const chapter2Paragraphs = isVertical
+      ? [
+          '第二章では長い縦書きの文章を配置し、複数のページにまたがるページ送りと位置復元を検証します。朝の光が障子越しに差し込み、静かな書斎に柔らかな影を落としました。',
+          '机の上には古い手帳と万年筆が置かれ、旅の記録が丁寧に綴られています。季節の移ろいを感じながら、ページを一枚ずつめくる時間は穏やかに過ぎていきます。',
+          '夕暮れが近づくと、遠くの山の稜線が茜色に染まり、街の灯りが少しずつともり始めました。風に乗って届く鐘の音が、一日の終わりを静かに告げています。',
+          '夜になり、机のランプを灯して再び本を開きます。縦に並ぶ文字を追いながら、前の章で記された言葉の意味をゆっくりと反芻しました。',
+          '翌朝、雨上がりの庭に出ると、濡れた石畳に木々の緑が鮮やかに映っていました。新しい一日の始まりとともに、物語は次の展開へと進んでいきます。',
+          '図書館の書架には数多くの物語が並び、それぞれの表紙が読者を待っています。縦書きの組版は長い歴史を持ち、今も変わらず親しまれています。',
+          '川沿いの小道を歩くと、澄んだ水面に白い雲がゆっくりと流れていくのが見えました。橋のたもとで立ち止まり、季節ごとの景色を静かに思い出します。',
+          '古い駅舎の待合室では、木のベンチに座る旅人たちがそれぞれの本を手に取っていました。遠くから響く列車の走行音が、穏やかな午後の空気に溶け込みます。',
+          '書店の奥にある小さな棚には、装丁の美しい文庫本が整然と並べられていました。一冊ずつ背表紙を眺めながら、次に読む物語を選ぶ時間は格別です。',
+          '雨が再び降り始め、軒先から落ちるしずくが一定のリズムを刻み始めました。温かいお茶を淹れて椅子に腰を下ろし、続きの段落へと視線を進めます。',
+          '海辺の町へ向かう道すがら、潮の香りとともに遠い灯台の姿が視界に現れました。波の音を聞きながら手帳を開き、旅先で出会った風景を書き留めます。',
+          '秋の風が木々の葉を揺らし、石段の上に金色の落ち葉が静かに積もっていきました。丘の上の見晴らし台からは、夕陽に照らされた町並みが一望できます。',
+          '冬の朝は空気が澄み渡り、窓ガラスに描かれた霜の模様が朝日を受けてきらめきます。静寂の中で読み進める物語は、いつもより深く心に響きました。',
+          '春先になると、川辺の桜並木につぼみが膨らみ、穏やかな陽気が町全体を包み込みます。新しい季節の訪れを感じながら、長い章の後半を読み続けます。',
+          '古い時計塔の針が正午を指すころ、広場の周囲には心地よいざわめきが広がりました。木陰のベンチでページをめくり、登場人物たちの歩みをたどります。',
+          '夜更けの書斎では、紙をめくるかすかな音だけが静かに響いていました。行間から伝わる情景を思い浮かべながら、さらに次のページへと読み進めます。',
+          '旅の終わりに近づくにつれ、これまで訪れた町や人々の記憶が鮮やかによみがえります。長い道程を振り返りながら、最後の数段落を丁寧に味わいました。',
+          '最後に、この章の結びとして、すべてのページが右から左へ自然に切り替わり、再読み込み後も同じ段落が表示されることを確認します。',
+        ]
+      : [
+          'في الفصل الثاني نختبر التنقل بين الصفحات في نص عربي طويل يمتد عبر عدة أعمدة وصفحات متتالية للتأكد من ثبات الموضع المحفوظ.',
+          'تشرق الشمس على المكتبة الهادئة وتنعكس أضواؤها الدافئة على الرفوف الخشبية المليئة بالكتب والمخطوطات القديمة.',
+          'يواصل القارئ تقليب الصفحات من اليمين إلى اليسار بسلاسة، بينما يحفظ التطبيق موضع الفقرة الظاهرة بدقة عالية.',
+          'عند المساء تهدأ الشوارع وتبدأ المصابيح الصغيرة في إضاءة النوافذ، فيعود القارئ لمتابعة الرحلة من حيث توقف تمامًا.',
+          'تتعدد القصص والحكايات بين دفتي الكتاب، وكل فقرة تضيف تفاصيل جديدة تثري التجربة وتختبر التخطيط العمودي والأفقي.',
+          'في صباح اليوم التالي يفتح القارئ الكتاب مجددًا بعد إعادة تشغيل التطبيق ليجد نفس الصفحة والفقرة دون أي فقدان للموقع.',
+          'تمتد القاعة الكبرى بطول المبنى القديم، وتصطف فيها الطاولات الطويلة التي يجلس إليها الباحثون لتدوين الملاحظات ومراجعة الفصول.',
+          'حين يهب نسيم العصر عبر النوافذ المفتوحة، تتحرك صفحات الدفاتر برفق وتملأ رائحة الورق والقهوة أرجاء المكان الهادئ.',
+          'يتنقل السرد بين ذكريات السفر عبر المدن الساحلية والأسواق التراثية، حيث تحكي كل زاوية قصة قديمة عن الحرفيين والمسافرين.',
+          'مع تقدم القراءة تتضح الروابط بين الفصول المختلفة، ويصبح من السهل متابعة الأحداث المتشابكة دون انقطاع أو تشتيت في العرض.',
+          'في إحدى المحطات البعيدة توقف المسافر ليكتب رسالة مطولة يصف فيها ألوان الغروب فوق التلال وهدوء البحر عند المساء.',
+          'تتنوع العبارات والفقرات الطويلة في هذا الجزء لضمان امتداد الفصل عبر عدة صفحات واضحة عند تكبير الخط أو تغييره.',
+          'بعد استراحة قصيرة يعود القارئ إلى السطور التالية، فيلاحظ استقرار التمرير واتجاه النص العربي بشكل متناسق في كل عمود.',
+          'تضيء الفوانيس المعلقة في الفناء الداخلي مع حلول الليل، ويجتمع الأصدقاء لتبادل الكتب ومناقشة المقاطع المفضلة من الرواية.',
+          'في الفجر يعم السكون أرجاء الحي، وتبدو الحديقة الصغيرة أكثر إشراقًا بعد قطرات الندى التي غطت الأوراق والأزهار.',
+          'يستمر الفصل في عرض مشاهد جديدة من الرحلة، مما يتيح اختبار الانتقال إلى موضع وسطي حقيقي قبل الوصول إلى نهاية الكتاب.',
+          'قبل الختام يتأمل الراوي كل التجارب التي مر بها منذ بداية القصة، ويدون خلاصة رحلته في صفحات مرتبة وواضحة.',
+          'وفي ختام هذا الفصل نتأكد من اكتمال التنقل بين الفصول واستمرارية العرض الصحيح لاتجاه النص العربي في جميع الحالات.',
+        ];
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="${lang}">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">${pubId}</dc:identifier>
+    <dc:title>${bookTitle}</dc:title>
+    <dc:language>${lang}</dc:language>
+    <dc:creator>Turnleaf</dc:creator>
+    <meta property="dcterms:modified">2026-09-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="book-css" href="styles/book.css" media-type="text/css"/>
+    <item id="chapter1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="chapter2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx" page-progression-direction="rtl">
+    <itemref idref="chapter1"/>
+    <itemref idref="chapter2"/>
+  </spine>
+</package>
+`;
+    const navXhtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${lang}"${htmlDirAttr}>
+  <head>
+    <title>Table of Contents</title>
+  </head>
+  <body>
+    <nav epub:type="toc" id="toc">
+      <h1>Table of Contents</h1>
+      <ol>
+        <li><a href="text/chapter1.xhtml">Chapter 1</a></li>
+        <li><a href="text/chapter2.xhtml">Chapter 2</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>
+`;
+    const tocNcx = `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head>
+    <meta name="dtb:uid" content="${pubId}"/>
+    <meta name="dtb:depth" content="1"/>
+    <meta name="dtb:totalPageCount" content="0"/>
+    <meta name="dtb:maxPageNumber" content="0"/>
+  </head>
+  <docTitle>
+    <text>${bookTitle}</text>
+  </docTitle>
+  <navMap>
+    <navPoint id="navpoint-1" playOrder="1">
+      <navLabel><text>Chapter 1</text></navLabel>
+      <content src="text/chapter1.xhtml"/>
+    </navPoint>
+    <navPoint id="navpoint-2" playOrder="2">
+      <navLabel><text>Chapter 2</text></navLabel>
+      <content src="text/chapter2.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>
+`;
+    const renderParagraphs = (items) =>
+      items
+        .map((text, index) =>
+          index === 0 ? `    <p class="lead">${text}</p>` : `    <p>${text}</p>`,
+        )
+        .join('\n');
+    const chapter1Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}"${htmlDirAttr}>
+  <head>
+    <title>Chapter 1</title>
+    <link rel="stylesheet" href="../styles/book.css" />
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+${renderParagraphs(chapter1Paragraphs)}
+  </body>
+</html>
+`;
+    const chapter2Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}"${htmlDirAttr}>
+  <head>
+    <title>Chapter 2</title>
+    <link rel="stylesheet" href="../styles/book.css" />
+  </head>
+  <body>
+    <h1>Chapter 2</h1>
+${renderParagraphs(chapter2Paragraphs)}
+  </body>
+</html>
+`;
+    return makeStoredZip([
+      ['mimetype', 'application/epub+zip'],
+      ['META-INF/container.xml', containerXml],
+      ['OEBPS/content.opf', contentOpf],
+      ['OEBPS/nav.xhtml', navXhtml],
+      ['OEBPS/toc.ncx', tocNcx],
+      ['OEBPS/styles/book.css', bookCss],
+      ['OEBPS/text/chapter1.xhtml', chapter1Xhtml],
+      ['OEBPS/text/chapter2.xhtml', chapter2Xhtml],
+    ]);
+  }
+
+  const includeHostile = Boolean(hostileBaseUrl);
   const sampleFont = readSampleWoff2Font();
   const sampleWav = Buffer.alloc(44 + 800, 0x80);
   sampleWav.write('RIFF', 0, 'ascii');
@@ -133,18 +345,13 @@ export function createJourneyEpub(hostileBaseUrl) {
   sampleWav.write('data', 36, 'ascii');
   sampleWav.writeUInt32LE(800, 40);
   const sampleWavDataUrl = `data:audio/wav;base64,${sampleWav.toString('base64')}`;
-  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>
-`;
+  const ltrTitle = customTitle ?? 'Sample Lorem Ipsum';
+  const ltrId = customIdentifier ?? 'urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-sample';
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id" xml:lang="en">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="pub-id">urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-sample</dc:identifier>
-    <dc:title>Sample Lorem Ipsum</dc:title>
+    <dc:identifier id="pub-id">${ltrId}</dc:identifier>
+    <dc:title>${ltrTitle}</dc:title>
     <dc:language>en</dc:language>
     <dc:creator>Turnleaf</dc:creator>
     <meta property="dcterms:modified">2026-09-01T00:00:00Z</meta>
@@ -185,13 +392,13 @@ export function createJourneyEpub(hostileBaseUrl) {
   const tocNcx = `<?xml version="1.0" encoding="UTF-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
   <head>
-    <meta name="dtb:uid" content="urn:uuid:8f14e45f-ceea-4c9a-b1a5-turnleaf-sample"/>
+    <meta name="dtb:uid" content="${ltrId}"/>
     <meta name="dtb:depth" content="1"/>
     <meta name="dtb:totalPageCount" content="0"/>
     <meta name="dtb:maxPageNumber" content="0"/>
   </head>
   <docTitle>
-    <text>Sample Lorem Ipsum</text>
+    <text>${ltrTitle}</text>
   </docTitle>
   <navMap>
     <navPoint id="navpoint-1" playOrder="1">
@@ -205,7 +412,8 @@ export function createJourneyEpub(hostileBaseUrl) {
   </navMap>
 </ncx>
 `;
-  const bookCss = `@import url('${hostileBaseUrl}/packaged-import.css');
+  const bookCss = includeHostile
+    ? `@import url('${hostileBaseUrl}/packaged-import.css');
 @\\69 mport '${hostileBaseUrl}/escaped-packaged-import.css';
 @font-face {
   font-family: 'TurnleafSample';
@@ -231,8 +439,28 @@ p.lead {
 .escaped-hostile-bg {
   background-image: \\75 rl('${hostileBaseUrl}/escaped-bg.png');
 }
+`
+    : `@font-face {
+  font-family: 'TurnleafSample';
+  src: url('../fonts/turnleaf-sample.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+}
+h1 {
+  font-family: 'TurnleafSample', Georgia, serif;
+  letter-spacing: 0.04em;
+  border-bottom: 2px solid rgb(180, 83, 9);
+}
+p.lead {
+  border-left: 3px solid rgb(180, 83, 9);
+  padding-left: 0.75em;
+}
+.packaged-local {
+  background-image: url('../images/local.png');
+}
 `;
-  const chapter1Xhtml = `<?xml version="1.0" encoding="utf-8"?>
+  const chapter1Xhtml = includeHostile
+    ? `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
   <head>
@@ -266,6 +494,23 @@ p.lead {
       <audio id="embedded-audio" preload="auto" src="${sampleWavDataUrl}"></audio>
       <audio id="hostile-audio" src="${hostileBaseUrl}/audio-src.mp3"></audio>
       <video id="hostile-video" src="${hostileBaseUrl}/video-src.mp4" poster="${hostileBaseUrl}/video-poster.png" width="1" height="1"></video>
+    </p>
+    <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
+  </body>
+</html>
+`
+    : `<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter 1</title>
+    <link rel="stylesheet" href="../styles/book.css" />
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p class="lead packaged-local" style="font-style: italic">
+      Lorem ipsum dolor sit amet, consectetur adipiscing elit.
+      <a id="internal-link" href="chapter2.xhtml">Next chapter</a>
     </p>
     <p>Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.</p>
   </body>
@@ -306,8 +551,22 @@ p.lead {
   ]);
 }
 
-async function waitFor(label, check) {
-  const end = Date.now() + 30_000;
+export function createJourneyChapterArchive(
+  epubBuffer,
+  {
+    epubEntryName = 'Volume-1.epub',
+    companionEntryName = 'Volume-1-Scan.pdf',
+    companionContent = Buffer.from('%PDF-1.4\n% Turnleaf synthetic companion\n%%EOF\n', 'utf8'),
+  } = {},
+) {
+  return makeStoredZip([
+    [epubEntryName, epubBuffer],
+    [companionEntryName, companionContent],
+  ]);
+}
+
+async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) {
+  const end = Date.now() + timeoutMs;
   let lastError;
   do {
     if (receivedSignal)
@@ -320,7 +579,7 @@ async function waitFor(label, check) {
     } catch (error) {
       lastError = error;
     }
-    await delay(250);
+    await delay(pollMs);
   } while (Date.now() < end);
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
@@ -410,9 +669,12 @@ export async function startFixture({
   sameOriginRedirects = true,
   gateDownloads = false,
   mixedFormatSeries = false,
+  layoutBooks = false,
 } = {}) {
   const uploads = [];
   let downloads = 0;
+  let cbzDownloads = 0;
+  let failedProgressUploads = 0;
   let gatedDownloads = 0;
   let cancelledDownloads = 0;
   let covers = 0;
@@ -432,11 +694,17 @@ export async function startFixture({
   let holdDownloads = gateDownloads;
   let secondaryBook = false;
   let includeMixedFormatSeries = Boolean(mixedFormatSeries);
+  let includeLayoutBooks = Boolean(layoutBooks);
+  let failProgressUploads = false;
   let chapterTitle = title;
   let includeExtraChapter = false;
   let seriesMetadata = { summary: '', writers: [] };
+  const remoteProgressOverrides = new Map();
   const pendingDownloadGates = new Set();
   let epub = Buffer.alloc(0);
+  let rtlEpub = Buffer.alloc(0);
+  let verticalEpub = Buffer.alloc(0);
+  let mixedFormatArchive = Buffer.alloc(0);
   const seriesCreatedUtc = '2026-09-01T00:00:00Z';
   const extraChapterTitle = 'Field Notes Appendix';
   const offlineRequests = [];
@@ -563,6 +831,32 @@ export async function startFixture({
                       },
                     ]
                   : []),
+                ...(includeLayoutBooks
+                  ? [
+                      {
+                        id: 4,
+                        libraryId: 1,
+                        name: rtlBookTitle,
+                        format: 3,
+                        pages: 2,
+                        pagesRead: latestChapterUpload(6)?.pageNum ?? 0,
+                        created: seriesCreatedUtc,
+                        latestReadDate: '0001-01-01T00:00:00',
+                        lastChapterAddedUtc: seriesCreatedUtc,
+                      },
+                      {
+                        id: 5,
+                        libraryId: 1,
+                        name: verticalBookTitle,
+                        format: 3,
+                        pages: 2,
+                        pagesRead: latestChapterUpload(7)?.pageNum ?? 0,
+                        created: seriesCreatedUtc,
+                        latestReadDate: '0001-01-01T00:00:00',
+                        lastChapterAddedUtc: seriesCreatedUtc,
+                      },
+                    ]
+                  : []),
               ];
         break;
       }
@@ -571,6 +865,8 @@ export async function startFixture({
         const seriesId = Number(requestUrl.searchParams.get('seriesId') || '1');
         const isSecondary = secondaryBook && seriesId === 2;
         const isMixedFormat = includeMixedFormatSeries && seriesId === 3;
+        const isRtlBook = includeLayoutBooks && seriesId === 4;
+        const isVerticalBook = includeLayoutBooks && seriesId === 5;
         body = isSecondary
           ? {
               volumes: [
@@ -595,140 +891,190 @@ export async function startFixture({
                 },
               ],
             }
-          : isMixedFormat
+          : isRtlBook
             ? {
                 volumes: [
                   {
-                    id: 4,
+                    id: 6,
                     number: 1,
                     minNumber: 1,
                     chapters: [
                       {
-                        id: 4,
-                        volumeId: 4,
+                        id: 6,
+                        volumeId: 6,
                         minNumber: 1,
                         sortOrder: 1,
-                        title: mixedFormatVolumeOneTitle,
-                        titleName: mixedFormatVolumeOneTitle,
-                        pages: 320,
-                        pagesRead: 12,
-                        format: 3,
-                        lastReadingProgressUtc: '2026-09-06T10:00:00Z',
-                        files: [
-                          {
-                            id: 4,
-                            format: 3,
-                            extension: '.epub',
-                            pages: 12,
-                            bytes: epub.length,
-                            filePath: '/books/Mixed/Volume-1.epub',
-                          },
-                          {
-                            id: 5,
-                            format: 4,
-                            extension: '.pdf',
-                            pages: 308,
-                            bytes: 8400000,
-                            filePath: '/books/Mixed/Volume-1-Scan.pdf',
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                  {
-                    id: 5,
-                    number: 2,
-                    minNumber: 2,
-                    chapters: [
-                      {
-                        id: 5,
-                        volumeId: 5,
-                        minNumber: 2,
-                        sortOrder: 2,
-                        title: mixedFormatVolumeTwoTitle,
-                        titleName: mixedFormatVolumeTwoTitle,
+                        title: rtlBookTitle,
+                        titleName: rtlBookTitle,
                         pages: 2,
-                        pagesRead: 0,
+                        pagesRead: latestChapterUpload(6)?.pageNum ?? 0,
                         format: 3,
-                        files: [
-                          {
-                            id: 6,
-                            format: 3,
-                            extension: '.epub',
-                            pages: 2,
-                            bytes: epub.length,
-                            filePath: '/books/Mixed/Volume-2.epub',
-                          },
-                        ],
+                        files: [{ id: 7, format: 3, extension: '.epub', bytes: rtlEpub.length }],
                       },
                     ],
                   },
                 ],
               }
-            : (() => {
-                const volumes = [
-                  {
-                    id: 1,
-                    number: 1,
-                    minNumber: 1,
-                    chapters: [
+            : isVerticalBook
+              ? {
+                  volumes: [
+                    {
+                      id: 7,
+                      number: 1,
+                      minNumber: 1,
+                      chapters: [
+                        {
+                          id: 7,
+                          volumeId: 7,
+                          minNumber: 1,
+                          sortOrder: 1,
+                          title: verticalBookTitle,
+                          titleName: verticalBookTitle,
+                          pages: 2,
+                          pagesRead: latestChapterUpload(7)?.pageNum ?? 0,
+                          format: 3,
+                          files: [
+                            { id: 8, format: 3, extension: '.epub', bytes: verticalEpub.length },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : isMixedFormat
+                ? {
+                    volumes: [
+                      {
+                        id: 4,
+                        number: 1,
+                        minNumber: 1,
+                        chapters: [
+                          {
+                            id: 4,
+                            volumeId: 4,
+                            minNumber: 1,
+                            sortOrder: 1,
+                            title: mixedFormatVolumeOneTitle,
+                            titleName: mixedFormatVolumeOneTitle,
+                            pages: 320,
+                            pagesRead: 12,
+                            format: 3,
+                            lastReadingProgressUtc: '2026-09-06T10:00:00Z',
+                            files: [
+                              {
+                                id: 4,
+                                format: 3,
+                                extension: '.epub',
+                                pages: 12,
+                                bytes: epub.length,
+                                filePath: '/books/Mixed/Volume-1.epub',
+                              },
+                              {
+                                id: 5,
+                                format: 4,
+                                extension: '.pdf',
+                                pages: 308,
+                                bytes: 8400000,
+                                filePath: '/books/Mixed/Volume-1-Scan.pdf',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                      {
+                        id: 5,
+                        number: 2,
+                        minNumber: 2,
+                        chapters: [
+                          {
+                            id: 5,
+                            volumeId: 5,
+                            minNumber: 2,
+                            sortOrder: 2,
+                            title: mixedFormatVolumeTwoTitle,
+                            titleName: mixedFormatVolumeTwoTitle,
+                            pages: 2,
+                            pagesRead: 0,
+                            format: 3,
+                            files: [
+                              {
+                                id: 6,
+                                format: 3,
+                                extension: '.epub',
+                                pages: 2,
+                                bytes: epub.length,
+                                filePath: '/books/Mixed/Volume-2.epub',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  }
+                : (() => {
+                    const volumes = [
                       {
                         id: 1,
-                        volumeId: 1,
+                        number: 1,
                         minNumber: 1,
-                        sortOrder: 1,
-                        title: chapterTitle,
-                        titleName: chapterTitle,
-                        pages: 2,
-                        pagesRead: volumeOnePagesRead,
-                        format: 3,
-                        files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                        chapters: [
+                          {
+                            id: 1,
+                            volumeId: 1,
+                            minNumber: 1,
+                            sortOrder: 1,
+                            title: chapterTitle,
+                            titleName: chapterTitle,
+                            pages: 2,
+                            pagesRead: volumeOnePagesRead,
+                            format: 3,
+                            files: [{ id: 1, format: 3, extension: '.epub', bytes: epub.length }],
+                          },
+                        ],
                       },
-                    ],
-                  },
-                  {
-                    id: 2,
-                    number: 2,
-                    minNumber: 2,
-                    chapters: [
                       {
                         id: 2,
-                        volumeId: 2,
+                        number: 2,
                         minNumber: 2,
-                        sortOrder: 2,
-                        title: volumeTwoTitle,
-                        titleName: volumeTwoTitle,
-                        pages: 2,
-                        pagesRead: volumeTwoPagesRead,
-                        format: 3,
-                        files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
+                        chapters: [
+                          {
+                            id: 2,
+                            volumeId: 2,
+                            minNumber: 2,
+                            sortOrder: 2,
+                            title: volumeTwoTitle,
+                            titleName: volumeTwoTitle,
+                            pages: 2,
+                            pagesRead: volumeTwoPagesRead,
+                            format: 3,
+                            files: [{ id: 2, format: 3, extension: '.epub', bytes: epub.length }],
+                          },
+                        ],
                       },
-                    ],
-                  },
-                ];
-                if (includeExtraChapter) {
-                  volumes.push({
-                    id: 3,
-                    number: 3,
-                    minNumber: 3,
-                    chapters: [
-                      {
+                    ];
+                    if (includeExtraChapter) {
+                      volumes.push({
                         id: 3,
-                        volumeId: 3,
+                        number: 3,
                         minNumber: 3,
-                        sortOrder: 3,
-                        title: extraChapterTitle,
-                        titleName: extraChapterTitle,
-                        pages: 2,
-                        pagesRead: 0,
-                        format: 3,
-                        files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
-                      },
-                    ],
-                  });
-                }
-                return { volumes };
-              })();
+                        chapters: [
+                          {
+                            id: 3,
+                            volumeId: 3,
+                            minNumber: 3,
+                            sortOrder: 3,
+                            title: extraChapterTitle,
+                            titleName: extraChapterTitle,
+                            pages: 2,
+                            pagesRead: 0,
+                            format: 3,
+                            files: [{ id: 3, format: 3, extension: '.epub', bytes: epub.length }],
+                          },
+                        ],
+                      });
+                    }
+                    return { volumes };
+                  })();
         break;
       }
       case '/api/Series/metadata': {
@@ -741,7 +1087,8 @@ export async function startFixture({
         if (
           seriesId !== 1 &&
           !(secondaryBook && seriesId === 2) &&
-          !(includeMixedFormatSeries && seriesId === 3)
+          !(includeMixedFormatSeries && seriesId === 3) &&
+          !(includeLayoutBooks && (seriesId === 4 || seriesId === 5))
         ) {
           response.writeHead(404).end();
           return;
@@ -797,7 +1144,24 @@ export async function startFixture({
           })
           .end(coverPng);
         return;
-      case '/api/Download/chapter':
+      case '/api/Download/chapter': {
+        const requestedChapterId = Number.parseInt(
+          requestUrl.searchParams.get('chapterId') ?? '',
+          10,
+        );
+        const isCbzChapter = includeMixedFormatSeries && requestedChapterId === 4;
+        const isRtlChapter = includeLayoutBooks && requestedChapterId === 6;
+        const isVerticalChapter = includeLayoutBooks && requestedChapterId === 7;
+        const downloadPayload = isCbzChapter
+          ? mixedFormatArchive
+          : isRtlChapter
+            ? rtlEpub
+            : isVerticalChapter
+              ? verticalEpub
+              : epub;
+        const downloadContentType = isCbzChapter
+          ? 'application/vnd.comicbook+zip'
+          : 'application/epub+zip';
         if (redirectCrossOrigin) {
           downloadRedirects += 1;
           response
@@ -809,12 +1173,12 @@ export async function startFixture({
         }
         if (holdDownloads) {
           gatedDownloads += 1;
-          const prefixLength = Math.min(64, Math.max(1, Math.floor(epub.length / 4)));
+          const prefixLength = Math.min(64, Math.max(1, Math.floor(downloadPayload.length / 4)));
           response.writeHead(200, {
-            'Content-Type': 'application/epub+zip',
-            'Content-Length': epub.length,
+            'Content-Type': downloadContentType,
+            'Content-Length': downloadPayload.length,
           });
-          response.write(epub.subarray(0, prefixLength));
+          response.write(downloadPayload.subarray(0, prefixLength));
           await new Promise((resolveGate) => {
             let nextByteOffset = prefixLength;
             let finished = false;
@@ -823,8 +1187,8 @@ export async function startFixture({
                 finish(true);
                 return;
               }
-              if (nextByteOffset < epub.length - 1) {
-                response.write(epub.subarray(nextByteOffset, nextByteOffset + 1));
+              if (nextByteOffset < downloadPayload.length - 1) {
+                response.write(downloadPayload.subarray(nextByteOffset, nextByteOffset + 1));
                 nextByteOffset += 1;
               }
             }, 1_000);
@@ -849,7 +1213,8 @@ export async function startFixture({
                 }
               } else if (!response.writableEnded) {
                 downloads += 1;
-                response.end(epub.subarray(nextByteOffset));
+                if (isCbzChapter) cbzDownloads += 1;
+                response.end(downloadPayload.subarray(nextByteOffset));
               }
               resolveGate();
             }
@@ -861,42 +1226,84 @@ export async function startFixture({
         }
         if (redirectSameOrigin) {
           sameOriginDownloadRedirects += 1;
+          const location = isCbzChapter
+            ? '/cdn/Mixed%20[Vol.1].cbz?edition={abc-123}'
+            : isRtlChapter || isVerticalChapter
+              ? `/cdn/Book%20[Vol.1].epub?edition={abc-123}&chapterId=${requestedChapterId}`
+              : '/cdn/Book%20[Vol.1].epub?edition={abc-123}';
           response
             .writeHead(302, {
-              Location: '/cdn/Book%20[Vol.1].epub?edition={abc-123}',
+              Location: location,
             })
             .end();
           return;
         }
         downloads += 1;
+        if (isCbzChapter) cbzDownloads += 1;
         response
           .writeHead(200, {
-            'Content-Type': 'application/epub+zip',
-            'Content-Length': epub.length,
+            'Content-Type': downloadContentType,
+            'Content-Length': downloadPayload.length,
+            ...(isCbzChapter
+              ? { 'Content-Disposition': 'attachment; filename="Volume-1.cbz"' }
+              : {}),
           })
-          .end(epub);
+          .end(downloadPayload);
         return;
-      case '/cdn/Book%20[Vol.1].epub':
+      }
+      case '/cdn/Mixed%20[Vol.1].cbz':
         if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
           notFoundPaths.push(`${path}${requestUrl.search}`);
           response.writeHead(404).end();
           return;
         }
         downloads += 1;
+        cbzDownloads += 1;
+        response
+          .writeHead(200, {
+            'Content-Type': 'application/vnd.comicbook+zip',
+            'Content-Length': mixedFormatArchive.length,
+            'Content-Disposition': 'attachment; filename="Volume-1.cbz"',
+          })
+          .end(mixedFormatArchive);
+        return;
+      case '/cdn/Book%20[Vol.1].epub': {
+        if (requestUrl.searchParams.get('edition') !== '{abc-123}') {
+          notFoundPaths.push(`${path}${requestUrl.search}`);
+          response.writeHead(404).end();
+          return;
+        }
+        const cdnChapterId = Number.parseInt(requestUrl.searchParams.get('chapterId') ?? '', 10);
+        const cdnPayload =
+          includeLayoutBooks && cdnChapterId === 6
+            ? rtlEpub
+            : includeLayoutBooks && cdnChapterId === 7
+              ? verticalEpub
+              : epub;
+        downloads += 1;
         response
           .writeHead(200, {
             'Content-Type': 'application/epub+zip',
-            'Content-Length': epub.length,
+            'Content-Length': cdnPayload.length,
           })
-          .end(epub);
+          .end(cdnPayload);
         return;
+      }
       case '/api/Reader/get-progress': {
         const requestedChapterId = Number.parseInt(
           requestUrl.searchParams.get('chapterId') ?? '',
           10,
         );
-        if (requestedChapterId === 3) {
-          body = { libraryId: 1, seriesId: 2, volumeId: 3, chapterId: 3, pageNum: 0 };
+        if (remoteProgressOverrides.has(requestedChapterId)) {
+          body = remoteProgressOverrides.get(requestedChapterId);
+        } else if (requestedChapterId === 3) {
+          body = latestChapterUpload(3) ?? {
+            libraryId: 1,
+            seriesId: 2,
+            volumeId: 3,
+            chapterId: 3,
+            pageNum: 0,
+          };
         } else if (
           includeMixedFormatSeries &&
           (requestedChapterId === 4 || requestedChapterId === 5)
@@ -904,6 +1311,14 @@ export async function startFixture({
           body = {
             libraryId: 1,
             seriesId: 3,
+            volumeId: requestedChapterId,
+            chapterId: requestedChapterId,
+            pageNum: 0,
+          };
+        } else if (includeLayoutBooks && (requestedChapterId === 6 || requestedChapterId === 7)) {
+          body = latestChapterUpload(requestedChapterId) ?? {
+            libraryId: 1,
+            seriesId: requestedChapterId === 6 ? 4 : 5,
             volumeId: requestedChapterId,
             chapterId: requestedChapterId,
             pageNum: 0,
@@ -922,6 +1337,11 @@ export async function startFixture({
       case '/api/Reader/progress': {
         let json = '';
         for await (const chunk of request) json += chunk;
+        if (failProgressUploads) {
+          failedProgressUploads += 1;
+          response.writeHead(503).end();
+          return;
+        }
         try {
           uploads.push(JSON.parse(json));
           body = {};
@@ -942,12 +1362,21 @@ export async function startFixture({
   await once(server, 'listening');
   const port = server.address().port;
   epub = createJourneyEpub(`http://127.0.0.1:${port}/hostile`);
+  rtlEpub = createJourneyEpub(null, { layout: 'rtl', title: rtlBookTitle });
+  verticalEpub = createJourneyEpub(null, { layout: 'vertical-rl', title: verticalBookTitle });
+  mixedFormatArchive = createJourneyChapterArchive(epub);
   return {
     port,
     foreignPort,
     uploads,
     get downloads() {
       return downloads;
+    },
+    get cbzDownloads() {
+      return cbzDownloads;
+    },
+    get failedProgressUploads() {
+      return failedProgressUploads;
     },
     get gatedDownloads() {
       return gatedDownloads;
@@ -1010,6 +1439,30 @@ export async function startFixture({
     setMixedFormatSeries(enabled) {
       includeMixedFormatSeries = Boolean(enabled);
     },
+    setLayoutBooks(enabled) {
+      includeLayoutBooks = Boolean(enabled);
+    },
+    setFailProgressUploads(enabled) {
+      failProgressUploads = Boolean(enabled);
+    },
+    setRemoteProgress(chapterId, progress) {
+      if (chapterId == null) {
+        remoteProgressOverrides.clear();
+        return;
+      }
+      const numericChapterId = Number(chapterId);
+      if (!progress) {
+        remoteProgressOverrides.delete(numericChapterId);
+        return;
+      }
+      remoteProgressOverrides.set(numericChapterId, {
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: numericChapterId,
+        chapterId: numericChapterId,
+        ...progress,
+      });
+    },
     releaseDownloads() {
       for (const gate of [...pendingDownloadGates]) gate.release();
     },
@@ -1057,9 +1510,35 @@ export const chapterPosition = (number) => `(() => {
   const container = frame.closest('.epub-container');
   const containerRect = container?.getBoundingClientRect();
   const frameRect = frame.getBoundingClientRect();
+  const rootStyle = win.getComputedStyle?.(doc.documentElement);
+  const bodyStyle = win.getComputedStyle?.(doc.body);
+  const containerStyle = container ? window.getComputedStyle?.(container) : null;
+  const writingMode = (
+    bodyStyle?.writingMode ||
+    rootStyle?.writingMode ||
+    doc.body.style?.writingMode ||
+    doc.documentElement.style?.writingMode ||
+    'horizontal-tb'
+  ).toLowerCase();
+  const isVerticalRl = writingMode.includes('vertical-rl');
+  const direction = (
+    (isVerticalRl ? 'rtl' : '') ||
+    bodyStyle?.direction ||
+    rootStyle?.direction ||
+    doc.body.getAttribute('dir') ||
+    doc.documentElement.getAttribute('dir') ||
+    containerStyle?.direction ||
+    container?.getAttribute?.('dir') ||
+    'ltr'
+  ).toLowerCase();
+  const isRtl = isVerticalRl || direction === 'rtl';
   const width = Math.max(
     1,
-    doc.body.clientWidth || doc.documentElement.clientWidth || frame.clientWidth || win.innerWidth,
+    container?.clientWidth ||
+      doc.body.clientWidth ||
+      doc.documentElement.clientWidth ||
+      frame.clientWidth ||
+      win.innerWidth,
   );
   const height = Math.max(
     1,
@@ -1069,13 +1548,39 @@ export const chapterPosition = (number) => `(() => {
   const viewportTop = containerRect?.top ?? 0;
   const viewportRight = containerRect?.right ?? width;
   const viewportBottom = containerRect?.bottom ?? height;
-  const contentOffset = Math.max(
+  const scrollLeftCandidates = [
     container?.scrollLeft ?? 0,
-    containerRect ? containerRect.left - frameRect.left : 0,
-    win.scrollX,
+    win.scrollX ?? 0,
     doc.scrollingElement?.scrollLeft ?? 0,
-    doc.body.scrollLeft,
+    doc.body.scrollLeft ?? 0,
+  ];
+  const scrollTopCandidates = [
+    container?.scrollTop ?? 0,
+    win.scrollY ?? 0,
+    doc.scrollingElement?.scrollTop ?? 0,
+    doc.body.scrollTop ?? 0,
+  ];
+  const verticalOffset = Math.max(
+    0,
+    containerRect && frameRect.height > 0 ? containerRect.top - frameRect.top : 0,
+    ...scrollTopCandidates,
   );
+  const horizontalOffset = isRtl
+    ? Math.max(
+        0,
+        containerRect && frameRect.width > 0 ? frameRect.right - containerRect.right : 0,
+        ...scrollLeftCandidates.map(value => (value < 0 ? -value : 0)),
+      )
+    : Math.max(
+        0,
+        containerRect ? containerRect.left - frameRect.left : 0,
+        ...scrollLeftCandidates,
+      );
+  const useVerticalAxis =
+    isVerticalRl &&
+    (verticalOffset > 0 ||
+      ((container?.scrollHeight ?? 0) > height + 1 && horizontalOffset === 0) ||
+      (frameRect.height > height + 1 && horizontalOffset === 0));
   const paragraphs = Array.from(doc.body.children).filter(element => element.localName === 'p');
   const visibleParagraphIndex = paragraphs.findIndex(paragraph =>
     Array.from(paragraph.getClientRects()).some(rect =>
@@ -1088,7 +1593,9 @@ export const chapterPosition = (number) => `(() => {
   const progress = Number(document.querySelector('.reader-progress')?.getAttribute('aria-valuenow'));
   return {
     chapter: ${number},
-    pageIndex: Math.max(0, Math.round(contentOffset / width)),
+    pageIndex: useVerticalAxis
+      ? Math.max(0, Math.round(verticalOffset / height))
+      : Math.max(0, Math.round(horizontalOffset / width)),
     paragraphIndex: visibleParagraphIndex,
     passage: paragraphs[visibleParagraphIndex - 1]?.textContent?.trim().replace(/\\s+/g, ' ').slice(0, 80) ?? '',
     progress: Number.isFinite(progress) ? progress : null,
@@ -1119,38 +1626,81 @@ export function isSameChapterPosition(expected, actual) {
   );
 }
 
-export async function waitForStableMidChapterPosition(web, number, start) {
-  let candidate = null;
-  let consecutiveSamples = 0;
-  return waitFor(`stable mid-chapter position in chapter ${number}`, async () => {
-    const position = await web.evaluate(chapterPosition(number));
-    if (
-      !isLaterChapterPosition(start, position) ||
-      position.progress === null ||
-      position.progress < start.progress ||
-      position.progress >= 100
-    ) {
-      candidate = null;
-      consecutiveSamples = 0;
-      return false;
-    }
-    if (isSameChapterPosition(candidate, position)) {
-      consecutiveSamples += 1;
-    } else {
-      candidate = position;
-      consecutiveSamples = 1;
-    }
-    return consecutiveSamples >= 4 ? position : false;
-  });
+function formatChapterPositionForDiagnostics(position) {
+  if (!position) return 'none';
+  return `page=${position.pageIndex ?? 'null'}, paragraph=${position.paragraphIndex ?? 'null'}, progress=${position.progress ?? 'null'}`;
 }
 
-export async function waitForStableChapterPosition(web, number, expected) {
+export async function waitForStableMidChapterPosition(
+  web,
+  number,
+  start,
+  { layout = null, timeoutMs, pollMs } = {},
+) {
+  let candidate = null;
   let consecutiveSamples = 0;
-  return waitFor(`stable restored position in chapter ${number}`, async () => {
-    const position = await web.evaluate(chapterPosition(number));
-    consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
-    return consecutiveSamples >= 4 ? position : false;
-  });
+  let lastPosition = null;
+  const layoutLabel = layout ? ` (${layout} layout)` : '';
+  try {
+    return await waitFor(
+      `stable mid-chapter position in chapter ${number}${layoutLabel}`,
+      async () => {
+        const position = await web.evaluate(chapterPosition(number));
+        lastPosition = position ?? null;
+        if (
+          !isLaterChapterPosition(start, position) ||
+          position.progress === null ||
+          position.progress < start.progress ||
+          position.progress >= 100
+        ) {
+          candidate = null;
+          consecutiveSamples = 0;
+          return false;
+        }
+        if (isSameChapterPosition(candidate, position)) {
+          consecutiveSamples += 1;
+        } else {
+          candidate = position;
+          consecutiveSamples = 1;
+        }
+        return consecutiveSamples >= 4 ? position : false;
+      },
+      { timeoutMs, pollMs },
+    );
+  } catch (cause) {
+    throw new Error(
+      `Timed out waiting for stable mid-chapter position in chapter ${number}${layoutLabel}; initial: ${formatChapterPositionForDiagnostics(start)}; last sampled: ${formatChapterPositionForDiagnostics(lastPosition)}.`,
+      { cause },
+    );
+  }
+}
+
+export async function waitForStableChapterPosition(
+  web,
+  number,
+  expected,
+  { layout = null, timeoutMs, pollMs } = {},
+) {
+  let consecutiveSamples = 0;
+  let lastPosition = null;
+  const layoutLabel = layout ? ` (${layout} layout)` : '';
+  try {
+    return await waitFor(
+      `stable restored position in chapter ${number}${layoutLabel}`,
+      async () => {
+        const position = await web.evaluate(chapterPosition(number));
+        lastPosition = position ?? null;
+        consecutiveSamples = isSameChapterPosition(expected, position) ? consecutiveSamples + 1 : 0;
+        return consecutiveSamples >= 4 ? position : false;
+      },
+      { timeoutMs, pollMs },
+    );
+  } catch (cause) {
+    throw new Error(
+      `Timed out waiting for stable restored position in chapter ${number}${layoutLabel}; expected: ${formatChapterPositionForDiagnostics(expected)}; last sampled: ${formatChapterPositionForDiagnostics(lastPosition)}.`,
+      { cause },
+    );
+  }
 }
 
 export async function waitForStablePassageUpload(
@@ -1957,7 +2507,7 @@ async function run() {
       }
       return true;
     })()`);
-    await waitFor('copy real v4 JSON backup before offline restore check', () =>
+    await waitFor('copy real v5 JSON backup before offline restore check', () =>
       web.evaluate(`(() => {
         const section = document.querySelector('[aria-labelledby="library-settings-notes-backup-title"]');
         const btn = [...(section?.querySelectorAll('button') ?? [])].find((b) => b.textContent?.trim() === 'Copy JSON backup');
@@ -1967,7 +2517,7 @@ async function run() {
       })()`),
     );
     const capturedBackupJson = await waitFor(
-      'captured v4 backup JSON from Copy JSON backup',
+      'captured v5 backup JSON from Copy JSON backup',
       async () => {
         const value = await web.evaluate('window.__turnleafCapturedBackupJson');
         return typeof value === 'string' && value.length > 0 ? value : false;
@@ -1987,9 +2537,9 @@ async function run() {
       : null;
     // No page has been turned yet, so the backup holds the bookmark but no readingState; one is
     // added below from the Chapter 1 bookmark.
-    if (capturedBackup?.version !== 4 || !primaryBackupBook?.bookId) {
+    if (capturedBackup?.version !== EXPECTED_BACKUP_VERSION || !primaryBackupBook?.bookId) {
       throw new Error(
-        `Expected v4 backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
+        `Expected v${EXPECTED_BACKUP_VERSION} backup JSON containing "${title}", received version=${capturedBackup?.version}.`,
       );
     }
     await waitFor('close settings before offline backup restore check', () =>
@@ -1999,7 +2549,7 @@ async function run() {
       web.evaluate("!document.querySelector('#library-settings-title')"),
     );
 
-    // Go offline, queue a real offline page turn in sync_queue, restore a newer v4 backup over it,
+    // Go offline, queue a real offline page turn in sync_queue, restore a newer v5 backup over it,
     // and verify reconnect sync sends zero stale uploads and preserves the restored position.
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
@@ -2152,7 +2702,7 @@ async function run() {
     });
     if (fixture.uploads.length !== uploadsBeforeBackupRestore) {
       throw new Error(
-        `Expected zero stale progress uploads after restoring a newer v4 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
+        `Expected zero stale progress uploads after restoring a newer v5 backup over queued offline progress, got ${fixture.uploads.length - uploadsBeforeBackupRestore}.`,
       );
     }
     const postReconnectStateRes = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
@@ -2556,6 +3106,307 @@ async function run() {
         `Expected persisted series_fingerprints rows for series 1 (pages_read=2) and series 2 (pages_read=0) after manual refresh, received ${JSON.stringify(finalFingerprints)}.`,
       );
     }
+
+    // Phase 1: Download and open the renamed revised chapter from the library UI after manual refresh.
+    const setReadingStatusFilter = (targetStatus) => `(() => {
+      const select = document.querySelector('[data-reading-status-filter]');
+      if (!select || select.disabled) return false;
+      if (select.value === ${JSON.stringify(targetStatus)}) return true;
+      select.value = ${JSON.stringify(targetStatus)};
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+      return false;
+    })()`;
+    await waitFor('set reading status filter to all to reveal revised chapter card', () =>
+      web.evaluate(setReadingStatusFilter('all')),
+    );
+    const downloadsBeforeRevised = fixture.downloads;
+    await waitFor('open renamed revised chapter from library UI', () =>
+      web.evaluate(click(`[aria-label^="Open ${revisedTitle},"]`)),
+    );
+    await waitFor(
+      'revised chapter downloaded and opened in reader',
+      async () =>
+        fixture.downloads > downloadsBeforeRevised &&
+        (await web.evaluate(`(${settledChapter(1)}) || (${settledChapter(2)})`)) &&
+        (await web.evaluate(`(${chapterIsolated(1)}) || (${chapterIsolated(2)})`)),
+    );
+    await waitFor('return to library after opening revised chapter', async () => {
+      if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+      await web.evaluate(click('[aria-label="Show reading controls"]'));
+      return false;
+    });
+    await waitFor(
+      'restore reading status filter to not-completed after revised chapter check',
+      () => web.evaluate(setReadingStatusFilter('not-completed')),
+    );
+
+    // Phase 2: Enable mixedFormatSeries, download a .cbz-packaged chapter, open the extracted EPUB,
+    // and verify local completion persists across library refresh without uploading remote progress.
+    fixture.setMixedFormatSeries(true);
+    try {
+      const detailBeforeMixedRefresh = fixture.seriesDetailRequests;
+      await waitFor('manual refresh for mixed-format series', () =>
+        web.evaluate(click('[aria-label="Refresh library"]')),
+      );
+      await waitFor(
+        'series-detail fetch for mixed-format series',
+        () => fixture.seriesDetailRequests > detailBeforeMixedRefresh,
+      );
+      await waitFor('mixed-format Volume 1 card visible', () =>
+        web.evaluate(
+          `Boolean(document.querySelector(${JSON.stringify(`[aria-label^="Open ${mixedFormatVolumeOneTitle}"]`)}))`,
+        ),
+      );
+      const cbzBeforeMixedDownload = fixture.cbzDownloads;
+      const mixedUploadsBefore = fixture.uploads.filter((item) => item.chapterId === 4).length;
+      await waitFor('download and open mixed-format .cbz chapter', () =>
+        web.evaluate(click(`[aria-label^="Open ${mixedFormatVolumeOneTitle}"]`)),
+      );
+      await waitFor(
+        'extracted EPUB opened from mixed-format .cbz archive',
+        async () =>
+          fixture.cbzDownloads > cbzBeforeMixedDownload &&
+          (await web.evaluate(settledChapter(1))) &&
+          (await web.evaluate(chapterIsolated(1))),
+      );
+      await turnUntilBookEnd(web);
+      await waitFor('return to library after finishing mixed-format Volume 1', async () => {
+        if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+        await web.evaluate(click('[aria-label="Show reading controls"]'));
+        return false;
+      });
+      await waitFor('mixed-format Volume 1 hidden and Volume 2 selected for continuation', () =>
+        web.evaluate(
+          continueReadingNextVolume(mixedFormatVolumeTwoTitle, mixedFormatVolumeOneTitle),
+        ),
+      );
+      const detailBeforeMixedVerifyRefresh = fixture.seriesDetailRequests;
+      await waitFor('manual refresh to verify local mixed-format completion survives', () =>
+        web.evaluate(click('[aria-label="Refresh library"]')),
+      );
+      await waitFor(
+        'series-detail fetch settled after mixed-format refresh',
+        async () =>
+          fixture.seriesDetailRequests > detailBeforeMixedVerifyRefresh &&
+          fixture.inFlightRequests === 0,
+      );
+      await waitFor(
+        'mixed-format local completion persisted in SQLite across refresh',
+        async () => {
+          const res = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT pages, pages_read, multi_file_chapter, sync_progress FROM books WHERE series_id = 3 AND chapter_id = 4',
+          values: [],
+        })`);
+          const row = Array.isArray(res?.values) ? res.values[0] : null;
+          return (
+            Number(row?.pages) > 0 &&
+            Number(row?.pages_read) === Number(row?.pages) &&
+            Number(row?.multi_file_chapter) === 1 &&
+            Number(row?.sync_progress) === 0
+          );
+        },
+      );
+      const mixedUploadsAfter = fixture.uploads.filter((item) => item.chapterId === 4).length;
+      if (mixedUploadsAfter !== mixedUploadsBefore) {
+        throw new Error(
+          `Expected zero progress uploads for multi-file chapter 4, received ${mixedUploadsAfter - mixedUploadsBefore}.`,
+        );
+      }
+    } finally {
+      fixture.setMixedFormatSeries(false);
+    }
+
+    // Phase 3: Seed divergent remote progress after an interrupted upload intent, verify the sync
+    // conflict banner and review control appear, and complete conflict resolution.
+    try {
+      await waitFor('open secondary book for sync conflict check', () =>
+        web.evaluate(click(`[aria-label^="Open ${secondaryTitle}"]`)),
+      );
+      await waitFor('settled Chapter 1 in secondary book for sync conflict check', () =>
+        web.evaluate(settledChapter(1)),
+      );
+      const failedUploadsBefore = fixture.failedProgressUploads;
+      fixture.setFailProgressUploads(true);
+      await turnUntilChapter(web, 2);
+      await waitFor('settled Chapter 2 in secondary book before conflict sync', () =>
+        web.evaluate(settledChapter(2)),
+      );
+      await waitFor('return to library after queuing conflicted progress', async () => {
+        if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+        await web.evaluate(click('[aria-label="Show reading controls"]'));
+        return false;
+      });
+      await waitFor(
+        'transient upload failure leaving unconfirmed intent journal',
+        () => fixture.failedProgressUploads > failedUploadsBefore && fixture.inFlightRequests === 0,
+      );
+      fixture.setRemoteProgress(3, {
+        libraryId: 1,
+        seriesId: 2,
+        volumeId: 3,
+        chapterId: 3,
+        pageNum: 2,
+        bookScrollId: '//body/p[7]',
+        lastModifiedUtc: new Date(Date.now() + 60_000).toISOString(),
+      });
+      fixture.setFailProgressUploads(false);
+      await waitFor('trigger sync to surface held conflict banner', () =>
+        web.evaluate(`(() => {
+          const retry = Array.from(document.querySelectorAll('button')).find(
+            (button) => !button.disabled && button.textContent?.trim() === 'Retry sync',
+          );
+          if (retry) {
+            retry.click();
+            return true;
+          }
+          const refresh = document.querySelector('[aria-label="Refresh library"]');
+          if (refresh && !refresh.disabled) {
+            refresh.click();
+            return true;
+          }
+          return false;
+        })()`),
+      );
+      await waitFor('sync conflict banner and review control visible', () =>
+        web.evaluate(
+          "Boolean(document.querySelector('[data-sync-conflict-banner]') && document.querySelector('[data-review-conflict]'))",
+        ),
+      );
+      await waitFor('open sync conflict review dialog', () =>
+        web.evaluate(click('[data-review-conflict]')),
+      );
+      await waitFor('sync conflict dialog visible', () =>
+        web.evaluate("Boolean(document.querySelector('#sync-conflict-title'))"),
+      );
+      await waitFor('resolve sync conflict by keeping this device position', () =>
+        web.evaluate(`(() => {
+          const dialog = document.querySelector('#sync-conflict-title')?.closest('[role="dialog"]');
+          const button = Array.from(dialog?.querySelectorAll('button') ?? []).find(
+            (candidate) =>
+              !candidate.disabled &&
+              (candidate.textContent?.trim() === "Keep this device's position" ||
+                candidate.textContent?.trim() === 'Continue from this device'),
+          );
+          if (!button) return false;
+          button.click();
+          return true;
+        })()`),
+      );
+      await waitFor('sync conflict banner dismissed and SQLite conflict_hold cleared', async () => {
+        const uiCleared = await web.evaluate(
+          "Boolean(!document.querySelector('#sync-conflict-title') && !document.querySelector('[data-sync-conflict-banner]'))",
+        );
+        if (!uiCleared) return false;
+        const res = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+          database: 'turnleaf',
+          statement: 'SELECT COUNT(*) AS count FROM sync_queue WHERE conflict_hold = 1',
+          values: [],
+        })`);
+        const row = Array.isArray(res?.values) ? res.values[0] : null;
+        return Number(row?.count ?? 0) === 0;
+      });
+    } finally {
+      fixture.setFailProgressUploads(false);
+      fixture.setRemoteProgress(3, null);
+    }
+
+    // Phase 4: Open RTL and vertical-rl EPUBs in Android WebView, turn pages, and verify restored
+    // reading location after reload.
+    fixture.setLayoutBooks(true);
+    try {
+      const detailBeforeLayoutRefresh = fixture.seriesDetailRequests;
+      await waitFor('manual refresh for RTL and vertical-rl layout books', () =>
+        web.evaluate(click('[aria-label="Refresh library"]')),
+      );
+      await waitFor(
+        'series-detail fetch for layout books',
+        () => fixture.seriesDetailRequests > detailBeforeLayoutRefresh,
+      );
+      for (const { bookTitle, expectedLayout } of [
+        { bookTitle: rtlBookTitle, expectedLayout: 'rtl' },
+        { bookTitle: verticalBookTitle, expectedLayout: 'vertical-rl' },
+      ]) {
+        await waitFor(`open ${expectedLayout} book from library`, () =>
+          web.evaluate(click(`[aria-label^="Open ${bookTitle}"]`)),
+        );
+        await waitFor(`settled Chapter 1 in ${expectedLayout} book`, () =>
+          web.evaluate(settledChapter(1)),
+        );
+        await waitFor(`${expectedLayout} layout applied in WebView frame`, () =>
+          web.evaluate(`(() => {
+            const frame = Array.from(document.querySelectorAll('iframe')).find(
+              (candidate) => candidate.contentDocument?.querySelector('h1')?.textContent === 'Chapter 1',
+            );
+            const doc = frame?.contentDocument;
+            const win = frame?.contentWindow;
+            if (!doc || !win) return false;
+            const bodyStyle = win.getComputedStyle(doc.body);
+            const rootStyle = win.getComputedStyle(doc.documentElement);
+            if (${JSON.stringify(expectedLayout)} === 'vertical-rl') {
+              return (
+                (bodyStyle.writingMode || '').toLowerCase().includes('vertical-rl') ||
+                (rootStyle.writingMode || '').toLowerCase().includes('vertical-rl')
+              );
+            }
+            return (
+              bodyStyle.direction === 'rtl' ||
+              rootStyle.direction === 'rtl' ||
+              doc.documentElement.getAttribute('dir') === 'rtl'
+            );
+          })()`),
+        );
+        // Use Contents to reach the test passage. Page movement is checked below against
+        // visible paragraph positions, which can change without advancing rounded progress.
+        await jumpViaContents(web, 'Chapter 2');
+        await waitFor(`settled Chapter 2 in ${expectedLayout} book`, () =>
+          web.evaluate(settledChapter(2)),
+        );
+        await setReaderFontSize(web, 2, 34);
+        const layoutStartPosition = await waitFor(
+          `visible start position in ${expectedLayout} Chapter 2`,
+          async () => {
+            const position = await web.evaluate(chapterPosition(2));
+            return position?.paragraphIndex > 0 &&
+              position.progress !== null &&
+              position.progress < 100
+              ? position
+              : false;
+          },
+        );
+        await turnUntilMidChapter(web, 2, layoutStartPosition);
+        const layoutSavedPosition = await waitForStableMidChapterPosition(
+          web,
+          2,
+          layoutStartPosition,
+          { layout: expectedLayout },
+        );
+        await web.evaluate(
+          'window.__turnleafLayoutReloadMarker = true; window.location.reload(); true',
+        );
+        await waitFor(`${expectedLayout} reload navigation`, () =>
+          web.evaluate('window.__turnleafLayoutReloadMarker !== true'),
+        );
+        await web.evaluate(installCspMonitor);
+        await waitFor(`reopen ${expectedLayout} book after reload`, () =>
+          web.evaluate(click(`[aria-label^="Open ${bookTitle}"]`)),
+        );
+        await waitFor(`restored Chapter 2 in ${expectedLayout} book after reload`, () =>
+          web.evaluate(settledChapter(2)),
+        );
+        await waitForStableChapterPosition(web, 2, layoutSavedPosition, {
+          layout: expectedLayout,
+        });
+        await waitFor(`return to library after ${expectedLayout} verification`, async () => {
+          if (await web.evaluate(click('[aria-label="Back to library"]'))) return true;
+          await web.evaluate(click('[aria-label="Show reading controls"]'));
+          return false;
+        });
+      }
+    } finally {
+      fixture.setLayoutBooks(false);
+    }
+
     assertNoHostileRequests(fixture, 'completing reconnect sync');
     assertRedirectIsolation(fixture);
     if (fixture.notFoundPaths.length > 0) {
