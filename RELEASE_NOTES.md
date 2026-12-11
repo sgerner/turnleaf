@@ -3,6 +3,13 @@
 ## Unreleased
 
 - feat: add online Want to Read toggle and cover badge
+- fix: unify startup recovery shell and themed reset confirmation
+- perf: add targeted catalog indexing and reactive decoupling
+- fix: key library continuity on ID and type
+- fix: harden sync conflict flow and add book-level conflict review
+- feat(reader): add cross-platform CSS screen dimming overlay in appearance sheet
+- fix: synchronize restored-transfer Settings mount, scroll-to-alert, overlay guards, and serial queue
+- refactor(database): extract shared staged reconciliation helper
 - docs: align Android validation docs and PR template with CI
 - refactor(kavita): remove unused message constants and static en import
 - fix: include staged reading notes in startup recovery backup

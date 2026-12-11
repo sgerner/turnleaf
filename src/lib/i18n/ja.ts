@@ -123,6 +123,8 @@ export const ja: PartialMessages = {
     'ローカルデータを開けませんでした。まず再試行してください。リセットは最終手段であり、保存された読書進捗と設定が消去されます。',
   'app.error.databaseResetFailed':
     'ローカルデータをリセットできませんでした。ダウンロード済みの EPUB ファイルは残っています。再試行するか、アプリを再インストールしてください。',
+  'app.error.viewLoadFailed':
+    'Turnleaf はこの画面を読み込めませんでした。再試行するか、アプリを再読み込みしてください。',
 
   // Onboarding & reconnect
   'onboarding.defaultLibraryName': '書籍',
@@ -748,6 +750,11 @@ export const ja: PartialMessages = {
   'reader.appearance.title': '読書外観',
   'reader.appearance.closeAriaLabel': '読書外観を閉じる',
   'reader.appearance.colorModeAriaLabel': '読書カラーモード',
+  'reader.appearance.screenDimming': '画面の減光',
+  'reader.appearance.percent': '{value}%',
+  'reader.appearance.resetDimming': 'リセット',
+  'reader.appearance.resetDimmingAriaLabel': 'リセット：画面の減光',
+  'reader.appearance.screenDimmingHint': 'すべてのデバイスでページオーバーレイを暗くします',
   'reader.appearance.font': 'フォント',
   'reader.appearance.fontBook': '書籍明朝・セリフ',
   'reader.appearance.fontSans': 'モダンゴシック・サンセリフ',
