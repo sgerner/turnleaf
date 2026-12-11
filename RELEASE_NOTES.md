@@ -5,6 +5,8 @@
 - fix: harden restore drain barrier and trigger real held conflicts in Android journey
 - fix: gate sync on backup restore and clear stale conflicts
 
+## 0.12.0
+
 - test(library): verify reading status filter persists across Highlights shelf switches
 - feat(library): add inline Highlights shelf tab
 
