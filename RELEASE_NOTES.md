@@ -3,6 +3,7 @@
 ## Unreleased
 
 - refactor(kavita): remove unused message constants and static en import
+- fix: include staged reading notes in startup recovery backup
 
 ## 0.12.0
 
