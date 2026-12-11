@@ -9114,4 +9114,86 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     flushSync();
     expect(target.querySelector('footer.reader-bottom')).not.toBeNull();
   });
+
+  it('controls the non-interactive CSS dimming overlay from the appearance sheet and resets cleanly', async () => {
+    vi.useFakeTimers();
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:dimming-test',
+          bookId: 'book-dimming-test',
+          title: 'Dimming Test Book',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+
+      expect(target.querySelector('[data-reader-dimming-overlay]')).toBeNull();
+
+      target
+        .querySelector<HTMLButtonElement>('.reader-top-reveal[aria-label="Show reading controls"]')!
+        .click();
+      await tick();
+      target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+      await tick();
+
+      const slider = target.querySelector<HTMLInputElement>(
+        '#reader-appearance input[aria-label="Screen dimming"]',
+      );
+      const resetButton = target.querySelector<HTMLButtonElement>(
+        '#reader-appearance button[aria-label="Reset screen dimming"]',
+      );
+      expect(slider).not.toBeNull();
+      expect(resetButton).not.toBeNull();
+      expect(slider!.min).toBe('0');
+      expect(slider!.max).toBe('75');
+      expect(slider!.step).toBe('5');
+      expect(slider!.value).toBe('0');
+      expect(slider!.getAttribute('aria-valuetext')).toBe('0%');
+      expect(resetButton!.disabled).toBe(true);
+
+      // Drag to 40%
+      slider!.value = '40';
+      slider!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+
+      const overlay = target.querySelector<HTMLElement>(
+        '.reader-stage [data-reader-dimming-overlay]',
+      );
+      expect(overlay).not.toBeNull();
+      expect(overlay!.classList.contains('pointer-events-none')).toBe(true);
+      expect(overlay!.getAttribute('aria-hidden')).toBe('true');
+      expect(overlay!.style.backgroundColor).toBe('rgba(0, 0, 0, 0.4)');
+      expect(slider!.getAttribute('aria-valuetext')).toBe('40%');
+      expect(resetButton!.disabled).toBe(false);
+
+      // Persist via debounced preference save
+      await vi.advanceTimersByTimeAsync(550);
+      const savedCalls = setPreferencesMock.mock.calls.filter(([entries]) =>
+        entries.has('appearance'),
+      );
+      expect(savedCalls.length).toBeGreaterThan(0);
+      const latestSaved = savedCalls.at(-1)![0].get('appearance')!;
+      expect(JSON.parse(latestSaved).dimming).toBe(0.4);
+
+      // Increase to maximum 75%
+      slider!.value = '75';
+      slider!.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      expect(overlay!.style.backgroundColor).toBe('rgba(0, 0, 0, 0.75)');
+      expect(slider!.getAttribute('aria-valuetext')).toBe('75%');
+
+      // Reset dimming unmounts overlay completely
+      resetButton!.click();
+      flushSync();
+      expect(target.querySelector('[data-reader-dimming-overlay]')).toBeNull();
+      expect(slider!.value).toBe('0');
+      expect(slider!.getAttribute('aria-valuetext')).toBe('0%');
+      expect(resetButton!.disabled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
