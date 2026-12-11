@@ -3302,7 +3302,9 @@ async function run() {
             );
           })()`),
         );
-        await turnUntilChapter(web, 2);
+        // Use Contents to reach the test passage. Page movement is checked below against
+        // visible paragraph positions, which can change without advancing rounded progress.
+        await jumpViaContents(web, 'Chapter 2');
         await waitFor(`settled Chapter 2 in ${expectedLayout} book`, () =>
           web.evaluate(settledChapter(2)),
         );
