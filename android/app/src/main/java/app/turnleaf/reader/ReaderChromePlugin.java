@@ -11,15 +11,19 @@ public class ReaderChromePlugin extends Plugin {
     static final class State {
         final boolean enabled;
         final boolean pageButtonsEnabled;
+        final boolean statusBarVisible;
 
-        State(boolean enabled, boolean pageButtonsEnabled) {
+        State(boolean enabled, boolean pageButtonsEnabled, boolean statusBarVisible) {
             this.enabled = enabled;
             this.pageButtonsEnabled = pageButtonsEnabled;
+            this.statusBarVisible = statusBarVisible;
         }
     }
 
     static volatile boolean enabled = false;
     static volatile boolean pageButtonsEnabled = false;
+    /** Reader controls are open: show the status bar while the navigation bar stays hidden. */
+    static volatile boolean statusBarVisible = false;
 
     @PluginMethod
     public void setEnabled(PluginCall call) {
@@ -36,6 +40,16 @@ public class ReaderChromePlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void setStatusBar(PluginCall call) {
+        Boolean value = call.getBoolean("visible", false);
+        if (!updateStatusBarVisible(value != null && value)) {
+            call.resolve();
+            return;
+        }
+        apply(call::resolve);
+    }
+
     static synchronized void updateEnabled(boolean nextEnabled) {
         updateEnabled(nextEnabled, null);
     }
@@ -44,6 +58,7 @@ public class ReaderChromePlugin extends Plugin {
         enabled = nextEnabled;
         if (!nextEnabled) {
             pageButtonsEnabled = false;
+            statusBarVisible = false;
         } else if (nextPageButtons != null) {
             pageButtonsEnabled = nextPageButtons;
         }
@@ -53,8 +68,14 @@ public class ReaderChromePlugin extends Plugin {
         pageButtonsEnabled = nextEnabled;
     }
 
+    /** Returns true when reader chrome is enabled and the window must re-apply its bars. */
+    static synchronized boolean updateStatusBarVisible(boolean nextVisible) {
+        statusBarVisible = enabled && nextVisible;
+        return enabled;
+    }
+
     static synchronized State snapshot() {
-        return new State(enabled, pageButtonsEnabled);
+        return new State(enabled, pageButtonsEnabled, statusBarVisible);
     }
 
     static void applyTo(Activity activity, boolean enabled) {

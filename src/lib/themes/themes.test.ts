@@ -557,7 +557,13 @@ describe('normalized base typography and 200% text scaling rules', () => {
     expect(appCss).toMatch(
       /:root\s*\{[\s\S]*?--typo-base--font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-family:\s*var\(--turnleaf-font-sans\);[\s\S]*?font-synthesis:\s*none;[\s\S]*?text-rendering:\s*optimizeLegibility;\s*\}/,
     );
-    expect(appCss).toMatch(/:root,\s*\[data-mode='light'\]\s*\{\s*color-scheme:\s*light;/);
+    // Sepia reading mode keeps the reader chrome light even when the app is dark.
+    expect(appCss).toMatch(
+      /:root,\s*\[data-mode='light'\],\s*\[data-mode='sepia'\]\s*\{\s*color-scheme:\s*light;/,
+    );
+    expect(appCss).toMatch(
+      /@custom-variant dark[^\n]*\[data-mode='dark'\] \[data-mode='sepia'\] \*/,
+    );
     expect(appCss).toMatch(/\[data-mode='dark'\]\s*\{\s*color-scheme:\s*dark;/);
     expect(appCss).toMatch(
       /html\[data-theme='vintage'\]\s*\{[\s\S]*?--typo-heading--font-family:[^;]*serif;/,

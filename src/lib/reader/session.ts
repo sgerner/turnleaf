@@ -19,6 +19,7 @@ import {
   type ReaderTapZones,
   type ReadingMode,
   type ResolvedReadingMode,
+  readingColorScheme,
 } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -244,6 +245,37 @@ const SWIPE_MIN_DISTANCE_PX = 16;
 const SWIPE_DIRECTION_RATIO = 1.5;
 const SWIPE_MAX_DURATION_MS = 600;
 const TOUCH_CLICK_SUPPRESS_MS = 400;
+/** A slow drag commits a page turn once it covers this share of the page width. */
+const SWIPE_DRAG_COMMIT_RATIO = 0.3;
+
+/**
+ * Interactive page-drag updates for paginated horizontal reading. `move` reports the finger's
+ * horizontal travel in CSS pixels; `end` reports the resolved turn (or `null` to snap back);
+ * `cancel` means the gesture was abandoned (second finger, selection, vertical scroll).
+ */
+export type ReaderSwipeDrag =
+  | { phase: 'move'; deltaX: number }
+  | { phase: 'end'; deltaX: number; action: 'next' | 'previous' | null }
+  | { phase: 'cancel' };
+
+/**
+ * Resolves a finished page drag: quick flicks follow {@link resolveReaderSwipeAction}, and slower
+ * drags commit once they pass {@link SWIPE_DRAG_COMMIT_RATIO} of the page width.
+ */
+export function resolveReaderDragAction(
+  deltaX: number,
+  deltaY: number,
+  elapsedMs: number,
+  pageWidth: number,
+  direction: ReaderReadingDirection = 'ltr',
+): 'previous' | 'next' | null {
+  const flick = resolveReaderSwipeAction(deltaX, deltaY, elapsedMs, direction, 'horizontal');
+  if (flick) return flick;
+  if (!(pageWidth > 0) || Math.abs(deltaX) < pageWidth * SWIPE_DRAG_COMMIT_RATIO) return null;
+  if (Math.abs(deltaX) <= SWIPE_DIRECTION_RATIO * Math.abs(deltaY)) return null;
+  const forward = direction === 'rtl' ? deltaX > 0 : deltaX < 0;
+  return forward ? 'next' : 'previous';
+}
 
 export function resolveReaderSwipeAction(
   deltaX: number,
@@ -267,6 +299,41 @@ export function resolveReaderSwipeAction(
     return deltaX > 0 ? 'next' : 'previous';
   }
   return deltaX < 0 ? 'next' : 'previous';
+}
+
+/** Longest external link kept, in bytes of the normalized URL (each `%XX` escape is one byte). */
+const EXTERNAL_LINK_MAX_LENGTH = 2048;
+
+function normalizedUrlByteLength(href: string): number {
+  // A serialized URL is ASCII, with every other byte percent-encoded.
+  return href.replace(/%[0-9a-f]{2}/gi, '_').length;
+}
+
+/**
+ * Validates an EPUB `<a href>` that points outside the book. Only absolute `http:`/`https:`
+ * URLs without embedded credentials, whitespace, or control characters are accepted; the
+ * normalized URL is returned so callers never open the raw author string. The length cap
+ * applies to the normalized URL, so a returned URL always validates again unchanged, and an
+ * over-long link is dropped (it stays plain text) rather than stored.
+ */
+export function parseExternalLinkUrl(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  // A normalized URL is at most three characters per byte; anything longer is rejected unparsed.
+  if (!trimmed || trimmed.length > EXTERNAL_LINK_MAX_LENGTH * 3) return null;
+  // eslint-disable-next-line no-control-regex
+  if (/[\s\u0000-\u001f\u007f\\]/.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (!url.hostname || url.username || url.password) return null;
+  if (normalizedUrlByteLength(url.href) > EXTERNAL_LINK_MAX_LENGTH) return null;
+  return url.href;
 }
 
 export function resolveReaderTapZone(
@@ -1023,10 +1090,13 @@ const PASSAGE_BLOCK_TAGS = new Set([
   'figcaption',
 ]);
 const FOCUSABLE_LINK_SELECTOR = 'a[href], area[href]';
+/** Sanitized external `<a>` links keep their validated URL here instead of `href`. */
+const EXTERNAL_LINK_ATTR = 'data-turnleaf-external-href';
+const EXTERNAL_LINK_SELECTOR = `a[${EXTERNAL_LINK_ATTR}]`;
 const ILLUSTRATION_CONTROL_ATTR = 'data-turnleaf-illustration';
 const ILLUSTRATION_FALLBACK_LABEL_ATTR = 'data-turnleaf-illustration-label';
 const ILLUSTRATION_CONTROL_SELECTOR = `[${ILLUSTRATION_CONTROL_ATTR}]`;
-const FOCUSABLE_CONTENT_SELECTOR = `${FOCUSABLE_LINK_SELECTOR}, ${ILLUSTRATION_CONTROL_SELECTOR}`;
+const FOCUSABLE_CONTENT_SELECTOR = `${FOCUSABLE_LINK_SELECTOR}, ${EXTERNAL_LINK_SELECTOR}, ${ILLUSTRATION_CONTROL_SELECTOR}`;
 const INTERACTIVE_ILLUSTRATION_ANCESTOR_SELECTOR =
   'a[href], area[href], button, input, select, textarea, audio, video, summary, [contenteditable="true"], [role="button"], [role="link"]';
 const LATE_LAYOUT_RESOURCE_TAGS = new Set([
@@ -6173,6 +6243,13 @@ function assertSafeHtmlReparse(document: Document): void {
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
       if (
+        name === EXTERNAL_LINK_ATTR &&
+        tag === 'a' &&
+        parseExternalLinkUrl(attribute.value) === attribute.value
+      ) {
+        continue;
+      }
+      if (
         name.startsWith('data-turnleaf-') ||
         localName.startsWith('data-turnleaf-') ||
         name.startsWith('on') ||
@@ -6385,9 +6462,16 @@ export async function sanitizeEpubDocument(
       return;
     }
 
+    let externalLinkUrl: string | null = null;
     for (const attribute of [...element.attributes]) {
       const name = attribute.name.toLowerCase();
       const localName = attribute.localName.toLowerCase();
+      if (name === EXTERNAL_LINK_ATTR && tag === 'a') {
+        // Re-sanitizing an already sanitized chapter keeps the validated external URL.
+        externalLinkUrl ??= parseExternalLinkUrl(attribute.value);
+        element.removeAttribute(attribute.name);
+        continue;
+      }
       if (
         name.startsWith('data-turnleaf-') ||
         localName.startsWith('data-turnleaf-') ||
@@ -6446,6 +6530,9 @@ export async function sanitizeEpubDocument(
               ? 'media'
               : 'resource';
       if (!isSafeEpubReference(attribute.value, kind, document.baseURI)) {
+        if (kind === 'link' && tag === 'a' && isHref) {
+          externalLinkUrl ??= parseExternalLinkUrl(attribute.value);
+        }
         element.removeAttribute(attribute.name);
         if (isStylesheet) element.remove();
         continue;
@@ -6474,6 +6561,11 @@ export async function sanitizeEpubDocument(
       element.removeAttribute('rel');
       if ('onclick' in element) {
         (element as HTMLElement).onclick = null;
+      }
+      if (externalLinkUrl && tag === 'a') {
+        element.setAttribute(EXTERNAL_LINK_ATTR, externalLinkUrl);
+        element.setAttribute('role', 'link');
+        if (!element.hasAttribute('tabindex')) element.setAttribute('tabindex', '0');
       }
     }
   });
@@ -7384,7 +7476,9 @@ export class ReaderSession {
     startWallTime: number;
     startEventTime: number | null;
     aborted: boolean;
+    dragging?: boolean;
   } | null = null;
+  private onSwipeDrag: ((drag: ReaderSwipeDrag) => boolean) | null = null;
   private mouseGesture: {
     startX: number;
     startY: number;
@@ -7540,6 +7634,7 @@ export class ReaderSession {
     ((illustration: ReaderIllustration, opener: FocusableTarget | null) => void) | null = null;
   private onFootnotePopover:
     ((popover: ReaderFootnotePopover | null, opener: FocusableTarget | null) => void) | null = null;
+  private onExternalLink: ((url: string, opener: HTMLElement) => void) | null = null;
 
   private onLocation:
     | ((
@@ -7890,6 +7985,32 @@ export class ReaderSession {
       );
     }
     this.guardSpineSections(book);
+  }
+
+  /**
+   * Receives validated external `http:`/`https:` links the reader activates. Without a handler,
+   * external links stay inert. The session never opens them itself.
+   */
+  setExternalLinkHandler(handler: ((url: string, opener: HTMLElement) => void) | null): void {
+    this.onExternalLink = handler;
+  }
+
+  /**
+   * Streams horizontal page drags in paginated flow. When the handler returns `true` for an
+   * `end` update it owns the page turn (for example to finish an animation first); otherwise
+   * the session turns the page through `onTap` as it does for plain swipes.
+   */
+  setSwipeDragHandler(handler: ((drag: ReaderSwipeDrag) => boolean) | null): void {
+    if (!handler) this.cancelSwipeDrag();
+    this.onSwipeDrag = handler;
+  }
+
+  private cancelSwipeDrag(): void {
+    const gesture = this.touchGesture;
+    if (gesture?.dragging) {
+      gesture.dragging = false;
+      this.onSwipeDrag?.({ phase: 'cancel' });
+    }
   }
 
   async open(
@@ -8456,6 +8577,7 @@ export class ReaderSession {
       if (contents?.document) this.registerContentFocusAndLinks(contents);
       const touches = event.touches;
       if (!touches || touches.length !== 1) {
+        this.cancelSwipeDrag();
         if (this.touchGesture) this.touchGesture.aborted = true;
         else {
           this.touchGesture = {
@@ -8471,6 +8593,7 @@ export class ReaderSession {
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
       }
+      this.cancelSwipeDrag();
       const touch = touches[0]!;
       const point = this.getEventViewportPoint(touch, contents);
       const eventTarget = event.target as Element | null;
@@ -8501,6 +8624,7 @@ export class ReaderSession {
       if (!gesture) return;
       const touches = event.touches;
       if (!touches || touches.length !== 1) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
@@ -8511,17 +8635,22 @@ export class ReaderSession {
         typeof touch.identifier === 'number' &&
         touch.identifier !== gesture.identifier
       ) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
       }
       if (this.hasNonCollapsedSelection(contents)) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
       }
       const point = this.getEventViewportPoint(touch, contents);
       if (!point) return;
-      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      const deltaX = point.x - gesture.startX;
+      const deltaY = point.y - gesture.startY;
+      const travel = Math.hypot(deltaX, deltaY);
       if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      this.updateSwipeDrag(gesture, deltaX, deltaY, contents);
     };
     this.contentTouchEnd = (event, contents) => {
       const gesture = this.touchGesture;
@@ -8561,6 +8690,7 @@ export class ReaderSession {
         event.defaultPrevented ||
         this.isScrolledFlow()
       ) {
+        if (gesture.dragging) this.onSwipeDrag?.({ phase: 'cancel' });
         return;
       }
       const wallElapsed = Math.max(0, now - gesture.startWallTime);
@@ -8571,6 +8701,19 @@ export class ReaderSession {
         event.timeStamp >= gesture.startEventTime
           ? event.timeStamp - gesture.startEventTime
           : 0;
+      if (gesture.dragging && this.onSwipeDrag) {
+        const dragAction = resolveReaderDragAction(
+          deltaX,
+          deltaY,
+          Math.max(wallElapsed, eventElapsed),
+          this.viewportTarget?.clientWidth ?? 0,
+          this.readingDirection(contents),
+        );
+        if (dragAction) this.illustrationGeneration += 1;
+        const handled = this.onSwipeDrag({ phase: 'end', deltaX, action: dragAction });
+        if (dragAction && !handled) onTap(dragAction);
+        return;
+      }
       const action = resolveReaderSwipeAction(
         deltaX,
         deltaY,
@@ -10469,7 +10612,7 @@ export class ReaderSession {
       this.appliedThemeKey = nextThemeKey;
       if (this.viewportTarget) {
         this.viewportTarget.style.background = palette.background;
-        this.viewportTarget.style.colorScheme = value.mode;
+        this.viewportTarget.style.colorScheme = this.colorSchemeFor(value.mode);
       }
       this.themeCss = this.buildThemeCss(value, palette, this.appliedStageAxis);
       this.flowSwapGeneration += 1;
@@ -10528,7 +10671,7 @@ export class ReaderSession {
 
     if (this.viewportTarget) {
       this.viewportTarget.style.background = palette.background;
-      this.viewportTarget.style.colorScheme = value.mode;
+      this.viewportTarget.style.colorScheme = this.colorSchemeFor(value.mode);
     }
 
     this.themeCss = nextCss;
@@ -11045,6 +11188,8 @@ export class ReaderSession {
     this.lastContentScrollAt = 0;
     this.onIllustration = null;
     this.onFootnotePopover = null;
+    this.onExternalLink = null;
+    this.onSwipeDrag = null;
     this.layoutGeneration = 0;
     if (this.tapBoundsTarget && this.viewportClick) {
       this.tapBoundsTarget.removeEventListener('click', this.viewportClick);
@@ -11293,8 +11438,8 @@ export class ReaderSession {
     if (doc) {
       const mode = this.appearance?.mode ?? 'light';
       const publisherStyles = this.appearance?.publisherStyles !== false;
-      if (mode === 'light' && publisherStyles) {
-        const lightPalette = this.resolvePalette('light');
+      if (this.colorSchemeFor(mode) === 'light' && publisherStyles) {
+        const lightPalette = this.resolvePalette(mode);
         if (!this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
           this.restoreLightPublisherSurfaces(doc);
           this.syncLightPublisherSurfaces(doc, lightPalette);
@@ -11664,7 +11809,9 @@ export class ReaderSession {
     const publisherStyles = this.appearance?.publisherStyles !== false;
     const activeMode = this.appearance?.mode ?? 'light';
     const lightPalette =
-      activeMode === 'light' && publisherStyles ? this.resolvePalette('light') : null;
+      this.colorSchemeFor(activeMode) === 'light' && publisherStyles
+        ? this.resolvePalette(activeMode)
+        : null;
     const needsSurfaceSync =
       !lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette);
     if (needsSurfaceSync) {
@@ -13007,14 +13154,15 @@ export class ReaderSession {
           return;
         }
         const publisherStyles = this.appearance?.publisherStyles !== false;
-        if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
+        const surfaceMode = this.appearance?.mode ?? 'light';
+        if (this.colorSchemeFor(surfaceMode) !== 'light' || !publisherStyles) {
           this.restoreLightPublisherSurfaces(document);
           if (publisherStyles) {
             this.syncExcludedPublisherFontStyles(document);
           }
           return;
         }
-        const nextPalette = this.resolvePalette('light');
+        const nextPalette = this.resolvePalette(surfaceMode);
         this.restoreLightPublisherSurfaces(document);
         this.syncExcludedPublisherFontStyles(document);
         this.syncLightPublisherSurfaces(document, nextPalette);
@@ -13764,6 +13912,7 @@ export class ReaderSession {
     };
 
     const handleTouchCancel = () => {
+      this.cancelSwipeDrag();
       this.touchGesture = null;
       this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
     };
@@ -13812,11 +13961,24 @@ export class ReaderSession {
       lastIllustrationKeyboardActivation = null;
     };
 
+    const activateExternalLink = (event: Event, rawTarget: Element | null): boolean => {
+      const external = rawTarget?.closest?.(EXTERNAL_LINK_SELECTOR) as HTMLElement | null;
+      if (!external) return false;
+      if (this.hasNonCollapsedSelection(contents)) return true;
+      event.preventDefault();
+      event.stopPropagation();
+      this.handledLinkEvents.add(event);
+      const url = parseExternalLinkUrl(external.getAttribute(EXTERNAL_LINK_ATTR));
+      if (url) this.onExternalLink?.(url, external);
+      return true;
+    };
+
     const handleLinkClick = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
       if (typeof event.button === 'number' && event.button !== 0) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const rawTarget = event.target as Element | null;
+      if (activateExternalLink(event, rawTarget)) return;
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (!link) return;
       if (this.hasNonCollapsedSelection(contents)) return;
@@ -13861,6 +14023,7 @@ export class ReaderSession {
       if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return;
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const rawTarget = (event.target as Element | null) ?? (doc.activeElement as Element | null);
+      if (activateExternalLink(event, rawTarget)) return;
       const link = rawTarget?.closest?.(FOCUSABLE_LINK_SELECTOR) as HTMLElement | null;
       if (!link) return;
       if (this.hasNonCollapsedSelection(contents)) return;
@@ -14003,6 +14166,27 @@ export class ReaderSession {
   private hasNonCollapsedSelection(contents?: Contents): boolean {
     const selection = contents?.window?.getSelection?.();
     return Boolean(selection && !selection.isCollapsed);
+  }
+
+  private updateSwipeDrag(
+    gesture: NonNullable<ReaderSession['touchGesture']>,
+    deltaX: number,
+    deltaY: number,
+    contents: Contents | undefined,
+  ): void {
+    if (!this.onSwipeDrag) return;
+    if (gesture.aborted || this.isScrolledFlow() || this.contentAxis(contents) !== 'horizontal') {
+      this.cancelSwipeDrag();
+      return;
+    }
+    if (!gesture.dragging) {
+      const absX = Math.abs(deltaX);
+      if (absX <= POINTER_DRAG_SLOP_PX || absX <= SWIPE_DIRECTION_RATIO * Math.abs(deltaY)) {
+        return;
+      }
+      gesture.dragging = true;
+    }
+    this.onSwipeDrag({ phase: 'move', deltaX });
   }
 
   private getEventViewportPoint(
@@ -14172,7 +14356,7 @@ export class ReaderSession {
       const palette = this.resolvePalette(mode);
       let rootSvgColor = palette.text;
       if (
-        mode === 'light' &&
+        this.colorSchemeFor(mode) === 'light' &&
         publisherStyles &&
         win &&
         typeof win.getComputedStyle === 'function'
@@ -19575,12 +19759,12 @@ export class ReaderSession {
       ? `${PUBLISHER_PROSE_OVERRIDE_SELECTOR} { line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em !important; word-spacing: ${value.wordSpacing}em !important; margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`
       : `p { ${paragraphFontRule}margin-block-end: ${value.paragraphSpacing}em !important; text-align: ${value.alignment} !important; hyphens: ${hyphens} !important;${indentDeclaration} }`;
     const linkStyles = `color: ${palette.link} !important; text-decoration: underline !important; text-decoration-line: underline !important;`;
-    const linkSubtreeRule = `a[href], a[href] * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
+    const linkSubtreeRule = `a[href], a[href] *, ${EXTERNAL_LINK_SELECTOR}, ${EXTERNAL_LINK_SELECTOR} * { color: ${palette.link} !important; background-color: transparent !important; background-image: none !important; }`;
     const proseFontOverrideSelector = value.publisherStyles
       ? PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR
       : UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR;
     const rules = [
-      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${this.colorSchemeFor(value.mode)}; box-sizing: border-box; touch-action: ${touchAction}; }`,
       ...(family ? [`${proseFontOverrideSelector} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
@@ -19616,10 +19800,10 @@ export class ReaderSession {
       '[data-turnleaf-illustration] { cursor: zoom-in; }',
       'svg[viewBox] { height: auto !important; }',
       'a[href] img, a[href] svg { cursor: pointer; }',
-      `a[href] { ${linkStyles} text-underline-offset: 0.15em; }`,
+      `a[href], ${EXTERNAL_LINK_SELECTOR} { ${linkStyles} text-underline-offset: 0.15em; }`,
       linkSubtreeRule,
       `a[href]:link, a[href]:visited, a[href]:hover, a[href]:active { ${linkStyles} }`,
-      'a:not([href]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }',
+      `a:not([href]):not([${EXTERNAL_LINK_ATTR}]) { color: inherit !important; text-decoration: none !important; text-decoration-line: none !important; }`,
       `a[href]:focus-visible, area[href]:focus-visible, [tabindex]:not(body):focus-visible { outline: 3px solid ${palette.focusOuter} !important; outline-offset: 2px !important; box-shadow: 0 0 0 2px ${palette.focusInner} !important; border-radius: 2px; }`,
       `::selection { background: ${palette.selection} !important; }`,
     );
@@ -19634,9 +19818,13 @@ export class ReaderSession {
     const documents = new Set<Document>();
     const expanded = new Set<object>();
     const activeMode = this.appearance?.mode ?? 'light';
-    const shouldNormalizeLightSurfaces = activeMode === 'light' && publisherStyles;
-    const lightPalette =
-      shouldNormalizeLightSurfaces || activeMode === 'dark' ? this.resolvePalette('light') : null;
+    const shouldNormalizeLightSurfaces =
+      this.colorSchemeFor(activeMode) === 'light' && publisherStyles;
+    const lightPalette = shouldNormalizeLightSurfaces
+      ? this.resolvePalette(activeMode)
+      : activeMode === 'dark'
+        ? this.resolvePalette('light')
+        : null;
     const darkPalette = activeMode === 'dark' ? this.resolvePalette('dark') : null;
     const apply = (item: Contents | undefined, doc: Document | null | undefined) => {
       if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
@@ -20272,9 +20460,19 @@ export class ReaderSession {
     return displayedIndex;
   }
 
+  /** Sepia renders through the light-surface pipeline; `system` follows the OS. */
+  private colorSchemeFor(mode: ReadingMode): 'light' | 'dark' {
+    if (mode !== 'system') return readingColorScheme(mode);
+    return typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark';
+  }
+
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
     const resolvedMode: ResolvedReadingMode =
-      mode === 'light' || mode === 'dark'
+      mode !== 'system'
         ? mode
         : typeof window !== 'undefined' &&
             typeof window.matchMedia === 'function' &&

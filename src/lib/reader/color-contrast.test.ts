@@ -11,6 +11,8 @@ import {
   contrastRatio,
   parseCssColor,
   parseCssColorWithAlpha,
+  SEPIA_CHROME_TOKENS,
+  SEPIA_READER_TOKENS,
   resolveReaderPalette,
   unmixTranslucentSurfaceTint,
 } from './color-contrast';
@@ -116,6 +118,20 @@ describe('color-contrast utilities', () => {
       expect(contrastRatio(fg, compositedPage)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(compositedText, compositedPage)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it('resolves a theme-independent sepia palette that meets WCAG AA text and link contrast', () => {
+    const fromTheme = resolveReaderPalette('sepia', () => 'oklch(0.5 0.2 140)');
+    const fromEmpty = resolveReaderPalette('sepia', () => '');
+    expect(fromTheme).toEqual(fromEmpty);
+    expect(fromTheme.background).toBe(SEPIA_READER_TOKENS['--color-surface-50']);
+    const bg = parseCssColor(fromTheme.background)!;
+    const text = parseCssColor(fromTheme.text)!;
+    const link = parseCssColor(fromTheme.link)!;
+    expect(contrastRatio(text, bg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(parseCssColor(fromTheme.focusOuter)!, bg)).toBeGreaterThanOrEqual(3);
+    expect(fromTheme.calloutTint).toBeNull();
   });
 
   it('meets WCAG 2.2 AA link, focus, text, and highlight contrast across all 23 themes in light and dark modes', () => {
@@ -315,6 +331,23 @@ describe('color-contrast utilities', () => {
       expect(appCss).toContain(
         `--color-${role}-contrast-50-950: var(--color-${role}-contrast-950);`,
       );
+    }
+  });
+
+  it('keeps sepia chrome surfaces warm and AA-readable with sepia text, mirrored in Reader.svelte', () => {
+    const text = parseCssColor(SEPIA_READER_TOKENS['--color-surface-950']!)!;
+    for (const step of ['50', '100', '200', '300']) {
+      const surface = parseCssColor(SEPIA_CHROME_TOKENS[`--color-surface-${step}`]!)!;
+      expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(SEPIA_CHROME_TOKENS['--color-surface-950']).toBe(
+      SEPIA_READER_TOKENS['--color-surface-950'],
+    );
+    const readerSource = readFileSync(resolve(__dirname, '../components/Reader.svelte'), 'utf8');
+    const sepiaBlock =
+      /\.reader-shell\[data-mode='sepia'\]\s*\{([^}]*)\}/.exec(readerSource)?.[1] ?? '';
+    for (const [token, value] of Object.entries(SEPIA_CHROME_TOKENS)) {
+      expect(sepiaBlock).toContain(`${token}: ${value};`);
     }
   });
 });
