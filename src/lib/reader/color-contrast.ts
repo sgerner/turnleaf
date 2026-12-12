@@ -1,5 +1,5 @@
 import { clampByte, formatHexColor, parseCssColor, type RgbColor } from '../themes/color';
-import type { ResolvedReadingMode } from './appearance';
+import type { ReadingColorScheme, ResolvedReadingMode } from './appearance';
 
 export { formatHexColor, parseCssColor, type RgbColor };
 
@@ -33,7 +33,7 @@ type ModeFallbackColors = {
   selection: RgbColor;
 };
 
-const FALLBACK_COLORS: Record<ResolvedReadingMode, ModeFallbackColors> = {
+const FALLBACK_COLORS: Record<ReadingColorScheme, ModeFallbackColors> = {
   light: {
     background: [255, 255, 255],
     text: [17, 24, 39],
@@ -50,7 +50,7 @@ const FALLBACK_COLORS: Record<ResolvedReadingMode, ModeFallbackColors> = {
   },
 };
 
-const EINK_FALLBACK_COLORS: Record<ResolvedReadingMode, ModeFallbackColors> = {
+const EINK_FALLBACK_COLORS: Record<ReadingColorScheme, ModeFallbackColors> = {
   light: {
     background: [255, 255, 255],
     text: [0, 0, 0],
@@ -531,11 +531,53 @@ export function computeSearchHighlightSvgStyles(
   };
 }
 
+/**
+ * Fixed warm-paper tokens for the sepia reading mode. Sepia does not follow the app theme so
+ * it looks the same across Skeleton themes; `Reader.svelte` mirrors `background` and `text`
+ * in `.reader-shell[data-mode='sepia']` for the chrome around the page.
+ */
+export const SEPIA_READER_TOKENS: Readonly<Record<string, string>> = {
+  '--color-surface-50': '#fbf0dc',
+  '--color-surface-950': '#5b4636',
+  '--color-surface-600': '#8f7a63',
+  '--color-primary-700': '#0b4f9c',
+  '--color-primary-600': '#2f6db5',
+  '--color-primary-200': '#e8cfa4',
+  '--color-warning-600': '#b45309',
+};
+
+/**
+ * Warm surface ramp for the reader chrome (toolbar, bars, floating buttons,
+ * panels, selection banner) in sepia mode, independent of the app theme.
+ * Mirrored by `.reader-shell[data-mode='sepia']` in Reader.svelte; text stays
+ * SEPIA_READER_TOKENS['--color-surface-950'] (#5b4636).
+ */
+export const SEPIA_CHROME_TOKENS: Readonly<Record<string, string>> = {
+  '--color-surface-50': '#efe2c8',
+  '--color-surface-100': '#e9dabd',
+  '--color-surface-200': '#e6d5b5',
+  '--color-surface-300': '#d9c4a0',
+  '--color-surface-400': '#c4aa83',
+  '--color-surface-500': '#a68b68',
+  '--color-surface-600': '#8f7a63',
+  '--color-surface-700': '#76604b',
+  '--color-surface-800': '#6a5442',
+  '--color-surface-900': '#614c3b',
+  '--color-surface-950': '#5b4636',
+};
+
+function readSepiaToken(token: string): string {
+  return SEPIA_READER_TOKENS[token] ?? '';
+}
+
 export function resolveReaderPalette(
   mode: ResolvedReadingMode,
   getPropertyValue: (token: string) => string,
   options?: { eink?: boolean },
 ): ResolvedReaderPalette {
+  if (mode === 'sepia') {
+    return resolveReaderPalette('light', readSepiaToken);
+  }
   const defaults = options?.eink ? EINK_FALLBACK_COLORS[mode] : FALLBACK_COLORS[mode];
   const background = readTokenColor(
     getPropertyValue,

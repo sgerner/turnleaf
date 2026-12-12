@@ -483,7 +483,7 @@ describe('theme contrast and control boundary normalization', () => {
   });
 
   it('enforces reader shell mixed-mode contrast for toolbar, panels, keyboard focus, and progress across all 23 themes', () => {
-    expect(readerSvelte).toContain('style:color-scheme={resolvedReadingMode}');
+    expect(readerSvelte).toContain('style:color-scheme={readingColorScheme(resolvedReadingMode)}');
     expect(extractPropertyFromSelector(readerStyleCss, '.reader-shell', 'color-scheme')).toBe(
       'light',
     );

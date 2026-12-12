@@ -94,7 +94,7 @@ const harness = vi.hoisted(() => {
       and a same-chapter note
       <a id="fn-ref-local" href="#local-note">[2]</a>.
     </p>
-    <p id="ch1-p2">Second column body copy.</p>
+    <p id="ch1-p2">Second column body copy citing <a id="ext-link" href="https://example.org/source?a=1">the source</a>.</p>
     <aside id="local-note">Local chapter note on column two.</aside>
   </body>
 </html>`;
@@ -549,6 +549,60 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     host.remove();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+  });
+
+  it('keeps sanitized external links inert in the sandboxed iframe and asks before opening them', async () => {
+    instance = mount(Reader, {
+      target: host,
+      props: {
+        bookId: 'book-1',
+        bookUrl: 'blob:test-epub',
+        title: 'Test Book',
+        initialCfi: null,
+        initialXPath: null,
+        initialPercentage: null,
+        theme: 'cerberus',
+        mode: 'light',
+        onBack: vi.fn(),
+        onModeChange: vi.fn(),
+        onThemeChange: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await flushReader();
+
+    const chapterFrame = harness.getCurrentFrame()!;
+    const chapterDoc = chapterFrame.contentDocument!;
+    const externalLink = chapterDoc.getElementById('ext-link') as HTMLAnchorElement;
+    expect(externalLink.hasAttribute('href')).toBe(false);
+    expect(externalLink.getAttribute('data-turnleaf-external-href')).toBe(
+      'https://example.org/source?a=1',
+    );
+    harness.rendition.display.mockClear();
+    const launchSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const click = new (frameGlobals(chapterFrame).MouseEvent)('click', {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+    });
+    externalLink.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    await flushReader();
+
+    expect(harness.rendition.display).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('Open link in browser?');
+    expect(host.textContent).toContain('example.org');
+    expect(launchSpy).not.toHaveBeenCalled();
+
+    Array.from(host.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === 'Open link')!
+      .click();
+    await flushReader();
+    expect(launchSpy).toHaveBeenCalledOnce();
+    expect((launchSpy.mock.contexts[0] as HTMLAnchorElement).href).toBe(
+      'https://example.org/source?a=1',
+    );
   });
 
   it('activates EPUB links via keyboard Enter in a real iframe, ignores delayed page-turn and resize relocations, and restores origin focus on Return to link', async () => {
