@@ -3464,14 +3464,25 @@ async function run() {
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
+    await waitFor('secondary catalog book card visible for lazy cover loading', () =>
+      web.evaluate(`(() => {
+        const secondaryOpen = document.querySelector(${JSON.stringify(`[aria-label^="Open ${secondaryTitle}"]`)});
+        if (!secondaryOpen) {
+          document.querySelector('#library-results')?.scrollIntoView({ block: 'start' });
+          return false;
+        }
+        secondaryOpen.scrollIntoView({ block: 'center' });
+        return true;
+      })()`),
+    );
     await waitFor(
-      'secondary catalog book card and cover settled',
+      'secondary catalog cover loaded and fixture requests settled',
       async () =>
         fixture.inFlightRequests === 0 &&
         (await web.evaluate(`(() => {
           const secondaryOpen = document.querySelector(${JSON.stringify(`[aria-label^="Open ${secondaryTitle}"]`)});
-          const secondaryCover = secondaryOpen?.parentElement?.querySelector('img');
-          return Boolean(secondaryOpen && secondaryCover?.complete && secondaryCover.naturalWidth > 0);
+          const secondaryCover = secondaryOpen?.closest('[data-book-id]')?.querySelector('img');
+          return Boolean(secondaryCover?.complete && secondaryCover.naturalWidth > 0);
         })()`)),
     );
     fixture.setGateDownloads(true);
@@ -3960,18 +3971,36 @@ async function run() {
         await web.evaluate(click('[aria-label="Show reading controls"]'));
         return false;
       });
-      await waitFor(
-        'transient upload failure leaving unconfirmed intent journal',
-        () => fixture.failedProgressUploads > failedUploadsBefore && fixture.inFlightRequests === 0,
+      const pendingSecondary = await waitFor(
+        'failed secondary progress upload left a pending SQLite revision',
+        async () => {
+          if (
+            fixture.failedProgressUploads <= failedUploadsBefore ||
+            fixture.inFlightRequests > 0
+          ) {
+            return false;
+          }
+          const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+            database: 'turnleaf',
+            statement: 'SELECT sq.book_id, rs.local_updated_at FROM sync_queue sq JOIN books b ON b.id = sq.book_id JOIN reading_state rs ON rs.book_id = sq.book_id WHERE b.series_id = 2 AND b.chapter_id = 3 AND rs.pending_sync = 1 AND sq.revision = rs.sync_revision AND sq.attempt_count > 0',
+            values: [],
+          })`);
+          const row = Array.isArray(result?.values) ? result.values[0] : null;
+          return row?.local_updated_at ? row : false;
+        },
       );
+      const secondaryRemoteXPath = '//body/p[1000]';
+      const secondaryRemoteTimestamp = new Date(
+        Math.max(Date.now(), Date.parse(String(pendingSecondary.local_updated_at))) + 60_000,
+      ).toISOString();
       fixture.setRemoteProgress(3, {
         libraryId: 1,
         seriesId: 2,
         volumeId: 3,
         chapterId: 3,
         pageNum: 2,
-        bookScrollId: '//body/p[7]',
-        lastModifiedUtc: new Date(Date.now() + 60_000).toISOString(),
+        bookScrollId: secondaryRemoteXPath,
+        lastModifiedUtc: secondaryRemoteTimestamp,
       });
       fixture.setFailProgressUploads(false);
       await waitFor('trigger sync to surface held conflict banner', () =>
@@ -3991,10 +4020,43 @@ async function run() {
           return false;
         })()`),
       );
-      await waitFor('sync conflict banner and review control visible', () =>
-        web.evaluate(
-          "Boolean(document.querySelector('[data-sync-conflict-banner]') && document.querySelector('[data-review-conflict]'))",
-        ),
+      await waitFor(
+        'sync conflict banner and review control visible for the secondary book',
+        async () => {
+          const hasReview = await web.evaluate(`Boolean(
+          document.querySelector('[data-sync-conflict-banner]') &&
+          Array.from(document.querySelectorAll('[data-review-conflict]')).some(
+            (button) => button.getAttribute('data-review-conflict') === ${JSON.stringify(pendingSecondary.book_id)},
+          )
+        )`);
+          if (hasReview) {
+            const result = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+            database: 'turnleaf',
+            statement: 'SELECT conflict_remote_json FROM sync_queue WHERE book_id = ? AND conflict_hold = 1',
+            values: [${JSON.stringify(pendingSecondary.book_id)}],
+          })`);
+            const row = Array.isArray(result?.values) ? result.values[0] : null;
+            if (typeof row?.conflict_remote_json === 'string') {
+              const remote = JSON.parse(row.conflict_remote_json);
+              if (
+                remote.bookScrollId !== secondaryRemoteXPath ||
+                remote.lastModifiedUtc !== secondaryRemoteTimestamp
+              ) {
+                throw new Error(
+                  `Unexpected secondary conflict payload: ${row.conflict_remote_json}`,
+                );
+              }
+              return true;
+            }
+          }
+          await web.evaluate(`(() => {
+          const retry = [...document.querySelectorAll('button')].find(
+            (button) => !button.disabled && button.textContent?.trim() === 'Retry sync',
+          );
+          retry?.click();
+        })()`);
+          return false;
+        },
       );
       await waitFor('open sync conflict review dialog', () =>
         web.evaluate(click('[data-review-conflict]')),
