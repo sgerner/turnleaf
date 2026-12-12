@@ -904,6 +904,10 @@ export const de: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Lesezeichen „{label}“ von diesem Gerät löschen? Dies kann nicht rückgängig gemacht werden.',
   'reader.bookmarks.deleteConfirmAction': 'Lesezeichen löschen',
+  'reader.externalLink.title': 'Link im Browser öffnen?',
+  'reader.externalLink.body':
+    'Dieser Link verlässt das Buch und öffnet {host} in Ihrem Webbrowser.',
+  'reader.externalLink.confirm': 'Link öffnen',
   'reader.bookmarks.deleted': 'Lesezeichen „{label}“ gelöscht.',
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',

@@ -785,6 +785,9 @@ export const en = {
   'reader.bookmarks.deleteConfirmBody':
     'Delete bookmark “{label}” from this device? This cannot be undone.',
   'reader.bookmarks.deleteConfirmAction': 'Delete bookmark',
+  'reader.externalLink.title': 'Open link in browser?',
+  'reader.externalLink.body': 'This link leaves the book and opens {host} in your web browser.',
+  'reader.externalLink.confirm': 'Open link',
   'reader.bookmarks.deleted': 'Bookmark “{label}” deleted.',
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',

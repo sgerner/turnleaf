@@ -897,6 +897,9 @@ export const fr: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Supprimer le marque-page « {label} » de cet appareil ? Cette action est irréversible.',
   'reader.bookmarks.deleteConfirmAction': 'Supprimer le marque-page',
+  'reader.externalLink.title': 'Ouvrir le lien dans le navigateur ?',
+  'reader.externalLink.body': 'Ce lien quitte le livre et ouvre {host} dans votre navigateur web.',
+  'reader.externalLink.confirm': 'Ouvrir le lien',
   'reader.bookmarks.deleted': 'Marque-page « {label} » supprimé.',
   'reader.bookmarks.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',
