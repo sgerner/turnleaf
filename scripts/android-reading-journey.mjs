@@ -2061,7 +2061,7 @@ export async function followChapterLinkExcursion(web, fromChapter, selector, toC
 
 export async function returnFromExcursion(web, targetChapter) {
   await waitFor('activate Return from reading excursion', () =>
-    web.evaluate(click('[aria-label="Return to previous reading location"]')),
+    web.evaluate(click('[aria-label="Reading excursion controls"] button[aria-label^="Return"]')),
   );
   await waitFor(`return from excursion to Chapter ${targetChapter}`, async () => {
     return (
