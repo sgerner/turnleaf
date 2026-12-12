@@ -3,6 +3,7 @@
 ## Unreleased
 
 - feat(reader): add sepia reading mode
+- fix(library): validate restored shelf and catalog filters against the library
 
 ## 0.13.0
 

@@ -13136,6 +13136,17 @@
         app.libraryHideCompleted,
       ).filter;
     }
+    if (
+      !loading &&
+      (typeof app.libraryShelf === 'string' ||
+        typeof app.libraryAuthor === 'string' ||
+        typeof app.librarySeries === 'string')
+    ) {
+      // Validate restored catalog choices the way launch does, so a shelf or filter that does
+      // not exist in this library cannot hide every book. A refresh in flight validates them
+      // when it ends.
+      clearUnavailableFacets({ includeShelf: !refreshing });
+    }
   }
 
   async function exportBackupFromDeleteServerConfirm(
