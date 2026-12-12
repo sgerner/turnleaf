@@ -4401,8 +4401,15 @@
     }
     const book = resolveReopenBook(record, books, { serverId, offline: reachability.offline });
     if (!book) {
-      // The book is gone from this device and the server: stay in the library.
-      void setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, '').catch(() => undefined);
+      const waitingForConnection =
+        reachability.offline &&
+        record.serverId === serverId &&
+        books.some(
+          (candidate) => candidate.id === record.bookId && candidate.remoteAvailable !== false,
+        );
+      if (!waitingForConnection) {
+        void setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, '').catch(() => undefined);
+      }
       return;
     }
     await open(book);

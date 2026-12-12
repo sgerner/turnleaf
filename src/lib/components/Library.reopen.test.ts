@@ -279,6 +279,23 @@ describe('Library reopen last book on launch', () => {
     expect(readerLaunchLog).toHaveLength(1);
   }, 20_000);
 
+  it('preserves the resume target when its remote book is unavailable offline', async () => {
+    const remoteBook = makeBook({
+      id: 'server-1:1:11',
+      seriesId: 11,
+      chapterId: 11,
+      title: 'Remote book',
+      downloadPath: null,
+      downloadStatus: 'none',
+    });
+    await reconcileBooks(server.id, [remoteBook]);
+    const record = JSON.stringify({ v: 1, serverId: server.id, bookId: remoteBook.id });
+    await setPreference(LAST_OPEN_BOOK_PREFERENCE_KEY, record);
+    await mountLibrary();
+    expect(readerLaunchLog).toEqual([]);
+    expect(await storedLastOpenBook()).toBe(record);
+  });
+
   it('stays in the library when the setting is off or the book is gone', async () => {
     await reconcileBooks(server.id, [book]);
     await setPreference(
