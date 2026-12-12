@@ -16,9 +16,11 @@ import {
   gradleCheckTasks,
   gradleLockTasks,
   gradleTask,
+  gradleVerifyTasks,
   main,
   parseGradleProperties,
   pruneStaleSubprojectLocks,
+  shouldSkipAndroidSync,
   shouldVerifyAndroidGitClean,
   verifyGradleWrapper,
   verifyTrackedLockfiles,
@@ -46,6 +48,7 @@ describe('android-build helpers', () => {
     expect(gradleTask('test')).toBe(':app:testDebugUnitTest');
     expect(gradleTask('lock')).toBe('buildEnvironment');
     expect(gradleTask('check')).toBe('buildEnvironment');
+    expect(gradleTask('verify')).toBe('buildEnvironment');
     expect(() => gradleTask('unknown')).toThrow('Unsupported Android build mode: unknown');
     expect(() => gradleTask(undefined)).toThrow('Unsupported Android build mode: undefined');
     expect(gradleArgs('test', ['--', '--no-daemon'])).toEqual([
@@ -89,6 +92,27 @@ describe('android-build helpers', () => {
       ':capacitor-preferences:verifyDependencyLocks',
       '--no-daemon',
     ]);
+    expect(gradleVerifyTasks(subprojects)).toEqual([
+      'buildEnvironment',
+      ':app:verifyDependencyLocks',
+      ':capacitor-android:verifyDependencyLocks',
+      ':capacitor-preferences:verifyDependencyLocks',
+      'assembleDebug',
+      ':app:lintDebug',
+      ':app:testDebugUnitTest',
+    ]);
+    expect(
+      gradleArgs('verify', ['--', '--no-daemon', '--check-git-clean'], { subprojects }),
+    ).toEqual([
+      'buildEnvironment',
+      ':app:verifyDependencyLocks',
+      ':capacitor-android:verifyDependencyLocks',
+      ':capacitor-preferences:verifyDependencyLocks',
+      'assembleDebug',
+      ':app:lintDebug',
+      ':app:testDebugUnitTest',
+      '--no-daemon',
+    ]);
   });
 
   it('reuses the web build only when TURNLEAF_REUSE_WEB_BUILD is explicitly true', () => {
@@ -96,6 +120,13 @@ describe('android-build helpers', () => {
     expect(canReuseWebBuild({ TURNLEAF_REUSE_WEB_BUILD: 'false' })).toBe(false);
     expect(canReuseWebBuild({ TURNLEAF_REUSE_WEB_BUILD: '1' })).toBe(false);
     expect(canReuseWebBuild({})).toBe(false);
+  });
+
+  it('skips cap sync android only when TURNLEAF_SKIP_ANDROID_SYNC is explicitly true', () => {
+    expect(shouldSkipAndroidSync({ TURNLEAF_SKIP_ANDROID_SYNC: 'true' })).toBe(true);
+    expect(shouldSkipAndroidSync({ TURNLEAF_SKIP_ANDROID_SYNC: 'false' })).toBe(false);
+    expect(shouldSkipAndroidSync({ TURNLEAF_SKIP_ANDROID_SYNC: '1' })).toBe(false);
+    expect(shouldSkipAndroidSync({})).toBe(false);
   });
 
   it('propagates the selected Android SDK path into the child environment', () => {
@@ -121,6 +152,7 @@ describe('android-build helpers', () => {
     expect(shouldVerifyAndroidGitClean({ TURNLEAF_CHECK_ANDROID_GIT_CLEAN: 'true' })).toBe(true);
     expect(shouldVerifyAndroidGitClean({}, ['--check-git-clean'])).toBe(true);
     expect(shouldVerifyAndroidGitClean({}, [], 'check')).toBe(true);
+    expect(shouldVerifyAndroidGitClean({}, [], 'verify')).toBe(true);
     expect(shouldVerifyAndroidGitClean({ CI: 'true' }, ['--check-git-clean'], 'lock')).toBe(false);
     expect(gradleArgs('release', ['--', '--no-daemon', '--check-git-clean'])).toEqual([
       'assembleRelease',
@@ -405,7 +437,7 @@ describe('android-build helpers', () => {
       ]);
       expect(process.exitCode).toBeUndefined();
 
-      for (const nonLockMode of ['debug', 'lint', 'test', 'release']) {
+      for (const nonLockMode of ['debug', 'lint', 'test', 'verify', 'release']) {
         process.exitCode = undefined;
         const modeCalls = [];
         const modeErrors = [];
@@ -576,6 +608,150 @@ describe('android-build helpers', () => {
         './gradlew :app:testDebugUnitTest',
       ]);
       expect(process.exitCode).toBeUndefined();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
+  it('runs verify mode with combined Gradle tasks, clean-git checks, and stripped signing secrets', async () => {
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const subprojects = [':app', ':capacitor-android'];
+
+    try {
+      const verifyCalls = [];
+      const verifyEnvs = [];
+      const verifyLocksSpy = vi.fn();
+      const verifyGitCleanSpy = vi.fn();
+
+      await main('verify', ['--', '--no-daemon'], {
+        environment: {
+          TURNLEAF_REUSE_WEB_BUILD: 'true',
+          TURNLEAF_STORE_FILE: '/tmp/release.jks',
+          TURNLEAF_STORE_PASSWORD: 'secret-store-password',
+          TURNLEAF_KEY_ALIAS: 'turnleaf',
+          TURNLEAF_KEY_PASSWORD: 'secret-key-password',
+        },
+        platform: 'linux',
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        discoverSubprojects: () => subprojects,
+        verifyLockfiles: verifyLocksSpy,
+        verifyAndroidGitClean: verifyGitCleanSpy,
+        run: vi.fn(async (cmd, args, options) => {
+          verifyCalls.push([cmd, ...args].join(' '));
+          verifyEnvs.push(options.env);
+        }),
+        log: () => {},
+        errorLog: () => {},
+      });
+
+      expect(verifyLocksSpy).toHaveBeenCalledWith(expect.any(String), subprojects);
+      expect(verifyGitCleanSpy).toHaveBeenCalledTimes(2);
+      expect(verifyCalls).toEqual([
+        'npm exec -- cap sync android',
+        './gradlew buildEnvironment :app:verifyDependencyLocks :capacitor-android:verifyDependencyLocks assembleDebug :app:lintDebug :app:testDebugUnitTest --no-daemon',
+      ]);
+      for (const env of verifyEnvs) {
+        expect(env.TURNLEAF_STORE_FILE).toBeUndefined();
+        expect(env.TURNLEAF_STORE_PASSWORD).toBeUndefined();
+        expect(env.TURNLEAF_KEY_ALIAS).toBeUndefined();
+        expect(env.TURNLEAF_KEY_PASSWORD).toBeUndefined();
+      }
+      expect(process.exitCode).toBeUndefined();
+    } finally {
+      process.exitCode = previousExitCode;
+    }
+  });
+
+  it('skips cap sync android when TURNLEAF_SKIP_ANDROID_SYNC is true and fails fast if capacitor.settings.gradle is missing', async () => {
+    const previousExitCode = process.exitCode;
+    process.exitCode = undefined;
+    const subprojects = [':app', ':capacitor-android'];
+
+    try {
+      const skippedCalls = [];
+      const verifyLocksSpy = vi.fn();
+      const gitCleanSpy = vi.fn();
+
+      await main('lint', ['--', '--no-daemon'], {
+        environment: {
+          CI: 'true',
+          TURNLEAF_REUSE_WEB_BUILD: 'true',
+          TURNLEAF_SKIP_ANDROID_SYNC: 'true',
+        },
+        platform: 'linux',
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        discoverSubprojects: () => subprojects,
+        verifyLockfiles: verifyLocksSpy,
+        verifyAndroidGitClean: gitCleanSpy,
+        run: vi.fn(async (cmd, args) => {
+          skippedCalls.push([cmd, ...args].join(' '));
+        }),
+        log: () => {},
+        errorLog: () => {},
+      });
+
+      expect(verifyLocksSpy).toHaveBeenCalledWith(expect.any(String), subprojects);
+      expect(gitCleanSpy).toHaveBeenCalledTimes(2);
+      expect(skippedCalls).toEqual(['./gradlew :app:lintDebug --no-daemon']);
+      expect(process.exitCode).toBeUndefined();
+
+      const unsyncedCalls = [];
+      await main('lint', [], {
+        environment: {
+          TURNLEAF_REUSE_WEB_BUILD: 'true',
+          TURNLEAF_SKIP_ANDROID_SYNC: 'false',
+        },
+        platform: 'linux',
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        discoverSubprojects: () => subprojects,
+        verifyLockfiles: () => {},
+        verifyAndroidGitClean: () => {},
+        run: vi.fn(async (cmd, args) => {
+          unsyncedCalls.push([cmd, ...args].join(' '));
+        }),
+        log: () => {},
+        errorLog: () => {},
+      });
+
+      expect(unsyncedCalls).toEqual(['npm exec -- cap sync android', './gradlew :app:lintDebug']);
+      expect(process.exitCode).toBeUndefined();
+
+      const missingSyncDir = createTempAndroidDir();
+      writeFileSync(join(missingSyncDir, 'settings.gradle'), "include ':app'\n");
+      const missingSyncCalls = [];
+      const missingSyncErrors = [];
+
+      await main('release', ['--', '--no-daemon'], {
+        environment: {
+          TURNLEAF_REUSE_WEB_BUILD: 'true',
+          TURNLEAF_SKIP_ANDROID_SYNC: 'true',
+        },
+        platform: 'linux',
+        androidDir: missingSyncDir,
+        validateSdk: () => ({ ok: true, sdk: { path: '/opt/android-sdk' } }),
+        detectJava: () => ({ ok: true, major: 21 }),
+        verifyWrapper: async () => ({}),
+        verifyLockfiles: () => {},
+        verifyAndroidGitClean: () => {},
+        run: vi.fn(async (cmd, args) => {
+          missingSyncCalls.push([cmd, ...args].join(' '));
+        }),
+        log: () => {},
+        errorLog: (msg) => missingSyncErrors.push(msg),
+      });
+
+      expect(missingSyncCalls).toEqual([]);
+      expect(missingSyncErrors).toEqual([
+        'Missing android/capacitor.settings.gradle. Run `npm run android:lock` or `npm run cap:sync`.',
+      ]);
+      expect(process.exitCode).toBe(1);
     } finally {
       process.exitCode = previousExitCode;
     }

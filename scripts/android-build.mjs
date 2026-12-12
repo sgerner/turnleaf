@@ -264,6 +264,15 @@ export function gradleCheckTasks(subprojects) {
   ];
 }
 
+export function gradleVerifyTasks(subprojects) {
+  return [
+    ...gradleCheckTasks(subprojects),
+    'assembleDebug',
+    ':app:lintDebug',
+    ':app:testDebugUnitTest',
+  ];
+}
+
 export function pruneStaleSubprojectLocks(androidDir = androidDirectory, subprojects = []) {
   const locksDir = join(androidDir, 'gradle', 'dependency-locks');
   if (!existsSync(locksDir)) {
@@ -373,7 +382,7 @@ export function gradleTask(mode) {
   if (mode === 'release') return 'assembleRelease';
   if (mode === 'lint') return ':app:lintDebug';
   if (mode === 'test') return ':app:testDebugUnitTest';
-  if (mode === 'lock' || mode === 'check') return 'buildEnvironment';
+  if (mode === 'lock' || mode === 'check' || mode === 'verify') return 'buildEnvironment';
   throw new Error(`Unsupported Android build mode: ${mode}`);
 }
 
@@ -383,11 +392,15 @@ export function gradleArgs(mode, extraArgs = [], { subprojects = null } = {}) {
     (arg) => arg !== '--check-git-clean',
   );
 
-  if (mode === 'lock' || mode === 'check') {
+  if (mode === 'lock' || mode === 'check' || mode === 'verify') {
     const resolvedSubprojects = subprojects ?? discoverGradleSubprojects(androidDirectory);
-    return mode === 'lock'
-      ? [...gradleLockTasks(resolvedSubprojects), '--write-locks', ...forwarded]
-      : [...gradleCheckTasks(resolvedSubprojects), ...forwarded];
+    if (mode === 'lock') {
+      return [...gradleLockTasks(resolvedSubprojects), '--write-locks', ...forwarded];
+    }
+    if (mode === 'verify') {
+      return [...gradleVerifyTasks(resolvedSubprojects), ...forwarded];
+    }
+    return [...gradleCheckTasks(resolvedSubprojects), ...forwarded];
   }
 
   return [primaryTask, ...forwarded];
@@ -395,6 +408,10 @@ export function gradleArgs(mode, extraArgs = [], { subprojects = null } = {}) {
 
 export function canReuseWebBuild(environment = process.env) {
   return environment.TURNLEAF_REUSE_WEB_BUILD === 'true';
+}
+
+export function shouldSkipAndroidSync(environment = process.env) {
+  return environment.TURNLEAF_SKIP_ANDROID_SYNC === 'true';
 }
 
 export function shouldVerifyAndroidGitClean(
@@ -405,7 +422,7 @@ export function shouldVerifyAndroidGitClean(
   if (mode === 'lock') {
     return false;
   }
-  if (mode === 'check') {
+  if (mode === 'check' || mode === 'verify') {
     return true;
   }
   return (
@@ -473,6 +490,7 @@ export async function main(
   const npm = platform === 'win32' ? 'npm.cmd' : 'npm';
   const gradle = platform === 'win32' ? 'gradlew.bat' : './gradlew';
   const reuseWebBuild = canReuseWebBuild(baseEnv);
+  const skipAndroidSync = shouldSkipAndroidSync(baseEnv);
   const checkAndroidGitClean = shouldVerifyAndroidGitClean(baseEnv, extraArgs, mode);
   log(`Using Android SDK at ${sdk.sdk.path} for Capacitor and Gradle.`);
 
@@ -485,12 +503,14 @@ export async function main(
         timeoutMs: ANDROID_WEB_BUILD_TIMEOUT_MS,
       });
     }
-    await run(npm, ['exec', '--', 'cap', 'sync', 'android'], {
-      cwd: rootDir,
-      env: baseEnv,
-      label: 'cap sync android',
-      timeoutMs: ANDROID_CAP_SYNC_TIMEOUT_MS,
-    });
+    if (!skipAndroidSync) {
+      await run(npm, ['exec', '--', 'cap', 'sync', 'android'], {
+        cwd: rootDir,
+        env: baseEnv,
+        label: 'cap sync android',
+        timeoutMs: ANDROID_CAP_SYNC_TIMEOUT_MS,
+      });
+    }
 
     const subprojects = discoverSubprojects(androidDir);
 
