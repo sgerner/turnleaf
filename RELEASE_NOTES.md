@@ -8,6 +8,7 @@
 - feat(reader): add sepia reading mode
 - feat(reader): animate page turns and let pages follow a horizontal drag
 - feat(reader): open external book links in the browser after confirmation
+- fix(library): validate restored shelf and catalog filters against the library
 
 ## 0.13.0
 
