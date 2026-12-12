@@ -584,6 +584,7 @@ export const hi: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf हमेशा आपकी नवीनतम स्थिति इस डिवाइस पर सहेजता है। सबसे आगे की पठन स्थिति का ऑटो-सिंक प्रगति अपलोड करते समय नई स्थानीय स्थिति को पुरानी Kavita स्थिति बदलने की अनुमति देता है।',
   'settings.autoSyncFurthest': 'सबसे आगे की पठन स्थिति ऑटो-सिंक करें',
+  'settings.reopenLastBook': 'शुरू होने पर पिछली पुस्तक फिर खोलें',
   'settings.connectionTitle': 'कनेक्शन',
   'settings.connectionDescription':
     'सर्वर पता अपडेट करें या इस लाइब्रेरी तक पहुंचने के लिए उपयोग की गई कुंजी बदलें।',

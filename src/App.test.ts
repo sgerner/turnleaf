@@ -1914,6 +1914,8 @@ describe('App cold-launch parallel hydration', () => {
       'libraryDownloadedOnly',
       'libraryReadingStatus',
       'libraryHideCompleted',
+      'lastOpenBook',
+      'reopenLastBook',
     ]);
     expect(networkGetStatusMock).toHaveBeenCalledOnce();
     expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();

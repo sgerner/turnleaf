@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(library): reopen the last book on launch if the app closed mid-book
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs

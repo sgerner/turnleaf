@@ -618,6 +618,7 @@ export const es: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf siempre guarda tu última posición en este dispositivo. La sincronización automática de la lectura más avanzada también permite que una posición local más reciente reemplace una anterior en Kavita al subir el progreso.',
   'settings.autoSyncFurthest': 'Sincronizar automáticamente la lectura más avanzada',
+  'settings.reopenLastBook': 'Reabrir el último libro al iniciar',
   'settings.connectionTitle': 'Conexión',
   'settings.connectionDescription':
     'Actualiza la dirección del servidor o reemplaza la clave usada para acceder a esta biblioteca.',

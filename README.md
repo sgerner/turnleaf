@@ -77,6 +77,7 @@ Turnleaf is the small, direct answer to those problems.
 - Opens downloaded EPUBs instantly and reads them as paginated pages, with automatic spreads and RTL/vertical book support.
 - Turns pages with left/right taps or swipes, scrubs within chapters, and shows reader controls with a center tap.
 - Synchronizes reading progress back to Kavita and restores the semantic EPUB location after reopening.
+- Reopens the book you were reading if the app was closed mid-book (optional, on by default).
 - Supports bookmarks, highlights, notes, in-book search, Markdown note export, and library backup/restore.
 - Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, light/dark modes, and themes.
 - Localizes the interface across English, Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
