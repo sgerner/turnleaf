@@ -19,6 +19,7 @@ export interface ReadingTimeSnapshot {
 
 export interface ReadingTimeControllerDeps {
   bookId: string;
+  fileId?: number | null;
   spineHrefs: readonly string[];
   countSection: (spineIndex: number, signal: AbortSignal) => Promise<number | null>;
   loadPreferences: (keys: string[]) => Promise<Map<string, string>>;
@@ -69,7 +70,7 @@ export function createReadingTimeController(
   const now = deps.now ?? (() => Date.now());
   const scheduleIdle = deps.scheduleIdle ?? defaultScheduleIdle;
   const saveDelayMs = deps.saveDelayMs ?? 2_000;
-  const signature = spineSignature(deps.spineHrefs);
+  const signature = spineSignature(deps.spineHrefs, deps.fileId);
   const countsKey = `${WORD_COUNT_PREFERENCE_PREFIX}${deps.bookId}`;
   const controller = new AbortController();
   let counts: WordCounts = Array.from({ length: deps.spineHrefs.length }, () => null);

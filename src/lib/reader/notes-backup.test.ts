@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createRotatedServerId } from '../kavita/connection';
 import { defaultAppearance, serializeAppearance, type Appearance } from './appearance';
 import { toggleBookmark } from './bookmarks';
+import { defineTerm, parseDictionarySettings } from '../dictionary/dictionary-service';
 import {
   annotationsPreferenceKey,
   APPEARANCE_PREFERENCE_KEY,
@@ -1479,7 +1480,7 @@ describe('reading notes backup', () => {
     }
   });
 
-  it('serializes and parses v5 reader & allowlisted app preferences while excluding sensitive keys', () => {
+  it('serializes and parses v5 reader & allowlisted app preferences while excluding sensitive keys', async () => {
     const customAppearance: Appearance = {
       mode: 'dark',
       flow: 'scrolled',
@@ -1557,7 +1558,7 @@ describe('reading notes backup', () => {
       libraryHideCompleted: 'false',
       readingSpeed: '{"v":1,"samples":[250,270]}',
       dictionarySettings:
-        '{"onlineLookup":true,"manifestUrl":"https://dict.example/manifest.json"}',
+        '{"onlineLookup":false,"manifestUrl":"https://dict.example/manifest.json"}',
     });
 
     const json = serializeReadingNotesBackup(
@@ -1586,9 +1587,30 @@ describe('reading notes backup', () => {
     expect(updates.get('librarySort')).toBe('sequence');
     expect(updates.get('readingSpeed')).toBe('{"v":1,"samples":[250,270]}');
     expect(updates.get('dictionarySettings')).toBe(
-      '{"onlineLookup":true,"manifestUrl":"https://dict.example/manifest.json"}',
+      '{"onlineLookup":false,"manifestUrl":"https://dict.example/manifest.json"}',
     );
     expect(updates.size).toBe(1 + PORTABLE_APP_PREFERENCE_KEYS.length);
+  });
+
+  it('does not restore online dictionary consent from an imported backup', async () => {
+    const importedPreferences = parseBackupPreferences({
+      app: {
+        dictionarySettings:
+          '{"onlineLookup":true,"manifestUrl":"https://dict.example/manifest.json"}',
+      },
+    });
+    const updates = buildPortablePreferencesUpdates(importedPreferences);
+    const settings = parseDictionarySettings(updates.get('dictionarySettings'));
+    const fetchMock = vi.fn();
+
+    expect(settings).toEqual({
+      onlineLookup: false,
+      manifestUrl: 'https://dict.example/manifest.json',
+    });
+    expect(await defineTerm('fox', { settings, store: null, fetch: fetchMock })).toEqual({
+      kind: 'needs-consent',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('falls back to safe defaults for invalid or out-of-range v5 preference values without aborting book restore', () => {

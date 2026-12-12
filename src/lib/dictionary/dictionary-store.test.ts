@@ -3,9 +3,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  assertDictionaryEntryLimit,
   DictionaryImportError,
   downloadDictionary,
   importDictionaryFile,
+  limitDictionaryStream,
 } from './dictionary-import';
 import { normalizeLookupTerm } from './dictionary-format';
 import { defineTerm, parseDictionarySettings } from './dictionary-service';
@@ -112,6 +114,31 @@ describe('dictionary store and import', () => {
 
     await store.remove();
     expect(await store.info()).toBeNull();
+  });
+
+  it('bounds decompressed bytes and rejects a single overlong JSONL line', async () => {
+    const compressed = dictionaryFile(ENTRIES);
+    const decoded = compressed
+      .stream()
+      .pipeThrough(
+        new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+      );
+    const reader = limitDictionaryStream(decoded, 1).getReader();
+    await expect(reader.read()).rejects.toEqual(new DictionaryImportError('too-large'));
+    reader.releaseLock();
+
+    const store = createSqlDictionaryStore(sqliteBackend());
+    await expect(
+      importDictionaryFile(dictionaryFile([HEADER, `${'x'.repeat(70_000)}\n`]), store),
+    ).rejects.toEqual(new DictionaryImportError('invalid-file'));
+    expect(await store.info()).toBeNull();
+  });
+
+  it('checks the maximum before staging full and final partial batches', () => {
+    expect(() => assertDictionaryEntryLimit(2, 1, 3)).not.toThrow();
+    expect(() => assertDictionaryEntryLimit(3, 1, 3)).toThrow(
+      new DictionaryImportError('too-large'),
+    );
   });
 
   it('rejects files without a valid header or entries and leaves nothing installed', async () => {
@@ -267,6 +294,37 @@ describe('dictionary store and import', () => {
       kinds[selection] = outcome.kind === 'result' ? outcome.result.term : outcome.kind;
     }
     expect(kinds).toEqual({ 'o’clock': "o'clock", 'Don’t': "don't" });
+  });
+
+  it('keeps the installed dictionary if replacement metadata fails during commit', async () => {
+    const backend = sqliteBackend();
+    const store = createSqlDictionaryStore(backend);
+    await importDictionaryFile(
+      dictionaryFile([HEADER, { w: 'fox', p: 'noun', s: [{ d: 'a wild canine' }] }]),
+      store,
+    );
+    backend.db.exec(`
+      CREATE TRIGGER reject_dictionary_metadata
+      BEFORE INSERT ON dictionary_meta
+      WHEN NEW.key = 'dictionary'
+      BEGIN
+        SELECT RAISE(ABORT, 'metadata insert failed');
+      END;
+    `);
+
+    await expect(
+      importDictionaryFile(
+        dictionaryFile([
+          { ...HEADER, name: 'Replacement dictionary' },
+          { w: 'river', p: 'noun', s: [{ d: 'flowing water' }] },
+        ]),
+        store,
+      ),
+    ).rejects.toThrow('metadata insert failed');
+
+    expect(await store.info()).toMatchObject({ name: 'Test dictionary', entries: 1 });
+    expect(await store.lookup('fox')).toHaveLength(1);
+    expect(await store.lookup('river')).toEqual([]);
   });
 
   it('keeps the installed dictionary when a replacement import fails partway', async () => {

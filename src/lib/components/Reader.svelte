@@ -1569,6 +1569,7 @@
     if (hrefs.length === 0 || typeof target.countSectionWords !== 'function') return;
     const controller = createReadingTimeController({
       bookId,
+      fileId,
       spineHrefs: hrefs,
       countSection: (spineIndex, signal) => target.countSectionWords(spineIndex, signal),
       loadPreferences: (keys) => getPreferences(keys),

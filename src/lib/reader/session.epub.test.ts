@@ -415,6 +415,68 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('serializes section word counts with spine searches that load temporary sections', async () => {
+    const rawChapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Needle one two three four.</p></body></html>',
+      'application/xhtml+xml',
+    );
+    let releaseLoad!: () => void;
+    const loadGate = new Promise<void>((resolve) => {
+      releaseLoad = resolve;
+    });
+    let loads = 0;
+    let activeLoads = 0;
+    let maxActiveLoads = 0;
+    const unload = vi.fn();
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      hooks: mockBook.spine.hooks,
+      async load() {
+        loads += 1;
+        activeLoads += 1;
+        maxActiveLoads = Math.max(maxActiveLoads, activeLoads);
+        section.document = rawChapter;
+        section.contents = rawChapter.documentElement;
+        try {
+          await mockBook.spine.hooks.content.trigger(rawChapter, section);
+          await loadGate;
+          return section.contents;
+        } finally {
+          activeLoads -= 1;
+        }
+      },
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      unload() {
+        unload();
+        section.document = undefined;
+        section.contents = undefined;
+      },
+    };
+    mockBook.spine.sections = [section as unknown as MockSpineSection];
+    const session = new ReaderSession('book.epub');
+
+    try {
+      const search = session.streamSearch('Needle');
+      const count = session.countSectionWords(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const concurrentLoads = maxActiveLoads;
+      releaseLoad();
+      const [results, words] = await Promise.all([search, count]);
+
+      expect(concurrentLoads).toBe(1);
+      expect(loads).toBe(2);
+      expect(results.results).toHaveLength(1);
+      expect(words).toBe(5);
+      expect(unload).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseLoad();
+      session.destroy();
+    }
+  });
+
   it('resolves a safe nested same-origin blob stylesheet import', async () => {
     const blobStyles = new Map([
       [

@@ -7605,7 +7605,7 @@ export class ReaderSession {
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
   private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
-  private searchTaskChain: Promise<void> = Promise.resolve();
+  private spineTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
 
   private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
@@ -9752,6 +9752,33 @@ export class ReaderSession {
     };
   }
 
+  private runSpineTask<T>(
+    externalSignal: AbortSignal | undefined,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (externalSignal?.aborted || this.destroyed) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
+    const previous = this.spineTaskChain;
+    let releaseChain!: () => void;
+    this.spineTaskChain = new Promise<void>((resolve) => {
+      releaseChain = resolve;
+    });
+
+    return (async () => {
+      try {
+        await previous;
+        if (externalSignal?.aborted || this.destroyed) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        return await task(externalSignal ?? new AbortController().signal);
+      } finally {
+        releaseChain();
+      }
+    })();
+  }
+
   private runSpineSearchTask<T>(
     externalSignal: AbortSignal | undefined,
     task: (signal: AbortSignal) => Promise<T>,
@@ -9763,31 +9790,14 @@ export class ReaderSession {
     this.activeSearchAbort?.abort();
     const taskController = new AbortController();
     this.activeSearchAbort = taskController;
-
     const forwardAbort = () => taskController.abort();
     externalSignal?.addEventListener('abort', forwardAbort, { once: true });
+    if (externalSignal?.aborted) forwardAbort();
 
-    const previous = this.searchTaskChain;
-    let releaseChain!: () => void;
-    this.searchTaskChain = new Promise<void>((resolve) => {
-      releaseChain = resolve;
+    return this.runSpineTask(taskController.signal, task).finally(() => {
+      externalSignal?.removeEventListener('abort', forwardAbort);
+      if (this.activeSearchAbort === taskController) this.activeSearchAbort = null;
     });
-
-    return (async () => {
-      try {
-        await previous;
-        if (taskController.signal.aborted || this.destroyed) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        return await task(taskController.signal);
-      } finally {
-        externalSignal?.removeEventListener('abort', forwardAbort);
-        if (this.activeSearchAbort === taskController) {
-          this.activeSearchAbort = null;
-        }
-        releaseChain();
-      }
-    })();
   }
 
   private async scanSpineSectionMatches(
@@ -9839,25 +9849,27 @@ export class ReaderSession {
    * does. Resolves null when the section cannot be read.
    */
   async countSectionWords(spineIndex: number, signal?: AbortSignal): Promise<number | null> {
-    if (this.destroyed || signal?.aborted) return null;
-    try {
-      this.assertSpineSanitizerReady();
-      const { sections } = this.getSpine();
-      const section =
-        sections.find((candidate) => candidate.index === spineIndex) ?? sections[spineIndex];
-      if (!section) return null;
-      const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
-      const wasLoaded = Boolean(section.contents);
+    return this.runSpineTask(signal, async (taskSignal) => {
+      if (this.destroyed || taskSignal.aborted) return null;
       try {
-        await section.load(request);
-        if (this.destroyed || signal?.aborted) return null;
-        return countWords(section.document?.body?.textContent ?? '');
-      } finally {
-        this.unloadTemporarySection(section, wasLoaded);
+        this.assertSpineSanitizerReady();
+        const { sections } = this.getSpine();
+        const section =
+          sections.find((candidate) => candidate.index === spineIndex) ?? sections[spineIndex];
+        if (!section) return null;
+        const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (this.destroyed || taskSignal.aborted) return null;
+          return countWords(section.document?.body?.textContent ?? '');
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
+      } catch {
+        return null;
       }
-    } catch {
-      return null;
-    }
+    }).catch(() => null);
   }
 
   async streamSearch(

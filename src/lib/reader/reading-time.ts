@@ -140,9 +140,19 @@ export function serializeReadingSpeed(speed: ReadingSpeed): string {
   return JSON.stringify({ v: 1, samples: speed.samples });
 }
 
-/** Cheap fingerprint of the spine so cached counts are dropped when the book file changes. */
-export function spineSignature(hrefs: readonly string[]): string {
+/** Cheap fingerprint of the spine and file identity for cached word counts. */
+export function spineSignature(
+  hrefs: readonly string[],
+  fileIdentity?: string | number | null,
+): string {
   let hash = 5381;
+  if (fileIdentity !== undefined && fileIdentity !== null) {
+    const identity = `file:${fileIdentity}`;
+    for (let index = 0; index < identity.length; index += 1) {
+      hash = ((hash * 33) ^ identity.charCodeAt(index)) >>> 0;
+    }
+    hash = ((hash * 33) ^ 10) >>> 0;
+  }
   for (const href of hrefs) {
     for (let index = 0; index < href.length; index += 1) {
       hash = ((hash * 33) ^ href.charCodeAt(index)) >>> 0;

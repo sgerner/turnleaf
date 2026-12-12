@@ -36,6 +36,7 @@ export interface DictionarySqlBackend {
 
 export interface DictionarySqlConnection {
   execute(statements: string): Promise<void>;
+  /** Runs the batch in one transaction. */
   runBatch(statements: ReadonlyArray<{ statement: string; values: unknown[] }>): Promise<void>;
   query(statement: string, values?: unknown[]): Promise<Record<string, unknown>[]>;
 }
@@ -165,12 +166,17 @@ export function createSqlDictionaryStore(backend: DictionarySqlBackend): Diction
             installedAt: new Date().toISOString(),
           };
           try {
-            await connection.execute(
-              `DROP TABLE IF EXISTS dictionary_entries;
-               ALTER TABLE ${STAGING_TABLE} RENAME TO dictionary_entries;
-               CREATE INDEX IF NOT EXISTS dictionary_entries_word ON dictionary_entries (word);`,
-            );
             await connection.runBatch([
+              { statement: 'DROP TABLE IF EXISTS dictionary_entries', values: [] },
+              {
+                statement: `ALTER TABLE ${STAGING_TABLE} RENAME TO dictionary_entries`,
+                values: [],
+              },
+              {
+                statement:
+                  'CREATE INDEX IF NOT EXISTS dictionary_entries_word ON dictionary_entries (word)',
+                values: [],
+              },
               {
                 statement: 'INSERT OR REPLACE INTO dictionary_meta (key, value) VALUES (?, ?)',
                 values: [META_KEY, JSON.stringify(installed)],

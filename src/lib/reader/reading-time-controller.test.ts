@@ -4,7 +4,7 @@ import { serializeWordCounts, spineSignature, timeLeft, wordsLeftInBook } from '
 
 const HREFS = ['c1.xhtml', 'c2.xhtml', 'c3.xhtml'];
 
-function setup(stored = new Map<string, string>()) {
+function setup(stored = new Map<string, string>(), fileId?: number | null) {
   let clock = 0;
   const idle: Array<() => void> = [];
   const saves = new Map<string, string>();
@@ -12,6 +12,7 @@ function setup(stored = new Map<string, string>()) {
   const countSection = vi.fn(async (index: number) => [1_000, 2_000, 3_000][index] ?? null);
   const controller = createReadingTimeController({
     bookId: 'book-1',
+    fileId: fileId ?? null,
     spineHrefs: HREFS,
     countSection,
     loadPreferences: async (keys) =>
@@ -109,6 +110,23 @@ describe('reading time controller', () => {
 
     controller.dispose();
     expect(JSON.parse(saves.get('readingSpeed')!).samples).toHaveLength(2);
+  });
+
+  it('drops cached counts when the same book is replaced by a different file', async () => {
+    const stored = new Map([
+      [
+        'readerWordCounts:book-1',
+        serializeWordCounts(spineSignature(HREFS, 101), [1_000, 2_000, 3_000]),
+      ],
+    ]);
+    const { controller, countSection, snapshots, runIdle } = setup(stored, 102);
+
+    await controller.start();
+    expect(snapshots.at(-1)!.counts).toEqual([null, null, null]);
+    await runIdle();
+    expect(countSection.mock.calls.map(([index]) => index)).toEqual([0, 1, 2]);
+    expect(snapshots.at(-1)!.counts).toEqual([1_000, 2_000, 3_000]);
+    controller.dispose();
   });
 
   it('keeps timing a page that is reported again instead of restarting its timer', async () => {

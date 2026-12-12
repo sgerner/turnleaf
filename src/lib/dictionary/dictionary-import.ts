@@ -25,6 +25,14 @@ export class DictionaryImportError extends Error {
   }
 }
 
+export function assertDictionaryEntryLimit(
+  imported: number,
+  pending: number,
+  limit = MAX_ENTRIES,
+): void {
+  if (imported + pending > limit) throw new DictionaryImportError('too-large');
+}
+
 export interface DictionaryImportProgress {
   phase: 'download' | 'import';
   /** Bytes downloaded or entries imported so far. */
@@ -48,6 +56,22 @@ async function isGzip(blob: Blob): Promise<boolean> {
   return head[0] === 0x1f && head[1] === 0x8b;
 }
 
+export function limitDictionaryStream(
+  stream: ReadableStream<Uint8Array>,
+  limit = MAX_DICTIONARY_FILE_BYTES,
+): ReadableStream<Uint8Array> {
+  let total = 0;
+  return stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > limit) throw new DictionaryImportError('too-large');
+        controller.enqueue(chunk);
+      },
+    }),
+  );
+}
+
 async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
   const reader = stream
     .pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, Uint8Array>)
@@ -60,12 +84,14 @@ async function* lines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string
       buffer += value;
       let newline = buffer.indexOf('\n');
       while (newline >= 0) {
+        if (newline > MAX_LINE_LENGTH) throw new DictionaryImportError('invalid-file');
         yield buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         newline = buffer.indexOf('\n');
       }
       if (buffer.length > MAX_LINE_LENGTH) throw new DictionaryImportError('invalid-file');
     }
+    if (buffer.length > MAX_LINE_LENGTH) throw new DictionaryImportError('invalid-file');
     if (buffer) yield buffer;
   } finally {
     reader.releaseLock();
@@ -91,7 +117,7 @@ export async function importDictionaryFile(
       new DecompressionStream('gzip') as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
     );
   }
-  const iterator = lines(stream);
+  const iterator = lines(limitDictionaryStream(stream));
   let headerLine: string | undefined;
   try {
     for (;;) {
@@ -102,7 +128,8 @@ export async function importDictionaryFile(
         break;
       }
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof DictionaryImportError) throw error;
     throw new DictionaryImportError('invalid-file');
   }
   const header = headerLine ? parseDictionaryHeader(headerLine) : null;
@@ -119,7 +146,8 @@ export async function importDictionaryFile(
       let next: IteratorResult<string>;
       try {
         next = await iterator.next();
-      } catch {
+      } catch (error) {
+        if (error instanceof DictionaryImportError) throw error;
         throw new DictionaryImportError('invalid-file');
       }
       if (next.done) break;
@@ -128,15 +156,16 @@ export async function importDictionaryFile(
       if (!row) continue;
       batch.push(row);
       if (batch.length >= BATCH_SIZE) {
+        assertDictionaryEntryLimit(entries, batch.length);
         await sink.add(batch);
         entries += batch.length;
         batch = [];
-        if (entries > MAX_ENTRIES) throw new DictionaryImportError('too-large');
         options.onProgress?.({ phase: 'import', done: entries });
         await yieldToMain();
       }
     }
     if (batch.length > 0) {
+      assertDictionaryEntryLimit(entries, batch.length);
       await sink.add(batch);
       entries += batch.length;
     }

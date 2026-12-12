@@ -592,11 +592,13 @@ function normalizePortableAppPreference(
       return serializeReadingSpeed(
         parseReadingSpeed(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
       );
-    case 'dictionarySettings':
-      // Online-lookup consent and manifest URL only; the downloaded dictionary is never included.
-      return serializeDictionarySettings(
-        parseDictionarySettings(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
+    case 'dictionarySettings': {
+      // Online-lookup consent is device-local; only the manifest URL travels in a backup.
+      const settings = parseDictionarySettings(
+        typeof value === 'string' ? value : JSON.stringify(value ?? null),
       );
+      return serializeDictionarySettings({ ...settings, onlineLookup: false });
+    }
   }
 }
 
