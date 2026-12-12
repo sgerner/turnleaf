@@ -1519,6 +1519,9 @@ describe('reading notes backup', () => {
       ['libraryDownloadedOnly', 'true'],
       ['libraryReadingStatus', 'in-progress'],
       ['libraryHideCompleted', 'false'],
+      ['reopenLastBook', 'false'],
+      // The transient open-book record is never portable.
+      ['lastOpenBook', '{"v":1,"serverId":"primary","bookId":"primary:1:2"}'],
       // Sensitive / non-portable keys that must never appear in backup output
       ['staleCredentialRefs', '["cred_old"]'],
       ['pendingCleanupJournal', '{"credentialRefs":["cred_1"],"rotatedNamespaces":["old"]}'],
@@ -1545,6 +1548,7 @@ describe('reading notes backup', () => {
       libraryDownloadedOnly: 'true',
       libraryReadingStatus: 'in-progress',
       libraryHideCompleted: 'false',
+      reopenLastBook: 'false',
     });
 
     const json = serializeReadingNotesBackup(
@@ -1558,6 +1562,7 @@ describe('reading notes backup', () => {
     expect(json).not.toContain('pendingServerIdentityGate');
     expect(json).not.toContain('serverIdentityBinding');
     expect(json).not.toContain('dismissedReleaseVersion');
+    expect(json).not.toContain('lastOpenBook');
 
     const parsed = parseReadingNotesBackup(json);
     expect(parsed.version).toBe(5);
@@ -1571,6 +1576,7 @@ describe('reading notes backup', () => {
     expect(updates.get('uiLocale')).toBe('ja');
     expect(updates.get('libraryShelf')).toBe('reading-list:42');
     expect(updates.get('librarySort')).toBe('sequence');
+    expect(updates.get('reopenLastBook')).toBe('false');
     expect(updates.size).toBe(1 + PORTABLE_APP_PREFERENCE_KEYS.length);
   });
 
