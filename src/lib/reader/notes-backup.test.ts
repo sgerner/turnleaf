@@ -1503,6 +1503,7 @@ describe('reading notes backup', () => {
       invertHardwareButtons: true,
       tapZones: 'disabled',
       dimming: 0.35,
+      pageAnimation: false,
     };
 
     const rawPrefs = new Map<string, string>([

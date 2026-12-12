@@ -244,6 +244,37 @@ const SWIPE_MIN_DISTANCE_PX = 16;
 const SWIPE_DIRECTION_RATIO = 1.5;
 const SWIPE_MAX_DURATION_MS = 600;
 const TOUCH_CLICK_SUPPRESS_MS = 400;
+/** A slow drag commits a page turn once it covers this share of the page width. */
+const SWIPE_DRAG_COMMIT_RATIO = 0.3;
+
+/**
+ * Interactive page-drag updates for paginated horizontal reading. `move` reports the finger's
+ * horizontal travel in CSS pixels; `end` reports the resolved turn (or `null` to snap back);
+ * `cancel` means the gesture was abandoned (second finger, selection, vertical scroll).
+ */
+export type ReaderSwipeDrag =
+  | { phase: 'move'; deltaX: number }
+  | { phase: 'end'; deltaX: number; action: 'next' | 'previous' | null }
+  | { phase: 'cancel' };
+
+/**
+ * Resolves a finished page drag: quick flicks follow {@link resolveReaderSwipeAction}, and slower
+ * drags commit once they pass {@link SWIPE_DRAG_COMMIT_RATIO} of the page width.
+ */
+export function resolveReaderDragAction(
+  deltaX: number,
+  deltaY: number,
+  elapsedMs: number,
+  pageWidth: number,
+  direction: ReaderReadingDirection = 'ltr',
+): 'previous' | 'next' | null {
+  const flick = resolveReaderSwipeAction(deltaX, deltaY, elapsedMs, direction, 'horizontal');
+  if (flick) return flick;
+  if (!(pageWidth > 0) || Math.abs(deltaX) < pageWidth * SWIPE_DRAG_COMMIT_RATIO) return null;
+  if (Math.abs(deltaX) <= SWIPE_DIRECTION_RATIO * Math.abs(deltaY)) return null;
+  const forward = direction === 'rtl' ? deltaX > 0 : deltaX < 0;
+  return forward ? 'next' : 'previous';
+}
 
 export function resolveReaderSwipeAction(
   deltaX: number,
@@ -7444,7 +7475,9 @@ export class ReaderSession {
     startWallTime: number;
     startEventTime: number | null;
     aborted: boolean;
+    dragging?: boolean;
   } | null = null;
+  private onSwipeDrag: ((drag: ReaderSwipeDrag) => boolean) | null = null;
   private mouseGesture: {
     startX: number;
     startY: number;
@@ -7959,6 +7992,24 @@ export class ReaderSession {
    */
   setExternalLinkHandler(handler: ((url: string, opener: HTMLElement) => void) | null): void {
     this.onExternalLink = handler;
+  }
+
+  /**
+   * Streams horizontal page drags in paginated flow. When the handler returns `true` for an
+   * `end` update it owns the page turn (for example to finish an animation first); otherwise
+   * the session turns the page through `onTap` as it does for plain swipes.
+   */
+  setSwipeDragHandler(handler: ((drag: ReaderSwipeDrag) => boolean) | null): void {
+    if (!handler) this.cancelSwipeDrag();
+    this.onSwipeDrag = handler;
+  }
+
+  private cancelSwipeDrag(): void {
+    const gesture = this.touchGesture;
+    if (gesture?.dragging) {
+      gesture.dragging = false;
+      this.onSwipeDrag?.({ phase: 'cancel' });
+    }
   }
 
   async open(
@@ -8525,6 +8576,7 @@ export class ReaderSession {
       if (contents?.document) this.registerContentFocusAndLinks(contents);
       const touches = event.touches;
       if (!touches || touches.length !== 1) {
+        this.cancelSwipeDrag();
         if (this.touchGesture) this.touchGesture.aborted = true;
         else {
           this.touchGesture = {
@@ -8540,6 +8592,7 @@ export class ReaderSession {
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
       }
+      this.cancelSwipeDrag();
       const touch = touches[0]!;
       const point = this.getEventViewportPoint(touch, contents);
       const eventTarget = event.target as Element | null;
@@ -8570,6 +8623,7 @@ export class ReaderSession {
       if (!gesture) return;
       const touches = event.touches;
       if (!touches || touches.length !== 1) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
@@ -8580,17 +8634,22 @@ export class ReaderSession {
         typeof touch.identifier === 'number' &&
         touch.identifier !== gesture.identifier
       ) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
         this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
         return;
       }
       if (this.hasNonCollapsedSelection(contents)) {
+        this.cancelSwipeDrag();
         gesture.aborted = true;
       }
       const point = this.getEventViewportPoint(touch, contents);
       if (!point) return;
-      const travel = Math.hypot(point.x - gesture.startX, point.y - gesture.startY);
+      const deltaX = point.x - gesture.startX;
+      const deltaY = point.y - gesture.startY;
+      const travel = Math.hypot(deltaX, deltaY);
       if (travel > gesture.maxTravel) gesture.maxTravel = travel;
+      this.updateSwipeDrag(gesture, deltaX, deltaY, contents);
     };
     this.contentTouchEnd = (event, contents) => {
       const gesture = this.touchGesture;
@@ -8630,6 +8689,7 @@ export class ReaderSession {
         event.defaultPrevented ||
         this.isScrolledFlow()
       ) {
+        if (gesture.dragging) this.onSwipeDrag?.({ phase: 'cancel' });
         return;
       }
       const wallElapsed = Math.max(0, now - gesture.startWallTime);
@@ -8640,6 +8700,19 @@ export class ReaderSession {
         event.timeStamp >= gesture.startEventTime
           ? event.timeStamp - gesture.startEventTime
           : 0;
+      if (gesture.dragging && this.onSwipeDrag) {
+        const dragAction = resolveReaderDragAction(
+          deltaX,
+          deltaY,
+          Math.max(wallElapsed, eventElapsed),
+          this.viewportTarget?.clientWidth ?? 0,
+          this.readingDirection(contents),
+        );
+        if (dragAction) this.illustrationGeneration += 1;
+        const handled = this.onSwipeDrag({ phase: 'end', deltaX, action: dragAction });
+        if (dragAction && !handled) onTap(dragAction);
+        return;
+      }
       const action = resolveReaderSwipeAction(
         deltaX,
         deltaY,
@@ -11115,6 +11188,7 @@ export class ReaderSession {
     this.onIllustration = null;
     this.onFootnotePopover = null;
     this.onExternalLink = null;
+    this.onSwipeDrag = null;
     this.layoutGeneration = 0;
     if (this.tapBoundsTarget && this.viewportClick) {
       this.tapBoundsTarget.removeEventListener('click', this.viewportClick);
@@ -13834,6 +13908,7 @@ export class ReaderSession {
     };
 
     const handleTouchCancel = () => {
+      this.cancelSwipeDrag();
       this.touchGesture = null;
       this.suppressClickUntil = Date.now() + TOUCH_CLICK_SUPPRESS_MS;
     };
@@ -14087,6 +14162,27 @@ export class ReaderSession {
   private hasNonCollapsedSelection(contents?: Contents): boolean {
     const selection = contents?.window?.getSelection?.();
     return Boolean(selection && !selection.isCollapsed);
+  }
+
+  private updateSwipeDrag(
+    gesture: NonNullable<ReaderSession['touchGesture']>,
+    deltaX: number,
+    deltaY: number,
+    contents: Contents | undefined,
+  ): void {
+    if (!this.onSwipeDrag) return;
+    if (gesture.aborted || this.isScrolledFlow() || this.contentAxis(contents) !== 'horizontal') {
+      this.cancelSwipeDrag();
+      return;
+    }
+    if (!gesture.dragging) {
+      const absX = Math.abs(deltaX);
+      if (absX <= POINTER_DRAG_SLOP_PX || absX <= SWIPE_DIRECTION_RATIO * Math.abs(deltaY)) {
+        return;
+      }
+      gesture.dragging = true;
+    }
+    this.onSwipeDrag({ phase: 'move', deltaX });
   }
 
   private getEventViewportPoint(

@@ -705,6 +705,7 @@ export const en = {
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
+  'reader.appearance.pageAnimation': 'Animate page turns',
   'reader.appearance.readingShortcuts': 'Show reading shortcuts',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',

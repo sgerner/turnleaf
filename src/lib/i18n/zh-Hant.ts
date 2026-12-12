@@ -695,6 +695,7 @@ export const zhHant: PartialMessages = {
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '斷字連字號',
   'reader.appearance.progressBar': '進度條',
+  'reader.appearance.pageAnimation': '翻頁動畫',
   'reader.appearance.readingShortcuts': '顯示閱讀快捷按鈕',
   'reader.appearance.keepAwake': '閱讀時保持螢幕常亮',
   'reader.appearance.volumeButtons': '使用音量鍵翻頁',

@@ -798,6 +798,7 @@ export const ja: PartialMessages = {
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',
   'reader.appearance.progressBar': '進捗バー',
+  'reader.appearance.pageAnimation': 'ページめくりをアニメーション表示',
   'reader.appearance.readingShortcuts': '読書ショートカットを表示',
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',

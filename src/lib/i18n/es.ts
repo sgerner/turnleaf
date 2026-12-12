@@ -805,6 +805,7 @@ export const es: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respetar formato editorial',
   'reader.appearance.hyphenation': 'Separación silábica',
   'reader.appearance.progressBar': 'Barra de progreso',
+  'reader.appearance.pageAnimation': 'Animar el paso de página',
   'reader.appearance.readingShortcuts': 'Mostrar accesos rápidos de lectura',
   'reader.appearance.keepAwake': 'Mantener la pantalla encendida al leer',
   'reader.appearance.volumeButtons': 'Pasar páginas con botones de volumen',

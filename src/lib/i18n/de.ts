@@ -824,6 +824,7 @@ export const de: PartialMessages = {
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',
+  'reader.appearance.pageAnimation': 'Seitenwechsel animieren',
   'reader.appearance.readingShortcuts': 'Lese-Kurzbefehle anzeigen',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',

@@ -817,6 +817,7 @@ export const fr: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
   'reader.appearance.hyphenation': 'Césure',
   'reader.appearance.progressBar': 'Barre de progression',
+  'reader.appearance.pageAnimation': 'Animer les changements de page',
   'reader.appearance.readingShortcuts': 'Afficher les raccourcis de lecture',
   'reader.appearance.keepAwake': 'Garder l’écran allumé pendant la lecture',
   'reader.appearance.volumeButtons': 'Tourner les pages avec les boutons de volume',

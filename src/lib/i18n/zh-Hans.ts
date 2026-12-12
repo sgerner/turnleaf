@@ -723,6 +723,7 @@ export const zhHans: PartialMessages = {
   'reader.appearance.publisherStyles': '遵循出版商排版',
   'reader.appearance.hyphenation': '断字连字符',
   'reader.appearance.progressBar': '进度条',
+  'reader.appearance.pageAnimation': '翻页动画',
   'reader.appearance.readingShortcuts': '显示阅读快捷按钮',
   'reader.appearance.keepAwake': '阅读时保持屏幕常亮',
   'reader.appearance.volumeButtons': '使用音量键翻页',

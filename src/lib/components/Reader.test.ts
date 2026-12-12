@@ -224,6 +224,10 @@ const {
     setExternalLinkHandler = (handler: ((url: string, opener: HTMLElement) => void) | null) => {
       this.externalLinkHandler = handler;
     };
+    swipeDragHandler: ((drag: SessionModule.ReaderSwipeDrag) => boolean) | null = null;
+    setSwipeDragHandler = (handler: ((drag: SessionModule.ReaderSwipeDrag) => boolean) | null) => {
+      this.swipeDragHandler = handler;
+    };
   }
 
   return {
@@ -2565,6 +2569,224 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
       expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
     });
+  });
+
+  it('drags the real neighbouring column live and slides taps and drags from the scrolled position', async () => {
+    const animateCalls: Array<{ target: Element; keyframes: Keyframe[] }> = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value(this: Element, keyframes: Keyframe[]) {
+        animateCalls.push({ target: this, keyframes });
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:column-drag',
+          bookId: 'book-column-drag',
+          title: 'Column Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      // epub.js paginated layout: one wide column view inside a horizontally scrolled container.
+      const container = document.createElement('div');
+      container.className = 'epub-container';
+      const view = document.createElement('div');
+      view.className = 'epub-view';
+      container.append(view);
+      viewportEl.replaceChildren(container);
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 400 });
+      Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 4000 });
+      container.scrollLeft = 800;
+      const scrollBy = (delta: number) => {
+        container.scrollLeft += delta;
+        container.dispatchEvent(new Event('scroll'));
+      };
+      nextSessionMock.mockImplementation(async () => scrollBy(400));
+      previousSessionMock.mockImplementation(async () => scrollBy(-400));
+
+      // A tap turn keeps the old page in place for the scroll frame, then slides it away.
+      activeSession.onTap?.('next');
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(1));
+      expect(animateCalls[0]!.target).toBe(view);
+      expect(animateCalls[0]!.keyframes).toEqual([
+        { transform: 'translate3d(400px, 0, 0)' },
+        { transform: 'translate3d(0px, 0, 0)' },
+      ]);
+      expect(viewportEl.style.transform).toBe('');
+
+      // Dragging moves the column view (revealing the real next page), not the viewport.
+      const handler = activeSession.swipeDragHandler!;
+      expect(handler({ phase: 'move', deltaX: -150 })).toBe(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(view.style.transform).toBe('translate3d(-150px, 0px, 0px)');
+      expect(viewportEl.style.transform).toBe('');
+
+      // Releasing lets the session turn at once; the slide continues from the finger.
+      expect(handler({ phase: 'end', deltaX: -150, action: 'next' })).toBe(false);
+      activeSession.onTap?.('next');
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(2));
+      expect(animateCalls[1]!.keyframes[0]).toEqual({ transform: 'translate3d(250px, 0, 0)' });
+
+      // A short drag snaps back.
+      handler({ phase: 'move', deltaX: 60 });
+      handler({ phase: 'end', deltaX: 60, action: null });
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(3));
+      expect(animateCalls[2]!.keyframes.at(-1)).toEqual({ transform: 'translate3d(0px, 0, 0)' });
+    } finally {
+      nextSessionMock.mockReset();
+      nextSessionMock.mockImplementation(() => Promise.resolve());
+      previousSessionMock.mockReset();
+      previousSessionMock.mockImplementation(() => Promise.resolve());
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
+  it('lets the page follow a horizontal drag and finishes the turn after it slides out', async () => {
+    const animateCalls: Keyframe[][] = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: (keyframes: Keyframe[]) => {
+        animateCalls.push(keyframes);
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:page-drag',
+          bookId: 'book-drag',
+          title: 'Page Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      const handler = activeSession.swipeDragHandler!;
+      expect(handler).toBeTypeOf('function');
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      Object.defineProperty(viewportEl, 'clientWidth', { configurable: true, value: 400 });
+
+      expect(handler({ phase: 'move', deltaX: -120 })).toBe(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(viewportEl.style.transform).toBe('translate3d(-120px, 0px, 0px)');
+
+      nextSessionMock.mockClear();
+      expect(handler({ phase: 'end', deltaX: -120, action: 'next' })).toBe(true);
+      expect(nextSessionMock).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledOnce());
+      expect(animateCalls[0]?.at(-1)).toEqual({ transform: 'translate3d(-400px, 0, 0)' });
+
+      // Turning the preference off hands drags back to the plain swipe turn.
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('button[aria-controls="reader-appearance"]')?.click();
+      flushSync();
+      const toggle = Array.from(
+        target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+      ).find((label) => label.textContent?.trim() === 'Animate page turns');
+      const checkbox = toggle?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(checkbox?.checked).toBe(true);
+      checkbox?.click();
+      flushSync();
+      expect(checkbox?.checked).toBe(false);
+      expect(handler({ phase: 'move', deltaX: -30 })).toBe(false);
+      expect(viewportEl.style.transform).toBe('');
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
+  it('rubber-bands the last page back when a drag past 30% hits the end of the book', async () => {
+    const animateCalls: Keyframe[][] = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: (keyframes: Keyframe[]) => {
+        animateCalls.push(keyframes);
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    sessionConfig.spineHrefs = ['chapter-1.xhtml', 'chapter-2.xhtml'];
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:end-drag',
+          bookId: 'book-end-drag',
+          title: 'End Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      // Last page of the last chapter: there is no next page to turn to.
+      sessionState.callbacks!.onLocation(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'chapter-2.xhtml',
+          spineIndex: 1,
+          pageIndex: 4,
+          pageCount: 5,
+          percentage: 1,
+        }),
+        'restore',
+      );
+      flushSync();
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      Object.defineProperty(viewportEl, 'clientWidth', { configurable: true, value: 400 });
+      nextSessionMock.mockClear();
+      nextSessionMock.mockImplementation(async () => undefined); // epub.js next() at the end: no relocation
+
+      const handler = activeSession.swipeDragHandler!;
+      handler({ phase: 'move', deltaX: -160 });
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      handler({ phase: 'end', deltaX: -160, action: 'next' });
+      await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledOnce());
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+
+      // The page should rubber-band back from the finger, never slide fully out of view
+      // (a blank viewport) and then slide back in.
+      const offscreen = animateCalls.filter((frames) =>
+        frames.some((frame) => frame.transform === 'translate3d(-400px, 0, 0)'),
+      );
+      expect(animateCalls.map((frames) => frames.map((f) => f.transform).join(' -> '))).toEqual([
+        'translate3d(-160px, 0, 0) -> translate3d(0px, 0, 0)',
+      ]);
+      expect(offscreen).toHaveLength(0);
+    } finally {
+      sessionConfig.spineHrefs = [];
+      nextSessionMock.mockReset();
+      nextSessionMock.mockImplementation(() => Promise.resolve());
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
   });
 
   it('confirms validated external book links before opening them in the system browser', async () => {
