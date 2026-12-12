@@ -2838,6 +2838,62 @@ describe('ReaderSession', () => {
     expect(onLocation).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])(
+    'reports a same-CFI page turn (epub.js displayed page unchanged: %s)',
+    async (unchangedDisplayedPage) => {
+      mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
+      let activeLocation: unknown = location('shared-cfi', 'chapter.xhtml', 0, 2);
+      mockRendition.currentLocation = vi.fn(() => activeLocation);
+      let visiblePageIndex = 1;
+      const nextLocation = location(
+        'shared-cfi',
+        'chapter.xhtml',
+        0,
+        unchangedDisplayedPage ? 2 : 3,
+      );
+      mockRendition.next.mockImplementationOnce(async () => {
+        visiblePageIndex = 2;
+        activeLocation = nextLocation;
+      });
+
+      const onLocation = vi.fn();
+      const session = new ReaderSession('book.epub');
+      if (unchangedDisplayedPage) {
+        vi.spyOn(session as unknown as { pageIndex: () => number }, 'pageIndex').mockImplementation(
+          () => visiblePageIndex,
+        );
+      }
+      await session.open(
+        document.createElement('div'),
+        null,
+        null,
+        null,
+        defaultAppearance,
+        onLocation,
+        vi.fn(),
+      );
+      const relocated = getRenditionListener('relocated');
+      relocated(location('shared-cfi', 'chapter.xhtml', 0, 2));
+      onLocation.mockClear();
+
+      await session.next();
+      expect(onLocation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cfi: 'shared-cfi', pageIndex: 2 }),
+        'page',
+      );
+
+      relocated(nextLocation);
+      expect(onLocation).toHaveBeenCalledTimes(2);
+      expect(onLocation).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cfi: 'shared-cfi', pageIndex: 2 }),
+        'restore',
+      );
+
+      session.destroy();
+      expect(onLocation).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const currentLocationMock = vi.fn<() => unknown>().mockReturnValueOnce(undefined);
