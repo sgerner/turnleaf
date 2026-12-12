@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(reader): add sepia reading mode
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs

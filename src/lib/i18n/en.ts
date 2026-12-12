@@ -657,6 +657,7 @@ export const en = {
   'reader.appearance.title': 'Reading appearance',
   'reader.appearance.closeAriaLabel': 'Close reading appearance',
   'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.modeSepia': 'Sepia',
   'reader.appearance.screenDimming': 'Screen dimming',
   'reader.appearance.percent': '{value}%',
   'reader.appearance.resetDimming': 'Reset',

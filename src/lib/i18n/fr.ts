@@ -768,6 +768,7 @@ export const fr: PartialMessages = {
   'reader.appearance.title': 'Apparence de lecture',
   'reader.appearance.closeAriaLabel': 'Fermer l’apparence de lecture',
   'reader.appearance.colorModeAriaLabel': 'Mode de couleur de lecture',
+  'reader.appearance.modeSepia': 'Sépia',
   'reader.appearance.screenDimming': 'Atténuation de l’écran',
   'reader.appearance.percent': '{value} %',
   'reader.appearance.resetDimming': 'Réinitialiser',
