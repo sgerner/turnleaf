@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parsers } from 'prettier/plugins/yaml';
 import { describe, expect, it } from 'vitest';
 import {
+  auditDependabotConfig,
   auditDockerfileContent,
   auditWorkflowContent,
   checkWorkflowPins,
@@ -63,11 +64,9 @@ describe('workflow SHA pin verification', () => {
     expect(codeqlWorkflow).toContain(wrapperValidationPin);
     expect(releaseWorkflow).toContain(wrapperValidationPin);
 
+    expect(ciWorkflow).toContain('run: npm run android:verify');
     expect(ciWorkflow.indexOf(wrapperValidationPin)).toBeLessThan(
-      ciWorkflow.indexOf('run: npm run android:check'),
-    );
-    expect(ciWorkflow.indexOf('run: npm run android:check')).toBeLessThan(
-      ciWorkflow.indexOf('run: npm run android:debug'),
+      ciWorkflow.indexOf('run: npm run android:verify'),
     );
     const codeqlAndroidCheckStep = 'run: npm run android:check -- --no-daemon';
     const codeqlInitStep = '- name: Initialize CodeQL';
@@ -1541,6 +1540,161 @@ describe('workflow SHA pin verification', () => {
     expect(dependabot).toMatch(
       /capacitor-plugins:\s*\n\s+patterns:[\s\S]*?exclude-patterns:\s*\n\s+-\s*'@capacitor\/core'\s*\n\s+-\s*'@capacitor\/cli'\s*\n\s+-\s*'@capacitor\/android'\s*\n\s+-\s*'@capacitor\/ios'/,
     );
+  });
+
+  it('validates 7-day Dependabot cooldowns across all ecosystems and grouped Gradle updates', async () => {
+    const dependabotPath = resolve(
+      dirname(fileURLToPath(import.meta.url)),
+      '..',
+      '.github',
+      'dependabot.yml',
+    );
+    const raw = await readFile(dependabotPath, 'utf8');
+    expect(auditDependabotConfig(raw, '.github/dependabot.yml')).toEqual({
+      checkedCount: 4,
+      violations: [],
+    });
+    expect(raw).toMatch(
+      /package-ecosystem:\s*gradle[\s\S]*?cooldown:\s*\n\s+default-days:\s*7[\s\S]*?groups:\s*\n\s+gradle:\s*\n\s+patterns:\s*\['\*'\]/,
+    );
+
+    const missingCooldownYaml = [
+      'version: 2',
+      'updates:',
+      '  - package-ecosystem: npm',
+      '    directory: /',
+      '    groups:',
+      '      all:',
+      "        patterns: ['*']",
+      '  - package-ecosystem: swift',
+      '    directory: /ios/App',
+      '    cooldown:',
+      '      default-days: 6',
+    ].join('\n');
+
+    expect(auditDependabotConfig(missingCooldownYaml, '.github/dependabot.yml').violations).toEqual(
+      [
+        {
+          filePath: '.github/dependabot.yml',
+          line: 3,
+          reason: 'Dependabot "npm" update entry must configure cooldown.default-days >= 7',
+        },
+        {
+          filePath: '.github/dependabot.yml',
+          line: 11,
+          reason: 'Dependabot "swift" update entry cooldown.default-days must be an integer >= 7',
+        },
+      ],
+    );
+
+    const missingGradleGroupYaml = [
+      'version: 2',
+      'updates:',
+      '  - package-ecosystem: gradle',
+      '    directory: /android',
+      '    cooldown:',
+      '      default-days: 7',
+      '  - package-ecosystem: github-actions',
+      '    directory: /',
+      '    cooldown:',
+      '      default-days: 7',
+      '    groups: {}',
+    ].join('\n');
+
+    expect(
+      auditDependabotConfig(missingGradleGroupYaml, '.github/dependabot.yml').violations,
+    ).toEqual([
+      {
+        filePath: '.github/dependabot.yml',
+        line: 3,
+        reason: 'Dependabot "gradle" update entry must define a non-empty groups mapping',
+      },
+      {
+        filePath: '.github/dependabot.yml',
+        line: 11,
+        reason:
+          'Dependabot "github-actions" update entry groups must define at least one update group',
+      },
+    ]);
+
+    const nonWildcardGradleGroupYaml = [
+      'version: 2',
+      'updates:',
+      '  - package-ecosystem: gradle',
+      '    directory: /android',
+      '    cooldown:',
+      '      default-days: 7',
+      '    groups:',
+      '      androidx:',
+      "        patterns: ['androidx.*']",
+    ].join('\n');
+
+    expect(
+      auditDependabotConfig(nonWildcardGradleGroupYaml, '.github/dependabot.yml').violations,
+    ).toEqual([
+      {
+        filePath: '.github/dependabot.yml',
+        line: 7,
+        reason:
+          'Dependabot "gradle" groups must include a wildcard "*" pattern to consolidate weekly updates',
+      },
+    ]);
+
+    const tempRepo = await mkdtemp(join(tmpdir(), 'turnleaf-dependabot-check-'));
+    try {
+      const tempWorkflowsDir = join(tempRepo, '.github', 'workflows');
+      await mkdir(tempWorkflowsDir, { recursive: true });
+      await writeFile(
+        join(tempWorkflowsDir, 'ci.yml'),
+        [
+          'name: Temp CI',
+          'on: workflow_dispatch',
+          'concurrency:',
+          '  group: temp-ci',
+          '  cancel-in-progress: false',
+          'permissions:',
+          '  contents: read',
+          'jobs:',
+          '  test:',
+          '    runs-on: ubuntu-latest',
+          '    timeout-minutes: 10',
+          '    permissions:',
+          '      contents: read',
+          '    steps:',
+          '      - run: echo ok',
+        ].join('\n'),
+      );
+      await writeFile(join(tempRepo, '.github', 'dependabot.yml'), missingGradleGroupYaml);
+
+      const failedResult = await checkWorkflowPins({
+        workflowsDir: tempWorkflowsDir,
+        cwd: tempRepo,
+      });
+      expect(failedResult.ok).toBe(false);
+      expect(failedResult.violations).toEqual([
+        {
+          filePath: '.github/dependabot.yml',
+          line: 3,
+          reason: 'Dependabot "gradle" update entry must define a non-empty groups mapping',
+        },
+        {
+          filePath: '.github/dependabot.yml',
+          line: 11,
+          reason:
+            'Dependabot "github-actions" update entry groups must define at least one update group',
+        },
+      ]);
+
+      await writeFile(join(tempRepo, '.github', 'dependabot.yml'), raw);
+      const passedResult = await checkWorkflowPins({
+        workflowsDir: tempWorkflowsDir,
+        cwd: tempRepo,
+      });
+      expect(passedResult.ok).toBe(true);
+      expect(passedResult.violations).toEqual([]);
+    } finally {
+      await rm(tempRepo, { recursive: true, force: true });
+    }
   });
 
   it('rejects duplicate YAML keys across mappings and flow mappings while preserving plain << anchor overrides', () => {
