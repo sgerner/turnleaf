@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0
+
 - ci: split web checks from parallel platform jobs
 - fix: classify storage-full errors, isolate CBZ siblings, and link to Storage settings
 - fix: route restored Android SAF results on startup error
