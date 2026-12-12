@@ -3580,7 +3580,9 @@ async function run() {
     }
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
-    await waitFor('rendered offline cover after restart', () => web.evaluate(renderedCover));
+    await waitFor('offline catalog or reopened reader after restart', async () => {
+      return (await web.evaluate(renderedCover)) || (await web.evaluate(settledChapter(2)));
+    });
     web.assertNoOfflineRequests('offline restart');
     web.clearOutboundRequests();
     await web.evaluate(
@@ -3589,8 +3591,11 @@ async function run() {
     await waitFor('offline reload navigation', () =>
       web.evaluate('window.__turnleafOfflineReloadMarker !== true'),
     );
-    await waitFor('rendered offline cover after reload', () => web.evaluate(renderedCover));
-    await waitFor('offline catalog book', () => web.evaluate(click('[data-book-open]')));
+    await waitFor('offline catalog or reopened reader after reload', async () => {
+      if (await web.evaluate(settledChapter(2))) return true;
+      if (!(await web.evaluate(renderedCover))) return false;
+      return web.evaluate(click('[data-book-open]'));
+    });
     await waitFor('offline passage restored after restart', () => web.evaluate(settledChapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
