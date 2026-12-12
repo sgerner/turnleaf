@@ -188,6 +188,60 @@ describe('restored-transfer coordinator', () => {
     unsubscribe();
   });
 
+  it('prevents stale replay across subscriber handoff from startup recovery to Library', async () => {
+    const stop = startRestoredTransferListener();
+    await vi.waitFor(() => {
+      expect(appMocks.listeners.size).toBe(1);
+    });
+
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: false,
+        error: { message: 'Could not stage export payload.' },
+      });
+    }
+
+    const startupEvents: RestoredTransferEvent[] = [];
+    const unsubscribeStartup = subscribeRestoredTransfer((event) => {
+      startupEvents.push(event);
+    });
+    expect(startupEvents).toEqual([
+      {
+        methodName: 'exportDocument',
+        success: false,
+        errorMessage: 'Could not stage export payload.',
+      },
+    ]);
+    unsubscribeStartup();
+
+    const libraryEvents: RestoredTransferEvent[] = [];
+    const unsubscribeLibrary = subscribeRestoredTransfer((event) => {
+      libraryEvents.push(event);
+    });
+    expect(libraryEvents).toEqual([]);
+
+    for (const listener of appMocks.listeners) {
+      listener({
+        pluginId: 'AppPrivateTransfer',
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'library-backup.json' },
+      });
+    }
+    expect(libraryEvents).toEqual([
+      {
+        methodName: 'exportDocument',
+        success: true,
+        data: { exported: true, fileName: 'library-backup.json' },
+      },
+    ]);
+
+    unsubscribeLibrary();
+    stop();
+  });
+
   it('awaits async subscribers via drained in order and stops if unsubscribed mid-drain', async () => {
     const stop = startRestoredTransferListener();
     await vi.waitFor(() => {
