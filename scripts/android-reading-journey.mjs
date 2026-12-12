@@ -1938,7 +1938,13 @@ export const chapterIsolated = (number) => `(() => {
   ) {
     return false;
   }
-  return !doc.documentElement.outerHTML.includes('/hostile/');
+  const auditedMarkup = doc.documentElement.cloneNode(true);
+  // Confirmable external destinations are stored as inert metadata until the reader asks to open them.
+  for (const link of auditedMarkup.querySelectorAll('a[role="link"][data-turnleaf-external-href]')) {
+    if (link.hasAttribute('href') || link.hasAttribute('xlink:href') || link.hasAttribute('target')) return false;
+    link.removeAttribute('data-turnleaf-external-href');
+  }
+  return !auditedMarkup.outerHTML.includes('/hostile/');
 })()`;
 
 function assertNoHostileRequests(fixture, stage) {
