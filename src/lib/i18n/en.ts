@@ -622,6 +622,11 @@ export const en = {
   'reader.excursionReturnCount': 'Return ({count})',
   'reader.excursionReturnAriaLabel': 'Return to previous reading location',
   'reader.excursionReturnCountAriaLabel': 'Return ({count}) to previous reading location',
+  'reader.excursionReturnTo': 'Back to {progress}',
+  'reader.excursionReturnToCount': 'Back to {progress} ({count})',
+  'reader.excursionReturnToAriaLabel': 'Return to previous reading location at {progress}',
+  'reader.excursionReturnToCountAriaLabel':
+    'Return ({count}) to previous reading location at {progress}',
   'reader.excursionStay': 'Stay',
   'reader.excursionStayAriaLabel': 'Stay at this page and save reading position',
   'reader.footnote.ariaLabel': 'Footnote {label}',

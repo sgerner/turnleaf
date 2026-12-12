@@ -15,6 +15,20 @@ export interface StoredReaderLocation {
 export interface StoredReturnLocation {
   cfi: string;
   href: string;
+  /** Book progress (0-1) at the saved spot, used for the "Back to N%" label. */
+  percentage?: number;
+}
+
+function normalizeReturnPercentage(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(1, Math.max(0, value));
+}
+
+function returnLocationEntry(location: StoredReturnLocation): StoredReturnLocation {
+  const percentage = normalizeReturnPercentage(location.percentage);
+  return percentage === undefined
+    ? { cfi: location.cfi, href: location.href }
+    : { cfi: location.cfi, href: location.href, percentage };
 }
 
 export const MAX_BOOKMARKS = 100;
@@ -364,10 +378,7 @@ function validReturnLocation(value: unknown): value is StoredReturnLocation {
 }
 
 export function parseReturnStack(value: string | null): StoredReturnLocation[] {
-  return parseStoredArray(value, validReturnLocation, MAX_RETURN_STACK).map((entry) => ({
-    cfi: entry.cfi,
-    href: entry.href,
-  }));
+  return parseStoredArray(value, validReturnLocation, MAX_RETURN_STACK).map(returnLocationEntry);
 }
 
 export function pushReturnLocation(
@@ -375,7 +386,7 @@ export function pushReturnLocation(
   origin: StoredReturnLocation,
 ): StoredReturnLocation[] {
   if (!origin.cfi.trim()) return [...stack].slice(0, MAX_RETURN_STACK);
-  const entry: StoredReturnLocation = { cfi: origin.cfi, href: origin.href };
+  const entry = returnLocationEntry(origin);
   if (stack[0]?.cfi === entry.cfi) {
     return [...stack].slice(0, MAX_RETURN_STACK);
   }
