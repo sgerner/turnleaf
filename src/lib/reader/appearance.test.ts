@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAppearance, parseAppearance, serializeAppearance } from './appearance';
+import {
+  defaultAppearance,
+  parseAppearance,
+  readingColorScheme,
+  serializeAppearance,
+} from './appearance';
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
@@ -17,6 +22,45 @@ describe('appearance serialization', () => {
       mode: 'system' as const,
     };
     expect(parseAppearance(serializeAppearance(system))).toEqual(system);
+  });
+
+  it('defaults page animation on and keeps an explicit opt-out', () => {
+    expect(parseAppearance('{}').pageAnimation).toBe(true);
+    expect(parseAppearance('{"pageAnimation":false}').pageAnimation).toBe(false);
+    expect(parseAppearance('{"pageAnimation":0}').pageAnimation).toBe(true);
+  });
+
+  it('round trips the sepia reading mode and maps it to a light color scheme', () => {
+    const sepia = { ...defaultAppearance, mode: 'sepia' as const };
+    expect(parseAppearance(serializeAppearance(sepia))).toEqual(sepia);
+    expect(readingColorScheme('sepia')).toBe('light');
+    expect(readingColorScheme('light')).toBe('light');
+    expect(readingColorScheme('dark')).toBe('dark');
+  });
+
+  it('defaults the reading-details clock on and keeps an explicit opt-out', () => {
+    expect(parseAppearance('{}').showClock).toBe(true);
+    expect(parseAppearance('{"showClock":false}').showClock).toBe(false);
+    expect(parseAppearance('{"showClock":"no"}').showClock).toBe(true);
+    expect(parseAppearance('{}').footerLeft).toBe('chapter');
+    expect(parseAppearance('{"footerLeft":"clock"}').footerLeft).toBe('clock');
+    expect(parseAppearance('{"footerLeft":"weather"}').footerLeft).toBe('chapter');
+  });
+
+  it('defaults the reader orientation to automatic and keeps a valid lock', () => {
+    expect(parseAppearance('{}').orientation).toBe('auto');
+    expect(parseAppearance('{"orientation":"landscape"}').orientation).toBe('landscape');
+    expect(parseAppearance('{"orientation":"portrait"}').orientation).toBe('portrait');
+    expect(parseAppearance('{"orientation":"sideways"}').orientation).toBe('auto');
+  });
+
+  it('defaults the reading-details progress display to the page', () => {
+    expect(parseAppearance('{}').progressDisplay).toBe('page');
+    expect(parseAppearance('{"progressDisplay":"bookTime"}').progressDisplay).toBe('bookTime');
+    expect(parseAppearance('{"progressDisplay":"chapterTime"}').progressDisplay).toBe(
+      'chapterTime',
+    );
+    expect(parseAppearance('{"progressDisplay":"location"}').progressDisplay).toBe('page');
   });
 
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
@@ -102,7 +146,7 @@ describe('appearance serialization', () => {
     expect(
       parseAppearance(
         JSON.stringify({
-          mode: 'sepia',
+          mode: 'night',
           flow: 'infinite',
           columns: 'three',
           tapZones: 'diagonal',
@@ -116,6 +160,11 @@ describe('appearance serialization', () => {
           publisherStyles: 'no',
           hyphenation: 'yes',
           progressBar: null,
+          pageAnimation: 'off',
+          showClock: 'off',
+          footerLeft: 1,
+          orientation: 'upside-down',
+          progressDisplay: 7,
           readingShortcuts: 'no',
           keepAwake: 1,
           volumeButtons: 'true',

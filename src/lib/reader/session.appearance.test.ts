@@ -220,6 +220,37 @@ describe('ReaderSession theme CSS replacement, palette caching, and resize inter
     session.destroy();
   });
 
+  it('paints the fixed sepia palette with a light color scheme regardless of the app theme', async () => {
+    const chapter = createChapterDocument();
+    mockRendition.setContents([{ document: chapter }]);
+    document.documentElement.dataset.theme = 'fennec';
+    document.documentElement.dataset.mode = 'dark';
+
+    const viewport = document.createElement('div');
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      null,
+      null,
+      null,
+      { ...defaultAppearance, mode: 'sepia' },
+      vi.fn(),
+      vi.fn(),
+    );
+    await mockRendition.runContentHooks({ document: chapter, window } as unknown as Contents);
+
+    expect(viewport.style.background).toBe('rgb(251, 240, 220)');
+    const sepiaCss = chapter.getElementById('epubjs-inserted-css-turnleaf')?.textContent ?? '';
+    expect(sepiaCss).toContain('color-scheme: light;');
+    expect(sepiaCss).toContain('0 0 0 2px #fbf0dc !important');
+    expect(sepiaCss).not.toContain('svg:not(svg *):not(a[href] *)');
+
+    session.applyAppearance({ ...defaultAppearance, mode: 'light' });
+    expect(viewport.style.background).not.toBe('rgb(251, 240, 220)');
+
+    session.destroy();
+  });
+
   it('preserves publisher-specific styles across typography updates and publisherStyles toggles and tolerates minimal rendition mocks', async () => {
     const frame = document.createElement('iframe');
     document.body.appendChild(frame);

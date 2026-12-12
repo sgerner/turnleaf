@@ -66,6 +66,8 @@ const {
   systemBarsShowMock,
   readerChromeSetEnabledMock,
   readerChromeSetPageButtonsMock,
+  readerChromeSetStatusBarMock,
+  readerChromeSetOrientationMock,
   keepAwakeSetEnabledMock,
   volumeButtonsSetEnabledMock,
   getPreferencesMock,
@@ -220,6 +222,14 @@ const {
     setSearchHighlight = setSearchHighlightMock;
     syncViewportLayout = syncViewportLayoutMock;
     destroy = destroySessionMock;
+    externalLinkHandler: ((url: string, opener: HTMLElement) => void) | null = null;
+    setExternalLinkHandler = (handler: ((url: string, opener: HTMLElement) => void) | null) => {
+      this.externalLinkHandler = handler;
+    };
+    swipeDragHandler: ((drag: SessionModule.ReaderSwipeDrag) => boolean) | null = null;
+    setSwipeDragHandler = (handler: ((drag: SessionModule.ReaderSwipeDrag) => boolean) | null) => {
+      this.swipeDragHandler = handler;
+    };
   }
 
   return {
@@ -231,6 +241,8 @@ const {
     systemBarsShowMock: vi.fn(async () => undefined),
     readerChromeSetEnabledMock: vi.fn(async () => undefined),
     readerChromeSetPageButtonsMock: vi.fn(async () => undefined),
+    readerChromeSetStatusBarMock: vi.fn(async (_options: { visible: boolean }) => undefined),
+    readerChromeSetOrientationMock: vi.fn(async (_options: { orientation: string }) => undefined),
     keepAwakeSetEnabledMock: vi.fn(async () => undefined),
     volumeButtonsSetEnabledMock: vi.fn(async () => undefined),
     getPreferencesMock: vi.fn(),
@@ -308,6 +320,8 @@ vi.mock('../native/reader-chrome', () => ({
   ReaderChrome: {
     setEnabled: readerChromeSetEnabledMock,
     setPageButtons: readerChromeSetPageButtonsMock,
+    setStatusBar: readerChromeSetStatusBarMock,
+    setOrientation: readerChromeSetOrientationMock,
   },
 }));
 
@@ -2538,6 +2552,22 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
     });
 
+    const sepiaButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
+      (btn) => btn.textContent?.trim() === 'Sepia',
+    ) as HTMLButtonElement | undefined;
+    expect(sepiaButton).toBeDefined();
+    systemBarsSetStyleMock.mockClear();
+    sepiaButton?.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'LIGHT' });
+    });
+    const shell = target.querySelector<HTMLElement>('.reader-shell');
+    expect(shell?.getAttribute('data-mode')).toBe('sepia');
+    expect(shell?.style.colorScheme).toBe('light');
+    expect(sepiaButton?.getAttribute('aria-pressed')).toBe('true');
+
     const lightButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
       (btn) => btn.textContent?.trim() === 'Light',
     ) as HTMLButtonElement | undefined;
@@ -2561,6 +2591,508 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
       expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
     });
+  });
+
+  it('shows the Android status bar with the controls while pinning the page position', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:status-bar',
+        bookId: 'book-status-bar',
+        title: 'Status Bar',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+    });
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(readerChromeSetStatusBarMock).not.toHaveBeenCalled();
+
+    target.querySelector<HTMLButtonElement>('.reader-top-reveal')!.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: true });
+    });
+    expect(shell.style.getPropertyValue('--reader-viewport-top')).toMatch(/^\d+px$/);
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    window.dispatchEvent(escape);
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: false });
+      expect(shell.style.getPropertyValue('--reader-viewport-top')).toBe('');
+    });
+  });
+
+  it('locks the saved Android orientation only while the reader is open', async () => {
+    nativeState.isNative = true;
+    nativeState.platform = 'android';
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ orientation: 'landscape' })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:orientation',
+        bookId: 'book-orientation',
+        title: 'Orientation',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => {
+      expect(readerChromeSetOrientationMock).toHaveBeenLastCalledWith({ orientation: 'landscape' });
+    });
+    expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: true });
+
+    readerChromeSetEnabledMock.mockClear();
+    await unmount(mounted);
+    mounted = null;
+    // Disabling reader chrome releases the native lock.
+    await vi.waitFor(() =>
+      expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false }),
+    );
+  });
+
+  it('cycles the reading details between page, chapter time, and book time', async () => {
+    sessionConfig.spineHrefs = ['c1.xhtml', 'c2.xhtml'];
+    const countSectionWords = vi.fn(async () => 2_000);
+    (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords =
+      countSectionWords;
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:time-left',
+          bookId: 'book-time-left',
+          title: 'Time Left',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      sessionHooks.onLocation?.(
+        {
+          cfi: 'epubcfi(/6/2!/4/2)',
+          xpath: null,
+          percentage: 0,
+          href: 'c1.xhtml',
+          spineIndex: 0,
+          pageIndex: 0,
+          pageCount: 10,
+        },
+        'page',
+      );
+      await settle();
+      await vi.waitFor(() => expect(countSectionWords).toHaveBeenCalledTimes(2), {
+        timeout: 3_000,
+      });
+      await settle();
+
+      target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+      flushSync();
+      const detail = await vi.waitFor(() => {
+        const button = target.querySelector<HTMLButtonElement>('.reader-progress-detail');
+        expect(button?.textContent).toContain('Page 1 of 10');
+        return button!;
+      });
+      detail.click();
+      flushSync();
+      // 2,000 words at the default 238 wpm.
+      expect(detail.textContent?.trim()).toBe('9 min left in chapter');
+      detail.click();
+      flushSync();
+      expect(detail.textContent?.trim()).toBe('17 min left in book');
+      // Cycling keeps the controls closed.
+      expect(target.querySelector('.reader-controls-bottom')).toBeNull();
+      detail.click();
+      flushSync();
+      expect(detail.textContent).toContain('Page 1 of 10');
+    } finally {
+      delete (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords;
+    }
+  });
+
+  it('shows a locale clock in the reading details footer unless turned off', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:clock',
+        bookId: 'book-clock',
+        title: 'Clock',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+    // The left slot shows the chapter by default and switches to the clock on tap.
+    const left = await vi.waitFor(() => {
+      const button = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      );
+      expect(button?.getAttribute('aria-label')).toMatch(/Tap to show the time/);
+      return button!;
+    });
+    expect(left.querySelector('time')).toBeNull();
+    left.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(left.querySelector('time.reader-footer-clock')?.textContent).toMatch(/\d/);
+    });
+    expect(left.getAttribute('aria-label')).toMatch(/Tap to show the chapter/);
+    // Tapping never opens the reader controls, and the choice is saved.
+    expect(target.querySelector('.reader-controls-bottom')).toBeNull();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!).footerLeft).toBe('clock');
+    });
+    left.click();
+    flushSync();
+    expect(left.querySelector('time')).toBeNull();
+  });
+
+  it('moves keyboard focus to the reveal button when the footer auto-hides with focus inside it', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-focus',
+        bookId: 'book-footer-focus',
+        title: 'Footer Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const reveal = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      reveal.focus();
+      reveal.click();
+      flushSync();
+      const left = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      )!;
+      expect(left).not.toBeNull();
+      // Keyboard user tabs into the footer and activates the chapter/clock toggle.
+      left.focus();
+      left.click();
+      flushSync();
+      expect(document.activeElement).toBe(left);
+
+      // The chrome auto-hide fires 5 s later and removes the footer.
+      vi.advanceTimersByTime(5_000);
+      flushSync();
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(target.querySelector('footer.reader-bottom')).toBeNull());
+
+    // Focus must not fall back to <body>; the reveal button that opened the footer is the
+    // natural place (like the toolbar hide path, which refocuses the top reveal button).
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.activeElement).toBe(reveal);
+  });
+
+  it('drags the real neighbouring column live and slides taps and drags from the scrolled position', async () => {
+    const animateCalls: Array<{ target: Element; keyframes: Keyframe[] }> = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value(this: Element, keyframes: Keyframe[]) {
+        animateCalls.push({ target: this, keyframes });
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:column-drag',
+          bookId: 'book-column-drag',
+          title: 'Column Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      // epub.js paginated layout: one wide column view inside a horizontally scrolled container.
+      const container = document.createElement('div');
+      container.className = 'epub-container';
+      const view = document.createElement('div');
+      view.className = 'epub-view';
+      container.append(view);
+      viewportEl.replaceChildren(container);
+      Object.defineProperty(container, 'clientWidth', { configurable: true, value: 400 });
+      Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 4000 });
+      container.scrollLeft = 800;
+      const scrollBy = (delta: number) => {
+        container.scrollLeft += delta;
+        container.dispatchEvent(new Event('scroll'));
+      };
+      nextSessionMock.mockImplementation(async () => scrollBy(400));
+      previousSessionMock.mockImplementation(async () => scrollBy(-400));
+
+      // A tap turn keeps the old page in place for the scroll frame, then slides it away.
+      activeSession.onTap?.('next');
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(1));
+      expect(animateCalls[0]!.target).toBe(view);
+      expect(animateCalls[0]!.keyframes).toEqual([
+        { transform: 'translate3d(400px, 0, 0)' },
+        { transform: 'translate3d(0px, 0, 0)' },
+      ]);
+      expect(viewportEl.style.transform).toBe('');
+
+      // Dragging moves the column view (revealing the real next page), not the viewport.
+      const handler = activeSession.swipeDragHandler!;
+      expect(handler({ phase: 'move', deltaX: -150 })).toBe(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(view.style.transform).toBe('translate3d(-150px, 0px, 0px)');
+      expect(viewportEl.style.transform).toBe('');
+
+      // Releasing lets the session turn at once; the slide continues from the finger.
+      expect(handler({ phase: 'end', deltaX: -150, action: 'next' })).toBe(false);
+      activeSession.onTap?.('next');
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(2));
+      expect(animateCalls[1]!.keyframes[0]).toEqual({ transform: 'translate3d(250px, 0, 0)' });
+
+      // A short drag snaps back.
+      handler({ phase: 'move', deltaX: 60 });
+      handler({ phase: 'end', deltaX: 60, action: null });
+      await vi.waitFor(() => expect(animateCalls).toHaveLength(3));
+      expect(animateCalls[2]!.keyframes.at(-1)).toEqual({ transform: 'translate3d(0px, 0, 0)' });
+    } finally {
+      nextSessionMock.mockReset();
+      nextSessionMock.mockImplementation(() => Promise.resolve());
+      previousSessionMock.mockReset();
+      previousSessionMock.mockImplementation(() => Promise.resolve());
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
+  it('lets the page follow a horizontal drag and finishes the turn after it slides out', async () => {
+    const animateCalls: Keyframe[][] = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: (keyframes: Keyframe[]) => {
+        animateCalls.push(keyframes);
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:page-drag',
+          bookId: 'book-drag',
+          title: 'Page Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      const handler = activeSession.swipeDragHandler!;
+      expect(handler).toBeTypeOf('function');
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      Object.defineProperty(viewportEl, 'clientWidth', { configurable: true, value: 400 });
+
+      expect(handler({ phase: 'move', deltaX: -120 })).toBe(false);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      expect(viewportEl.style.transform).toBe('translate3d(-120px, 0px, 0px)');
+
+      nextSessionMock.mockClear();
+      expect(handler({ phase: 'end', deltaX: -120, action: 'next' })).toBe(true);
+      expect(nextSessionMock).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledOnce());
+      expect(animateCalls[0]?.at(-1)).toEqual({ transform: 'translate3d(-400px, 0, 0)' });
+
+      // Turning the preference off hands drags back to the plain swipe turn.
+      target.querySelector<HTMLButtonElement>('.reader-top-reveal')?.click();
+      flushSync();
+      target.querySelector<HTMLButtonElement>('button[aria-controls="reader-appearance"]')?.click();
+      flushSync();
+      const toggle = Array.from(
+        target.querySelectorAll<HTMLLabelElement>('#reader-appearance label'),
+      ).find((label) => label.textContent?.trim() === 'Animate page turns');
+      const checkbox = toggle?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+      expect(checkbox?.checked).toBe(true);
+      checkbox?.click();
+      flushSync();
+      expect(checkbox?.checked).toBe(false);
+      expect(handler({ phase: 'move', deltaX: -30 })).toBe(false);
+      expect(viewportEl.style.transform).toBe('');
+    } finally {
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
+  it('rubber-bands the last page back when a drag past 30% hits the end of the book', async () => {
+    const animateCalls: Keyframe[][] = [];
+    Object.defineProperty(Element.prototype, 'animate', {
+      configurable: true,
+      writable: true,
+      value: (keyframes: Keyframe[]) => {
+        animateCalls.push(keyframes);
+        return {
+          finished: Promise.resolve(),
+          cancel: vi.fn(),
+          commitStyles: vi.fn(),
+        } as unknown as Animation;
+      },
+    });
+    sessionConfig.spineHrefs = ['chapter-1.xhtml', 'chapter-2.xhtml'];
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:end-drag',
+          bookId: 'book-end-drag',
+          title: 'End Drag',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      const activeSession = sessionInstances.at(-1)!;
+      // Last page of the last chapter: there is no next page to turn to.
+      sessionState.callbacks!.onLocation(
+        makeLocation({
+          cfi: 'epubcfi(/6/4!/4/2/1:0)',
+          href: 'chapter-2.xhtml',
+          spineIndex: 1,
+          pageIndex: 4,
+          pageCount: 5,
+          percentage: 1,
+        }),
+        'restore',
+      );
+      flushSync();
+      const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+      Object.defineProperty(viewportEl, 'clientWidth', { configurable: true, value: 400 });
+      nextSessionMock.mockClear();
+      nextSessionMock.mockImplementation(async () => undefined); // epub.js next() at the end: no relocation
+
+      const handler = activeSession.swipeDragHandler!;
+      handler({ phase: 'move', deltaX: -160 });
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      handler({ phase: 'end', deltaX: -160, action: 'next' });
+      await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledOnce());
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+
+      // The page should rubber-band back from the finger, never slide fully out of view
+      // (a blank viewport) and then slide back in.
+      const offscreen = animateCalls.filter((frames) =>
+        frames.some((frame) => frame.transform === 'translate3d(-400px, 0, 0)'),
+      );
+      expect(animateCalls.map((frames) => frames.map((f) => f.transform).join(' -> '))).toEqual([
+        'translate3d(-160px, 0, 0) -> translate3d(0px, 0, 0)',
+      ]);
+      expect(offscreen).toHaveLength(0);
+    } finally {
+      sessionConfig.spineHrefs = [];
+      nextSessionMock.mockReset();
+      nextSessionMock.mockImplementation(() => Promise.resolve());
+      Reflect.deleteProperty(Element.prototype, 'animate');
+    }
+  });
+
+  it('confirms validated external book links before opening them in the system browser', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:external-links',
+        bookId: 'book-external',
+        title: 'External Links',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    const activeSession = sessionInstances.at(-1)!;
+    expect(activeSession.externalLinkHandler).toBeTypeOf('function');
+
+    const opener = document.createElement('a');
+    document.body.append(opener);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      // Unsafe schemes never reach the dialog even if a caller bypasses the session validator.
+      activeSession.externalLinkHandler!('javascript:alert(1)', opener);
+      flushSync();
+      expect(target.querySelector('[role="alertdialog"], [role="dialog"]')).toBeNull();
+
+      activeSession.externalLinkHandler!('https://archiveofourown.org/works/1', opener);
+      flushSync();
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Open link in browser?');
+        expect(target.textContent).toContain('archiveofourown.org');
+      });
+      const cancel = Array.from(target.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === 'Cancel',
+      );
+      cancel?.click();
+      flushSync();
+      await vi.waitFor(() => expect(target.textContent).not.toContain('Open link in browser?'));
+      expect(clickSpy).not.toHaveBeenCalled();
+
+      activeSession.externalLinkHandler!('https://archiveofourown.org/works/1', opener);
+      flushSync();
+      const confirm = await vi.waitFor(() => {
+        const button = Array.from(target.querySelectorAll('button')).find(
+          (btn) => btn.textContent?.trim() === 'Open link',
+        );
+        expect(button).toBeDefined();
+        return button!;
+      });
+      confirm.click();
+      flushSync();
+      expect(clickSpy).toHaveBeenCalledOnce();
+      const launched = clickSpy.mock.contexts[0] as HTMLAnchorElement;
+      expect(launched.href).toBe('https://archiveofourown.org/works/1');
+      expect(launched.target).toBe('_blank');
+      expect(launched.rel).toBe('noopener noreferrer');
+    } finally {
+      clickSpy.mockRestore();
+      opener.remove();
+    }
   });
 
   it('opens the EPUB while native chrome setup is pending', async () => {
@@ -4480,7 +5012,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
   it('confines top-reveal tap strip to the reserved gutter and supports touch, keyboard, and TalkBack activation without intercepting EPUB content', async () => {
     expect(readerSource).toMatch(/--reader-bottom-gutter:\s*3rem;/);
     expect(readerSource).toMatch(
-      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-safe-top\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
+      /\.reader-viewport\s*\{[^}]*top:\s*var\(--reader-viewport-top,\s*var\(--reader-safe-top\)\);[^}]*bottom:\s*calc\(var\(--reader-safe-bottom\)\s*\+\s*var\(--reader-bottom-gutter\)\);/s,
     );
     expect(readerSource).toMatch(
       /\.reader-top-reveal\s*\{[^}]*height:\s*var\(--reader-safe-top\);[^}]*pointer-events:\s*auto;/s,

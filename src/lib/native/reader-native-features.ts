@@ -1,4 +1,15 @@
+import {
+  enqueueNativeWindowAction,
+  hasActiveReaderWindow,
+  nativeWindow,
+  nativeWindowIdle,
+} from './native-window';
+
+// Kept here for existing callers; startup code imports them from './native-window' directly.
+export { enqueueNativeWindowAction, hasActiveReaderWindow };
+
 export type NativeSystemBarMode = 'light' | 'dark';
+export type NativeOrientation = 'auto' | 'portrait' | 'landscape';
 
 export interface ReaderNativeFeatureActions {
   hideSystemBars: () => Promise<void>;
@@ -6,6 +17,10 @@ export interface ReaderNativeFeatureActions {
   setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setReaderChrome: (enabled: boolean) => Promise<void>;
   setPageButtons?: ((enabled: boolean) => Promise<void>) | undefined;
+  /** Shows the status bar over immersive reading (navigation bar stays hidden). */
+  setStatusBarVisible?: ((visible: boolean) => Promise<void>) | undefined;
+  /** Locks the window orientation while reading (released on teardown). */
+  setOrientation?: ((orientation: NativeOrientation) => Promise<void>) | undefined;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
 }
@@ -21,40 +36,27 @@ export interface ReaderNativeFeatures {
   setSystemBarsStyle: (mode: NativeSystemBarMode) => Promise<void>;
   setKeepAwake: (enabled: boolean) => Promise<void>;
   setPageButtons: (enabled: boolean) => Promise<void>;
+  setStatusBarVisible: (visible: boolean) => Promise<void>;
+  setOrientation: (orientation: NativeOrientation) => Promise<void>;
   setVolumeButtons: (enabled: boolean) => Promise<void>;
   restore: (mode?: NativeSystemBarMode) => Promise<void>;
   disable: (mode?: NativeSystemBarMode) => Promise<void>;
-}
-
-// Native controls belong to the app window, so an old reader's teardown must
-// finish before a newly opened reader enables them, while delayed teardown from
-// a superseded reader must not override a replacement reader's window settings.
-let queue = Promise.resolve();
-let nextReaderOrder = 0;
-let nextClaimToken = 0;
-let latestClaim: { id: symbol; readerOrder: number; token: number } | null = null;
-let windowOwner: symbol | null = null;
-
-export function enqueueNativeWindowAction(operation: () => Promise<void>): Promise<void> {
-  const next = queue.then(operation, operation);
-  queue = next.catch(() => undefined);
-  return next;
-}
-
-export function hasActiveReaderWindow(): boolean {
-  return windowOwner !== null;
 }
 
 export function createReaderNativeFeatures(
   actions: ReaderNativeFeatureActions,
 ): ReaderNativeFeatures {
   const id = Symbol('reader-native-features');
-  const readerOrder = ++nextReaderOrder;
+  const readerOrder = ++nativeWindow.nextReaderOrder;
   let active = true;
   let lastClaimToken = 0;
   let chromeEnabled = false;
   let desiredPageButtons = true;
   let appliedPageButtons: boolean | null = null;
+  let desiredStatusBar = false;
+  let appliedStatusBar = false;
+  let desiredOrientation: NativeOrientation = 'auto';
+  let appliedOrientation: NativeOrientation = 'auto';
 
   function enqueue(operation: () => Promise<void>): Promise<void> {
     return enqueueNativeWindowAction(operation);
@@ -69,19 +71,19 @@ export function createReaderNativeFeatures(
   }
 
   function isSuperseded(): boolean {
-    if (latestClaim === null || latestClaim.id === id) return false;
+    if (nativeWindow.latestClaim === null || nativeWindow.latestClaim.id === id) return false;
     if (lastClaimToken > 0) {
-      return lastClaimToken < latestClaim.token;
+      return lastClaimToken < nativeWindow.latestClaim.token;
     }
-    return readerOrder < latestClaim.readerOrder;
+    return readerOrder < nativeWindow.latestClaim.readerOrder;
   }
 
   function canApplyClaim(token: number): boolean {
-    return active && latestClaim?.token === token;
+    return active && nativeWindow.latestClaim?.token === token;
   }
 
   function canUpdateWindow(): boolean {
-    return active && !isSuperseded() && windowOwner === id;
+    return active && !isSuperseded() && nativeWindow.windowOwner === id;
   }
 
   function enable(
@@ -94,13 +96,13 @@ export function createReaderNativeFeatures(
     if (!active || isSuperseded()) {
       return enqueue(async () => undefined);
     }
-    const token = ++nextClaimToken;
+    const token = ++nativeWindow.nextClaimToken;
     lastClaimToken = token;
-    latestClaim = { id, readerOrder, token };
+    nativeWindow.latestClaim = { id, readerOrder, token };
 
     return enqueue(async () => {
       if (!canApplyClaim(token)) return;
-      windowOwner = id;
+      nativeWindow.windowOwner = id;
 
       await attempt(() => actions.setSystemBarsStyle(mode));
       if (!canApplyClaim(token)) return;
@@ -126,9 +128,47 @@ export function createReaderNativeFeatures(
         await attempt(() => actions.setPageButtons!(target));
         if (!canApplyClaim(token)) return;
       }
+      await applyStatusBar(() => canApplyClaim(token));
+      if (!canApplyClaim(token)) return;
+      await applyOrientation(() => canApplyClaim(token));
+      if (!canApplyClaim(token)) return;
       await attempt(() => actions.setVolumeButtons(volumeButtons));
       if (!canApplyClaim(token)) return;
       await attempt(() => actions.setKeepAwake(keepAwake));
+    });
+  }
+
+  async function applyStatusBar(canContinue: () => boolean): Promise<void> {
+    if (!actions.setStatusBarVisible) return;
+    while (chromeEnabled && canContinue() && appliedStatusBar !== desiredStatusBar) {
+      const target = desiredStatusBar;
+      appliedStatusBar = target;
+      await attempt(() => actions.setStatusBarVisible!(target));
+    }
+  }
+
+  async function applyOrientation(canContinue: () => boolean): Promise<void> {
+    if (!actions.setOrientation) return;
+    while (chromeEnabled && canContinue() && appliedOrientation !== desiredOrientation) {
+      const target = desiredOrientation;
+      appliedOrientation = target;
+      await attempt(() => actions.setOrientation!(target));
+    }
+  }
+
+  function setOrientation(orientation: NativeOrientation): Promise<void> {
+    desiredOrientation = orientation;
+    return enqueue(async () => {
+      if (!canUpdateWindow()) return;
+      await applyOrientation(canUpdateWindow);
+    });
+  }
+
+  function setStatusBarVisible(visible: boolean): Promise<void> {
+    desiredStatusBar = visible;
+    return enqueue(async () => {
+      if (!canUpdateWindow()) return;
+      await applyStatusBar(canUpdateWindow);
     });
   }
 
@@ -177,16 +217,22 @@ export function createReaderNativeFeatures(
   function restoreInternal(mode?: NativeSystemBarMode): Promise<void> {
     chromeEnabled = false;
     appliedPageButtons = false;
+    // Disabling native reader chrome also drops the status-bar reveal.
+    appliedStatusBar = false;
+    appliedOrientation = 'auto';
     if (isSuperseded()) {
       return enqueue(async () => undefined);
     }
     return enqueue(async () => {
       chromeEnabled = false;
       appliedPageButtons = false;
-      if ((windowOwner !== null && windowOwner !== id) || (windowOwner !== id && isSuperseded())) {
+      if (
+        (nativeWindow.windowOwner !== null && nativeWindow.windowOwner !== id) ||
+        (nativeWindow.windowOwner !== id && isSuperseded())
+      ) {
         return;
       }
-      windowOwner = null;
+      nativeWindow.windowOwner = null;
       if (mode !== undefined && lastClaimToken > 0) {
         await attempt(() => actions.setSystemBarsStyle(mode));
       }
@@ -201,12 +247,12 @@ export function createReaderNativeFeatures(
   }
 
   function restore(mode?: NativeSystemBarMode): Promise<void> {
-    if (!active) return queue;
+    if (!active) return nativeWindowIdle();
     return restoreInternal(mode);
   }
 
   function disable(mode?: NativeSystemBarMode): Promise<void> {
-    if (!active) return queue;
+    if (!active) return nativeWindowIdle();
     active = false;
     return restoreInternal(mode);
   }
@@ -217,6 +263,8 @@ export function createReaderNativeFeatures(
     setSystemBarsStyle,
     setKeepAwake,
     setPageButtons,
+    setStatusBarVisible,
+    setOrientation,
     setVolumeButtons,
     restore,
     disable,

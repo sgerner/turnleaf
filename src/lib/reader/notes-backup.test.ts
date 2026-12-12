@@ -1503,6 +1503,11 @@ describe('reading notes backup', () => {
       invertHardwareButtons: true,
       tapZones: 'disabled',
       dimming: 0.35,
+      pageAnimation: false,
+      showClock: false,
+      footerLeft: 'clock',
+      orientation: 'landscape',
+      progressDisplay: 'bookTime',
     };
 
     const rawPrefs = new Map<string, string>([
@@ -1519,6 +1524,7 @@ describe('reading notes backup', () => {
       ['libraryDownloadedOnly', 'true'],
       ['libraryReadingStatus', 'in-progress'],
       ['libraryHideCompleted', 'false'],
+      ['readingSpeed', '{"v":1,"samples":[250,"fast",270,99999]}'],
       // Sensitive / non-portable keys that must never appear in backup output
       ['staleCredentialRefs', '["cred_old"]'],
       ['pendingCleanupJournal', '{"credentialRefs":["cred_1"],"rotatedNamespaces":["old"]}'],
@@ -1545,6 +1551,7 @@ describe('reading notes backup', () => {
       libraryDownloadedOnly: 'true',
       libraryReadingStatus: 'in-progress',
       libraryHideCompleted: 'false',
+      readingSpeed: '{"v":1,"samples":[250,270]}',
     });
 
     const json = serializeReadingNotesBackup(
@@ -1571,6 +1578,7 @@ describe('reading notes backup', () => {
     expect(updates.get('uiLocale')).toBe('ja');
     expect(updates.get('libraryShelf')).toBe('reading-list:42');
     expect(updates.get('librarySort')).toBe('sequence');
+    expect(updates.get('readingSpeed')).toBe('{"v":1,"samples":[250,270]}');
     expect(updates.size).toBe(1 + PORTABLE_APP_PREFERENCE_KEYS.length);
   });
 

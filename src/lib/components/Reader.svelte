@@ -5,6 +5,7 @@
     Capacitor,
     SystemBars,
     type PluginListenerHandle,
+    type SystemBarType,
     type SystemBarsStyle,
   } from '@capacitor/core';
   import { tick, onDestroy, onMount, untrack } from 'svelte';
@@ -26,9 +27,12 @@
     MAX_SCREEN_DIMMING,
     MIN_PAGE_MARGIN,
     parseAppearance,
+    READING_MODES,
+    readingColorScheme,
     resolveDynamicTypeScale,
     serializeAppearance,
     type Appearance,
+    type ReadingColorScheme,
     type ReadingMode,
     type ResolvedReadingMode,
   } from '../reader/appearance';
@@ -40,8 +44,24 @@
     type UiMode,
   } from '../themes/themes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
+  import { PageTurnAnimator, pageExitSign, type PageTurn } from '../reader/page-turn-animation';
+  import { formatReaderClock, startMinuteTicker } from '../reader/reader-clock';
+  import { createStatusBarReveal } from '../reader/status-bar-reveal';
+  import {
+    nextProgressDisplay,
+    timeLeft,
+    wordsLeftInBook,
+    wordsLeftInChapter,
+    type TimeLeft,
+  } from '../reader/reading-time';
+  import {
+    createReadingTimeController,
+    type ReadingTimeController,
+    type ReadingTimeSnapshot,
+  } from '../reader/reading-time-controller';
   import {
     ReaderSession,
+    parseExternalLinkUrl,
     resolveReaderHardwareAction,
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
@@ -57,6 +77,7 @@
     type ReaderSearchProgress,
     type ReaderSearchStepOutcome,
     type ReaderSelection,
+    type ReaderSwipeDrag,
     type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
@@ -244,6 +265,12 @@
         bookmark: StoredReaderLocation;
         source: 'list' | 'current';
         opener: HTMLElement | null;
+      }
+    | {
+        kind: 'open-external-link';
+        url: string;
+        host: string;
+        opener: HTMLElement | null;
       };
 
   let {
@@ -303,9 +330,17 @@
   let readerShell: HTMLElement;
   let readerStage: HTMLDivElement;
   let viewport: HTMLDivElement;
+  let pageAnimator: PageTurnAnimator | null = null;
+  let columnAnimator: { view: HTMLElement; animator: PageTurnAnimator } | null = null;
+  let dragExitedPage = false;
+  /** Live neighbouring-column state for the current drag (`undefined` until first move). */
+  let dragColumn: LiveColumn | null | undefined = undefined;
+  /** Finger offset a released column drag hands to the page turn it triggers. */
+  let pendingColumnTurnOffset: number | null = null;
   let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
+  let progressRevealButton = $state<HTMLButtonElement | null>(null);
   let cornerBookmarkButton = $state<HTMLButtonElement | null>(null);
   let returnExcursionButton = $state<HTMLButtonElement | null>(null);
   let searchMatchBar = $state<HTMLElement | null>(null);
@@ -596,11 +631,12 @@
   let hasCustomFontSize = $state(false);
   let systemTextScale = $state(resolveDynamicTypeScale());
   let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  // Sepia is its own palette; System follows the OS light/dark mode.
   const resolvedReadingMode = $derived<ResolvedReadingMode>(
-    resolveUiMode(appearance.mode, systemUiMode),
+    appearance.mode === 'sepia' ? 'sepia' : resolveUiMode(appearance.mode, systemUiMode),
   );
   const resolvedDefaultMode = $derived<ResolvedReadingMode>(
-    resolveUiMode(defaultMode, systemUiMode),
+    defaultMode === 'sepia' ? 'sepia' : resolveUiMode(defaultMode, systemUiMode),
   );
   let unsubscribeSystemUiMode: (() => void) | null = null;
   const readerFontSize = $derived(
@@ -648,6 +684,9 @@
   let retryingReader = $state(false);
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
+  let clockLabel = $state('');
+  let readingTime = $state.raw<ReadingTimeSnapshot | null>(null);
+  let readingTimeController: ReadingTimeController | null = null;
   let readingDirection = $state<ReaderReadingDirection>('ltr');
   type RevealSwipeState = {
     id: number | null;
@@ -705,7 +744,13 @@
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
 
-  function systemBarsStyleForMode(mode: ResolvedReadingMode): SystemBarsStyle {
+  function readingModeLabel(mode: ReadingMode): string {
+    if (mode === 'system') return t('common.system');
+    if (mode === 'sepia') return t('reader.appearance.modeSepia');
+    return mode === 'light' ? t('common.light') : t('common.dark');
+  }
+
+  function systemBarsStyleForMode(mode: ReadingColorScheme): SystemBarsStyle {
     return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
   }
 
@@ -719,8 +764,32 @@
           platform === 'android'
             ? (enabled) => ReaderChrome.setPageButtons?.({ enabled }) ?? Promise.resolve()
             : undefined,
+        setStatusBarVisible:
+          platform === 'android'
+            ? (visible) => ReaderChrome.setStatusBar?.({ visible }) ?? Promise.resolve()
+            : (visible) => {
+                const options = { bar: 'StatusBar' as SystemBarType, animation: 'NONE' as const };
+                return visible ? SystemBars.show(options) : SystemBars.hide(options);
+              },
+        setOrientation:
+          platform === 'android'
+            ? (orientation) => ReaderChrome.setOrientation?.({ orientation }) ?? Promise.resolve()
+            : undefined,
         setVolumeButtons: (enabled) => VolumeButtons.setEnabled({ enabled }),
         setKeepAwake: (enabled) => KeepAwake.setEnabled({ enabled }),
+      })
+    : null;
+
+  // Opening the reader controls also shows the system status bar (time, battery,
+  // notifications). The viewport top is pinned meanwhile so the page never reflows.
+  const statusBarReveal = nativeFeatures
+    ? createStatusBarReveal({
+        apply: (visible) => nativeFeatures.setStatusBarVisible(visible),
+        lock: () => {
+          if (!readerShell || !viewport) return;
+          readerShell.style.setProperty('--reader-viewport-top', `${viewport.offsetTop}px`);
+        },
+        unlock: () => readerShell?.style.removeProperty('--reader-viewport-top'),
       })
     : null;
 
@@ -947,6 +1016,10 @@
     let restoredPosition = false;
     const pendingInitialRemoteAdoption = initialRemoteAdoption;
     nextSession.setInitialRestoreFallback?.(pendingInitialRemoteAdoption?.fallback ?? null);
+    nextSession.setExternalLinkHandler?.((url, opener) => {
+      if (!destroyed && session === nextSession) requestExternalLink(url, opener);
+    });
+    nextSession.setSwipeDragHandler?.((drag) => handleSwipeDrag(drag, nextSession));
     const restoreCfi = restoreOverride ? (restoreOverride.cfi ?? null) : initialCfi;
     const restoreXPath = restoreOverride ? (restoreOverride.xpath ?? null) : initialXPath;
     const restorePercentage = restoreOverride
@@ -1341,6 +1414,7 @@
       const nextSpineHrefs = nextSession.spineHrefs?.() ?? [];
       toc = nextToc;
       spineHrefs = nextSpineHrefs;
+      startReadingTime(nextSession, nextSpineHrefs);
       const backfilled = backfillLegacyAnnotations(
         annotations,
         nextSession,
@@ -1385,7 +1459,7 @@
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
         nativePageButtonsEnabled,
-        resolvedReadingMode,
+        readingColorScheme(resolvedReadingMode),
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -1393,7 +1467,7 @@
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore(resolvedDefaultMode);
+    await nativeFeatures?.restore(readingColorScheme(resolvedDefaultMode));
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -1463,6 +1537,113 @@
   $effect.pre(() => {
     if (!nativeFeatures) return;
     void nativeFeatures.setPageButtons(nativePageButtonsEnabled);
+  });
+
+  $effect(() => {
+    // Rotation resizes the viewport; the session's resize handling keeps the reading position.
+    const orientation = appearance.orientation;
+    untrack(() => void nativeFeatures?.setOrientation(orientation));
+  });
+
+  $effect(() => {
+    const revealStatusBar = controlsVisible && sessionReady;
+    untrack(() => statusBarReveal?.set(revealStatusBar));
+  });
+
+  function startReadingTime(target: ReaderSession, hrefs: string[]): void {
+    readingTimeController?.dispose();
+    readingTimeController = null;
+    readingTime = null;
+    if (hrefs.length === 0 || typeof target.countSectionWords !== 'function') return;
+    const controller = createReadingTimeController({
+      bookId,
+      spineHrefs: hrefs,
+      countSection: (spineIndex, signal) => target.countSectionWords(spineIndex, signal),
+      loadPreferences: (keys) => getPreferences(keys),
+      savePreference: (key, value) => {
+        void setPreferences(new Map([[key, value]])).catch(() => undefined);
+      },
+      onChange: (snapshot) => {
+        if (readingTimeController === controller) readingTime = snapshot;
+      },
+    });
+    readingTimeController = controller;
+    void controller.start();
+  }
+
+  $effect(() => {
+    const current = location;
+    if (!current) return;
+    const paginated = appearance.flow === 'paginated';
+    untrack(() =>
+      readingTimeController?.observe(
+        {
+          spineIndex: current.spineIndex,
+          pageIndex: current.pageIndex,
+          pageCount: current.pageCount,
+        },
+        paginated,
+      ),
+    );
+  });
+
+  $effect(() => {
+    // Page timing only counts uninterrupted reading.
+    const paused = controlsVisible || hasOpenReaderPanel();
+    untrack(() => (paused ? readingTimeController?.interrupt() : readingTimeController?.resume()));
+  });
+
+  $effect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') readingTimeController?.interrupt();
+      else if (!controlsVisible && !hasOpenReaderPanel()) readingTimeController?.resume();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  });
+
+  function formatTimeLeft(value: TimeLeft | null): string | null {
+    if (!value) return null;
+    if (value.hours === 0 && value.minutes === 0) return t('reader.timeLeft.lessThanMinute');
+    if (value.hours === 0) return t('reader.timeLeft.minutes', { minutes: value.minutes });
+    return t('reader.timeLeft.hoursMinutes', { hours: value.hours, minutes: value.minutes });
+  }
+
+  const progressDetailLabel = $derived.by(() => {
+    const display = appearance.progressDisplay;
+    if (display === 'page' || !location) return null;
+    const position = location;
+    const snapshot = readingTime;
+    if (!snapshot) return t('reader.timeLeft.calculating');
+    const words =
+      display === 'chapterTime'
+        ? wordsLeftInChapter(position, snapshot.counts)
+        : wordsLeftInBook(position, snapshot.counts);
+    const formatted = formatTimeLeft(timeLeft(words, snapshot.wordsPerMinute));
+    if (!formatted) return t('reader.timeLeft.calculating');
+    return display === 'chapterTime'
+      ? t('reader.timeLeft.chapter', { time: formatted })
+      : t('reader.timeLeft.book', { time: formatted });
+  });
+
+  function cycleProgressDisplay(): void {
+    updateFooterDisplay({ progressDisplay: nextProgressDisplay(appearance.progressDisplay) });
+  }
+
+  $effect(() => {
+    // The footer clock only ticks while it is on screen.
+    if (
+      !footerVisible ||
+      controlsVisible ||
+      !appearance.showClock ||
+      appearance.footerLeft !== 'clock'
+    ) {
+      return;
+    }
+    const locale = getResolvedLocale();
+    return startMinuteTicker((now) => {
+      clockLabel = formatReaderClock(now, locale);
+    });
   });
 
   $effect(() => {
@@ -1668,6 +1849,10 @@
   }
 
   onDestroy(() => {
+    pageAnimator?.reset();
+    pageAnimator = null;
+    columnAnimator?.animator.reset();
+    columnAnimator = null;
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
@@ -1748,7 +1933,10 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable(resolvedDefaultMode);
+    statusBarReveal?.dispose();
+    readingTimeController?.dispose();
+    readingTimeController = null;
+    void nativeFeatures?.disable(readingColorScheme(resolvedDefaultMode));
   });
 
   function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
@@ -2607,6 +2795,34 @@
     resumeChromeHide();
   }
 
+  function requestExternalLink(url: string, opener: HTMLElement | null): void {
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl || error || pendingSyncLocation || readerConfirm) return;
+    dismissFootnotePopover(false);
+    pauseChromeHide();
+    readerConfirm = {
+      kind: 'open-external-link',
+      url: safeUrl,
+      host: new URL(safeUrl).host,
+      opener,
+    };
+  }
+
+  function confirmExternalLink(url: string): void {
+    blurIfFocusedInside(readerConfirmPanel);
+    readerConfirm = null;
+    resumeChromeHide();
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl) return;
+    // Same path as the app's other external links: Capacitor hands target="_blank"
+    // navigations to the system browser, and the browser preview opens a new tab.
+    const anchor = document.createElement('a');
+    anchor.href = safeUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
+  }
+
   function cancelReaderConfirm(): void {
     blurIfFocusedInside(readerConfirmPanel);
     readerConfirm = null;
@@ -2616,6 +2832,18 @@
   function previewText(value: string, limit: number): string {
     const normalized = value.trim().replace(/\s+/g, ' ');
     return normalized.length > limit ? `${normalized.slice(0, limit - 1).trimEnd()}…` : normalized;
+  }
+
+  /** Footer taps change what it shows without opening the reader controls. */
+  function updateFooterDisplay(patch: Partial<Appearance>): void {
+    appearance = { ...appearance, ...patch };
+    if (saveTimer !== null) window.clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(flushPendingPreferences, 500);
+    scheduleChromeHide();
+  }
+
+  function toggleFooterLeft(): void {
+    updateFooterDisplay({ footerLeft: appearance.footerLeft === 'clock' ? 'chapter' : 'clock' });
   }
 
   function showFooter(): void {
@@ -4546,9 +4774,15 @@
     hideTimer = window.setTimeout(() => {
       hideTimer = null;
       if (hasOpenReaderPanel()) return;
+      const focused = document.activeElement;
       const restoreToolbarFocus = Boolean(
-        readerToolbar && document.activeElement && readerToolbar.contains(document.activeElement),
+        readerToolbar && focused && readerToolbar.contains(focused),
       );
+      // The footer leaves the DOM too: move keyboard focus to the button that brings it back
+      // first, so it never falls to <body>.
+      if (!restoreToolbarFocus && footerVisible && focused?.closest('.reader-bottom')) {
+        (progressRevealButton ?? topRevealButton)?.focus({ preventScroll: true });
+      }
       hideControls();
       footerVisible = false;
       if (restoreToolbarFocus) void tick().then(() => topRevealButton?.focus());
@@ -4622,7 +4856,7 @@
       session?.applyAppearance(readerAppearance());
     }
     if (patch.mode !== undefined) {
-      void nativeFeatures?.setSystemBarsStyle(resolveUiMode(appearance.mode, systemUiMode));
+      void nativeFeatures?.setSystemBarsStyle(readingColorScheme(resolvedReadingMode));
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -7238,8 +7472,10 @@
         flushPendingAppearance();
         const currentDirection = nextDirection;
         nextDirection = null;
+        const turnAnimation = armPageTurnAnimation(currentDirection);
         if (currentDirection === 'next') await reader.next();
         else await reader.previous();
+        turnAnimation?.afterTurn();
         if (
           queuedTurnDirection !== null &&
           isCurrentNavigationAttempt(reader, queuedTurnGeneration)
@@ -7252,6 +7488,7 @@
         }
       }
     } catch (cause) {
+      if (dragExitedPage) settleViewportAfterTurn(false);
       const hadCurrentQueuedTurn =
         queuedTurnDirection !== null && isCurrentNavigationAttempt(reader, queuedTurnGeneration);
       queuedTurnDirection = null;
@@ -7261,6 +7498,201 @@
       turnInFlight = false;
       queuedTurnDirection = null;
     }
+  }
+
+  type LiveColumn = {
+    container: HTMLElement;
+    view: HTMLElement;
+    scrollLeft: number;
+    width: number;
+    canNext: boolean;
+    canPrevious: boolean;
+  };
+
+  function pageAnimationsEnabled(): boolean {
+    const enabled =
+      appearance.pageAnimation &&
+      appearance.flow === 'paginated' &&
+      activeAxis === 'horizontal' &&
+      PageTurnAnimator.isAvailable(viewport);
+    if (!enabled) {
+      pageAnimator?.reset();
+      columnAnimator?.animator.reset();
+    }
+    return enabled;
+  }
+
+  function activePageAnimator(): PageTurnAnimator | null {
+    if (!pageAnimationsEnabled()) return null;
+    pageAnimator ??= new PageTurnAnimator(viewport);
+    return pageAnimator;
+  }
+
+  /**
+   * In paginated flow epub.js lays a chapter out as CSS columns inside one `.epub-view` and turns
+   * pages by scrolling `.epub-container`, so the real neighbouring pages already exist beside the
+   * visible one. Reads the scroll geometry once per gesture or turn (never per frame).
+   */
+  function readLiveColumn(): LiveColumn | null {
+    if (readingDirection !== 'ltr') return null;
+    const container = viewport.querySelector<HTMLElement>('.epub-container');
+    if (!container) return null;
+    const views = Array.from(container.children).filter(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && child.classList.contains('epub-view'),
+    );
+    if (views.length !== 1) return null;
+    const width = container.clientWidth;
+    const scrollLeft = container.scrollLeft;
+    if (!(width > 0)) return null;
+    return {
+      container,
+      view: views[0]!,
+      scrollLeft,
+      width,
+      canNext: scrollLeft + width < container.scrollWidth - 1,
+      canPrevious: scrollLeft > 0,
+    };
+  }
+
+  function columnAnimatorFor(view: HTMLElement): PageTurnAnimator {
+    if (columnAnimator?.view !== view) {
+      columnAnimator?.animator.reset();
+      columnAnimator = { view, animator: new PageTurnAnimator(view) };
+    }
+    return columnAnimator.animator;
+  }
+
+  function columnAllows(column: LiveColumn | null | undefined, turnDirection: PageTurn): boolean {
+    return Boolean(column && (turnDirection === 'next' ? column.canNext : column.canPrevious));
+  }
+
+  /** Brings a viewport-level page back, or slides in the next chapter, after a turn settles. */
+  function settleViewportAfterTurn(moved: boolean, turnDirection?: PageTurn): void {
+    const fromDrag = dragExitedPage;
+    dragExitedPage = false;
+    const animator = activePageAnimator();
+    if (!animator) return;
+    if (moved && turnDirection) {
+      void animator.enter(pageExitSign(turnDirection, readingDirection), viewport.clientWidth);
+    } else if (fromDrag || animator.isDisplaced) {
+      void animator.settle();
+    }
+  }
+
+  /**
+   * Prepares the animation for one page turn. Inside a chapter the old page keeps its on-screen
+   * position when the container scrolls (handled in the scroll event, before paint) and slides
+   * away while the real next column slides in. Across chapters the viewport slides in instead.
+   */
+  function armPageTurnAnimation(turnDirection: PageTurn): { afterTurn: () => void } | null {
+    const dragOffset = pendingColumnTurnOffset;
+    pendingColumnTurnOffset = null;
+    if (!pageAnimationsEnabled()) {
+      dragExitedPage = false;
+      return null;
+    }
+    const beforeCfi = location?.cfi ?? null;
+    const column = dragExitedPage ? null : readLiveColumn();
+    let played = false;
+    let cleanup = () => {};
+    if (column && columnAllows(column, turnDirection)) {
+      const animator = columnAnimatorFor(column.view);
+      const startOffset = dragOffset ?? animator.visualOffset();
+      const onScroll = () => {
+        const delta = column.container.scrollLeft - column.scrollLeft;
+        if (delta === 0) return;
+        played = true;
+        cleanup();
+        if (!column.view.isConnected) return;
+        void animator.slideFrom(startOffset + delta, column.width).then(() => {
+          if (!destroyed) session?.syncVisibleColumnLinks?.();
+        });
+      };
+      column.container.addEventListener('scroll', onScroll, { passive: true });
+      cleanup = () => column.container.removeEventListener('scroll', onScroll);
+    }
+    return {
+      afterTurn: () => {
+        // Scroll events run before the next frame's animation callbacks.
+        requestAnimationFrame(() => {
+          if (played || destroyed) return;
+          cleanup();
+          if (column && columnAnimator?.view === column.view) {
+            const animator = columnAnimator.animator;
+            if (animator.isDisplaced) void animator.settle();
+          }
+          const moved = (location?.cfi ?? null) !== beforeCfi;
+          settleViewportAfterTurn(moved, turnDirection);
+        });
+      },
+    };
+  }
+
+  /** True on the first page of the book (turning back) or the last page (turning on). */
+  function atBookEdge(turnDirection: PageTurn): boolean {
+    const current = location;
+    if (!current || spineHrefs.length === 0 || current.pageCount <= 0) return false;
+    return turnDirection === 'next'
+      ? current.spineIndex >= spineHrefs.length - 1 && current.pageIndex >= current.pageCount - 1
+      : current.spineIndex <= 0 && current.pageIndex <= 0;
+  }
+
+  function handleSwipeDrag(drag: ReaderSwipeDrag, owner: ReaderSession): boolean {
+    if (destroyed || session !== owner) return false;
+    const blocked =
+      hasOpenReaderPanel() || activeFootnote !== null || selectedText !== null || Boolean(error);
+    if (blocked || !pageAnimationsEnabled()) {
+      dragColumn = undefined;
+      if (!dragExitedPage) {
+        pageAnimator?.reset();
+        columnAnimator?.animator.reset();
+      }
+      return false;
+    }
+    const viewportAnimator = activePageAnimator()!;
+    if (drag.phase === 'move') {
+      if (dragColumn === undefined) dragColumn = readLiveColumn();
+      const side: PageTurn = drag.deltaX < 0 ? 'next' : 'previous';
+      if (dragColumn && columnAllows(dragColumn, side)) {
+        if (viewportAnimator.isDisplaced) viewportAnimator.reset();
+        columnAnimatorFor(dragColumn.view).drag(drag.deltaX);
+      } else {
+        if (dragColumn && columnAnimator?.view === dragColumn.view) {
+          columnAnimator.animator.reset();
+        }
+        viewportAnimator.drag(drag.deltaX);
+      }
+      return false;
+    }
+    const column = dragColumn;
+    dragColumn = undefined;
+    if (drag.phase === 'cancel' || !drag.action) {
+      if (column && columnAnimator?.view === column.view) void columnAnimator.animator.settle();
+      if (viewportAnimator.isDisplaced) void viewportAnimator.settle();
+      return false;
+    }
+    const action = drag.action;
+    if (column && columnAllows(column, action)) {
+      // The session turns the page right away; the column slide continues from the finger.
+      pendingColumnTurnOffset = drag.deltaX;
+      return false;
+    }
+    if (atBookEdge(action)) {
+      // Nothing to turn to: rubber-band back instead of throwing the page off-screen and back.
+      if (viewportAnimator.isDisplaced) void viewportAnimator.settle();
+      handleReaderTap(action);
+      return true;
+    }
+    dragExitedPage = true;
+    void viewportAnimator
+      .exit(pageExitSign(action, readingDirection), viewport.clientWidth)
+      .then(() => {
+        if (destroyed || session !== owner) return;
+        handleReaderTap(action);
+        if (!turnInFlight && dragExitedPage) settleViewportAfterTurn(false);
+      });
+    return true;
   }
 
   function normalizeReaderXPath(xpath: string): string {
@@ -8228,7 +8660,7 @@
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
-  style:color-scheme={resolvedReadingMode}
+  style:color-scheme={readingColorScheme(resolvedReadingMode)}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -8880,7 +9312,7 @@
               role="group"
               aria-label={t('reader.appearance.colorModeAriaLabel')}
             >
-              {#each ['system', 'light', 'dark'] as mode (mode)}
+              {#each READING_MODES as mode (mode)}
                 <button
                   class:active-mode={appearance.mode === mode}
                   class="btn btn-multiline capitalize {appearance.mode === mode
@@ -8888,13 +9320,9 @@
                     : 'preset-tonal-surface preset-outlined-surface-300-700'}"
                   type="button"
                   aria-pressed={appearance.mode === mode}
-                  onclick={() => updateAppearance({ mode: mode as ReadingMode })}
+                  onclick={() => updateAppearance({ mode })}
                 >
-                  {mode === 'system'
-                    ? t('common.system')
-                    : mode === 'light'
-                      ? t('common.light')
-                      : t('common.dark')}
+                  {readingModeLabel(mode)}
                 </button>
               {/each}
             </div>
@@ -9281,6 +9709,18 @@
               />
               {t('reader.appearance.progressBar')}
             </label>
+            {#if appearance.flow === 'paginated'}
+              <label class="mt-4 flex min-h-12 items-center gap-3">
+                <input
+                  class="checkbox shrink-0"
+                  type="checkbox"
+                  checked={appearance.pageAnimation}
+                  onchange={(event) =>
+                    updateAppearance({ pageAnimation: event.currentTarget.checked })}
+                />
+                {t('reader.appearance.pageAnimation')}
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -9295,11 +9735,37 @@
               <input
                 class="checkbox shrink-0"
                 type="checkbox"
+                checked={appearance.showClock}
+                onchange={(event) => updateAppearance({ showClock: event.currentTarget.checked })}
+              />
+              {t('reader.appearance.showClock')}
+            </label>
+            <label class="mt-4 flex min-h-12 items-center gap-3">
+              <input
+                class="checkbox shrink-0"
+                type="checkbox"
                 checked={appearance.keepAwake}
                 onchange={(event) => updateAppearance({ keepAwake: event.currentTarget.checked })}
               />
               {t('reader.appearance.keepAwake')}
             </label>
+            {#if androidReader}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.orientation')}</span>
+                <select
+                  class="select"
+                  value={appearance.orientation}
+                  onchange={(event) =>
+                    updateAppearance({
+                      orientation: event.currentTarget.value as Appearance['orientation'],
+                    })}
+                >
+                  <option value="auto">{t('reader.appearance.orientationAuto')}</option>
+                  <option value="portrait">{t('reader.appearance.orientationPortrait')}</option>
+                  <option value="landscape">{t('reader.appearance.orientationLandscape')}</option>
+                </select>
+              </label>
+            {/if}
             {#if nativeReader}
               <label class="mt-4 flex min-h-12 items-center gap-3">
                 <input
@@ -10506,33 +10972,57 @@
       {/if}
       {#if footerVisible && !controlsVisible}
         <footer class="reader-bar reader-bottom" transition:motionFly={{ y: 8, duration: 140 }}>
-          <span
-            class="min-w-0 truncate rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs"
-            dir="auto"
+          {#if appearance.showClock}
+            {@const showingClock = appearance.footerLeft === 'clock' && clockLabel !== ''}
+            <button
+              class="reader-footer-item reader-footer-left"
+              type="button"
+              aria-label={showingClock
+                ? t('reader.footer.clockAriaLabel', { time: clockLabel })
+                : t('reader.footer.chapterAriaLabel', { chapter: activeSectionLabel })}
+              onclick={toggleFooterLeft}
+            >
+              {#if showingClock}
+                <time class="reader-footer-clock">{clockLabel}</time>
+              {:else}
+                <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
+              {/if}
+            </button>
+          {:else}
+            <span class="reader-footer-item reader-footer-left">
+              <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
+            </span>
+          {/if}
+          <button
+            class="reader-footer-item reader-footer-right reader-progress-detail"
+            type="button"
+            aria-label={t('reader.timeLeft.cycleAriaLabel', {
+              current: progressDetailLabel ?? currentProgressLabel(),
+            })}
+            onclick={cycleProgressDisplay}
           >
-            {activeSectionLabel}
-          </span>
-          <span
-            class="shrink-0 whitespace-nowrap rounded-md preset-filled-surface-50-950 px-2.5 py-1 text-xs tabular-nums"
-            dir="ltr"
-          >
-            {#if location}
-              {t('reader.pageOfProgress', {
-                page: location.pageIndex + 1,
-                total: location.pageCount,
-                progress: currentProgressLabel(),
-              })}
+            {#if progressDetailLabel}
+              {progressDetailLabel}
+            {:else if location}
+              <span dir="ltr">
+                {t('reader.pageOfProgress', {
+                  page: location.pageIndex + 1,
+                  total: location.pageCount,
+                  progress: currentProgressLabel(),
+                })}
+              </span>
             {:else}
-              {currentProgressLabel()}
+              <span dir="ltr">{currentProgressLabel()}</span>
             {/if}
-          </span>
+          </button>
         </footer>
       {/if}
     </div>
 
     {#if appearance.readingShortcuts}
       <button
-        class="reader-progress-reveal btn btn-sm preset-tonal-surface"
+        bind:this={progressRevealButton}
+        class="reader-progress-reveal"
         class:opacity-0={controlsVisible}
         class:pointer-events-none={controlsVisible}
         type="button"
@@ -10817,6 +11307,27 @@
           </p>
         {/if}
       </ConfirmDialog>
+    {:else if readerConfirm.kind === 'open-external-link'}
+      {@const targetLink = readerConfirm}
+      <ConfirmDialog
+        bind:dialogElement={readerConfirmPanel}
+        title={t('reader.externalLink.title')}
+        description={t('reader.externalLink.body', { host: targetLink.host })}
+        confirmLabel={t('reader.externalLink.confirm')}
+        inert={Boolean(error)}
+        zIndexClass="z-40"
+        opener={targetLink.opener}
+        fallbackFocus={() => readerToolbar ?? topRevealButton}
+        onCancel={cancelReaderConfirm}
+        onConfirm={() => confirmExternalLink(targetLink.url)}
+      >
+        <p
+          class="rounded-md preset-tonal-surface p-2.5 text-xs break-all text-surface-800-200"
+          dir="ltr"
+        >
+          {targetLink.url}
+        </p>
+      </ConfirmDialog>
     {:else}
       {@const targetBookmark = readerConfirm.bookmark}
       {@const targetSource = readerConfirm.source}
@@ -10979,7 +11490,8 @@
 
   .reader-viewport {
     position: absolute;
-    top: var(--reader-safe-top);
+    /* Pinned while the status bar is revealed with the controls (see status-bar-reveal.ts). */
+    top: var(--reader-viewport-top, var(--reader-safe-top));
     right: var(--reader-inset-right);
     bottom: calc(var(--reader-safe-bottom) + var(--reader-bottom-gutter));
     left: var(--reader-inset-left);
@@ -11029,6 +11541,27 @@
   .reader-viewport :global(iframe) {
     display: block;
     border: 0 !important;
+  }
+
+  /* Mirrors SEPIA_READER_TOKENS and SEPIA_CHROME_TOKENS in src/lib/reader/color-contrast.ts.
+     The surface ramp makes every surface preset inside the reader warm, whatever the app theme. */
+  .reader-shell[data-mode='sepia'] {
+    --reader-background: #fbf0dc;
+    --reader-text: #5b4636;
+    --reader-bar-bg: #fbf0dc;
+    --reader-bar-text: #5b4636;
+    --color-surface-50: #efe2c8;
+    --color-surface-100: #e9dabd;
+    --color-surface-200: #e6d5b5;
+    --color-surface-300: #d9c4a0;
+    --color-surface-400: #c4aa83;
+    --color-surface-500: #a68b68;
+    --color-surface-600: #8f7a63;
+    --color-surface-700: #76604b;
+    --color-surface-800: #6a5442;
+    --color-surface-900: #614c3b;
+    --color-surface-950: #5b4636;
+    --control-border: color-mix(in oklab, #5b4636 55%, transparent);
   }
 
   .reader-shell[data-mode='dark'] {
@@ -11601,6 +12134,58 @@
     border-top: 1px solid var(--control-border);
   }
 
+  /* Reading-details footer: plain text in the reading mode's own colors (no pills). */
+  .reader-footer-item {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 2.75rem;
+    padding-inline: 0.5rem;
+    border: 0;
+    border-radius: 0.375rem;
+    background: transparent;
+    color: var(--reader-bar-text);
+    font: inherit;
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .reader-footer-left {
+    flex: 1 1 auto;
+    justify-content: flex-start;
+    margin-inline-start: -0.5rem;
+    text-align: start;
+  }
+
+  .reader-footer-right {
+    flex: 0 0 auto;
+    margin-inline-end: -0.5rem;
+  }
+
+  .reader-footer-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  button.reader-footer-item {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (hover: hover) {
+    button.reader-footer-item:hover {
+      background: color-mix(in oklab, var(--reader-bar-text) 10%, transparent);
+    }
+  }
+
+  button.reader-footer-item:focus-visible {
+    outline: 2px solid var(--reader-bar-text);
+    outline-offset: -2px;
+  }
+
   .reader-shell[data-direction='rtl'] .reader-bottom:not(.reader-controls-bottom) {
     flex-direction: row-reverse;
   }
@@ -11880,15 +12465,34 @@
     margin-left: auto;
   }
 
+  /* Same reading-mode outline treatment as .reader-bookmark-corner. */
   .reader-progress-reveal {
     position: absolute;
     right: var(--reader-safe-right);
     bottom: max(0.25rem, var(--reader-inset-bottom));
     z-index: 19;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
     min-width: 3rem;
     min-height: max(44px, 2.75rem);
-    padding-block: 0.25rem;
+    padding: 0.25rem 0.75rem;
+    border-radius: var(--radius-base, 0.5rem);
+    border: 1px solid var(--control-border);
+    background: color-mix(in oklab, var(--reader-background) 86%, transparent);
+    color: var(--reader-text);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
     line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      opacity 120ms ease,
+      background-color 120ms ease,
+      border-color 120ms ease;
   }
 
   .reader-shell[data-direction='rtl'] .reader-progress-reveal {
