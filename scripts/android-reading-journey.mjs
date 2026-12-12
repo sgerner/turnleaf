@@ -3464,14 +3464,25 @@ async function run() {
     await waitFor('refresh library for secondary book', () =>
       web.evaluate(click('[aria-label="Refresh library"]')),
     );
+    await waitFor('secondary catalog book card visible for lazy cover loading', () =>
+      web.evaluate(`(() => {
+        const secondaryOpen = document.querySelector(${JSON.stringify(`[aria-label^="Open ${secondaryTitle}"]`)});
+        if (!secondaryOpen) {
+          document.querySelector('#library-results')?.scrollIntoView({ block: 'start' });
+          return false;
+        }
+        secondaryOpen.scrollIntoView({ block: 'center' });
+        return true;
+      })()`),
+    );
     await waitFor(
-      'secondary catalog book card and cover settled',
+      'secondary catalog cover loaded and fixture requests settled',
       async () =>
         fixture.inFlightRequests === 0 &&
         (await web.evaluate(`(() => {
           const secondaryOpen = document.querySelector(${JSON.stringify(`[aria-label^="Open ${secondaryTitle}"]`)});
-          const secondaryCover = secondaryOpen?.parentElement?.querySelector('img');
-          return Boolean(secondaryOpen && secondaryCover?.complete && secondaryCover.naturalWidth > 0);
+          const secondaryCover = secondaryOpen?.closest('[data-book-id]')?.querySelector('img');
+          return Boolean(secondaryCover?.complete && secondaryCover.naturalWidth > 0);
         })()`)),
     );
     fixture.setGateDownloads(true);
