@@ -732,6 +732,11 @@ export const fr: PartialMessages = {
   'reader.excursionReturnCount': 'Revenir ({count})',
   'reader.excursionReturnAriaLabel': 'Revenir à l’emplacement de lecture précédent',
   'reader.excursionReturnCountAriaLabel': 'Revenir ({count}) à l’emplacement de lecture précédent',
+  'reader.excursionReturnTo': 'Revenir à {progress}',
+  'reader.excursionReturnToCount': 'Revenir à {progress} ({count})',
+  'reader.excursionReturnToAriaLabel': 'Revenir à l’emplacement de lecture précédent à {progress}',
+  'reader.excursionReturnToCountAriaLabel':
+    'Revenir ({count}) à l’emplacement de lecture précédent à {progress}',
   'reader.excursionStay': 'Rester',
   'reader.excursionStayAriaLabel': 'Rester sur cette page et enregistrer la position de lecture',
   'reader.footnote.ariaLabel': 'Note de bas de page {label}',

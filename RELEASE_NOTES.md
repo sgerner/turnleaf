@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(reader): keep a "Back to N%" chip after jumps until you read on
 - feat(reader): lock the screen orientation while reading on Android
 - feat(reader): show the status bar with reader controls and a footer clock
 - feat(reader): add sepia reading mode
