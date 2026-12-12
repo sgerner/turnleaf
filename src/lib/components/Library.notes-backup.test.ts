@@ -3570,4 +3570,48 @@ describe('Library Settings reading notes backup and native export', () => {
       restoredListeners.clear();
     }
   });
+
+  it('drops a restored shelf and author filter that no longer exist in the library', async () => {
+    const actualDb = await vi.importActual<typeof DatabaseModule>('../database/database');
+    spyGetPreferences.mockImplementation(actualDb.getPreferences);
+    spyGetPreferencesByPrefix.mockImplementation(actualDb.getPreferencesByPrefix);
+    spyGetBooks.mockImplementation(actualDb.getBooks);
+    spyGetBookNoteMetadata.mockImplementation(actualDb.getBookNoteMetadata);
+    const server = makeServer('primary');
+    await saveServer(server);
+    const book = makeBook('primary');
+    await reconcileBooks(server.id, [book]);
+
+    // Exported when a reading list and an author filter existed that have since been removed
+    // (or from another server whose catalog this library does not have).
+    const binding = await createReadingNotesServerBinding(server.baseUrl);
+    const payload = serializeReadingNotesBackup([], binding, '2026-12-12T00:00:00.000Z', {
+      app: { libraryShelf: 'reading-list:999', libraryAuthor: 'Removed Author' },
+    });
+
+    const dialog = await openSettingsDialog(server);
+    await vi.waitFor(() => {
+      expect(target.querySelector(`article[data-book-id="${book.id}"]`)).not.toBeNull();
+    });
+    findButton(dialog, 'Paste JSON backup')?.click();
+    await flushUi();
+    const textarea = dialog.querySelector<HTMLTextAreaElement>('#settings-notes-paste-input')!;
+    textarea.value = payload;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    findButton(dialog, 'Restore pasted JSON')?.click();
+    await vi.waitFor(() =>
+      expect(dialog.querySelector('p[role="status"]')?.textContent).toContain('Restored'),
+    );
+    await flushUi();
+
+    // At launch these stale values are dropped (clearUnavailableFacets); a restore validates them
+    // the same way instead of hiding every book behind a shelf that is gone.
+    await vi.waitFor(() =>
+      expect(target.querySelector(`article[data-book-id="${book.id}"]`)).not.toBeNull(),
+    );
+    const prefs = await getPreferences(['libraryShelf', 'libraryAuthor']);
+    expect(prefs.get('libraryShelf')).not.toBe('reading-list:999');
+    expect(prefs.get('libraryAuthor')).not.toBe('Removed Author');
+  });
 });
