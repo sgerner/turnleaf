@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- chore(ci): enforce 7-day Dependabot cooldown and grouped Gradle updates
+- chore(ci): enforce Dependabot and Android lint policy
+- ci: add combined android:verify mode and TURNLEAF_SKIP_ANDROID_SYNC flag
+- ci(android): enforce Gradle SHA-256 verification and remove release cache
+- test(android): extend reading journey fixtures for CBZ, conflicts, and RTL/vertical-rl
+
 - feat: add v5 JSON backup preferences and preserve preferences in local recovery
 - feat(reader): add tap-zone presets and swipe-only mode to Reading appearance
 - feat: add system appearance mode with live OS sync

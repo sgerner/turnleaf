@@ -9617,4 +9617,87 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       '60% (Chapter 12: Winter)',
     );
   });
+
+  it('does not copy a displaced offline row downloadPath onto a revised remote chapter after refresh', async () => {
+    const oldPath = 'books/primary-10-101.dl-old.epub';
+    const originalBook: BookRecord = {
+      ...seededBook,
+      title: 'Original Edition',
+      fileName: 'Original.epub',
+      pages: 100,
+      pagesRead: 0,
+      downloadPath: oldPath,
+      downloadStatus: 'available',
+      fileSize: 4096,
+      remoteFileSize: 4096,
+      remoteAvailable: true,
+    };
+    await saveServer(server);
+    await reconcileBooks(server.id, [originalBook]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') {
+        const pageNumber = Number(url.searchParams.get('PageNumber') ?? '1');
+        return jsonResponse(pageNumber === 1 ? [seriesListItem(0)] : []);
+      }
+      if (url.pathname === '/api/Series/series-detail') {
+        const payload = seriesDetailPayload(0);
+        const chapter = payload.volumes[0]!.chapters[0]!;
+        chapter.title = 'Revised Edition';
+        chapter.titleName = 'Revised Edition';
+        return jsonResponse(payload);
+      }
+      if (url.pathname === '/api/Reader/get-progress') {
+        return jsonResponse({
+          libraryId: 1,
+          seriesId: originalBook.seriesId,
+          volumeId: originalBook.volumeId,
+          chapterId: originalBook.chapterId,
+          pageNum: 0,
+          bookScrollId: null,
+        });
+      }
+      if (url.pathname.startsWith('/api/Image/')) {
+        return new Response(new Blob(['cover']), { status: 200 });
+      }
+      return jsonResponse([]);
+    });
+
+    const { target } = await mountLibrary();
+    await waitForCondition(() => {
+      const revised = target.querySelector<HTMLButtonElement>(
+        '[aria-label^="Open Revised Edition,"]',
+      );
+      const offline = target.querySelector<HTMLButtonElement>(
+        '[aria-label^="Open Original Edition,"]',
+      );
+      return Boolean(revised && offline);
+    });
+
+    const revisedButton = target.querySelector<HTMLButtonElement>(
+      '[aria-label^="Open Revised Edition,"]',
+    )!;
+    const offlineButton = target.querySelector<HTMLButtonElement>(
+      '[aria-label^="Open Original Edition,"]',
+    )!;
+    expect(offlineButton.getAttribute('aria-label')).toContain('downloaded for offline reading');
+    expect(revisedButton.getAttribute('aria-label')).not.toContain(
+      'downloaded for offline reading',
+    );
+
+    vi.mocked(downloadEpub).mockClear();
+    revisedButton.click();
+    flushSync();
+
+    await waitForCondition(() => vi.mocked(downloadEpub).mock.calls.length === 1);
+    const downloadCall = vi.mocked(downloadEpub).mock.calls[0]!;
+    const downloadOptions = downloadCall[7];
+    expect(downloadOptions?.archiveTarget).toBeDefined();
+    expect(downloadOptions?.archiveTarget?.multiEpub).toBeFalsy();
+    expect(downloadOptions?.archiveTarget?.ambiguous).toBeFalsy();
+  });
 });
