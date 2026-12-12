@@ -374,6 +374,7 @@ export const fr: PartialMessages = {
   'library.openOffline': 'Ouvrir hors ligne',
   'library.downloadProgressFallback': 'Progression du téléchargement du livre',
   'library.cleaningUp': 'Nettoyage…',
+  'library.manageStorage': 'Gérer le stockage',
   'library.retryCleanup': 'Réessayer le nettoyage',
   'library.retryDownload': 'Réessayer le téléchargement',
   'library.syncFailedOne': '{count} mise à jour de progression a échoué et reste en file.',

@@ -339,6 +339,7 @@ export const zhHans: PartialMessages = {
   'library.openOffline': '离线打开',
   'library.downloadProgressFallback': '书籍下载进度',
   'library.cleaningUp': '正在清理…',
+  'library.manageStorage': '管理存储空间',
   'library.retryCleanup': '重试清理',
   'library.retryDownload': '重试下载',
   'library.syncFailedOne': '{count} 条阅读进度同步失败，仍在队列中等待。',

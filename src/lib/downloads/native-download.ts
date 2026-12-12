@@ -256,16 +256,26 @@ function createChunkedEpubFileWriter(path: string, signal?: AbortSignal): Chunke
   let buffer: Uint8Array | null = null;
   let bufferedLength = 0;
   let wroteFirstChunk = false;
+  let touchedDisk = false;
   let totalWritten = 0;
 
   const flushSlice = async (slice: Uint8Array): Promise<void> => {
     throwIfAborted(signal);
     const data = encodeChunkBase64(slice);
-    if (!wroteFirstChunk) {
-      await writeDataFile(path, data);
-      wroteFirstChunk = true;
-    } else {
-      await Filesystem.appendFile({ path, directory: Directory.Data, data });
+    try {
+      if (!wroteFirstChunk) {
+        touchedDisk = true;
+        await writeDataFile(path, data);
+        wroteFirstChunk = true;
+      } else {
+        await Filesystem.appendFile({ path, directory: Directory.Data, data });
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error;
+      if (isStorageFullError(error)) {
+        throw new EpubTransferError(undefined, false, false, false, true);
+      }
+      throw error;
     }
     totalWritten += slice.byteLength;
   };
@@ -302,7 +312,7 @@ function createChunkedEpubFileWriter(path: string, signal?: AbortSignal): Chunke
       buffer = null;
       return totalWritten;
     },
-    hasWrittenToDisk: () => wroteFirstChunk,
+    hasWrittenToDisk: () => touchedDisk,
   };
 }
 
@@ -1175,7 +1185,20 @@ export async function downloadEpub(
                 ) {
                   continue;
                 }
-                throw siblingError;
+                const siblingStorageFull =
+                  (siblingError instanceof EpubTransferError && siblingError.storageFull) ||
+                  isStorageFullError(siblingError);
+                recordDiagnostic({
+                  category: 'download',
+                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
+                  detail: siblingStorageFull
+                    ? 'download-sibling-storage-full'
+                    : 'download-sibling-skipped',
+                });
+                if (siblingStorageFull) {
+                  break;
+                }
+                continue;
               }
             }
 
@@ -1196,20 +1219,31 @@ export async function downloadEpub(
             await renameDataPath(verified.primary.partialPath, finalPath);
             stagedExtractedPartials.delete(verified.primary.partialPath);
             const publishedSiblings: DownloadedSiblingBookFile[] = [];
-            try {
-              for (const sibling of verified.siblings) {
+            for (const sibling of verified.siblings) {
+              try {
                 await renameDataPath(sibling.partialPath, sibling.finalPath);
                 stagedExtractedPartials.delete(sibling.partialPath);
                 publishedSiblings.push({ ...sibling.file, key: sibling.key });
+              } catch (publishError) {
+                stagedExtractedPartials.delete(sibling.partialPath);
+                await deleteDataFileQuietly(sibling.partialPath);
+                const siblingStorageFull =
+                  (publishError instanceof EpubTransferError && publishError.storageFull) ||
+                  isStorageFullError(publishError);
+                recordDiagnostic({
+                  category: 'download',
+                  endpoint: EPUB_DOWNLOAD_ENDPOINT,
+                  detail: siblingStorageFull
+                    ? 'download-sibling-storage-full'
+                    : 'download-sibling-skipped',
+                });
+                if (siblingStorageFull) {
+                  await cleanupStagedExtractedPartials();
+                  break;
+                }
               }
-            } catch (publishError) {
-              await Promise.all([
-                deleteDataFileQuietly(finalPath),
-                ...publishedSiblings.map((sibling) => deleteDataFileQuietly(sibling.relativePath)),
-                cleanupStagedExtractedPartials(),
-              ]);
-              throw publishError;
             }
+            await cleanupStagedExtractedPartials();
             await deleteDataFileQuietly(path);
             return {
               kind: 'direct',

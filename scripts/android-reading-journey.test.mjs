@@ -43,6 +43,10 @@ import {
   mixedFormatSeriesTitle,
   mixedFormatVolumeOneTitle,
   mixedFormatVolumeTwoTitle,
+  multiEpubChapterTitle,
+  multiEpubPrimaryFileName,
+  multiEpubSeriesTitle,
+  multiEpubSiblingFileName,
   readSqliteSeriesFingerprints,
   returnFromExcursion,
   rtlBookTitle,
@@ -1304,6 +1308,129 @@ describe('Android reading journey fixture', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('serves a multi-EPUB CBZ chapter fixture whose primary and sibling EPUBs extract and validate cleanly', async () => {
+    const fixture = await startFixture({ multiEpubSeries: true });
+    fixtures.push(fixture);
+    const headers = { 'x-api-key': 'turnleaf-ci-only' };
+
+    const seriesJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
+    ).json();
+    const multiSeriesRaw = seriesJson.find((item) => item.id === 6);
+    expect(multiSeriesRaw).toMatchObject({
+      id: 6,
+      name: multiEpubSeriesTitle,
+      pages: 4,
+      pagesRead: 0,
+    });
+
+    const detailJson = await (
+      await fetch(`http://127.0.0.1:${fixture.port}/api/Series/series-detail?seriesId=6`, {
+        headers,
+      })
+    ).json();
+    expect(detailJson.volumes).toHaveLength(1);
+    const chapter = detailJson.volumes[0].chapters[0];
+    expect(chapter).toMatchObject({
+      id: 8,
+      title: multiEpubChapterTitle,
+      pages: 4,
+    });
+    expect(chapter.files).toHaveLength(2);
+
+    const mapped = mapSeriesToBooks(
+      testServer.id,
+      normalizeSeriesPage([multiSeriesRaw])[0],
+      normalizeSeriesDetail(detailJson),
+    );
+    expect(mapped).toHaveLength(2);
+    expect(mapped[0]).toMatchObject({
+      id: `${testServer.id}:6:8:9`,
+      title: `${multiEpubChapterTitle} (Volume-01)`,
+      multiFileChapter: true,
+    });
+    expect(mapped[1]).toMatchObject({
+      id: `${testServer.id}:6:8:10`,
+      title: `${multiEpubChapterTitle} (Volume-02)`,
+      multiFileChapter: true,
+    });
+    expect(openBookLabel(mapped[0])).toMatch(
+      new RegExp(`^Open ${multiEpubChapterTitle} \\(Volume-01\\)`),
+    );
+
+    // Same-origin redirect serves the multi-EPUB CBZ archive
+    const redirectRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Download/chapter?chapterId=8`,
+      { headers, redirect: 'manual' },
+    );
+    expect(redirectRes.status).toBe(302);
+    expect(redirectRes.headers.get('location')).toBe(
+      '/cdn/MultiEpub%20[Ch.8].cbz?edition={abc-123}',
+    );
+    const cbzRes = await fetch(
+      `http://127.0.0.1:${fixture.port}${redirectRes.headers.get('location')}`,
+      { headers },
+    );
+    expect(cbzRes.status).toBe(200);
+    expect(cbzRes.headers.get('content-type')).toBe('application/zip');
+    const cbzBytes = new Uint8Array(await cbzRes.arrayBuffer());
+
+    const inspected = await inspectDownloadedChapterResponse(
+      cbzBytes.byteLength,
+      async (offset, length) => cbzBytes.subarray(offset, offset + length),
+      {
+        fileName: multiEpubPrimaryFileName,
+        expectedByteSize: chapter.files[0].bytes,
+        multiEpub: true,
+      },
+    );
+    expect(inspected.kind).toBe('chapter-archive');
+    if (inspected.kind !== 'chapter-archive') return;
+
+    const primaryChunks = [];
+    const primarySize = await inspected.extractPrimary((chunk) => {
+      primaryChunks.push(chunk);
+    });
+    const primaryBytes = Buffer.concat(primaryChunks);
+    expect(primarySize).toBe(chapter.files[0].bytes);
+    await expect(
+      validateEpubArchive(primaryBytes.byteLength, async (offset, length) =>
+        primaryBytes.subarray(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    const siblingChunks = [];
+    const siblingSize = await inspected.matchAndExtractSibling(
+      {
+        fileName: multiEpubSiblingFileName,
+        expectedByteSize: chapter.files[1].bytes,
+        multiEpub: true,
+      },
+      (chunk) => {
+        siblingChunks.push(chunk);
+      },
+    );
+    const siblingBytes = Buffer.concat(siblingChunks);
+    expect(siblingSize).toBe(chapter.files[1].bytes);
+    await expect(
+      validateEpubArchive(siblingBytes.byteLength, async (offset, length) =>
+        siblingBytes.subarray(offset, offset + length),
+      ),
+    ).resolves.toBeUndefined();
+
+    const metadataRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Series/metadata?seriesId=6`,
+      { headers },
+    );
+    expect(metadataRes.status).toBe(200);
+    const progressRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=8`,
+      { headers },
+    );
+    expect(progressRes.status).toBe(200);
+    expect(fixture.notFoundPaths).toEqual([]);
   });
 });
 

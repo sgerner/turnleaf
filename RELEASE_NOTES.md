@@ -3,6 +3,7 @@
 ## Unreleased
 
 - ci: split web checks from parallel platform jobs
+- fix: classify storage-full errors, isolate CBZ siblings, and link to Storage settings
 - fix: route restored Android SAF results on startup error
 - fix: gate sync on backup restore and clear stale conflicts
 - chore(ci): enforce Dependabot and Android lint policy
