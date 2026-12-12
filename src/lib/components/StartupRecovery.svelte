@@ -1,10 +1,10 @@
 <script module lang="ts">
-  import * as database from '../database/database';
-  import { READING_NOTE_PREFERENCE_PREFIXES } from '../reader/note-meta';
+  import {
+    executeStartupRecoveryBackup,
+    probeStartupRecoverableNotes,
+  } from '../reader/startup-recovery';
   import type ConfirmDialogComponentType from './ConfirmDialog.svelte';
   import type DiagnosticsPanelComponentType from './DiagnosticsPanel.svelte';
-  import type * as DocumentExportModule from '../native/document-export';
-  import type * as NotesBackupModule from '../reader/notes-backup';
   import type { ReadingNotesBookBackup } from '../reader/notes-backup';
 
   type ConfirmDialogModule = { default: typeof ConfirmDialogComponentType };
@@ -19,8 +19,6 @@
     cached: null,
     promise: null,
   };
-  let notesBackupPromise: Promise<typeof NotesBackupModule> | null = null;
-  let documentExportPromise: Promise<typeof DocumentExportModule> | null = null;
 
   function loadSlot<T>(
     slot: LazySlot<T>,
@@ -49,86 +47,24 @@
     return loadSlot(diagnosticsPanelSlot, () => import('./DiagnosticsPanel.svelte'));
   }
 
-  function preloadNotesBackup(): Promise<typeof NotesBackupModule> {
-    if (!notesBackupPromise) {
-      const loading = import('../reader/notes-backup').catch((error: unknown) => {
-        if (notesBackupPromise === loading) notesBackupPromise = null;
-        throw error;
-      });
-      notesBackupPromise = loading;
-    }
-    return notesBackupPromise;
-  }
-
-  function preloadDocumentExport(): Promise<typeof DocumentExportModule> {
-    if (!documentExportPromise) {
-      const loading = import('../native/document-export').catch((error: unknown) => {
-        if (documentExportPromise === loading) documentExportPromise = null;
-        throw error;
-      });
-      documentExportPromise = loading;
-    }
-    return documentExportPromise;
-  }
-
   export async function probeRecoverableStartupNotes(): Promise<ReadingNotesBookBackup[] | null> {
-    const canReadPreferences =
-      'getPreferencesByPrefix' in database && typeof database.getPreferencesByPrefix === 'function';
-    const canReadReadingStates =
-      'getReadingStatesForServer' in database &&
-      typeof database.getReadingStatesForServer === 'function';
-    const canReadStagedNotes =
-      'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
-    if (!canReadPreferences && !canReadReadingStates && !canReadStagedNotes) {
-      return null;
-    }
-    try {
-      const [notePreferences, readingStates, stagedNotes] = await Promise.all([
-        canReadPreferences
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-          : Promise.resolve(null),
-        canReadReadingStates
-          ? database.getReadingStatesForServer().catch(() => null)
-          : Promise.resolve(null),
-        canReadStagedNotes
-          ? database.getStagedReadingNotes().catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const prefSize = notePreferences?.size ?? 0;
-      const stateSize = readingStates?.size ?? 0;
-      const stagedCount = stagedNotes?.length ?? 0;
-      if (prefSize === 0 && stateSize === 0 && stagedCount === 0) {
-        return null;
-      }
-      const [{ collectLibraryReadingNotes }] = await Promise.all([
-        preloadNotesBackup(),
-        preloadConfirmDialog(),
-      ]);
-      const items = collectLibraryReadingNotes(
-        notePreferences ?? {},
-        [],
-        undefined,
-        readingStates ?? undefined,
-        stagedNotes ?? undefined,
-      );
-      return items.length > 0 ? items : null;
-    } catch {
-      // Leave recoverableStartupNotes null when preferences cannot be read.
-      return null;
-    }
+    const notes = await probeStartupRecoverableNotes();
+    if (notes?.length) await preloadConfirmDialog();
+    return notes;
   }
 </script>
 
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import { activeElement, focusViewEntry } from '../a11y/modal-focus';
-  import { getBooks, getPreferences, getServer, type ServerConfig } from '../database/database';
+  import type { ServerConfig } from '../database/database';
   import { t, type MessageKey } from '../i18n/index.svelte';
-  import {
-    parseServerIdentityBinding,
-    SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-  } from '../kavita/connection';
   import type { RegisterBackHandler } from '../native/back-button';
+  import {
+    subscribeRestoredTransfer,
+    type RestoredTransferEvent,
+  } from '../native/restored-transfer';
+
   import type { BackupAppPreferences } from '../reader/notes-backup';
 
   let {
@@ -175,6 +111,10 @@
   let resetConfirmRequestSequence = 0;
   let resetConfirmRef = $state<{ requestCancel: () => void } | null>(null);
   let removeResetBackHandler: (() => void) | null = null;
+  let startupRestoredExportStatus = $state<string | null>(null);
+  let startupRestoredExportError = $state<string | null>(null);
+  let startupRestoredExportCanRetryBackup = $state(false);
+  let startupBackupActionBusy = $state(false);
   let destroyed = false;
 
   const resetConfirmActive = $derived(Boolean(resetConfirmState && ConfirmDialogComponent));
@@ -274,126 +214,133 @@
     if (isActive()) openResetConfirmDialog(opener);
   }
 
-  async function exportStartupRecoveryBackup(): Promise<boolean> {
-    if (!resetConfirmState) return false;
-    resetConfirmState = {
-      ...resetConfirmState,
-      error: undefined,
-      backupMessage: undefined,
-    };
-    try {
-      const [
-        {
-          buildStartupRecoveryBackupJson,
-          copyTextWithExecFallback,
-          createNotesExportFileName,
-          PORTABLE_STORAGE_PREFERENCE_KEYS,
-        },
-        { exportTextDocument },
-      ] = await Promise.all([preloadNotesBackup(), preloadDocumentExport()]);
-      const saved = await getServer().catch(() => null);
-      const canReadReadingStates =
-        'getReadingStatesForServer' in database &&
-        typeof database.getReadingStatesForServer === 'function';
-      const canReadStagedNotes =
-        'getStagedReadingNotes' in database && typeof database.getStagedReadingNotes === 'function';
-      const [
-        notePreferences,
-        bindingAndPortablePreferences,
-        savedBooks,
-        readingStates,
-        stagedNotes,
-      ] = await Promise.all([
-        'getPreferencesByPrefix' in database &&
-        typeof database.getPreferencesByPrefix === 'function'
-          ? database.getPreferencesByPrefix(READING_NOTE_PREFERENCE_PREFIXES).catch(() => null)
-          : Promise.resolve(null),
-        getPreferences([
-          SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-          ...PORTABLE_STORAGE_PREFERENCE_KEYS,
-        ]).catch(() => null),
-        saved
-          ? getBooks(saved.id, { includeDescription: false }).catch(() => [])
-          : Promise.resolve([]),
-        canReadReadingStates
-          ? database.getReadingStatesForServer(saved?.id).catch(() => null)
-          : Promise.resolve(null),
-        canReadStagedNotes
-          ? database.getStagedReadingNotes(saved?.id).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      const content = await buildStartupRecoveryBackupJson({
-        savedServer: saved,
-        savedBooks,
-        notePreferences,
-        bindingAndPortablePreferences,
-        readingStates,
-        ...(canReadReadingStates
-          ? {
-              loadAllReadingStates: () => database.getReadingStatesForServer().catch(() => null),
-            }
-          : {}),
-        stagedNotes,
-        ...(canReadStagedNotes
-          ? {
-              loadAllStagedNotes: () => database.getStagedReadingNotes().catch(() => null),
-            }
-          : {}),
-        recoverableStartupNotes,
-        fallbackAppPreferences: getFallbackAppPreferences(),
-        bindingPreferenceKey: SERVER_IDENTITY_BINDING_PREFERENCE_KEY,
-        parseServerIdentityBinding,
-      });
-      if (!content) {
-        if (resetConfirmState) {
-          resetConfirmState = {
-            ...resetConfirmState,
-            backupMessage: t('notesBackup.emptyLibrary'),
-          };
-        }
-        return false;
+  function handleStartupRestoredTransferEvent(event: RestoredTransferEvent): void {
+    if (destroyed || !startupError) return;
+    if (event.methodName === 'importJsonDocument') return;
+
+    if (event.success) {
+      if (!event.data.exported) {
+        return;
       }
-      let statusMessage = '';
-      try {
-        const outcome = await exportTextDocument({
-          fileName: createNotesExportFileName('json'),
-          content,
-          mimeType: 'application/json',
-        });
-        if (outcome.kind === 'saved') {
-          statusMessage = t('notesBackup.savedJson', { filename: outcome.fileName });
-        } else if (outcome.kind === 'downloaded') {
-          statusMessage = t('notesBackup.downloaded');
-        }
-      } catch {
-        const copied = await copyTextWithExecFallback(content);
-        statusMessage = copied ? t('notesBackup.copied') : t('notesBackup.readFailed');
+      let status: string;
+      if (event.methodName === 'exportText') {
+        const filename = event.data.fileName || 'turnleaf-diagnostics.txt';
+        status = t('diagnostics.savedToDocuments', { filename });
+      } else if (
+        event.methodName === 'exportMarkdown' ||
+        (event.data.fileName && /\.md$/i.test(event.data.fileName))
+      ) {
+        const filename = event.data.fileName || 'turnleaf-notes.md';
+        status = t('notesBackup.savedMarkdown', { filename });
+      } else {
+        const filename = event.data.fileName || 'turnleaf-notes-backup.json';
+        status = t('notesBackup.savedJson', { filename });
       }
-      if (statusMessage && resetConfirmState) {
-        if (statusMessage === t('notesBackup.readFailed')) {
-          resetConfirmState = {
-            ...resetConfirmState,
-            error: statusMessage,
-          };
-        } else {
-          resetConfirmState = {
-            ...resetConfirmState,
-            backupMessage: statusMessage,
-          };
-        }
-      }
-    } catch (cause) {
-      if (resetConfirmState) {
+      startupRestoredExportError = null;
+      startupRestoredExportCanRetryBackup = false;
+      startupRestoredExportStatus = status;
+      if (resetConfirmState && event.methodName !== 'exportText') {
         resetConfirmState = {
           ...resetConfirmState,
-          error:
-            cause instanceof Error && cause.message === t('notesBackup.error.tooLarge')
-              ? cause.message
-              : t('notesBackup.readFailed'),
+          error: undefined,
+          backupMessage: status,
         };
+      }
+      return;
+    }
+
+    startupRestoredExportStatus = null;
+    if (event.methodName === 'exportText') {
+      startupRestoredExportCanRetryBackup = false;
+      startupRestoredExportError = t('diagnostics.exportFailed');
+      return;
+    }
+
+    const failureMessage = t('notesBackup.exportFailed');
+    startupRestoredExportCanRetryBackup = true;
+    startupRestoredExportError = failureMessage;
+    if (resetConfirmState) {
+      resetConfirmState = {
+        ...resetConfirmState,
+        backupMessage: undefined,
+        error: failureMessage,
+      };
+    }
+  }
+
+  $effect(() => {
+    if (!startupError || destroyed) return;
+    const unsubscribe = subscribeRestoredTransfer(handleStartupRestoredTransferEvent);
+    return () => {
+      unsubscribe();
+    };
+  });
+
+  async function runStartupRecoveryBackup(options: {
+    mode: 'export' | 'copy';
+    target: 'dialog' | 'startup';
+  }): Promise<boolean> {
+    const { mode, target } = options;
+    if (target === 'dialog') {
+      if (!resetConfirmState) return false;
+      resetConfirmState = {
+        ...resetConfirmState,
+        error: undefined,
+        backupMessage: undefined,
+      };
+    } else {
+      if (startupBackupActionBusy || destroyed) return false;
+      startupBackupActionBusy = true;
+      startupRestoredExportStatus = null;
+    }
+    try {
+      const result = await executeStartupRecoveryBackup({
+        mode,
+        fallbackNotes: recoverableStartupNotes,
+        fallbackAppPreferences: getFallbackAppPreferences(),
+      });
+      if (destroyed) return false;
+      if (result.error) {
+        if (target === 'dialog') {
+          if (resetConfirmState) {
+            resetConfirmState = { ...resetConfirmState, error: result.error };
+          }
+        } else {
+          startupRestoredExportError = result.error;
+          startupRestoredExportCanRetryBackup = true;
+        }
+      } else if (result.statusMessage) {
+        if (target === 'dialog') {
+          if (resetConfirmState) {
+            resetConfirmState = { ...resetConfirmState, backupMessage: result.statusMessage };
+          }
+        } else {
+          startupRestoredExportError = null;
+          startupRestoredExportCanRetryBackup = false;
+          startupRestoredExportStatus = result.statusMessage;
+        }
+      }
+    } catch {
+      if (destroyed) return false;
+      const errorText = t('notesBackup.readFailed');
+      if (target === 'dialog') {
+        if (resetConfirmState) {
+          resetConfirmState = { ...resetConfirmState, error: errorText };
+        }
+      } else {
+        startupRestoredExportError = errorText;
+        startupRestoredExportCanRetryBackup = true;
+      }
+    } finally {
+      if (target === 'startup') {
+        startupBackupActionBusy = false;
       }
     }
     return false;
+  }
+
+  async function exportStartupRecoveryBackup(): Promise<boolean> {
+    return runStartupRecoveryBackup({ mode: 'export', target: 'dialog' });
   }
 </script>
 
@@ -417,6 +364,45 @@
     <p class="break-words" role="alert">
       {t(startupError ?? 'app.error.viewLoadFailed')}
     </p>
+    {#if startupRestoredExportStatus}
+      <p
+        class="break-words text-sm text-surface-700-300"
+        role="status"
+        data-startup-restored-export-status
+      >
+        {startupRestoredExportStatus}
+      </p>
+    {/if}
+    {#if startupRestoredExportError}
+      <div
+        class="flex flex-col gap-2 rounded-lg border border-error-500/40 bg-error-500/10 p-3"
+        data-startup-restored-export-error
+      >
+        <p class="break-words text-sm" role="alert">{startupRestoredExportError}</p>
+        {#if startupRestoredExportCanRetryBackup}
+          <div class="flex flex-wrap gap-2">
+            <button
+              class="btn btn-sm btn-multiline min-h-11 preset-filled-surface-500 !text-sm"
+              type="button"
+              disabled={repairing || startupBackupActionBusy}
+              onclick={() => void runStartupRecoveryBackup({ mode: 'export', target: 'startup' })}
+            >
+              {startupBackupActionBusy
+                ? t('notesBackup.exportingBackup')
+                : t('notesBackup.exportJsonBackup')}
+            </button>
+            <button
+              class="btn btn-sm btn-multiline min-h-11 preset-tonal-surface !text-sm"
+              type="button"
+              disabled={repairing || startupBackupActionBusy}
+              onclick={() => void runStartupRecoveryBackup({ mode: 'copy', target: 'startup' })}
+            >
+              {t('notesBackup.copyJsonBackup')}
+            </button>
+          </div>
+        {/if}
+      </div>
+    {/if}
     <div class="flex flex-wrap gap-2">
       <button
         class="btn btn-sm btn-multiline min-h-11 preset-filled-error-500 !text-sm"
