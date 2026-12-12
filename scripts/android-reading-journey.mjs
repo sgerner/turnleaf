@@ -3553,7 +3553,13 @@ async function run() {
         ? position
         : false;
     });
-    await turnUntilMidChapter(web, 2, firstChapterPosition);
+    let positionAfterTurn = firstChapterPosition;
+    for (let turn = 1; turn <= 3; turn += 1) {
+      positionAfterTurn = await turnUntilMidChapter(web, 2, positionAfterTurn);
+      if (turn < 3 && !(await web.evaluate(excursionControlsVisible))) {
+        throw new Error(`Expected the excursion controls to remain after page turn ${turn}.`);
+      }
+    }
     const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
     await waitFor('excursion controls cleared after page turns following jump', async () => {
       return !(await web.evaluate(excursionControlsVisible));
