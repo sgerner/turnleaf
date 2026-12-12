@@ -589,6 +589,40 @@ async function waitFor(label, check, { timeoutMs = 30_000, pollMs = 250 } = {}) 
   throw new Error(`Timed out waiting for ${label}.`, { cause: lastError });
 }
 
+export async function waitForDisconnectedState(
+  label,
+  web,
+  fixture,
+  { settleMs = 500, pollMs = 250, now = Date.now } = {},
+) {
+  let disconnectedSince = null;
+  let stableRequestCount = -1;
+  await waitFor(
+    label,
+    async () => {
+      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
+      if (
+        status?.connected !== false ||
+        status?.connectionType !== 'none' ||
+        fixture.inFlightRequests > 0
+      ) {
+        disconnectedSince = null;
+        stableRequestCount = -1;
+        return false;
+      }
+      const currentReqCount = fixture.requestCount;
+      const currentTime = now();
+      if (disconnectedSince === null || currentReqCount !== stableRequestCount) {
+        disconnectedSince = currentTime;
+        stableRequestCount = currentReqCount;
+        return settleMs <= 0;
+      }
+      return currentTime - disconnectedSince >= settleMs;
+    },
+    { pollMs },
+  );
+}
+
 export function isOutboundWebViewRequest(rawUrl, appOrigin = 'https://localhost') {
   if (typeof rawUrl !== 'string' || !rawUrl) return false;
   try {
@@ -2624,11 +2658,19 @@ async function run() {
     previousAlwaysFinishActivities = undefined;
     web = await connectWebView();
     await web.evaluate(installCspMonitor);
-    await waitFor('recreated library ready after SAF import cancel', () =>
-      web.evaluate(
-        'Boolean(document.querySelector(\'[aria-label="Open settings"]\') && !document.querySelector(\'[data-banner="restored-export-error"]\'))',
-      ),
-    );
+    await waitFor('recreated library ready after SAF import cancel', async () => {
+      if (fixture.inFlightRequests > 0) return false;
+      return web.evaluate(`(() => {
+        const openSettings = document.querySelector('[aria-label="Open settings"]');
+        const refreshButton = document.querySelector('[aria-label="Refresh library"]');
+        return Boolean(
+          openSettings &&
+            refreshButton &&
+            !refreshButton.disabled &&
+            !document.querySelector('[data-banner="restored-export-error"]'),
+        );
+      })()`);
+    });
     await waitFor('reopen settings after SAF recreation to verify backup controls unlocked', () =>
       web.evaluate(`(() => {
         if (document.querySelector('#library-settings-notes-backup-title')) return true;
@@ -2703,22 +2745,11 @@ async function run() {
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
     await adb('shell', 'svc', 'wifi', 'disable');
-    let prevBackupOfflineReqCount = -1;
-    await waitFor('disconnected state before offline backup restore check', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      if (
-        status?.connected !== false ||
-        status?.connectionType !== 'none' ||
-        fixture.inFlightRequests > 0
-      ) {
-        prevBackupOfflineReqCount = -1;
-        return false;
-      }
-      const currentReqCount = fixture.requestCount;
-      const settled = currentReqCount === prevBackupOfflineReqCount;
-      prevBackupOfflineReqCount = currentReqCount;
-      return settled;
-    });
+    await waitForDisconnectedState(
+      'disconnected state before offline backup restore check',
+      web,
+      fixture,
+    );
     fixture.setOffline(true);
     const uploadsBeforeBackupRestore = fixture.uploads.length;
 
@@ -3473,22 +3504,7 @@ async function run() {
     disabledNetwork = true;
     await adb('shell', 'svc', 'data', 'disable');
     await adb('shell', 'svc', 'wifi', 'disable');
-    let previousRequestCount = -1;
-    await waitFor('disconnected state', async () => {
-      const status = await web.evaluate('Capacitor.Plugins.Network.getStatus()');
-      if (
-        status?.connected !== false ||
-        status?.connectionType !== 'none' ||
-        fixture.inFlightRequests > 0
-      ) {
-        previousRequestCount = -1;
-        return false;
-      }
-      const currentRequestCount = fixture.requestCount;
-      const settled = currentRequestCount === previousRequestCount;
-      previousRequestCount = currentRequestCount;
-      return settled;
-    });
+    await waitForDisconnectedState('disconnected state', web, fixture);
     fixture.setOffline(true);
     const uploadCount = fixture.uploads.length;
     // 1. Follow an internal link excursion offline and Return to Chapter 1 without saving excursion progress.
