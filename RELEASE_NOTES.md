@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix(library): validate restored shelf and catalog filters against the library
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs
