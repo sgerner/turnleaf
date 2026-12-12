@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAppearance, parseAppearance, serializeAppearance } from './appearance';
+import {
+  defaultAppearance,
+  parseAppearance,
+  readingColorScheme,
+  serializeAppearance,
+} from './appearance';
 
 describe('appearance serialization', () => {
   it('round trips supported preferences', () => {
@@ -23,6 +28,14 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').pageAnimation).toBe(true);
     expect(parseAppearance('{"pageAnimation":false}').pageAnimation).toBe(false);
     expect(parseAppearance('{"pageAnimation":0}').pageAnimation).toBe(true);
+  });
+
+  it('round trips the sepia reading mode and maps it to a light color scheme', () => {
+    const sepia = { ...defaultAppearance, mode: 'sepia' as const };
+    expect(parseAppearance(serializeAppearance(sepia))).toEqual(sepia);
+    expect(readingColorScheme('sepia')).toBe('light');
+    expect(readingColorScheme('light')).toBe('light');
+    expect(readingColorScheme('dark')).toBe('dark');
   });
 
   it('round trips dyslexic and publisher fontFamily presets and falls back on unknown values', () => {
@@ -108,7 +121,7 @@ describe('appearance serialization', () => {
     expect(
       parseAppearance(
         JSON.stringify({
-          mode: 'sepia',
+          mode: 'night',
           flow: 'infinite',
           columns: 'three',
           tapZones: 'diagonal',

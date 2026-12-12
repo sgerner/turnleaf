@@ -26,9 +26,12 @@
     MAX_SCREEN_DIMMING,
     MIN_PAGE_MARGIN,
     parseAppearance,
+    READING_MODES,
+    readingColorScheme,
     resolveDynamicTypeScale,
     serializeAppearance,
     type Appearance,
+    type ReadingColorScheme,
     type ReadingMode,
     type ResolvedReadingMode,
   } from '../reader/appearance';
@@ -612,11 +615,12 @@
   let hasCustomFontSize = $state(false);
   let systemTextScale = $state(resolveDynamicTypeScale());
   let systemUiMode = $state<UiMode>(resolveSystemUiMode());
+  // Sepia is its own palette; System follows the OS light/dark mode.
   const resolvedReadingMode = $derived<ResolvedReadingMode>(
-    resolveUiMode(appearance.mode, systemUiMode),
+    appearance.mode === 'sepia' ? 'sepia' : resolveUiMode(appearance.mode, systemUiMode),
   );
   const resolvedDefaultMode = $derived<ResolvedReadingMode>(
-    resolveUiMode(defaultMode, systemUiMode),
+    defaultMode === 'sepia' ? 'sepia' : resolveUiMode(defaultMode, systemUiMode),
   );
   let unsubscribeSystemUiMode: (() => void) | null = null;
   const readerFontSize = $derived(
@@ -721,7 +725,13 @@
   let chromeGeneration = 0;
   let activeBookId = untrack(() => bookId);
 
-  function systemBarsStyleForMode(mode: ResolvedReadingMode): SystemBarsStyle {
+  function readingModeLabel(mode: ReadingMode): string {
+    if (mode === 'system') return t('common.system');
+    if (mode === 'sepia') return t('reader.appearance.modeSepia');
+    return mode === 'light' ? t('common.light') : t('common.dark');
+  }
+
+  function systemBarsStyleForMode(mode: ReadingColorScheme): SystemBarsStyle {
     return (mode === 'dark' ? 'DARK' : 'LIGHT') as SystemBarsStyle;
   }
 
@@ -1405,7 +1415,7 @@
         appearance.keepAwake,
         appearance.volumeButtons && !hasOpenReaderPanel(),
         nativePageButtonsEnabled,
-        resolvedReadingMode,
+        readingColorScheme(resolvedReadingMode),
       );
     } catch {
       // Native reader chrome is optional; the reader itself should keep working.
@@ -1413,7 +1423,7 @@
   }
 
   async function restoreNativeReaderChrome(): Promise<void> {
-    await nativeFeatures?.restore(resolvedDefaultMode);
+    await nativeFeatures?.restore(readingColorScheme(resolvedDefaultMode));
   }
 
   async function listenForReaderResume(): Promise<void> {
@@ -1772,7 +1782,7 @@
     const handle = resumeHandle;
     resumeHandle = null;
     void handle?.remove();
-    void nativeFeatures?.disable(resolvedDefaultMode);
+    void nativeFeatures?.disable(readingColorScheme(resolvedDefaultMode));
   });
 
   function showControls(restoreToolbarFocus = document.activeElement === topRevealButton): void {
@@ -4674,7 +4684,7 @@
       session?.applyAppearance(readerAppearance());
     }
     if (patch.mode !== undefined) {
-      void nativeFeatures?.setSystemBarsStyle(resolveUiMode(appearance.mode, systemUiMode));
+      void nativeFeatures?.setSystemBarsStyle(readingColorScheme(resolvedReadingMode));
     }
     if (patch.keepAwake !== undefined) {
       void nativeFeatures?.setKeepAwake(patch.keepAwake);
@@ -8478,7 +8488,7 @@
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
-  style:color-scheme={resolvedReadingMode}
+  style:color-scheme={readingColorScheme(resolvedReadingMode)}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -9130,7 +9140,7 @@
               role="group"
               aria-label={t('reader.appearance.colorModeAriaLabel')}
             >
-              {#each ['system', 'light', 'dark'] as mode (mode)}
+              {#each READING_MODES as mode (mode)}
                 <button
                   class:active-mode={appearance.mode === mode}
                   class="btn btn-multiline capitalize {appearance.mode === mode
@@ -9138,13 +9148,9 @@
                     : 'preset-tonal-surface preset-outlined-surface-300-700'}"
                   type="button"
                   aria-pressed={appearance.mode === mode}
-                  onclick={() => updateAppearance({ mode: mode as ReadingMode })}
+                  onclick={() => updateAppearance({ mode })}
                 >
-                  {mode === 'system'
-                    ? t('common.system')
-                    : mode === 'light'
-                      ? t('common.light')
-                      : t('common.dark')}
+                  {readingModeLabel(mode)}
                 </button>
               {/each}
             </div>
@@ -11312,6 +11318,14 @@
   .reader-viewport :global(iframe) {
     display: block;
     border: 0 !important;
+  }
+
+  /* Mirrors SEPIA_READER_TOKENS in src/lib/reader/color-contrast.ts. */
+  .reader-shell[data-mode='sepia'] {
+    --reader-background: #fbf0dc;
+    --reader-text: #5b4636;
+    --reader-bar-bg: #fbf0dc;
+    --reader-bar-text: #5b4636;
   }
 
   .reader-shell[data-mode='dark'] {

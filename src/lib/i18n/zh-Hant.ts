@@ -650,6 +650,7 @@ export const zhHant: PartialMessages = {
   'reader.appearance.title': '閱讀外觀',
   'reader.appearance.closeAriaLabel': '關閉閱讀外觀',
   'reader.appearance.colorModeAriaLabel': '閱讀色彩模式',
+  'reader.appearance.modeSepia': '棕褐色',
   'reader.appearance.screenDimming': '螢幕調暗',
   'reader.appearance.percent': '{value}%',
   'reader.appearance.resetDimming': '重設',

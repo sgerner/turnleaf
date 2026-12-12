@@ -2546,6 +2546,22 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'DARK' });
     });
 
+    const sepiaButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
+      (btn) => btn.textContent?.trim() === 'Sepia',
+    ) as HTMLButtonElement | undefined;
+    expect(sepiaButton).toBeDefined();
+    systemBarsSetStyleMock.mockClear();
+    sepiaButton?.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(systemBarsSetStyleMock).toHaveBeenCalledWith({ style: 'LIGHT' });
+    });
+    const shell = target.querySelector<HTMLElement>('.reader-shell');
+    expect(shell?.getAttribute('data-mode')).toBe('sepia');
+    expect(shell?.style.colorScheme).toBe('light');
+    expect(sepiaButton?.getAttribute('aria-pressed')).toBe('true');
+
     const lightButton = Array.from(target.querySelectorAll('#reader-appearance button')).find(
       (btn) => btn.textContent?.trim() === 'Light',
     ) as HTMLButtonElement | undefined;

@@ -752,6 +752,7 @@ export const ja: PartialMessages = {
   'reader.appearance.title': '読書外観',
   'reader.appearance.closeAriaLabel': '読書外観を閉じる',
   'reader.appearance.colorModeAriaLabel': '読書カラーモード',
+  'reader.appearance.modeSepia': 'セピア',
   'reader.appearance.screenDimming': '画面の減光',
   'reader.appearance.percent': '{value}%',
   'reader.appearance.resetDimming': 'リセット',
