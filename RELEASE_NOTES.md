@@ -2,7 +2,10 @@
 
 ## Unreleased
 
+- Refresh sepia reading mode after library integration
 - feat(reader): add sepia reading mode
+- feat(library): reopen the last book on launch if the app closed mid-book
+- feat(library): show reading list neighbors in Book actions
 - fix(library): validate restored shelf and catalog filters against the library
 
 ## 0.13.0
