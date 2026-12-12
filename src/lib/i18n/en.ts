@@ -439,6 +439,12 @@ export const en = {
   'bookActions.removeDownload': 'Remove download',
   'bookActions.showMoreSynopsis': 'Show full synopsis',
   'bookActions.showLessSynopsis': 'Show less synopsis',
+  'bookActions.readingListLabel': 'In reading list: {title}',
+  'bookActions.readingListPosition': '{position} of {total}',
+  'bookActions.readingListCurrentBook': '(this book, {position} of {total})',
+  'bookActions.readingListOpenBook': '{title}, {position} of {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}, {position} of {total}, completed',
+  'bookActions.showReadingList': 'Show this list in library',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'Mark “{title}” as read?',
@@ -517,6 +523,7 @@ export const en = {
   'settings.syncDescription':
     'Turnleaf always saves your latest position on this device. Auto-sync furthest read also lets a newer local position replace an older Kavita position when progress is uploaded.',
   'settings.autoSyncFurthest': 'Auto-sync furthest read',
+  'settings.reopenLastBook': 'Reopen the last book on launch',
   'settings.connectionTitle': 'Connection',
   'settings.connectionDescription':
     'Update the server address or replace the key used to access this library.',

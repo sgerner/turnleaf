@@ -7,6 +7,8 @@
 - feat(reader): add sepia reading mode
 - feat(reader): animate page turns and let pages follow a horizontal drag
 - feat(reader): open external book links in the browser after confirmation
+- feat(library): reopen the last book on launch if the app closed mid-book
+- feat(library): show reading list neighbors in Book actions
 - fix(library): validate restored shelf and catalog filters against the library
 
 ## 0.13.0

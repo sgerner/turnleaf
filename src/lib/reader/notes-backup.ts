@@ -74,6 +74,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'libraryDownloadedOnly',
   'libraryReadingStatus',
   'libraryHideCompleted',
+  'reopenLastBook',
 ] as const;
 
 export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
@@ -580,6 +581,8 @@ function normalizePortableAppPreference(
       return isReadingStatusFilter(value) ? value : DEFAULT_READING_STATUS_FILTER;
     case 'libraryHideCompleted':
       return normalizePortableBooleanString(value, true);
+    case 'reopenLastBook':
+      return normalizePortableBooleanString(value, true);
   }
 }
 
@@ -656,6 +659,11 @@ export function collectBackupPreferences(
     libraryHideCompleted: normalizePortableAppPreference(
       'libraryHideCompleted',
       readAppValue('libraryHideCompleted'),
+      resolvedShelf,
+    ),
+    reopenLastBook: normalizePortableAppPreference(
+      'reopenLastBook',
+      readAppValue('reopenLastBook'),
       resolvedShelf,
     ),
   };
