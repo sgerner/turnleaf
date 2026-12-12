@@ -121,6 +121,7 @@ interface PendingNavigationOperation {
   generation: number;
   origin: Exclude<ReaderLocationOrigin, 'restore'>;
   initialStart: ReaderLinkReturnTarget | null;
+  initialPage?: { pageIndex: number; pageCount: number } | null;
   targetCfi: string | null;
   dispatched: boolean;
   completed: boolean;
@@ -8369,9 +8370,17 @@ export class ReaderSession {
           this.pendingNavigations.length > 1 &&
           this.pendingNavigations[1]!.completed &&
           this.pendingNavigations[1]!.completedResizeRevision === this.resizeRevision;
+        const sameCfiPageTurn =
+          head !== null &&
+          sameResizeSinceCompletion &&
+          this.isSameCfiPageTurn(head, prevStart, location);
         isUserNavigation =
           head !== null &&
-          (cfiChanged || exactReturnTarget || coalescedFollowUp || coalescedOvershoot);
+          (cfiChanged ||
+            sameCfiPageTurn ||
+            exactReturnTarget ||
+            coalescedFollowUp ||
+            coalescedOvershoot);
         if (
           isUserNavigation ||
           (prevStart !== null &&
@@ -16965,6 +16974,27 @@ export class ReaderSession {
     return operationPromise;
   }
 
+  private isSameCfiPageTurn(
+    operation: PendingNavigationOperation,
+    previous: Location['start'] | null,
+    next: Location,
+  ): boolean {
+    if (
+      operation.origin !== 'page' ||
+      !operation.initialPage ||
+      previous?.cfi !== next.start.cfi ||
+      previous.index !== next.start.index
+    ) {
+      return false;
+    }
+    // epub.js may report the same CFI and displayed page across adjacent columns.
+    const page = this.locationPagePosition(next);
+    return (
+      page.pageCount === operation.initialPage.pageCount &&
+      page.pageIndex !== operation.initialPage.pageIndex
+    );
+  }
+
   private completeNavigationOperation(operation: PendingNavigationOperation): void {
     operation.dispatched = true;
     operation.completed = true;
@@ -16975,6 +17005,7 @@ export class ReaderSession {
       if (
         immediateLocation &&
         (immediateLocation.start.cfi !== baselineCfi ||
+          this.isSameCfiPageTurn(operation, this.current?.start ?? null, immediateLocation) ||
           (operation.origin === 'return' &&
             operation.targetCfi !== null &&
             immediateLocation.start.cfi === operation.targetCfi))
@@ -17153,6 +17184,7 @@ export class ReaderSession {
           const beforePosition = beforeLocation?.start
             ? this.locationPagePosition(beforeLocation)
             : null;
+          operation.initialPage = beforePosition;
           const attemptRevision = this.resizeRevision;
           const turn: NonNullable<ReaderSession['activeTurn']> = { abortedSection: null };
           this.activeTurn = turn;

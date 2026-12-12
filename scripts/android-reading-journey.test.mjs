@@ -208,9 +208,15 @@ describe('Android reading journey fixture', () => {
       progress: 58,
     };
     const positions = [firstPage, laterPage];
+    let reportedSamples = 0;
     const web = {
       evaluate: async (expression) => {
-        if (expression === chapterPosition(2)) return positions.shift() ?? laterPage;
+        if (expression === chapterPosition(2)) {
+          if (positions.length === 1) expect(reportedSamples).toBe(2);
+          return positions.shift() ?? laterPage;
+        }
+        if (expression === 'document.title') return 'Chapter 2 · page 1 · Turnleaf';
+        if (expression.includes('document.title !==')) return ++reportedSamples === 2;
         return true;
       },
     };
