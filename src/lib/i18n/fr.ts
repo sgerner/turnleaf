@@ -717,6 +717,7 @@ export const fr: PartialMessages = {
   'reader.highlight': 'Surligner',
   'reader.addNote': 'Ajouter une note',
   'reader.copyText': 'Copier le texte',
+  'reader.define': 'Définir',
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
@@ -768,6 +769,7 @@ export const fr: PartialMessages = {
   'reader.appearance.title': 'Apparence de lecture',
   'reader.appearance.closeAriaLabel': 'Fermer l’apparence de lecture',
   'reader.appearance.colorModeAriaLabel': 'Mode de couleur de lecture',
+  'reader.appearance.modeSepia': 'Sépia',
   'reader.appearance.screenDimming': 'Atténuation de l’écran',
   'reader.appearance.percent': '{value} %',
   'reader.appearance.resetDimming': 'Réinitialiser',
@@ -817,10 +819,56 @@ export const fr: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
   'reader.appearance.hyphenation': 'Césure',
   'reader.appearance.progressBar': 'Barre de progression',
+  'reader.appearance.pageAnimation': 'Animer les changements de page',
   'reader.appearance.readingShortcuts': 'Afficher les raccourcis de lecture',
+  'reader.appearance.showClock': 'Afficher l’heure dans les détails de lecture',
+  'reader.footer.chapterAriaLabel': '{chapter}. Touchez pour afficher l’heure.',
+  'reader.footer.clockAriaLabel': 'Heure : {time}. Touchez pour afficher le chapitre.',
   'reader.appearance.keepAwake': 'Garder l’écran allumé pendant la lecture',
   'reader.appearance.volumeButtons': 'Tourner les pages avec les boutons de volume',
   'reader.appearance.invertHardwareButtons': 'Inverser les boutons physiques de page',
+  'dictionary.title': 'Dictionnaire',
+  'dictionary.loading': 'Recherche…',
+  'dictionary.consentBody':
+    'La recherche en ligne envoie le mot sélectionné à {host}. Autorisez les recherches en ligne ou téléchargez un dictionnaire dans les réglages du texte pour chercher hors ligne.',
+  'dictionary.allowOnline': 'Autoriser la recherche en ligne',
+  'dictionary.notFound': 'Aucune définition trouvée.',
+  'dictionary.notFoundOffline':
+    'Aucune définition dans le dictionnaire téléchargé. Activez la recherche en ligne dans les réglages du texte pour chercher aussi en ligne.',
+  'dictionary.errorOffline':
+    'Connectez-vous à Internet pour le chercher ou téléchargez un dictionnaire dans les réglages du texte.',
+  'dictionary.errorFailed': 'Le dictionnaire est inaccessible. Réessayez plus tard.',
+  'dictionary.sourceOnline': 'En ligne : {attribution} ({license})',
+  'dictionary.sourceOffline': 'Hors ligne : {attribution} ({license})',
+  'dictionary.settings.title': 'Dictionnaire',
+  'dictionary.settings.onlineLookup': 'Chercher les mots en ligne',
+  'dictionary.settings.onlineNote':
+    'Désactivé tant que vous ne l’autorisez pas. Seul le mot recherché est envoyé à {host}, un service tiers.',
+  'dictionary.settings.attribution': 'Données : {attribution}. Licence : {license}.',
+  'dictionary.settings.offlineHeading': 'Dictionnaire hors ligne',
+  'dictionary.settings.notInstalled':
+    'Aucun dictionnaire téléchargé. Les recherches utilisent le dictionnaire en ligne.',
+  'dictionary.settings.installed':
+    '{name}, {count} entrées. Utilisé à la place de la recherche en ligne.',
+  'dictionary.settings.manifestUrl': 'Adresse de téléchargement du dictionnaire (URL du manifeste)',
+  'dictionary.settings.download': 'Télécharger le dictionnaire',
+  'dictionary.settings.importFile': 'Importer un fichier de dictionnaire',
+  'dictionary.settings.remove': 'Supprimer le dictionnaire',
+  'dictionary.settings.downloading': 'Téléchargement… {size}',
+  'dictionary.settings.importing': 'Importation… {count} entrées',
+  'dictionary.settings.installedMessage': 'Dictionnaire prêt : {count} entrées.',
+  'dictionary.settings.removedMessage': 'Dictionnaire supprimé.',
+  'dictionary.settings.unavailable':
+    'Les dictionnaires hors ligne ne sont pas disponibles sur cet appareil.',
+  'dictionary.settings.errorManifest':
+    'Cette adresse ne mène pas à un manifeste de dictionnaire Turnleaf.',
+  'dictionary.settings.errorFile': 'Ce fichier n’est pas un dictionnaire Turnleaf.',
+  'dictionary.settings.errorChecksum': 'Le téléchargement est endommagé. Réessayez.',
+  'dictionary.settings.errorTooLarge': 'Ce dictionnaire est trop volumineux.',
+  'dictionary.settings.errorNetwork':
+    'Impossible de télécharger le dictionnaire. Vérifiez l’adresse et la connexion.',
+  'dictionary.settings.errorUnsupported':
+    'Cet appareil ne peut pas décompresser les dictionnaires. Importez plutôt un fichier .jsonl non compressé.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Sommaire',
@@ -897,6 +945,9 @@ export const fr: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Supprimer le marque-page « {label} » de cet appareil ? Cette action est irréversible.',
   'reader.bookmarks.deleteConfirmAction': 'Supprimer le marque-page',
+  'reader.externalLink.title': 'Ouvrir le lien dans le navigateur ?',
+  'reader.externalLink.body': 'Ce lien quitte le livre et ouvre {host} dans votre navigateur web.',
+  'reader.externalLink.confirm': 'Ouvrir le lien',
   'reader.bookmarks.deleted': 'Marque-page « {label} » supprimé.',
   'reader.bookmarks.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',

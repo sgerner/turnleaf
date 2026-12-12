@@ -607,6 +607,7 @@ export const en = {
   'reader.highlight': 'Highlight',
   'reader.addNote': 'Add note',
   'reader.copyText': 'Copy text',
+  'reader.define': 'Define',
   'reader.liveLocation': '{section}, page {page} of {total}, {progress} complete.',
   'reader.keyboardHelp':
     'Use Left, Up, Page Up, or Shift+Space for the previous page. Use Right, Down, Page Down, or Space for the next page. Press Escape to close an open reader panel or clear selected text.',
@@ -657,6 +658,7 @@ export const en = {
   'reader.appearance.title': 'Reading appearance',
   'reader.appearance.closeAriaLabel': 'Close reading appearance',
   'reader.appearance.colorModeAriaLabel': 'Reading color mode',
+  'reader.appearance.modeSepia': 'Sepia',
   'reader.appearance.screenDimming': 'Screen dimming',
   'reader.appearance.percent': '{value}%',
   'reader.appearance.resetDimming': 'Reset',
@@ -705,10 +707,54 @@ export const en = {
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
+  'reader.appearance.pageAnimation': 'Animate page turns',
   'reader.appearance.readingShortcuts': 'Show reading shortcuts',
+  'reader.appearance.showClock': 'Show clock in reading details',
+  'reader.footer.chapterAriaLabel': '{chapter}. Tap to show the time.',
+  'reader.footer.clockAriaLabel': 'Time {time}. Tap to show the chapter.',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
   'reader.appearance.invertHardwareButtons': 'Invert hardware page buttons',
+  'dictionary.title': 'Dictionary',
+  'dictionary.loading': 'Looking up…',
+  'dictionary.consentBody':
+    'Online lookup sends the selected word to {host}. Allow online lookups, or download a dictionary in Text settings to look words up offline.',
+  'dictionary.allowOnline': 'Allow online lookups',
+  'dictionary.notFound': 'No definition found.',
+  'dictionary.notFoundOffline':
+    'No definition found in the downloaded dictionary. Turn on online lookups in Text settings to search online too.',
+  'dictionary.errorOffline':
+    'Connect to the internet to look this up, or download a dictionary in Text settings.',
+  'dictionary.errorFailed': 'The dictionary could not be reached. Try again later.',
+  'dictionary.sourceOnline': 'Online: {attribution} ({license})',
+  'dictionary.sourceOffline': 'Offline: {attribution} ({license})',
+  'dictionary.settings.title': 'Dictionary',
+  'dictionary.settings.onlineLookup': 'Look up words online',
+  'dictionary.settings.onlineNote':
+    'Off until you allow it. Only the word you look up is sent to {host}, a third-party service.',
+  'dictionary.settings.attribution': 'Data: {attribution}. Licence: {license}.',
+  'dictionary.settings.offlineHeading': 'Offline dictionary',
+  'dictionary.settings.notInstalled':
+    'No dictionary downloaded. Lookups use the online dictionary.',
+  'dictionary.settings.installed': '{name}, {count} entries. Used instead of online lookups.',
+  'dictionary.settings.manifestUrl': 'Dictionary download address (manifest URL)',
+  'dictionary.settings.download': 'Download dictionary',
+  'dictionary.settings.importFile': 'Import dictionary file',
+  'dictionary.settings.remove': 'Remove dictionary',
+  'dictionary.settings.downloading': 'Downloading… {size}',
+  'dictionary.settings.importing': 'Importing… {count} entries',
+  'dictionary.settings.installedMessage': 'Dictionary ready: {count} entries.',
+  'dictionary.settings.removedMessage': 'Dictionary removed.',
+  'dictionary.settings.unavailable': 'Offline dictionaries are not available on this device.',
+  'dictionary.settings.errorManifest':
+    'That address does not point to a Turnleaf dictionary manifest.',
+  'dictionary.settings.errorFile': 'That file is not a Turnleaf dictionary.',
+  'dictionary.settings.errorChecksum': 'The download was damaged. Try again.',
+  'dictionary.settings.errorTooLarge': 'That dictionary is too large.',
+  'dictionary.settings.errorNetwork':
+    'The dictionary could not be downloaded. Check the address and connection.',
+  'dictionary.settings.errorUnsupported':
+    'This device cannot unpack compressed dictionaries. Import an uncompressed .jsonl file instead.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Contents',
@@ -785,6 +831,9 @@ export const en = {
   'reader.bookmarks.deleteConfirmBody':
     'Delete bookmark “{label}” from this device? This cannot be undone.',
   'reader.bookmarks.deleteConfirmAction': 'Delete bookmark',
+  'reader.externalLink.title': 'Open link in browser?',
+  'reader.externalLink.body': 'This link leaves the book and opens {host} in your web browser.',
+  'reader.externalLink.confirm': 'Open link',
   'reader.bookmarks.deleted': 'Bookmark “{label}” deleted.',
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',

@@ -340,6 +340,40 @@ public class MainActivityTest {
     }
 
     @Test
+    public void readerChromeStatusBarRevealOnlyAppliesWhileReaderChromeIsEnabled() {
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.updateStatusBarVisible(true));
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.updateStatusBarVisible(true));
+        assertTrue(ReaderChromePlugin.snapshot().statusBarVisible);
+
+        // Leaving the reader always drops the reveal so the next reader starts immersive.
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+        ReaderChromePlugin.updateEnabled(true);
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+        ReaderChromePlugin.updateEnabled(false);
+    }
+
+    @Test
+    public void readerChromeInsetsSettleOnRequestedStatusBarVisibility() {
+        // Immersive reading: both bars hidden.
+        assertTrue(MainActivity.readerChromeInsetsSettled(true, false, true, false, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, false, true, true, false));
+        // Controls open: status bar shown, navigation bar still hidden.
+        assertTrue(MainActivity.readerChromeInsetsSettled(true, true, true, true, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, true, true, false, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, true, true, true, true));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, false, false, false, false));
+        // Outside the reader the status bar must be back.
+        assertTrue(MainActivity.readerChromeInsetsSettled(false, false, false, false, false));
+        assertTrue(MainActivity.readerChromeInsetsSettled(false, false, true, true, true));
+        assertFalse(MainActivity.readerChromeInsetsSettled(false, false, true, false, true));
+    }
+
+    @Test
     @SuppressLint({"NewApi", "InlinedApi"})
     public void displayCutoutModeUsesShortEdgesOnlyWhileReaderChromeIsEnabled() {
         assertEquals(

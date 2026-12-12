@@ -1,6 +1,10 @@
 import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/index.svelte';
 import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme } from '../themes/themes';
 import {
+  parseDictionarySettings,
+  serializeDictionarySettings,
+} from '../dictionary/dictionary-settings';
+import {
   defaultAppearance,
   parseAppearance,
   serializeAppearance,
@@ -74,6 +78,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'libraryDownloadedOnly',
   'libraryReadingStatus',
   'libraryHideCompleted',
+  'dictionarySettings',
 ] as const;
 
 export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
@@ -580,6 +585,11 @@ function normalizePortableAppPreference(
       return isReadingStatusFilter(value) ? value : DEFAULT_READING_STATUS_FILTER;
     case 'libraryHideCompleted':
       return normalizePortableBooleanString(value, true);
+    case 'dictionarySettings':
+      // Online-lookup consent and manifest URL only; the downloaded dictionary is never included.
+      return serializeDictionarySettings(
+        parseDictionarySettings(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
+      );
   }
 }
 
@@ -656,6 +666,11 @@ export function collectBackupPreferences(
     libraryHideCompleted: normalizePortableAppPreference(
       'libraryHideCompleted',
       readAppValue('libraryHideCompleted'),
+      resolvedShelf,
+    ),
+    dictionarySettings: normalizePortableAppPreference(
+      'dictionarySettings',
+      readAppValue('dictionarySettings'),
       resolvedShelf,
     ),
   };

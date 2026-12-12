@@ -68,6 +68,32 @@ describe('reader native features', () => {
     ]);
   });
 
+  it('reveals the status bar only while reader chrome is enabled and drops it on teardown', async () => {
+    const calls: string[] = [];
+    const nativeActions = actions({
+      setReaderChrome: async (enabled) => void calls.push(`chrome:${enabled}`),
+      setStatusBarVisible: async (visible) => void calls.push(`status:${visible}`),
+    });
+    const features = createReaderNativeFeatures(nativeActions);
+
+    // Controls opened before native chrome finished enabling apply right after it.
+    void features.setStatusBarVisible(true);
+    await features.enable(false);
+    await features.setStatusBarVisible(true);
+    await features.setStatusBarVisible(false);
+    await features.setStatusBarVisible(true);
+    await features.disable();
+    await features.setStatusBarVisible(false);
+
+    expect(calls).toEqual([
+      'chrome:true',
+      'status:true',
+      'status:false',
+      'status:true',
+      'chrome:false',
+    ]);
+  });
+
   it('syncs system bar style updates while reading and ignores updates after teardown', async () => {
     const nativeActions = actions();
     const features = createReaderNativeFeatures(nativeActions);

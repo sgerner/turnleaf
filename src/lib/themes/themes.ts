@@ -1,5 +1,5 @@
 import { Capacitor, SystemBars, type SystemBarsStyle } from '@capacitor/core';
-import { enqueueNativeWindowAction, hasActiveReaderWindow } from '../native/reader-native-features';
+import { enqueueNativeWindowAction, hasActiveReaderWindow } from '../native/native-window';
 import { cssColorToHex } from './color';
 
 export { cssColorToHex };

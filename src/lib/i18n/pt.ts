@@ -711,6 +711,7 @@ export const pt: PartialMessages = {
   'reader.highlight': 'Destacar',
   'reader.addNote': 'Adicionar nota',
   'reader.copyText': 'Copiar texto',
+  'reader.define': 'Definir',
   'reader.liveLocation': '{section}, página {page} de {total}, {progress} concluído.',
   'reader.keyboardHelp':
     'Use Seta esquerda, Seta para cima, Page Up ou Shift+Espaço para a página anterior. Use Seta direita, Seta para baixo, Page Down ou Espaço para a próxima página. Pressione Escape para fechar um painel ou limpar a seleção.',
@@ -762,6 +763,7 @@ export const pt: PartialMessages = {
   'reader.appearance.title': 'Aparência de leitura',
   'reader.appearance.closeAriaLabel': 'Fechar aparência de leitura',
   'reader.appearance.colorModeAriaLabel': 'Modo de cor de leitura',
+  'reader.appearance.modeSepia': 'Sépia',
   'reader.appearance.screenDimming': 'Escurecimento da tela',
   'reader.appearance.percent': '{value}%',
   'reader.appearance.resetDimming': 'Redefinir',
@@ -812,10 +814,55 @@ export const pt: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',
   'reader.appearance.progressBar': 'Barra de progresso',
+  'reader.appearance.pageAnimation': 'Animar a mudança de página',
   'reader.appearance.readingShortcuts': 'Mostrar atalhos de leitura',
+  'reader.appearance.showClock': 'Mostrar relógio nos detalhes de leitura',
+  'reader.footer.chapterAriaLabel': '{chapter}. Toque para mostrar a hora.',
+  'reader.footer.clockAriaLabel': 'Hora: {time}. Toque para mostrar o capítulo.',
   'reader.appearance.keepAwake': 'Manter a tela ligada durante a leitura',
   'reader.appearance.volumeButtons': 'Virar páginas com botões de volume',
   'reader.appearance.invertHardwareButtons': 'Inverter botões físicos de página',
+  'dictionary.title': 'Dicionário',
+  'dictionary.loading': 'A procurar…',
+  'dictionary.consentBody':
+    'A pesquisa online envia a palavra selecionada para {host}. Permita pesquisas online ou transfira um dicionário nas definições de texto para pesquisar offline.',
+  'dictionary.allowOnline': 'Permitir pesquisas online',
+  'dictionary.notFound': 'Nenhuma definição encontrada.',
+  'dictionary.notFoundOffline':
+    'Nenhuma definição no dicionário transferido. Ative as pesquisas online nas definições de texto para pesquisar também online.',
+  'dictionary.errorOffline':
+    'Ligue-se à internet para pesquisar ou transfira um dicionário nas definições de texto.',
+  'dictionary.errorFailed': 'Não foi possível aceder ao dicionário. Tente mais tarde.',
+  'dictionary.sourceOnline': 'Online: {attribution} ({license})',
+  'dictionary.sourceOffline': 'Offline: {attribution} ({license})',
+  'dictionary.settings.title': 'Dicionário',
+  'dictionary.settings.onlineLookup': 'Pesquisar palavras online',
+  'dictionary.settings.onlineNote':
+    'Desativado até o permitir. Apenas a palavra pesquisada é enviada para {host}, um serviço de terceiros.',
+  'dictionary.settings.attribution': 'Dados: {attribution}. Licença: {license}.',
+  'dictionary.settings.offlineHeading': 'Dicionário offline',
+  'dictionary.settings.notInstalled':
+    'Nenhum dicionário transferido. As pesquisas usam o dicionário online.',
+  'dictionary.settings.installed': '{name}, {count} entradas. Usado em vez das pesquisas online.',
+  'dictionary.settings.manifestUrl': 'Endereço de transferência do dicionário (URL do manifesto)',
+  'dictionary.settings.download': 'Transferir dicionário',
+  'dictionary.settings.importFile': 'Importar ficheiro de dicionário',
+  'dictionary.settings.remove': 'Remover dicionário',
+  'dictionary.settings.downloading': 'A transferir… {size}',
+  'dictionary.settings.importing': 'A importar… {count} entradas',
+  'dictionary.settings.installedMessage': 'Dicionário pronto: {count} entradas.',
+  'dictionary.settings.removedMessage': 'Dicionário removido.',
+  'dictionary.settings.unavailable':
+    'Os dicionários offline não estão disponíveis neste dispositivo.',
+  'dictionary.settings.errorManifest':
+    'Esse endereço não aponta para um manifesto de dicionário do Turnleaf.',
+  'dictionary.settings.errorFile': 'Esse ficheiro não é um dicionário do Turnleaf.',
+  'dictionary.settings.errorChecksum': 'A transferência está danificada. Tente novamente.',
+  'dictionary.settings.errorTooLarge': 'Esse dicionário é demasiado grande.',
+  'dictionary.settings.errorNetwork':
+    'Não foi possível transferir o dicionário. Verifique o endereço e a ligação.',
+  'dictionary.settings.errorUnsupported':
+    'Este dispositivo não consegue descompactar dicionários. Importe um ficheiro .jsonl não comprimido.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Sumário',
@@ -892,6 +939,9 @@ export const pt: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Excluir o marcador “{label}” deste dispositivo? Esta ação não pode ser desfeita.',
   'reader.bookmarks.deleteConfirmAction': 'Excluir marcador',
+  'reader.externalLink.title': 'Abrir link no navegador?',
+  'reader.externalLink.body': 'Este link sai do livro e abre {host} no seu navegador.',
+  'reader.externalLink.confirm': 'Abrir link',
   'reader.bookmarks.deleted': 'Marcador “{label}” excluído.',
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',

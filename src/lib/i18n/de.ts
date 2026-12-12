@@ -724,6 +724,7 @@ export const de: PartialMessages = {
   'reader.highlight': 'Markieren',
   'reader.addNote': 'Notiz hinzufügen',
   'reader.copyText': 'Text kopieren',
+  'reader.define': 'Nachschlagen',
   'reader.liveLocation': '{section}, Seite {page} von {total}, {progress} abgeschlossen.',
   'reader.keyboardHelp':
     'Links, Oben, Bild auf oder Umschalt+Leertaste für die vorherige Seite. Rechts, Unten, Bild ab oder Leertaste für die nächste Seite. Escape schließt ein offenes Panel oder hebt die Textauswahl auf.',
@@ -775,6 +776,7 @@ export const de: PartialMessages = {
   'reader.appearance.title': 'Leseansicht',
   'reader.appearance.closeAriaLabel': 'Leseansicht schließen',
   'reader.appearance.colorModeAriaLabel': 'Lesefarbmodus',
+  'reader.appearance.modeSepia': 'Sepia',
   'reader.appearance.screenDimming': 'Bildschirmabdunklung',
   'reader.appearance.percent': '{value} %',
   'reader.appearance.resetDimming': 'Zurücksetzen',
@@ -824,10 +826,55 @@ export const de: PartialMessages = {
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',
+  'reader.appearance.pageAnimation': 'Seitenwechsel animieren',
   'reader.appearance.readingShortcuts': 'Lese-Kurzbefehle anzeigen',
+  'reader.appearance.showClock': 'Uhrzeit in den Lesedetails anzeigen',
+  'reader.footer.chapterAriaLabel': '{chapter}. Tippen, um die Uhrzeit anzuzeigen.',
+  'reader.footer.clockAriaLabel': 'Uhrzeit {time}. Tippen, um das Kapitel anzuzeigen.',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',
   'reader.appearance.invertHardwareButtons': 'Hardware-Blättertasten umkehren',
+  'dictionary.title': 'Wörterbuch',
+  'dictionary.loading': 'Wird nachgeschlagen…',
+  'dictionary.consentBody':
+    'Die Online-Suche sendet das ausgewählte Wort an {host}. Erlaube Online-Suchen oder lade in den Texteinstellungen ein Wörterbuch für die Offline-Suche herunter.',
+  'dictionary.allowOnline': 'Online-Suche erlauben',
+  'dictionary.notFound': 'Keine Definition gefunden.',
+  'dictionary.notFoundOffline':
+    'Im heruntergeladenen Wörterbuch wurde keine Definition gefunden. Aktiviere die Online-Suche in den Texteinstellungen, um auch online zu suchen.',
+  'dictionary.errorOffline':
+    'Stelle eine Internetverbindung her oder lade in den Texteinstellungen ein Wörterbuch herunter.',
+  'dictionary.errorFailed': 'Das Wörterbuch ist nicht erreichbar. Versuche es später erneut.',
+  'dictionary.sourceOnline': 'Online: {attribution} ({license})',
+  'dictionary.sourceOffline': 'Offline: {attribution} ({license})',
+  'dictionary.settings.title': 'Wörterbuch',
+  'dictionary.settings.onlineLookup': 'Wörter online nachschlagen',
+  'dictionary.settings.onlineNote':
+    'Aus, bis du es erlaubst. Nur das nachgeschlagene Wort wird an {host} gesendet, einen Drittanbieterdienst.',
+  'dictionary.settings.attribution': 'Daten: {attribution}. Lizenz: {license}.',
+  'dictionary.settings.offlineHeading': 'Offline-Wörterbuch',
+  'dictionary.settings.notInstalled':
+    'Kein Wörterbuch heruntergeladen. Nachschlagen nutzt das Online-Wörterbuch.',
+  'dictionary.settings.installed':
+    '{name}, {count} Einträge. Wird statt der Online-Suche verwendet.',
+  'dictionary.settings.manifestUrl': 'Download-Adresse des Wörterbuchs (Manifest-URL)',
+  'dictionary.settings.download': 'Wörterbuch herunterladen',
+  'dictionary.settings.importFile': 'Wörterbuchdatei importieren',
+  'dictionary.settings.remove': 'Wörterbuch entfernen',
+  'dictionary.settings.downloading': 'Wird heruntergeladen… {size}',
+  'dictionary.settings.importing': 'Wird importiert… {count} Einträge',
+  'dictionary.settings.installedMessage': 'Wörterbuch bereit: {count} Einträge.',
+  'dictionary.settings.removedMessage': 'Wörterbuch entfernt.',
+  'dictionary.settings.unavailable': 'Offline-Wörterbücher sind auf diesem Gerät nicht verfügbar.',
+  'dictionary.settings.errorManifest':
+    'Diese Adresse verweist nicht auf ein Turnleaf-Wörterbuchmanifest.',
+  'dictionary.settings.errorFile': 'Diese Datei ist kein Turnleaf-Wörterbuch.',
+  'dictionary.settings.errorChecksum': 'Der Download ist beschädigt. Versuche es erneut.',
+  'dictionary.settings.errorTooLarge': 'Dieses Wörterbuch ist zu groß.',
+  'dictionary.settings.errorNetwork':
+    'Das Wörterbuch konnte nicht heruntergeladen werden. Prüfe Adresse und Verbindung.',
+  'dictionary.settings.errorUnsupported':
+    'Dieses Gerät kann komprimierte Wörterbücher nicht entpacken. Importiere stattdessen eine unkomprimierte .jsonl-Datei.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Inhalt',
@@ -904,6 +951,10 @@ export const de: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Lesezeichen „{label}“ von diesem Gerät löschen? Dies kann nicht rückgängig gemacht werden.',
   'reader.bookmarks.deleteConfirmAction': 'Lesezeichen löschen',
+  'reader.externalLink.title': 'Link im Browser öffnen?',
+  'reader.externalLink.body':
+    'Dieser Link verlässt das Buch und öffnet {host} in Ihrem Webbrowser.',
+  'reader.externalLink.confirm': 'Link öffnen',
   'reader.bookmarks.deleted': 'Lesezeichen „{label}“ gelöscht.',
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',
