@@ -671,6 +671,356 @@ describe('Android Capacitor Gradle manifest validation', () => {
     );
   });
 
+  it('rejects ignoreWarnings, isIgnoreWarnings, and unauthorized or non-literal informational lint rules', () => {
+    const state = readAndroidManifestState(projectRoot);
+    expect(state.lintBaselineXmlExists).toBe(true);
+    expect(state.androidLintXmlExists).toBe(false);
+    expect(state.androidAppLintXmlExists).toBe(false);
+    expect(parseAndroidLintInfo(state.appBuildGradleContent)).toMatchObject({
+      ignoreWarnings: null,
+      ignoreWarningsEnabled: false,
+      ignoreWarningsNonLiteral: false,
+      informationalRules: [
+        'AndroidGradlePluginVersion',
+        'GradleDependency',
+        'NewerVersionAvailable',
+      ],
+      hasNonLiteralInformational: false,
+      hasLintConfigDirective: false,
+      baselineValues: ["file('lint-baseline.xml')"],
+    });
+
+    // 1. ignoreWarnings and isIgnoreWarnings (block and dotted, true and non-literal)
+    const explicitFalseIgnoreWarnings = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        'checkTestSources = true',
+        'checkTestSources = true\n        ignoreWarnings = false',
+      ),
+    });
+    expect(explicitFalseIgnoreWarnings.ok).toBe(true);
+
+    for (const snippet of [
+      'ignoreWarnings = true',
+      'ignoreWarnings true',
+      'isIgnoreWarnings = true',
+      'ignoreWarnings = someFlag',
+      'isIgnoreWarnings = someFlag',
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${snippet}`,
+        ),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        'android/app/build.gradle must not enable lint ignoreWarnings (or assign a non-literal value).',
+      ]);
+    }
+
+    for (const dottedSnippet of [
+      'android.lint.ignoreWarnings = true',
+      'android.lint.isIgnoreWarnings = true',
+      'android.lint.ignoreWarnings = someFlag',
+      'lint.isIgnoreWarnings = someFlag',
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: `${state.appBuildGradleContent}\n${dottedSnippet}\n`,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        'android/app/build.gradle must not enable lint ignoreWarnings (or assign a non-literal value).',
+      ]);
+    }
+
+    // 2. informational allowlist and non-literal expressions (block and dotted)
+    for (const extraInformational of [
+      "informational += ['NewApi']",
+      "informational.add('NewApi')",
+      "informational 'NewApi'",
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${extraInformational}`,
+        ),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        'android/app/build.gradle lint informational must only allow [AndroidGradlePluginVersion, GradleDependency, NewerVersionAvailable] (found NewApi).',
+      ]);
+    }
+
+    for (const dottedInformational of [
+      "android.lint.informational += ['AuthLeak']",
+      "lint.informational.add('AuthLeak')",
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: `${state.appBuildGradleContent}\n${dottedInformational}\n`,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        'android/app/build.gradle lint informational must only allow [AndroidGradlePluginVersion, GradleDependency, NewerVersionAvailable] (found AuthLeak).',
+      ]);
+    }
+
+    for (const nonLiteralInformational of [
+      'informational += extraRules',
+      "informational = ['GradleDependency', extraRule]",
+      'informational += ["${dynamicRule}"]',
+      'informational.add(extraRule)',
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${nonLiteralInformational}`,
+        ),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toContain(
+        'android/app/build.gradle must only configure literal rule IDs in lint informational.',
+      );
+    }
+
+    const dottedNonLiteralInformational = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: `${state.appBuildGradleContent}\nandroid.lint.informational = extraRules\n`,
+    });
+    expect(dottedNonLiteralInformational.ok).toBe(false);
+    expect(dottedNonLiteralInformational.errors).toContain(
+      'android/app/build.gradle must only configure literal rule IDs in lint informational.',
+    );
+  });
+
+  it('rejects lintConfig directives and redirected lint baseline assignments in android/app/build.gradle', () => {
+    const state = readAndroidManifestState(projectRoot);
+
+    for (const lintConfigSnippet of [
+      "lintConfig = file('custom-lint.xml')",
+      "lintConfig file('custom-lint.xml')",
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          'checkTestSources = true',
+          `checkTestSources = true\n        ${lintConfigSnippet}`,
+        ),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        'android/app/build.gradle must not configure lintConfig in android.lint.',
+      ]);
+    }
+
+    const dottedLintConfig = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: `${state.appBuildGradleContent}\nandroid.lint.lintConfig = file('custom-lint.xml')\n`,
+    });
+    expect(dottedLintConfig.ok).toBe(false);
+    expect(dottedLintConfig.errors).toEqual([
+      'android/app/build.gradle must not configure lintConfig in android.lint.',
+    ]);
+
+    const doubleQuotedBaseline = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: state.appBuildGradleContent.replace(
+        "baseline = file('lint-baseline.xml')",
+        'baseline = file("lint-baseline.xml")',
+      ),
+    });
+    expect(doubleQuotedBaseline.ok).toBe(true);
+
+    for (const badBaseline of [
+      "file('other-baseline.xml')",
+      "file('../lint-baseline.xml')",
+      "rootProject.file('lint-baseline.xml')",
+      'customBaselineFile',
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        appBuildGradleContent: state.appBuildGradleContent.replace(
+          "baseline = file('lint-baseline.xml')",
+          `baseline = ${badBaseline}`,
+        ),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        `android/app/build.gradle lint baseline must only point to file('lint-baseline.xml') (found ${badBaseline}).`,
+      ]);
+    }
+
+    const dottedBadBaseline = validateAndroidManifests({
+      ...state,
+      appBuildGradleContent: `${state.appBuildGradleContent}\nandroid.lint.baseline = file('other-baseline.xml')\n`,
+    });
+    expect(dottedBadBaseline.ok).toBe(false);
+    expect(dottedBadBaseline.errors).toEqual([
+      "android/app/build.gradle lint baseline must only point to file('lint-baseline.xml') (found file('other-baseline.xml')).",
+    ]);
+  });
+
+  it('rejects malformed or out-of-scope lint-baseline.xml entries and auto-discovered lint.xml files', () => {
+    const state = readAndroidManifestState(projectRoot);
+
+    const malformedBaseline = validateAndroidManifests({
+      ...state,
+      lintBaselineXmlContent: '<issues><issue id="IconLauncherShape"></issues>',
+    });
+    expect(malformedBaseline.ok).toBe(false);
+    expect(malformedBaseline.errors.join('\n')).toContain('contains malformed XML');
+
+    const wrongRootBaseline = validateAndroidManifests({
+      ...state,
+      lintBaselineXmlContent: '<?xml version="1.0" encoding="UTF-8"?><baseline />',
+    });
+    expect(wrongRootBaseline.ok).toBe(false);
+    expect(wrongRootBaseline.errors).toEqual([
+      'android/app/lint-baseline.xml root XML element must be <issues>, found <baseline>.',
+    ]);
+
+    const unauthorizedBaselineRule = validateAndroidManifests({
+      ...state,
+      lintBaselineXmlContent: `<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6">
+  <issue id="AuthLeak" message="Hardcoded credentials">
+    <location file="src/main/res/mipmap-hdpi/ic_launcher_round.png"/>
+  </issue>
+</issues>`,
+    });
+    expect(unauthorizedBaselineRule.ok).toBe(false);
+    expect(unauthorizedBaselineRule.errors).toEqual([
+      'android/app/lint-baseline.xml <issue> id "AuthLeak" is not allowlisted (only IconLauncherShape, MonochromeLauncherIcon, IconDuplicates are permitted).',
+    ]);
+
+    for (const disallowedPath of [
+      'src/test/java/app/turnleaf/reader/ExampleUnitTest.java',
+      'src/main/java/app/turnleaf/reader/MainActivity.java',
+      'src/main/res/xml/network_security_config.xml',
+      'src/main/res/mipmap-hdpi/../../../java/MainActivity.java',
+    ]) {
+      const result = validateAndroidManifests({
+        ...state,
+        lintBaselineXmlContent: `<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6">
+  <issue id="IconLauncherShape" message="Disallowed path">
+    <location file="${disallowedPath}"/>
+  </issue>
+</issues>`,
+      });
+      expect(result.ok).toBe(false);
+      expect(result.errors).toEqual([
+        `android/app/lint-baseline.xml <issue id="IconLauncherShape"> <location> file "${disallowedPath}" must point to a src/main/res/mipmap-* asset.`,
+      ]);
+    }
+
+    const missingLocationBaseline = validateAndroidManifests({
+      ...state,
+      lintBaselineXmlContent: `<?xml version="1.0" encoding="UTF-8"?>
+<issues format="6">
+  <issue id="IconLauncherShape" message="Missing location" />
+</issues>`,
+    });
+    expect(missingLocationBaseline.ok).toBe(false);
+    expect(missingLocationBaseline.errors).toEqual([
+      'android/app/lint-baseline.xml <issue id="IconLauncherShape"> must declare at least one <location> element.',
+    ]);
+
+    const rootLintXml = validateAndroidManifests({
+      ...state,
+      androidLintXmlExists: true,
+    });
+    expect(rootLintXml.ok).toBe(false);
+    expect(rootLintXml.errors).toEqual([
+      'android/lint.xml must not exist; Android Lint configuration is enforced strictly in android/app/build.gradle.',
+    ]);
+
+    const appLintXml = validateAndroidManifests({
+      ...state,
+      androidAppLintXmlExists: true,
+    });
+    expect(appLintXml.ok).toBe(false);
+    expect(appLintXml.errors).toEqual([
+      'android/app/lint.xml must not exist; Android Lint configuration is enforced strictly in android/app/build.gradle.',
+    ]);
+
+    const tempRoot = mkdtempSync(join(tmpdir(), 'turnleaf-cap-lint-xml-'));
+    try {
+      symlinkSync(join(projectRoot, 'node_modules'), join(tempRoot, 'node_modules'), 'dir');
+      symlinkSync(join(projectRoot, '.nvmrc'), join(tempRoot, '.nvmrc'));
+      symlinkSync(join(projectRoot, 'package.json'), join(tempRoot, 'package.json'));
+      symlinkSync(join(projectRoot, 'package-lock.json'), join(tempRoot, 'package-lock.json'));
+      symlinkSync(join(projectRoot, 'capacitor.config.ts'), join(tempRoot, 'capacitor.config.ts'));
+      symlinkSync(join(projectRoot, 'ios'), join(tempRoot, 'ios'), 'dir');
+      symlinkSync(join(projectRoot, 'src'), join(tempRoot, 'src'), 'dir');
+
+      const resXmlDir = join(tempRoot, 'android', 'app', 'src', 'main', 'res', 'xml');
+      mkdirSync(resXmlDir, { recursive: true });
+      writeFileSync(join(tempRoot, 'android', 'app', 'build.gradle'), state.appBuildGradleContent);
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'capacitor.build.gradle'),
+        state.capacitorBuildGradleContent,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'capacitor.settings.gradle'),
+        state.capacitorSettingsGradleContent,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+        state.androidManifestContent,
+      );
+      writeFileSync(join(resXmlDir, 'backup_rules.xml'), state.backupRulesXmlContent);
+      writeFileSync(
+        join(resXmlDir, 'data_extraction_rules.xml'),
+        state.dataExtractionRulesXmlContent,
+      );
+      writeFileSync(join(resXmlDir, 'file_paths.xml'), state.filePathsXmlContent);
+      writeFileSync(join(resXmlDir, 'locales_config.xml'), state.localesConfigXmlContent);
+      writeFileSync(
+        join(resXmlDir, 'network_security_config.xml'),
+        state.networkSecurityConfigXmlContent,
+      );
+      writeFileSync(
+        join(tempRoot, 'android', 'app', 'lint-baseline.xml'),
+        state.lintBaselineXmlContent,
+      );
+
+      const runTempCli = () => {
+        const errors = [];
+        const status = runCli(['--root', tempRoot], {
+          log: () => {},
+          errorLog: (msg) => errors.push(msg),
+        });
+        return { status, errorOutput: errors.join('\n') };
+      };
+
+      expect(runTempCli().status).toBe(0);
+
+      const rootLintXmlPath = join(tempRoot, 'android', 'lint.xml');
+      writeFileSync(rootLintXmlPath, '<lint />');
+      const rootResult = runTempCli();
+      expect(rootResult.status).toBe(1);
+      expect(rootResult.errorOutput).toContain('android/lint.xml must not exist');
+      rmSync(rootLintXmlPath);
+
+      const appLintXmlPath = join(tempRoot, 'android', 'app', 'lint.xml');
+      writeFileSync(appLintXmlPath, '<lint />');
+      const appResult = runTempCli();
+      expect(appResult.status).toBe(1);
+      expect(appResult.errorOutput).toContain('android/app/lint.xml must not exist');
+      rmSync(appLintXmlPath);
+
+      expect(runTempCli().status).toBe(0);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
   it('enforces AndroidManifest.xml, backup/extraction rules, FileProvider paths, network security, and locales_config.xml parity', () => {
     const state = readAndroidManifestState(projectRoot);
     expect(state.expectedLocales).toEqual([

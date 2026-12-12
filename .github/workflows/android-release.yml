@@ -199,6 +199,7 @@ jobs:
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && github.event_name == 'workflow_dispatch'
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
+          TURNLEAF_SKIP_ANDROID_SYNC: 'true'
         run: npm run android:lint
 
       - name: Enable emulator hardware acceleration
@@ -326,6 +327,7 @@ jobs:
         if: steps.confirm_current_master.outputs.is_current == 'true' && steps.release_preflight.outputs.already_released != 'true' && steps.release_check.outputs.should_release == 'true' && steps.confirm_current_before_signing.outputs.is_current == 'true'
         env:
           TURNLEAF_REUSE_WEB_BUILD: 'true'
+          TURNLEAF_SKIP_ANDROID_SYNC: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
           TURNLEAF_STORE_FILE: ${{ runner.temp }}/turnleaf-release.jks
           TURNLEAF_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           TURNLEAF_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
