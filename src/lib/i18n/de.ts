@@ -824,6 +824,7 @@ export const de: PartialMessages = {
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',
   'reader.appearance.hyphenation': 'Silbentrennung',
   'reader.appearance.progressBar': 'Fortschrittsbalken',
+  'reader.appearance.pageAnimation': 'Seitenwechsel animieren',
   'reader.appearance.readingShortcuts': 'Lese-Kurzbefehle anzeigen',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
   'reader.appearance.volumeButtons': 'Mit Lautstärketasten blättern',
@@ -904,6 +905,10 @@ export const de: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Lesezeichen „{label}“ von diesem Gerät löschen? Dies kann nicht rückgängig gemacht werden.',
   'reader.bookmarks.deleteConfirmAction': 'Lesezeichen löschen',
+  'reader.externalLink.title': 'Link im Browser öffnen?',
+  'reader.externalLink.body':
+    'Dieser Link verlässt das Buch und öffnet {host} in Ihrem Webbrowser.',
+  'reader.externalLink.confirm': 'Link öffnen',
   'reader.bookmarks.deleted': 'Lesezeichen „{label}“ gelöscht.',
   'reader.bookmarks.limitReached':
     'Du kannst bis zu {max} Lesezeichen pro Buch speichern. Lösche eines, um ein weiteres hinzuzufügen.',

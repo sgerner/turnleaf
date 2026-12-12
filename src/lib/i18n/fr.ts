@@ -817,6 +817,7 @@ export const fr: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
   'reader.appearance.hyphenation': 'Césure',
   'reader.appearance.progressBar': 'Barre de progression',
+  'reader.appearance.pageAnimation': 'Animer les changements de page',
   'reader.appearance.readingShortcuts': 'Afficher les raccourcis de lecture',
   'reader.appearance.keepAwake': 'Garder l’écran allumé pendant la lecture',
   'reader.appearance.volumeButtons': 'Tourner les pages avec les boutons de volume',
@@ -897,6 +898,9 @@ export const fr: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Supprimer le marque-page « {label} » de cet appareil ? Cette action est irréversible.',
   'reader.bookmarks.deleteConfirmAction': 'Supprimer le marque-page',
+  'reader.externalLink.title': 'Ouvrir le lien dans le navigateur ?',
+  'reader.externalLink.body': 'Ce lien quitte le livre et ouvre {host} dans votre navigateur web.',
+  'reader.externalLink.confirm': 'Ouvrir le lien',
   'reader.bookmarks.deleted': 'Marque-page « {label} » supprimé.',
   'reader.bookmarks.limitReached':
     'Vous pouvez enregistrer jusqu’à {max} marque-pages par livre. Supprimez-en un pour en ajouter un autre.',

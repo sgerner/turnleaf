@@ -705,6 +705,7 @@ export const en = {
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',
   'reader.appearance.progressBar': 'Progress bar',
+  'reader.appearance.pageAnimation': 'Animate page turns',
   'reader.appearance.readingShortcuts': 'Show reading shortcuts',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
   'reader.appearance.volumeButtons': 'Turn pages with volume buttons',
@@ -785,6 +786,9 @@ export const en = {
   'reader.bookmarks.deleteConfirmBody':
     'Delete bookmark “{label}” from this device? This cannot be undone.',
   'reader.bookmarks.deleteConfirmAction': 'Delete bookmark',
+  'reader.externalLink.title': 'Open link in browser?',
+  'reader.externalLink.body': 'This link leaves the book and opens {host} in your web browser.',
+  'reader.externalLink.confirm': 'Open link',
   'reader.bookmarks.deleted': 'Bookmark “{label}” deleted.',
   'reader.bookmarks.limitReached':
     'You can save up to {max} bookmarks per book. Delete a bookmark to add another.',

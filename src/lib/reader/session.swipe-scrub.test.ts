@@ -288,9 +288,11 @@ vi.mock('epubjs', () => ({ default: vi.fn(() => state.book) }));
 
 import {
   ReaderSession,
+  resolveReaderDragAction,
   resolveSectionPageIndex,
   resolveSpinePercentageTarget,
   type ReaderLocation,
+  type ReaderSwipeDrag,
 } from './session';
 
 function makeContents(collapsed = true): Contents {
@@ -384,6 +386,135 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
       [240, 292],
     ]);
     expect(onTap).toHaveBeenCalledExactlyOnceWith('previous');
+    session.destroy();
+  });
+
+  it('resolves drag releases from flicks or from distance past 30% of the page width', () => {
+    expect(resolveReaderDragAction(-40, 2, 120, 360)).toBe('next');
+    expect(resolveReaderDragAction(-60, 4, 900, 360)).toBeNull();
+    expect(resolveReaderDragAction(-130, 4, 900, 360)).toBe('next');
+    expect(resolveReaderDragAction(130, 4, 900, 360)).toBe('previous');
+    expect(resolveReaderDragAction(130, 4, 900, 360, 'rtl')).toBe('next');
+    expect(resolveReaderDragAction(-130, 120, 900, 360)).toBeNull();
+    expect(resolveReaderDragAction(-130, 4, 900, 0)).toBeNull();
+  });
+
+  it('streams horizontal page drags to a drag handler that can own or defer the page turn', async () => {
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 640));
+    Object.defineProperty(viewport, 'clientWidth', { configurable: true, value: 360 });
+    const onTap = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), onTap);
+    const drags: ReaderSwipeDrag[] = [];
+    let ownsTurn = true;
+    session.setSwipeDragHandler((drag) => {
+      drags.push(drag);
+      return ownsTurn;
+    });
+    const contents = makeContents(true);
+    const paragraph = document.createElement('p');
+
+    // Movement inside the slop does not start a drag; a committed flick is owned by the handler.
+    touchGesture(paragraph, contents, 1, [
+      [280, 300],
+      [274, 301],
+      [200, 302],
+      [100, 303],
+    ]);
+    expect(drags).toEqual([
+      { phase: 'move', deltaX: -80 },
+      { phase: 'move', deltaX: -180 },
+      { phase: 'end', deltaX: -180, action: 'next' },
+    ]);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // When the handler declines, the session turns the page itself.
+    drags.length = 0;
+    ownsTurn = false;
+    touchGesture(paragraph, contents, 2, [
+      [80, 300],
+      [240, 296],
+    ]);
+    expect(drags.at(-1)).toEqual({ phase: 'end', deltaX: 160, action: 'previous' });
+    expect(onTap).toHaveBeenCalledExactlyOnceWith('previous');
+    onTap.mockClear();
+
+    // A short slow drag snaps back without turning.
+    drags.length = 0;
+    state.emit(
+      'touchstart',
+      {
+        target: paragraph,
+        timeStamp: 10,
+        touches: [{ identifier: 3, clientX: 200, clientY: 300 }],
+      },
+      contents,
+    );
+    state.emit(
+      'touchmove',
+      {
+        target: paragraph,
+        timeStamp: 500,
+        touches: [{ identifier: 3, clientX: 150, clientY: 300 }],
+      },
+      contents,
+    );
+    state.emit(
+      'touchend',
+      {
+        target: paragraph,
+        timeStamp: 1200,
+        touches: [],
+        changedTouches: [{ identifier: 3, clientX: 150, clientY: 300 }],
+      },
+      contents,
+    );
+    expect(drags).toEqual([
+      { phase: 'move', deltaX: -50 },
+      { phase: 'end', deltaX: -50, action: null },
+    ]);
+    expect(onTap).not.toHaveBeenCalled();
+
+    // Vertical drift never starts a drag, and a second finger cancels an active one.
+    drags.length = 0;
+    touchGesture(paragraph, contents, 4, [
+      [200, 100],
+      [205, 300],
+    ]);
+    expect(drags).toEqual([]);
+    state.emit(
+      'touchstart',
+      {
+        target: paragraph,
+        timeStamp: 10,
+        touches: [{ identifier: 5, clientX: 200, clientY: 300 }],
+      },
+      contents,
+    );
+    state.emit(
+      'touchmove',
+      {
+        target: paragraph,
+        timeStamp: 50,
+        touches: [{ identifier: 5, clientX: 140, clientY: 300 }],
+      },
+      contents,
+    );
+    state.emit(
+      'touchmove',
+      {
+        target: paragraph,
+        timeStamp: 60,
+        touches: [
+          { identifier: 5, clientX: 130, clientY: 300 },
+          { identifier: 6, clientX: 20, clientY: 300 },
+        ],
+      },
+      contents,
+    );
+    expect(drags).toEqual([{ phase: 'move', deltaX: -60 }, { phase: 'cancel' }]);
+
     session.destroy();
   });
 

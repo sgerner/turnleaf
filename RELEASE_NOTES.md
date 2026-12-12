@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat(reader): animate page turns and let pages follow a horizontal drag
+- feat(reader): open external book links in the browser after confirmation
+
 ## 0.13.0
 
 - ci: split web checks from parallel platform jobs

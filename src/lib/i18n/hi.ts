@@ -767,6 +767,7 @@ export const hi: PartialMessages = {
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
   'reader.appearance.progressBar': 'प्रगति पट्टी',
+  'reader.appearance.pageAnimation': 'पृष्ठ पलटने को एनिमेट करें',
   'reader.appearance.readingShortcuts': 'पठन शॉर्टकट दिखाएं',
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',
   'reader.appearance.volumeButtons': 'वॉल्यूम बटन से पृष्ठ पलटें',
@@ -845,6 +846,9 @@ export const hi: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'क्या इस डिवाइस से बुकमार्क “{label}” हटाएं? इसे पूर्ववत नहीं किया जा सकता।',
   'reader.bookmarks.deleteConfirmAction': 'बुकमार्क हटाएं',
+  'reader.externalLink.title': 'लिंक ब्राउज़र में खोलें?',
+  'reader.externalLink.body': 'यह लिंक पुस्तक से बाहर जाता है और आपके वेब ब्राउज़र में {host} खोलता है।',
+  'reader.externalLink.confirm': 'लिंक खोलें',
   'reader.bookmarks.deleted': 'बुकमार्क “{label}” हटाया गया।',
   'reader.bookmarks.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} बुकमार्क सहेज सकते हैं। नया जोड़ने के लिए कोई बुकमार्क हटाएं।',

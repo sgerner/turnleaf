@@ -40,8 +40,10 @@
     type UiMode,
   } from '../themes/themes';
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
+  import { PageTurnAnimator, pageExitSign, type PageTurn } from '../reader/page-turn-animation';
   import {
     ReaderSession,
+    parseExternalLinkUrl,
     resolveReaderHardwareAction,
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
@@ -57,6 +59,7 @@
     type ReaderSearchProgress,
     type ReaderSearchStepOutcome,
     type ReaderSelection,
+    type ReaderSwipeDrag,
     type ReaderTapZone,
     type TocItem,
   } from '../reader/session';
@@ -244,6 +247,12 @@
         bookmark: StoredReaderLocation;
         source: 'list' | 'current';
         opener: HTMLElement | null;
+      }
+    | {
+        kind: 'open-external-link';
+        url: string;
+        host: string;
+        opener: HTMLElement | null;
       };
 
   let {
@@ -303,6 +312,13 @@
   let readerShell: HTMLElement;
   let readerStage: HTMLDivElement;
   let viewport: HTMLDivElement;
+  let pageAnimator: PageTurnAnimator | null = null;
+  let columnAnimator: { view: HTMLElement; animator: PageTurnAnimator } | null = null;
+  let dragExitedPage = false;
+  /** Live neighbouring-column state for the current drag (`undefined` until first move). */
+  let dragColumn: LiveColumn | null | undefined = undefined;
+  /** Finger offset a released column drag hands to the page turn it triggers. */
+  let pendingColumnTurnOffset: number | null = null;
   let marginPointer: { id: number; x: number; y: number; dragged: boolean } | null = null;
   let readerToolbar = $state<HTMLElement | null>(null);
   let topRevealButton = $state<HTMLButtonElement | null>(null);
@@ -947,6 +963,10 @@
     let restoredPosition = false;
     const pendingInitialRemoteAdoption = initialRemoteAdoption;
     nextSession.setInitialRestoreFallback?.(pendingInitialRemoteAdoption?.fallback ?? null);
+    nextSession.setExternalLinkHandler?.((url, opener) => {
+      if (!destroyed && session === nextSession) requestExternalLink(url, opener);
+    });
+    nextSession.setSwipeDragHandler?.((drag) => handleSwipeDrag(drag, nextSession));
     const restoreCfi = restoreOverride ? (restoreOverride.cfi ?? null) : initialCfi;
     const restoreXPath = restoreOverride ? (restoreOverride.xpath ?? null) : initialXPath;
     const restorePercentage = restoreOverride
@@ -1668,6 +1688,10 @@
   }
 
   onDestroy(() => {
+    pageAnimator?.reset();
+    pageAnimator = null;
+    columnAnimator?.animator.reset();
+    columnAnimator = null;
     queuedTurnDirection = null;
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
@@ -2605,6 +2629,34 @@
     blurIfFocusedInside(syncConfirmationPanel);
     if (restore) restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     resumeChromeHide();
+  }
+
+  function requestExternalLink(url: string, opener: HTMLElement | null): void {
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl || error || pendingSyncLocation || readerConfirm) return;
+    dismissFootnotePopover(false);
+    pauseChromeHide();
+    readerConfirm = {
+      kind: 'open-external-link',
+      url: safeUrl,
+      host: new URL(safeUrl).host,
+      opener,
+    };
+  }
+
+  function confirmExternalLink(url: string): void {
+    blurIfFocusedInside(readerConfirmPanel);
+    readerConfirm = null;
+    resumeChromeHide();
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl) return;
+    // Same path as the app's other external links: Capacitor hands target="_blank"
+    // navigations to the system browser, and the browser preview opens a new tab.
+    const anchor = document.createElement('a');
+    anchor.href = safeUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
   }
 
   function cancelReaderConfirm(): void {
@@ -7238,8 +7290,10 @@
         flushPendingAppearance();
         const currentDirection = nextDirection;
         nextDirection = null;
+        const turnAnimation = armPageTurnAnimation(currentDirection);
         if (currentDirection === 'next') await reader.next();
         else await reader.previous();
+        turnAnimation?.afterTurn();
         if (
           queuedTurnDirection !== null &&
           isCurrentNavigationAttempt(reader, queuedTurnGeneration)
@@ -7252,6 +7306,7 @@
         }
       }
     } catch (cause) {
+      if (dragExitedPage) settleViewportAfterTurn(false);
       const hadCurrentQueuedTurn =
         queuedTurnDirection !== null && isCurrentNavigationAttempt(reader, queuedTurnGeneration);
       queuedTurnDirection = null;
@@ -7261,6 +7316,201 @@
       turnInFlight = false;
       queuedTurnDirection = null;
     }
+  }
+
+  type LiveColumn = {
+    container: HTMLElement;
+    view: HTMLElement;
+    scrollLeft: number;
+    width: number;
+    canNext: boolean;
+    canPrevious: boolean;
+  };
+
+  function pageAnimationsEnabled(): boolean {
+    const enabled =
+      appearance.pageAnimation &&
+      appearance.flow === 'paginated' &&
+      activeAxis === 'horizontal' &&
+      PageTurnAnimator.isAvailable(viewport);
+    if (!enabled) {
+      pageAnimator?.reset();
+      columnAnimator?.animator.reset();
+    }
+    return enabled;
+  }
+
+  function activePageAnimator(): PageTurnAnimator | null {
+    if (!pageAnimationsEnabled()) return null;
+    pageAnimator ??= new PageTurnAnimator(viewport);
+    return pageAnimator;
+  }
+
+  /**
+   * In paginated flow epub.js lays a chapter out as CSS columns inside one `.epub-view` and turns
+   * pages by scrolling `.epub-container`, so the real neighbouring pages already exist beside the
+   * visible one. Reads the scroll geometry once per gesture or turn (never per frame).
+   */
+  function readLiveColumn(): LiveColumn | null {
+    if (readingDirection !== 'ltr') return null;
+    const container = viewport.querySelector<HTMLElement>('.epub-container');
+    if (!container) return null;
+    const views = Array.from(container.children).filter(
+      (child): child is HTMLElement =>
+        child instanceof HTMLElement && child.classList.contains('epub-view'),
+    );
+    if (views.length !== 1) return null;
+    const width = container.clientWidth;
+    const scrollLeft = container.scrollLeft;
+    if (!(width > 0)) return null;
+    return {
+      container,
+      view: views[0]!,
+      scrollLeft,
+      width,
+      canNext: scrollLeft + width < container.scrollWidth - 1,
+      canPrevious: scrollLeft > 0,
+    };
+  }
+
+  function columnAnimatorFor(view: HTMLElement): PageTurnAnimator {
+    if (columnAnimator?.view !== view) {
+      columnAnimator?.animator.reset();
+      columnAnimator = { view, animator: new PageTurnAnimator(view) };
+    }
+    return columnAnimator.animator;
+  }
+
+  function columnAllows(column: LiveColumn | null | undefined, turnDirection: PageTurn): boolean {
+    return Boolean(column && (turnDirection === 'next' ? column.canNext : column.canPrevious));
+  }
+
+  /** Brings a viewport-level page back, or slides in the next chapter, after a turn settles. */
+  function settleViewportAfterTurn(moved: boolean, turnDirection?: PageTurn): void {
+    const fromDrag = dragExitedPage;
+    dragExitedPage = false;
+    const animator = activePageAnimator();
+    if (!animator) return;
+    if (moved && turnDirection) {
+      void animator.enter(pageExitSign(turnDirection, readingDirection), viewport.clientWidth);
+    } else if (fromDrag || animator.isDisplaced) {
+      void animator.settle();
+    }
+  }
+
+  /**
+   * Prepares the animation for one page turn. Inside a chapter the old page keeps its on-screen
+   * position when the container scrolls (handled in the scroll event, before paint) and slides
+   * away while the real next column slides in. Across chapters the viewport slides in instead.
+   */
+  function armPageTurnAnimation(turnDirection: PageTurn): { afterTurn: () => void } | null {
+    const dragOffset = pendingColumnTurnOffset;
+    pendingColumnTurnOffset = null;
+    if (!pageAnimationsEnabled()) {
+      dragExitedPage = false;
+      return null;
+    }
+    const beforeCfi = location?.cfi ?? null;
+    const column = dragExitedPage ? null : readLiveColumn();
+    let played = false;
+    let cleanup = () => {};
+    if (column && columnAllows(column, turnDirection)) {
+      const animator = columnAnimatorFor(column.view);
+      const startOffset = dragOffset ?? animator.visualOffset();
+      const onScroll = () => {
+        const delta = column.container.scrollLeft - column.scrollLeft;
+        if (delta === 0) return;
+        played = true;
+        cleanup();
+        if (!column.view.isConnected) return;
+        void animator.slideFrom(startOffset + delta, column.width).then(() => {
+          if (!destroyed) session?.syncVisibleColumnLinks?.();
+        });
+      };
+      column.container.addEventListener('scroll', onScroll, { passive: true });
+      cleanup = () => column.container.removeEventListener('scroll', onScroll);
+    }
+    return {
+      afterTurn: () => {
+        // Scroll events run before the next frame's animation callbacks.
+        requestAnimationFrame(() => {
+          if (played || destroyed) return;
+          cleanup();
+          if (column && columnAnimator?.view === column.view) {
+            const animator = columnAnimator.animator;
+            if (animator.isDisplaced) void animator.settle();
+          }
+          const moved = (location?.cfi ?? null) !== beforeCfi;
+          settleViewportAfterTurn(moved, turnDirection);
+        });
+      },
+    };
+  }
+
+  /** True on the first page of the book (turning back) or the last page (turning on). */
+  function atBookEdge(turnDirection: PageTurn): boolean {
+    const current = location;
+    if (!current || spineHrefs.length === 0 || current.pageCount <= 0) return false;
+    return turnDirection === 'next'
+      ? current.spineIndex >= spineHrefs.length - 1 && current.pageIndex >= current.pageCount - 1
+      : current.spineIndex <= 0 && current.pageIndex <= 0;
+  }
+
+  function handleSwipeDrag(drag: ReaderSwipeDrag, owner: ReaderSession): boolean {
+    if (destroyed || session !== owner) return false;
+    const blocked =
+      hasOpenReaderPanel() || activeFootnote !== null || selectedText !== null || Boolean(error);
+    if (blocked || !pageAnimationsEnabled()) {
+      dragColumn = undefined;
+      if (!dragExitedPage) {
+        pageAnimator?.reset();
+        columnAnimator?.animator.reset();
+      }
+      return false;
+    }
+    const viewportAnimator = activePageAnimator()!;
+    if (drag.phase === 'move') {
+      if (dragColumn === undefined) dragColumn = readLiveColumn();
+      const side: PageTurn = drag.deltaX < 0 ? 'next' : 'previous';
+      if (dragColumn && columnAllows(dragColumn, side)) {
+        if (viewportAnimator.isDisplaced) viewportAnimator.reset();
+        columnAnimatorFor(dragColumn.view).drag(drag.deltaX);
+      } else {
+        if (dragColumn && columnAnimator?.view === dragColumn.view) {
+          columnAnimator.animator.reset();
+        }
+        viewportAnimator.drag(drag.deltaX);
+      }
+      return false;
+    }
+    const column = dragColumn;
+    dragColumn = undefined;
+    if (drag.phase === 'cancel' || !drag.action) {
+      if (column && columnAnimator?.view === column.view) void columnAnimator.animator.settle();
+      if (viewportAnimator.isDisplaced) void viewportAnimator.settle();
+      return false;
+    }
+    const action = drag.action;
+    if (column && columnAllows(column, action)) {
+      // The session turns the page right away; the column slide continues from the finger.
+      pendingColumnTurnOffset = drag.deltaX;
+      return false;
+    }
+    if (atBookEdge(action)) {
+      // Nothing to turn to: rubber-band back instead of throwing the page off-screen and back.
+      if (viewportAnimator.isDisplaced) void viewportAnimator.settle();
+      handleReaderTap(action);
+      return true;
+    }
+    dragExitedPage = true;
+    void viewportAnimator
+      .exit(pageExitSign(action, readingDirection), viewport.clientWidth)
+      .then(() => {
+        if (destroyed || session !== owner) return;
+        handleReaderTap(action);
+        if (!turnInFlight && dragExitedPage) settleViewportAfterTurn(false);
+      });
+    return true;
   }
 
   function normalizeReaderXPath(xpath: string): string {
@@ -9281,6 +9531,18 @@
               />
               {t('reader.appearance.progressBar')}
             </label>
+            {#if appearance.flow === 'paginated'}
+              <label class="mt-4 flex min-h-12 items-center gap-3">
+                <input
+                  class="checkbox shrink-0"
+                  type="checkbox"
+                  checked={appearance.pageAnimation}
+                  onchange={(event) =>
+                    updateAppearance({ pageAnimation: event.currentTarget.checked })}
+                />
+                {t('reader.appearance.pageAnimation')}
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -10816,6 +11078,27 @@
             })}
           </p>
         {/if}
+      </ConfirmDialog>
+    {:else if readerConfirm.kind === 'open-external-link'}
+      {@const targetLink = readerConfirm}
+      <ConfirmDialog
+        bind:dialogElement={readerConfirmPanel}
+        title={t('reader.externalLink.title')}
+        description={t('reader.externalLink.body', { host: targetLink.host })}
+        confirmLabel={t('reader.externalLink.confirm')}
+        inert={Boolean(error)}
+        zIndexClass="z-40"
+        opener={targetLink.opener}
+        fallbackFocus={() => readerToolbar ?? topRevealButton}
+        onCancel={cancelReaderConfirm}
+        onConfirm={() => confirmExternalLink(targetLink.url)}
+      >
+        <p
+          class="rounded-md preset-tonal-surface p-2.5 text-xs break-all text-surface-800-200"
+          dir="ltr"
+        >
+          {targetLink.url}
+        </p>
       </ConfirmDialog>
     {:else}
       {@const targetBookmark = readerConfirm.bookmark}

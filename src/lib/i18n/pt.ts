@@ -812,6 +812,7 @@ export const pt: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respeitar formatação da editora',
   'reader.appearance.hyphenation': 'Hifenização',
   'reader.appearance.progressBar': 'Barra de progresso',
+  'reader.appearance.pageAnimation': 'Animar a mudança de página',
   'reader.appearance.readingShortcuts': 'Mostrar atalhos de leitura',
   'reader.appearance.keepAwake': 'Manter a tela ligada durante a leitura',
   'reader.appearance.volumeButtons': 'Virar páginas com botões de volume',
@@ -892,6 +893,9 @@ export const pt: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Excluir o marcador “{label}” deste dispositivo? Esta ação não pode ser desfeita.',
   'reader.bookmarks.deleteConfirmAction': 'Excluir marcador',
+  'reader.externalLink.title': 'Abrir link no navegador?',
+  'reader.externalLink.body': 'Este link sai do livro e abre {host} no seu navegador.',
+  'reader.externalLink.confirm': 'Abrir link',
   'reader.bookmarks.deleted': 'Marcador “{label}” excluído.',
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',

@@ -798,6 +798,7 @@ export const ja: PartialMessages = {
   'reader.appearance.publisherStyles': '出版社の書式を尊重',
   'reader.appearance.hyphenation': 'ハイフネーション',
   'reader.appearance.progressBar': '進捗バー',
+  'reader.appearance.pageAnimation': 'ページめくりをアニメーション表示',
   'reader.appearance.readingShortcuts': '読書ショートカットを表示',
   'reader.appearance.keepAwake': '読書中は画面をオンに保つ',
   'reader.appearance.volumeButtons': '音量ボタンでページをめくる',
@@ -876,6 +877,9 @@ export const ja: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'この端末からしおり「{label}」を削除しますか？この操作は元に戻せません。',
   'reader.bookmarks.deleteConfirmAction': 'しおりを削除',
+  'reader.externalLink.title': 'ブラウザでリンクを開きますか?',
+  'reader.externalLink.body': 'このリンクは本の外に移動し、Web ブラウザで {host} を開きます。',
+  'reader.externalLink.confirm': 'リンクを開く',
   'reader.bookmarks.deleted': 'しおり「{label}」を削除しました。',
   'reader.bookmarks.limitReached':
     '1 冊につき最大 {max} 件のしおりを保存できます。追加するには既存のしおりを削除してください。',
