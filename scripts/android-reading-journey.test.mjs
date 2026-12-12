@@ -106,9 +106,10 @@ function createJourneyWindow({
   });
   const contentDocument = {
     fonts,
-    documentElement: {
-      outerHTML: `<html><head></head><body><h1>Chapter ${chapter}</h1>${bodyHtml}</body></html>`,
-    },
+    documentElement: new window.DOMParser().parseFromString(
+      `<html><head></head><body><h1>Chapter ${chapter}</h1>${bodyHtml}</body></html>`,
+      'text/html',
+    ).documentElement,
     querySelector: (selector) => {
       if (selector === 'h1') return heading;
       if (selector === 'p.lead') return lead;
@@ -1453,6 +1454,17 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     });
     expect(await desktopWindow.eval(styledChapter(2))).toBe(true);
     expect(desktopWindow.eval(chapterIsolated(2))).toBe(true);
+  });
+
+  it('accepts inert external-link metadata and rejects live chapter navigation', () => {
+    const destination = 'http://127.0.0.1:9999/hostile/leave';
+    const metadata = `role="link" data-turnleaf-external-href="${destination}"`;
+    const inert = createJourneyWindow({ bodyHtml: `<a ${metadata}>Leave</a>` });
+    const live = createJourneyWindow({
+      bodyHtml: `<a ${metadata} href="${destination}">Leave</a>`,
+    });
+    expect(inert.eval(chapterIsolated(1))).toBe(true);
+    expect(live.eval(chapterIsolated(1))).toBe(false);
   });
 
   it('rejects unstyled borders, mismatched colors, or surviving /hostile/ references', async () => {
