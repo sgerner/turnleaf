@@ -31,6 +31,7 @@ import {
   createJourneyChapterArchive,
   createJourneyEpub,
   excursionControlsVisible,
+  findUiNodeCenterByText,
   followChapterLinkExcursion,
   installCspMonitor,
   isAppWindowFocused,
@@ -1878,6 +1879,83 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     } finally {
       window.close();
     }
+  });
+
+  it('finds Android SAF picker UI node centers by text or content-desc and supports remote progress overrides', async () => {
+    const sampleXml = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+      <hierarchy rotation="0">
+        <node index="0" text="Downloads" content-desc="" bounds="[0,100][200,200]" />
+        <node index="1" text="turnleaf-saf-restore.json" content-desc="" bounds="[40,300][640,420]" />
+        <node index="2" text="" content-desc="Show roots" bounds="[10,20][90,100]" />
+      </hierarchy>`;
+    expect(findUiNodeCenterByText(sampleXml, 'turnleaf-saf-restore.json')).toEqual({
+      x: 340,
+      y: 360,
+    });
+    expect(findUiNodeCenterByText(sampleXml, 'Show roots')).toEqual({ x: 50, y: 60 });
+    expect(findUiNodeCenterByText(sampleXml, 'missing.json')).toBeNull();
+
+    const fixture = await startFixture();
+    fixtures.push(fixture);
+    const override = {
+      libraryId: 1,
+      seriesId: 1,
+      volumeId: 1,
+      chapterId: 1,
+      pageNum: 1,
+      bookScrollId: '//body/p[2]',
+      lastModifiedUtc: '2026-10-05T12:00:00.000Z',
+    };
+    fixture.setRemoteProgressOverride(1, override);
+    const overriddenRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=1`,
+      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
+    );
+    expect(await overriddenRes.json()).toEqual(override);
+
+    fixture.setRemoteProgressOverride(1, null);
+    const clearedRes = await fetch(
+      `http://127.0.0.1:${fixture.port}/api/Reader/get-progress?chapterId=1`,
+      { headers: { 'x-api-key': 'turnleaf-ci-only' } },
+    );
+    expect(await clearedRes.json()).toMatchObject({ chapterId: 1, pageNum: 0 });
+
+    fixture.setNextProgressUploadStatus(503);
+    const failedUploadRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 1,
+        bookScrollId: '//body/p[1]',
+      }),
+    });
+    expect(failedUploadRes.status).toBe(503);
+    expect(fixture.uploads).toHaveLength(0);
+
+    const nextUploadRes = await fetch(`http://127.0.0.1:${fixture.port}/api/Reader/progress`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'turnleaf-ci-only',
+      },
+      body: JSON.stringify({
+        libraryId: 1,
+        seriesId: 1,
+        volumeId: 1,
+        chapterId: 1,
+        pageNum: 1,
+        bookScrollId: '//body/p[1]',
+      }),
+    });
+    expect(nextUploadRes.status).toBe(200);
+    expect(fixture.uploads).toHaveLength(1);
   });
 
   it('matches NOTES_BACKUP_VERSION in the Android journey backup round-trip check', () => {

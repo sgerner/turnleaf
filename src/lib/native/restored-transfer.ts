@@ -29,7 +29,10 @@ export type RestoredTransferEvent =
       errorMessage: string;
     };
 
-export type RestoredTransferSubscriber = (event: RestoredTransferEvent) => void;
+export type RestoredTransferSubscriber = (event: RestoredTransferEvent) => void | Promise<void>;
+export type RestoredTransferSubscription = (() => void) & {
+  readonly drained: Promise<void>;
+};
 
 const SUPPORTED_EXPORT_METHODS = new Set<string>([
   'exportDocument',
@@ -109,11 +112,47 @@ let activeSubscriber: RestoredTransferSubscriber | null = null;
 let listenerHandle: PluginListenerHandle | null = null;
 let listenerEpoch = 0;
 
+function isPromiseLike(value: unknown): value is PromiseLike<void> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as PromiseLike<void>).then === 'function'
+  );
+}
+
+function drainBufferedEvents(
+  pending: RestoredTransferEvent[],
+  subscriber: RestoredTransferSubscriber,
+  startIndex = 0,
+): Promise<void> {
+  for (let index = startIndex; index < pending.length; index += 1) {
+    if (activeSubscriber !== subscriber) return Promise.resolve();
+    const event = pending[index];
+    if (!event) continue;
+    let result: void | Promise<void>;
+    try {
+      result = subscriber(event);
+    } catch {
+      continue;
+    }
+    if (isPromiseLike(result)) {
+      return Promise.resolve(result)
+        .catch(() => undefined)
+        .then(() => drainBufferedEvents(pending, subscriber, index + 1));
+    }
+  }
+  return Promise.resolve();
+}
+
 function handleRestoredListenerEvent(rawEvent: RestoredListenerEvent): void {
   const parsed = parseRestoredTransferEvent(rawEvent);
   if (!parsed) return;
   if (activeSubscriber) {
-    activeSubscriber(parsed);
+    try {
+      void Promise.resolve(activeSubscriber(parsed)).catch(() => undefined);
+    } catch {
+      // Keep the restored-transfer coordinator active if a subscriber throws synchronously.
+    }
     return;
   }
   bufferedEvents.push(parsed);
@@ -151,20 +190,23 @@ export function startRestoredTransferListener(): () => void {
   };
 }
 
-export function subscribeRestoredTransfer(subscriber: RestoredTransferSubscriber): () => void {
+export function subscribeRestoredTransfer(
+  subscriber: RestoredTransferSubscriber,
+): RestoredTransferSubscription {
   activeSubscriber = subscriber;
-  if (bufferedEvents.length > 0) {
-    const pending = bufferedEvents.splice(0, bufferedEvents.length);
-    for (const event of pending) {
-      if (activeSubscriber !== subscriber) break;
-      subscriber(event);
-    }
-  }
-  return () => {
+  const pending = bufferedEvents.length > 0 ? bufferedEvents.splice(0, bufferedEvents.length) : [];
+  const drained = pending.length > 0 ? drainBufferedEvents(pending, subscriber) : Promise.resolve();
+  const unsubscribe = (() => {
     if (activeSubscriber === subscriber) {
       activeSubscriber = null;
     }
-  };
+  }) as RestoredTransferSubscription;
+  Object.defineProperty(unsubscribe, 'drained', {
+    value: drained,
+    enumerable: true,
+    configurable: false,
+  });
+  return unsubscribe;
 }
 
 export function resetRestoredTransferCoordinator(): void {
