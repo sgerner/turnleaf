@@ -845,6 +845,9 @@ export const hi: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'क्या इस डिवाइस से बुकमार्क “{label}” हटाएं? इसे पूर्ववत नहीं किया जा सकता।',
   'reader.bookmarks.deleteConfirmAction': 'बुकमार्क हटाएं',
+  'reader.externalLink.title': 'लिंक ब्राउज़र में खोलें?',
+  'reader.externalLink.body': 'यह लिंक पुस्तक से बाहर जाता है और आपके वेब ब्राउज़र में {host} खोलता है।',
+  'reader.externalLink.confirm': 'लिंक खोलें',
   'reader.bookmarks.deleted': 'बुकमार्क “{label}” हटाया गया।',
   'reader.bookmarks.limitReached':
     'आप प्रति पुस्तक अधिकतम {max} बुकमार्क सहेज सकते हैं। नया जोड़ने के लिए कोई बुकमार्क हटाएं।',

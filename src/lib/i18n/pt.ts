@@ -892,6 +892,9 @@ export const pt: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     'Excluir o marcador “{label}” deste dispositivo? Esta ação não pode ser desfeita.',
   'reader.bookmarks.deleteConfirmAction': 'Excluir marcador',
+  'reader.externalLink.title': 'Abrir link no navegador?',
+  'reader.externalLink.body': 'Este link sai do livro e abre {host} no seu navegador.',
+  'reader.externalLink.confirm': 'Abrir link',
   'reader.bookmarks.deleted': 'Marcador “{label}” excluído.',
   'reader.bookmarks.limitReached':
     'Você pode salvar até {max} marcadores por livro. Exclua um para adicionar outro.',

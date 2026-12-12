@@ -42,6 +42,7 @@
   import { hasInteractiveReaderFocus } from '../reader/interactive-focus';
   import {
     ReaderSession,
+    parseExternalLinkUrl,
     resolveReaderHardwareAction,
     resolveReaderKeyboardAction,
     resolveReaderTapZone,
@@ -243,6 +244,12 @@
         kind: 'delete-bookmark';
         bookmark: StoredReaderLocation;
         source: 'list' | 'current';
+        opener: HTMLElement | null;
+      }
+    | {
+        kind: 'open-external-link';
+        url: string;
+        host: string;
         opener: HTMLElement | null;
       };
 
@@ -947,6 +954,9 @@
     let restoredPosition = false;
     const pendingInitialRemoteAdoption = initialRemoteAdoption;
     nextSession.setInitialRestoreFallback?.(pendingInitialRemoteAdoption?.fallback ?? null);
+    nextSession.setExternalLinkHandler?.((url, opener) => {
+      if (!destroyed && session === nextSession) requestExternalLink(url, opener);
+    });
     const restoreCfi = restoreOverride ? (restoreOverride.cfi ?? null) : initialCfi;
     const restoreXPath = restoreOverride ? (restoreOverride.xpath ?? null) : initialXPath;
     const restorePercentage = restoreOverride
@@ -2605,6 +2615,34 @@
     blurIfFocusedInside(syncConfirmationPanel);
     if (restore) restorePanelFocus(opener, '[data-reader-focus="sync-latest"]');
     resumeChromeHide();
+  }
+
+  function requestExternalLink(url: string, opener: HTMLElement | null): void {
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl || error || pendingSyncLocation || readerConfirm) return;
+    dismissFootnotePopover(false);
+    pauseChromeHide();
+    readerConfirm = {
+      kind: 'open-external-link',
+      url: safeUrl,
+      host: new URL(safeUrl).host,
+      opener,
+    };
+  }
+
+  function confirmExternalLink(url: string): void {
+    blurIfFocusedInside(readerConfirmPanel);
+    readerConfirm = null;
+    resumeChromeHide();
+    const safeUrl = parseExternalLinkUrl(url);
+    if (!safeUrl) return;
+    // Same path as the app's other external links: Capacitor hands target="_blank"
+    // navigations to the system browser, and the browser preview opens a new tab.
+    const anchor = document.createElement('a');
+    anchor.href = safeUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
   }
 
   function cancelReaderConfirm(): void {
@@ -10816,6 +10854,27 @@
             })}
           </p>
         {/if}
+      </ConfirmDialog>
+    {:else if readerConfirm.kind === 'open-external-link'}
+      {@const targetLink = readerConfirm}
+      <ConfirmDialog
+        bind:dialogElement={readerConfirmPanel}
+        title={t('reader.externalLink.title')}
+        description={t('reader.externalLink.body', { host: targetLink.host })}
+        confirmLabel={t('reader.externalLink.confirm')}
+        inert={Boolean(error)}
+        zIndexClass="z-40"
+        opener={targetLink.opener}
+        fallbackFocus={() => readerToolbar ?? topRevealButton}
+        onCancel={cancelReaderConfirm}
+        onConfirm={() => confirmExternalLink(targetLink.url)}
+      >
+        <p
+          class="rounded-md preset-tonal-surface p-2.5 text-xs break-all text-surface-800-200"
+          dir="ltr"
+        >
+          {targetLink.url}
+        </p>
       </ConfirmDialog>
     {:else}
       {@const targetBookmark = readerConfirm.bookmark}

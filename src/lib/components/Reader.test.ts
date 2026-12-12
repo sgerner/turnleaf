@@ -220,6 +220,10 @@ const {
     setSearchHighlight = setSearchHighlightMock;
     syncViewportLayout = syncViewportLayoutMock;
     destroy = destroySessionMock;
+    externalLinkHandler: ((url: string, opener: HTMLElement) => void) | null = null;
+    setExternalLinkHandler = (handler: ((url: string, opener: HTMLElement) => void) | null) => {
+      this.externalLinkHandler = handler;
+    };
   }
 
   return {
@@ -2561,6 +2565,67 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(systemBarsShowMock).toHaveBeenCalledWith({ animation: 'NONE' });
       expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false });
     });
+  });
+
+  it('confirms validated external book links before opening them in the system browser', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:external-links',
+        bookId: 'book-external',
+        title: 'External Links',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    const activeSession = sessionInstances.at(-1)!;
+    expect(activeSession.externalLinkHandler).toBeTypeOf('function');
+
+    const opener = document.createElement('a');
+    document.body.append(opener);
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      // Unsafe schemes never reach the dialog even if a caller bypasses the session validator.
+      activeSession.externalLinkHandler!('javascript:alert(1)', opener);
+      flushSync();
+      expect(target.querySelector('[role="alertdialog"], [role="dialog"]')).toBeNull();
+
+      activeSession.externalLinkHandler!('https://archiveofourown.org/works/1', opener);
+      flushSync();
+      await vi.waitFor(() => {
+        expect(target.textContent).toContain('Open link in browser?');
+        expect(target.textContent).toContain('archiveofourown.org');
+      });
+      const cancel = Array.from(target.querySelectorAll('button')).find(
+        (btn) => btn.textContent?.trim() === 'Cancel',
+      );
+      cancel?.click();
+      flushSync();
+      await vi.waitFor(() => expect(target.textContent).not.toContain('Open link in browser?'));
+      expect(clickSpy).not.toHaveBeenCalled();
+
+      activeSession.externalLinkHandler!('https://archiveofourown.org/works/1', opener);
+      flushSync();
+      const confirm = await vi.waitFor(() => {
+        const button = Array.from(target.querySelectorAll('button')).find(
+          (btn) => btn.textContent?.trim() === 'Open link',
+        );
+        expect(button).toBeDefined();
+        return button!;
+      });
+      confirm.click();
+      flushSync();
+      expect(clickSpy).toHaveBeenCalledOnce();
+      const launched = clickSpy.mock.contexts[0] as HTMLAnchorElement;
+      expect(launched.href).toBe('https://archiveofourown.org/works/1');
+      expect(launched.target).toBe('_blank');
+      expect(launched.rel).toBe('noopener noreferrer');
+    } finally {
+      clickSpy.mockRestore();
+      opener.remove();
+    }
   });
 
   it('opens the EPUB while native chrome setup is pending', async () => {
