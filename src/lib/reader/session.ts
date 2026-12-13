@@ -8326,6 +8326,7 @@ export class ReaderSession {
       let origin: ReaderLocationOrigin;
       let returnTarget: ReaderLinkReturnTarget | null;
       let isUserNavigation = false;
+      let settledCompletedPageTurn = false;
 
       if (matchedLink) {
         this.pendingLinkOperation = null;
@@ -8441,6 +8442,7 @@ export class ReaderSession {
           }
         } else if (head && sameResizeSinceCompletion && !cfiChanged) {
           head.sawPostCompleteSameCfi = true;
+          settledCompletedPageTurn = head.origin === 'page' && head.completed;
         } else if (
           !isUserNavigation &&
           this.pendingNavigations[0] &&
@@ -8481,8 +8483,16 @@ export class ReaderSession {
           this.reflowAnchorCfi = location.start.cfi;
         }
       }
+      // A same-CFI relocation settles a completed page turn without shifting
+      // it from the pending queue, so it would otherwise defer a viewport
+      // resize forever; flush once no uncompleted page turn remains.
+      const canFlushDeferredResize =
+        !this.hasPendingPageTurn() ||
+        (settledCompletedPageTurn && !this.hasUncompletedPendingPageTurn());
       const resized =
-        allowReflow && !this.hasPendingPageTurn() && this.flushPendingViewportResize();
+        allowReflow &&
+        canFlushDeferredResize &&
+        this.flushPendingViewportResize(settledCompletedPageTurn);
       if (shouldAnchorReflow && (!resized || !this.rendition?.location?.start?.cfi)) {
         this.preserveCfi(location.start.cfi, this.locationGeneration);
       }
@@ -15702,7 +15712,15 @@ export class ReaderSession {
     const width = measure(rect.width, target.clientWidth);
     const height = measure(rect.height, target.clientHeight);
     if (!width || !height) return;
-    if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+    if (this.viewportSize?.width === width && this.viewportSize.height === height) {
+      // A ResizeObserver callback may already have recorded this size while
+      // deferring behind a page turn; flush that pending resize instead of
+      // treating the explicit sync as a no-op.
+      if (this.pendingLayoutSync || this.pendingManagerResize) {
+        this.flushPendingViewportResize(true);
+      }
+      return;
+    }
     this.viewportSize = { width, height };
     if (!this.isRenditionManagerReady()) {
       this.pendingLayoutSync = true;
@@ -18329,6 +18347,12 @@ export class ReaderSession {
   private hasPendingPageTurn(): boolean {
     return this.pendingNavigations.some(
       (operation) => !operation.aborted && operation.origin === 'page',
+    );
+  }
+
+  private hasUncompletedPendingPageTurn(): boolean {
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && !operation.completed && operation.origin === 'page',
     );
   }
 

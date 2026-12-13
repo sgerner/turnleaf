@@ -803,7 +803,13 @@
           if (!readerShell || !viewport) return;
           readerShell.style.setProperty('--reader-viewport-top', `${viewport.offsetTop}px`);
         },
-        unlock: () => readerShell?.style.removeProperty('--reader-viewport-top'),
+        unlock: () => {
+          readerShell?.style.removeProperty('--reader-viewport-top');
+          // Releasing the pin grows the viewport by the status-bar height;
+          // sync now so a resize deferred behind a page turn is applied
+          // instead of stranding the EPUB iframe at the pinned size.
+          session?.syncViewportLayout?.();
+        },
       })
     : null;
 

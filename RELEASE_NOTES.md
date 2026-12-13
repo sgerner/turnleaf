@@ -4,7 +4,7 @@
 
 - feat(reader): define selected words with an online or downloaded dictionary
 - feat(reader): show time left in the chapter and book from a learned reading speed
-- fix(reader): unstick immersive layout when animation frames stall
+- fix(reader): apply a deferred viewport resize when the status bar hides
 - feat(reader): keep a "Back to N%" chip after jumps until you read on
 - feat(reader): lock the screen orientation while reading on Android
 - feat(reader): show the status bar with reader controls and a footer clock
