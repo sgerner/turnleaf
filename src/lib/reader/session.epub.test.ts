@@ -499,8 +499,8 @@ describe('ReaderSession', () => {
         }
         section.document = rawChapter;
         section.contents = rawChapter.documentElement;
-        return mockBook.spine.hooks
-          .content.trigger(rawChapter, section)
+        return mockBook.spine.hooks.content
+          .trigger(rawChapter, section)
           .then(() => section.contents!);
       },
       cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
