@@ -2919,30 +2919,54 @@ describe('ReaderSession', () => {
     }
   });
 
-  it('restores a horizontal CFI at a subpixel column boundary', () => {
-    const scrollTo = vi.fn();
-    const manager = {
-      isPaginated: true,
-      settings: { axis: 'horizontal', direction: 'ltr' },
-      layout: { delta: 412 },
-      scrollTo,
-      moveTo: ({ left }: { left: number; top: number }) =>
-        scrollTo(Math.floor(left / 412) * 412, 0),
-    };
+  it('uses a visible word when a spanning node reports an earlier column', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p>opening ending</p><p>visible destination</p>';
+    const earlier = root.firstElementChild!.firstChild!;
+    const visible = root.lastElementChild!.firstChild!;
+    const createRange = document.createRange.bind(document);
+    const geometry = vi.spyOn(document, 'createRange').mockImplementation(() => {
+      const range = createRange();
+      range.getBoundingClientRect = () => {
+        if (range.startContainer === earlier) {
+          // The whole-node measurement overlaps the column, but its words do not.
+          if (range.startOffset === 0 && range.endOffset === 14) {
+            return new DOMRect(848, 20, 420, 50);
+          }
+          return new DOMRect(848, 20, 80, 50);
+        }
+        return new DOMRect(1260, 20, 100, 50);
+      };
+      return range;
+    });
     const session = new ReaderSession('book.epub');
     const internal = session as unknown as {
-      rendition: { manager: typeof manager } | null;
-      instrumentRenditionManager: () => void;
+      resolvePageRanges: (
+        doc: Document,
+        root: Element,
+        start: number,
+        end: number,
+        horizontal: boolean,
+        direction: string,
+        span: number,
+        mode: 'start',
+      ) => { start: Range } | null;
     };
-    internal.rendition = { manager };
     try {
-      internal.instrumentRenditionManager();
-      manager.moveTo({ left: 1235.4286, top: 0 });
-      expect(scrollTo).toHaveBeenLastCalledWith(1236, 0);
-      manager.moveTo({ left: 1234, top: 0 });
-      expect(scrollTo).toHaveBeenLastCalledWith(824, 0);
+      const page = internal.resolvePageRanges(
+        document,
+        root,
+        1236,
+        1648,
+        true,
+        'ltr',
+        412,
+        'start',
+      );
+      expect(page?.start.startContainer).toBe(visible);
+      expect(page?.start.startOffset).toBe(0);
     } finally {
-      internal.rendition = null;
+      geometry.mockRestore();
       session.destroy();
     }
   });
