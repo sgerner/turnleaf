@@ -9835,6 +9835,68 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     }
   });
 
+  it('dims the reading-details footer and corner chips that sit above the dimming overlay', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true, dimming: 0.4 })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:dimmed-footer',
+        bookId: 'book-dimmed-footer',
+        title: 'Dimmed Footer',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+
+    const footer = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>(
+        'footer.reader-bottom:not(.reader-controls-bottom)',
+      );
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    const overlay = target.querySelector<HTMLElement>('[data-reader-dimming-overlay]')!;
+    expect(overlay.classList.contains('pointer-events-none')).toBe(true);
+    // The footer stacks above the overlay (z-index 30 vs 15), so the shell carries the
+    // dimming level for the footer's own brightness filter.
+    const shell = footer.closest<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.dimmed).toBe('true');
+    expect(shell.style.getPropertyValue('--reader-dimming-brightness')).toBe('0.6');
+    expect(readerSource).toMatch(
+      /\.reader-shell\[data-dimmed='true'\]\s*:is\(\s*footer\.reader-bottom:not\(\.reader-controls-bottom\),\s*\.reader-progress,\s*\.reader-bookmark-corner,\s*\.reader-progress-reveal\s*\)\s*\{\s*filter:\s*brightness\(var\(--reader-dimming-brightness, 1\)\);/,
+    );
+  });
+
+  it('leaves reading chrome unfiltered when dimming is off', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:undimmed-footer',
+        bookId: 'book-undimmed-footer',
+        title: 'Undimmed Footer',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.dimmed).toBeUndefined();
+    expect(shell.style.getPropertyValue('--reader-dimming-brightness')).toBe('');
+    expect(target.querySelector('[data-reader-dimming-overlay]')).toBeNull();
+  });
+
   it('configures tap-zone presets, updates assistive nav and margin taps, and hides the control in scroll mode', async () => {
     mounted = mount(Reader, {
       target,

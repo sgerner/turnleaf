@@ -8729,7 +8729,11 @@
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
+  data-dimmed={appearance.dimming > 0 ? 'true' : undefined}
   style:color-scheme={readingColorScheme(resolvedReadingMode)}
+  style:--reader-dimming-brightness={appearance.dimming > 0
+    ? String(Number((1 - appearance.dimming).toFixed(3)))
+    : undefined}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -11567,6 +11571,23 @@
     inset: 0;
     z-index: 15;
     pointer-events: none;
+  }
+
+  /*
+   * Reading chrome stacked above the dimming overlay (the reading-details footer,
+   * progress bar and corner chips) dims by the same amount: brightness(1 - a)
+   * matches compositing a rgba(0, 0, 0, a) layer over it, including whatever
+   * the dimmed page shows through translucent backgrounds. Filters do not change
+   * hit testing, so taps still land. Reader controls and panels stay undimmed.
+   */
+  .reader-shell[data-dimmed='true']
+    :is(
+      footer.reader-bottom:not(.reader-controls-bottom),
+      .reader-progress,
+      .reader-bookmark-corner,
+      .reader-progress-reveal
+    ) {
+    filter: brightness(var(--reader-dimming-brightness, 1));
   }
 
   .reader-shell[data-search-docked='true'] .reader-stage {
