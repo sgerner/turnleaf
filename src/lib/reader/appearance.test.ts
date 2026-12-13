@@ -282,11 +282,19 @@ describe('appearance serialization', () => {
   it('defaults tap zones to right-handed, round trips all presets, and falls back on unknown values', () => {
     expect(defaultAppearance.tapZones).toBe('right-handed');
     expect(parseAppearance('{}').tapZones).toBe('right-handed');
-    for (const tapZones of ['right-handed', 'left-handed', 'top-bottom', 'disabled'] as const) {
+    for (const tapZones of [
+      'right-handed',
+      'left-handed',
+      'top-bottom',
+      'left-right',
+      'disabled',
+    ] as const) {
       const next = { ...defaultAppearance, tapZones };
       expect(parseAppearance(serializeAppearance(next)).tapZones).toBe(tapZones);
     }
     expect(parseAppearance('{"tapZones":"diagonal"}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":"Left-Right"}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":"left_right"}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":""}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":null}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":true}').tapZones).toBe('right-handed');

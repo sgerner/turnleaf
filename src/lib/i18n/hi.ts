@@ -775,6 +775,7 @@ export const hi: PartialMessages = {
   'reader.appearance.tapZonesRightHanded': 'दायाँ हाथ',
   'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
   'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
+  'reader.appearance.tapZonesLeftRight': 'बाएँ और दाएँ',
   'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
   'reader.tapZones.menu': 'मेनू',
   'reader.tapZones.swipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
@@ -784,6 +785,10 @@ export const hi: PartialMessages = {
     'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर और नीचे बीच में, मेनू के लिए ऊपर बीच में, पिछले पृष्ठ के लिए दाईं ओर',
   'reader.tapZones.topBottom':
     'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए ऊपर, मेनू के लिए बीच में, अगले पृष्ठ के लिए नीचे',
+  'reader.tapZones.leftRight':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए बाईं ओर, मेनू के लिए बीच में, अगले पृष्ठ के लिए दाईं ओर',
+  'reader.tapZones.leftRightMirrored':
+    'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर, मेनू के लिए बीच में, पिछले पृष्ठ के लिए दाईं ओर',
   'reader.tapZones.disabled': 'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',

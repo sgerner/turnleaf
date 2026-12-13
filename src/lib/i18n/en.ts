@@ -714,6 +714,7 @@ export const en = {
   'reader.appearance.tapZonesRightHanded': 'Right-handed',
   'reader.appearance.tapZonesLeftHanded': 'Left-handed',
   'reader.appearance.tapZonesTopBottom': 'Top and bottom',
+  'reader.appearance.tapZonesLeftRight': 'Left and right',
   'reader.appearance.tapZonesDisabled': 'Swipe only',
   'reader.tapZones.menu': 'Menu',
   'reader.tapZones.swipeHint': 'Swipe to turn pages',
@@ -723,6 +724,10 @@ export const en = {
     'Tap zones preview: left and bottom center for Next, upper center for Menu, right for Previous',
   'reader.tapZones.topBottom':
     'Tap zones preview: top for Previous, middle for Menu, bottom for Next',
+  'reader.tapZones.leftRight':
+    'Tap zones preview: left for Previous, middle for Menu, right for Next',
+  'reader.tapZones.leftRightMirrored':
+    'Tap zones preview: left for Next, middle for Menu, right for Previous',
   'reader.tapZones.disabled': 'Tap zones preview: tap anywhere for Menu, swipe to turn pages',
   'reader.appearance.publisherStyles': 'Respect publisher formatting',
   'reader.appearance.hyphenation': 'Hyphenation',

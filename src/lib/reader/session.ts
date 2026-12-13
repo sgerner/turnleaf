@@ -350,6 +350,13 @@ export function resolveReaderTapZone(
     if (yRatio <= 0.7) return 'center';
     return 'next';
   }
+  if (tapZones === 'left-right') {
+    // Full-height 35/30/35 columns (wider sides for one-handed page turns); follows page progression in RTL.
+    const inlineRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
+    if (inlineRatio < 0.35) return 'previous';
+    if (inlineRatio <= 0.65) return 'center';
+    return 'next';
+  }
   const baseRatio = direction === 'rtl' ? 1 - xRatio : xRatio;
   const inlineRatio = tapZones === 'left-handed' ? 1 - baseRatio : baseRatio;
   if (inlineRatio < 0.25) return 'previous';
