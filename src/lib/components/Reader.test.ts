@@ -2621,6 +2621,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
     expect(shell.style.getPropertyValue('--reader-viewport-top')).toMatch(/^\d+px$/);
 
+    syncViewportLayoutMock.mockClear();
     const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
     window.dispatchEvent(escape);
     flushSync();
@@ -2628,6 +2629,9 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: false });
       expect(shell.style.getPropertyValue('--reader-viewport-top')).toBe('');
     });
+    // Releasing the pin grows the viewport: the session must be synced so a
+    // resize deferred behind a pending page turn is applied, not stranded.
+    expect(syncViewportLayoutMock).toHaveBeenCalledOnce();
   });
 
   it('locks the saved Android orientation only while the reader is open', async () => {

@@ -11,13 +11,6 @@ export const PAGE_SLIDE_MS = 240;
 const MIN_SLIDE_MS = 90;
 export const PAGE_EXIT_MAX_MS = 160;
 export const PAGE_SETTLE_MS = 180;
-/**
- * Grace period after an animation's duration before it is cancelled anyway.
- * Normally `finished` fires at the duration and clears the timer; the timer
- * only wins when the animation timeline stalls and `finished` never settles,
- * which would otherwise leave a page-turn animation running forever.
- */
-const ANIMATION_SETTLE_GRACE_MS = 250;
 const EASE_OUT = 'cubic-bezier(0.22, 0.8, 0.3, 1)';
 
 /**
@@ -60,7 +53,6 @@ function translate(offset: number): string {
  */
 export class PageTurnAnimator {
   private animation: Animation | null = null;
-  private settleTimer: ReturnType<typeof setTimeout> | null = null;
   private frame: number | null = null;
   private pendingOffset: number | null = null;
   private offset = 0;
@@ -170,15 +162,7 @@ export class PageTurnAnimator {
     this.pendingOffset = null;
   }
 
-  private clearSettleTimer(): void {
-    if (this.settleTimer !== null) {
-      clearTimeout(this.settleTimer);
-      this.settleTimer = null;
-    }
-  }
-
   private stopAnimation(): void {
-    this.clearSettleTimer();
     const running = this.animation;
     if (!running) return;
     this.animation = null;
@@ -206,24 +190,14 @@ export class PageTurnAnimator {
     );
     this.animation = animation;
     this.offset = target;
-    this.settleTimer = setTimeout(() => {
-      this.settleTimer = null;
-      if (generation !== this.generation || this.animation !== animation) return;
-      this.animation = null;
-      this.applyRest(target);
-      animation.cancel();
-    }, duration + ANIMATION_SETTLE_GRACE_MS);
     return animation.finished.then(
       () => {
         if (generation !== this.generation) return;
-        this.clearSettleTimer();
         this.animation = null;
         this.applyRest(target);
         animation.cancel();
       },
-      () => {
-        if (generation === this.generation) this.clearSettleTimer();
-      },
+      () => undefined,
     );
   }
 
