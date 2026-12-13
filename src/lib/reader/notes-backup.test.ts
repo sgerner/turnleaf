@@ -1507,6 +1507,8 @@ describe('reading notes backup', () => {
       pageAnimation: false,
       showClock: false,
       footerLeft: 'clock',
+      footerStyle: 'subtle',
+      footerVisibility: 'always',
       orientation: 'landscape',
       progressDisplay: 'bookTime',
     };

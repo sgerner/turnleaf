@@ -5,6 +5,9 @@
 - fix(reader): dim the link-excursion return pill with the page
 - fix(reader): dim the reading-details footer and corner chips with the page
 - feat(reader): add left/right tap-zone layout
+- fix(reader): keep subtle reading details legible and focusable
+- feat(reader): optionally keep the subtle reading details always visible
+- feat(reader): add a subtle text style for the reading-details footer
 - fix(reader): unblock spine scans when an aborted section load never settles
 - feat(reader): define selected words with an online or downloaded dictionary
 - feat(reader): show time left in the chapter and book from a learned reading speed
