@@ -1443,6 +1443,7 @@ interface EpubViewLike {
 }
 
 interface EpubViewsCollectionLike {
+  length?: number;
   forEach?: (callback: (view: EpubViewLike | undefined) => void) => void;
 }
 
@@ -9096,17 +9097,24 @@ export class ReaderSession {
     const semanticPercentage = atLinearEnd
       ? 1
       : (effectiveLinearIndex + sectionProgress) / linearSectionCount;
+    const direction = this.getDirection();
+    const axis = this.getAxis();
+    const cfi =
+      origin === 'page' && direction === 'ltr' && axis === 'horizontal' && !this.isScrolledFlow()
+        ? this.resolveTurnedPageCfi(start, pageIndex)
+        : start.cfi;
     const passedAnchors = this.resolvePassedAnchors(location, matchedHref);
     const reported: ReaderLocation = {
       ...start,
+      cfi,
       percentage: semanticPercentage,
       spineIndex: start.index,
       pageIndex,
       pageCount,
       atLinearEnd,
-      xpath: this.cfiToXPath(start.cfi, start.index),
-      direction: this.getDirection(),
-      axis: this.getAxis(),
+      xpath: this.cfiToXPath(cfi, start.index),
+      direction,
+      axis,
       ...(location.end?.cfi ? { endCfi: location.end.cfi } : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
@@ -9115,6 +9123,44 @@ export class ReaderSession {
     } else {
       this.onLocation(reported, origin);
     }
+  }
+
+  private resolveTurnedPageCfi(start: Location['start'], pageIndex: number): string {
+    const manager = this.getManager();
+    const stride = manager?.layout?.delta ?? 0;
+    const columnStart = pageIndex * stride;
+    if (
+      pageIndex === 0 ||
+      stride <= 0 ||
+      manager?.views?.length !== 1 ||
+      !this.epubContainer ||
+      Math.abs(this.epubContainer.scrollLeft - columnStart) > 1
+    ) {
+      return start.cfi;
+    }
+    const contents = this.getContentsForSection(start.href, start.index)[0];
+    const doc = contents?.document;
+    if (!contents || !doc?.body) return start.cfi;
+    const range = this.resolveSingleCfiRange(start.cfi, contents)?.cloneRange();
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE) return start.cfi;
+    const text = range.startContainer as Text;
+    if (range.startOffset >= text.length) return start.cfi;
+    range.setEnd(text, range.startOffset + 1);
+    const { left, right } = range.getBoundingClientRect();
+    if (right > columnStart && left < columnStart + stride) return start.cfi;
+    const visible = this.resolvePageRanges(
+      doc,
+      doc.body,
+      columnStart,
+      columnStart + stride,
+      true,
+      'ltr',
+      stride,
+      'start',
+    )?.start;
+    if (!visible) return start.cfi;
+    visible.collapse(true);
+    return contents.cfiFromRange(visible) || start.cfi;
   }
 
   private getExplicitPackageDirection(): ReaderDirection | null {
