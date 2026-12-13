@@ -2110,6 +2110,26 @@ export async function setReaderFontSize(web, number, px) {
   );
 }
 
+async function settleImmersiveChapterLayout(web, number) {
+  await web.evaluate(click('[aria-label="Hide reading controls"]'));
+  let stableSamples = 0;
+  await waitFor(`settled immersive layout in Chapter ${number}`, async () => {
+    const settled = await web.evaluate(`(() => {
+      const viewport = document.querySelector('.epub-container');
+      const frame = viewport?.querySelector('iframe');
+      const shell = viewport?.closest('.reader-shell');
+      return Boolean(
+        frame?.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}' &&
+        !shell?.style.getPropertyValue('--reader-viewport-top') &&
+        Math.abs(frame.getBoundingClientRect().height - viewport.getBoundingClientRect().height) <= 2 &&
+        !viewport.querySelector('.epub-view')?.getAnimations().some(animation => animation.playState === 'running')
+      );
+    })()`);
+    stableSamples = settled ? stableSamples + 1 : 0;
+    return stableSamples >= 4;
+  });
+}
+
 export async function jumpViaContents(web, label) {
   await waitFor('open table of contents', async () => {
     if (await web.evaluate(click('[aria-label="Contents"]'))) return true;
@@ -3550,6 +3570,8 @@ async function run() {
       );
     });
     await setReaderFontSize(web, 2, 34);
+    // Compare the saved and restored passages with the same immersive viewport.
+    await settleImmersiveChapterLayout(web, 2);
     await waitFor('excursion controls preserved after font-size change on jump landing', () =>
       web.evaluate(excursionControlsVisible),
     );
@@ -3642,6 +3664,7 @@ async function run() {
     await setReaderFontSize(web, 2, 18);
     await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
     await setReaderFontSize(web, 1, 34);
+    await settleImmersiveChapterLayout(web, 1);
     await delay(600);
     await waitFor('active excursion controls on un-turned landing before force-stop', () =>
       web.evaluate(excursionControlsVisible),
