@@ -3588,6 +3588,28 @@ async function run() {
         'No distinct mid-chapter passage was available for the offline restart check.',
       );
     }
+    const readRestartAnchor = async () => {
+      const response = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+        database: 'turnleaf',
+        statement: 'SELECT cfi, kavita_xpath, percentage, sync_revision FROM reading_state WHERE book_id = ?',
+        values: [${JSON.stringify(primaryBackupBook.bookId)}],
+      })`);
+      return response?.values?.[0] ?? null;
+    };
+    let savedAnchor = null;
+    try {
+      await waitFor('SQLite to save the committed offline position', async () => {
+        savedAnchor = await readRestartAnchor();
+        return Boolean(
+          savedAnchor?.cfi && Math.round(savedAnchor.percentage * 100) === savedPosition.progress,
+        );
+      });
+    } catch (cause) {
+      throw new Error(
+        `SQLite did not save the expected offline progress ${savedPosition.progress}; last row: ${JSON.stringify(savedAnchor)}.`,
+        { cause },
+      );
+    }
     // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
     await setReaderFontSize(web, 2, 18);
     await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
@@ -3597,6 +3619,7 @@ async function run() {
       web.evaluate(excursionControlsVisible),
     );
 
+    const anchorBeforeRestart = await readRestartAnchor();
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
     web = undefined;
@@ -3635,7 +3658,15 @@ async function run() {
     await waitFor('offline passage restored after restart', () => web.evaluate(settledChapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
-    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
+    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition).catch(
+      async (cause) => {
+        const anchorAfterRestart = await readRestartAnchor().catch(() => null);
+        throw new Error(
+          `${cause.message} Saved anchor: ${JSON.stringify(savedAnchor)}; before restart: ${JSON.stringify(anchorBeforeRestart)}; after restart: ${JSON.stringify(anchorAfterRestart)}.`,
+          { cause },
+        );
+      },
+    );
     await waitFor('stale returnStack cleared after 34px reflow restart', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });
