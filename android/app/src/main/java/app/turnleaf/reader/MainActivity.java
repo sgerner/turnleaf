@@ -1,6 +1,8 @@
 package app.turnleaf.reader;
 
 import com.getcapacitor.BridgeActivity;
+import android.annotation.SuppressLint;
+import android.content.pm.ActivityInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
@@ -23,6 +25,7 @@ public class MainActivity extends BridgeActivity {
     private int chromeTransitionId = 0;
     private boolean hasPendingChromeTarget = false;
     private boolean pendingChromeEnabled = false;
+    private boolean pendingStatusBarVisible = false;
     private final List<Runnable> pendingChromeCallbacks = new ArrayList<>();
 
     @Override
@@ -75,6 +78,7 @@ public class MainActivity extends BridgeActivity {
     void applyReaderChrome(boolean enabled, Runnable onComplete) {
         runOnUiThread(
             () -> {
+                boolean statusBarVisible = enabled && ReaderChromePlugin.statusBarVisible;
                 Window window = getWindow();
                 View decorView = window != null ? window.getDecorView() : null;
                 if (window == null || decorView == null) {
@@ -87,6 +91,9 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 WindowCompat.setDecorFitsSystemWindows(window, false);
+                applyRequestedOrientation(
+                    requestedOrientationForReader(enabled, ReaderChromePlugin.orientation)
+                );
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     applyDisplayCutoutMode(window, enabled);
                 }
@@ -95,7 +102,12 @@ public class MainActivity extends BridgeActivity {
                 if (controller != null) {
                     controller.setSystemBarsBehavior(systemBarsBehaviorForReaderChrome(enabled));
                     if (enabled) {
-                        controller.hide(WindowInsetsCompat.Type.systemBars());
+                        controller.hide(WindowInsetsCompat.Type.navigationBars());
+                        if (statusBarVisible) {
+                            controller.show(WindowInsetsCompat.Type.statusBars());
+                        } else {
+                            controller.hide(WindowInsetsCompat.Type.statusBars());
+                        }
                     } else {
                         controller.show(WindowInsetsCompat.Type.systemBars());
                     }
@@ -105,6 +117,7 @@ public class MainActivity extends BridgeActivity {
                 if (
                     hasPendingChromeTarget
                         && pendingChromeEnabled == enabled
+                        && pendingStatusBarVisible == statusBarVisible
                         && !pendingChromeCallbacks.isEmpty()
                 ) {
                     if (onComplete != null) {
@@ -121,6 +134,7 @@ public class MainActivity extends BridgeActivity {
                 final int transitionId = ++chromeTransitionId;
                 hasPendingChromeTarget = true;
                 pendingChromeEnabled = enabled;
+                pendingStatusBarVisible = statusBarVisible;
 
                 View targetView = getBridge() != null && getBridge().getWebView() != null
                     ? getBridge().getWebView()
@@ -129,11 +143,54 @@ public class MainActivity extends BridgeActivity {
                     decorView,
                     targetView,
                     enabled,
+                    statusBarVisible,
                     transitionId,
                     0
                 );
             }
         );
+    }
+
+    /** Orientation lock chosen in the reader; released (unspecified) outside the reader. */
+    static int requestedOrientationForReader(boolean readerEnabled, String orientation) {
+        if (!readerEnabled) {
+            return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        switch (ReaderChromePlugin.normalizeOrientation(orientation)) {
+            case ReaderChromePlugin.ORIENTATION_PORTRAIT:
+                return ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+            case ReaderChromePlugin.ORIENTATION_LANDSCAPE:
+                return ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+            default:
+                return ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+    }
+
+    void applyReaderOrientation(Runnable onComplete) {
+        runOnUiThread(
+            () -> {
+                try {
+                    applyRequestedOrientation(
+                        requestedOrientationForReader(
+                            ReaderChromePlugin.enabled,
+                            ReaderChromePlugin.orientation
+                        )
+                    );
+                } finally {
+                    if (onComplete != null) {
+                        onComplete.run();
+                    }
+                }
+            }
+        );
+    }
+
+    // The reader applies an orientation the user picked in its settings.
+    @SuppressLint("SourceLockedOrientationActivity")
+    private void applyRequestedOrientation(int requested) {
+        if (getRequestedOrientation() != requested) {
+            setRequestedOrientation(requested);
+        }
     }
 
     static int systemBarsBehaviorForReaderChrome(boolean enabled) {
@@ -161,10 +218,24 @@ public class MainActivity extends BridgeActivity {
         flushPendingChromeCallbacks();
     }
 
+    static boolean readerChromeInsetsSettled(
+        boolean enabled,
+        boolean statusBarVisible,
+        boolean insetsAvailable,
+        boolean statusBarsShown,
+        boolean navigationBarsShown
+    ) {
+        if (!enabled) {
+            return !insetsAvailable || statusBarsShown;
+        }
+        return insetsAvailable && statusBarsShown == statusBarVisible && !navigationBarsShown;
+    }
+
     private void waitForReaderChromeLayout(
         View decorView,
         View targetView,
         boolean enabled,
+        boolean statusBarVisible,
         int transitionId,
         int attempt
     ) {
@@ -176,11 +247,13 @@ public class MainActivity extends BridgeActivity {
             return;
         }
         WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(decorView);
-        boolean settled = enabled
-            ? (insets != null
-                && !insets.isVisible(WindowInsetsCompat.Type.statusBars())
-                && !insets.isVisible(WindowInsetsCompat.Type.navigationBars()))
-            : (insets == null || insets.isVisible(WindowInsetsCompat.Type.statusBars()));
+        boolean settled = readerChromeInsetsSettled(
+            enabled,
+            statusBarVisible,
+            insets != null,
+            insets != null && insets.isVisible(WindowInsetsCompat.Type.statusBars()),
+            insets != null && insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+        );
         if ((settled && !targetView.isLayoutRequested()) || attempt >= MAX_CHROME_LAYOUT_ATTEMPTS) {
             if (
                 !targetView.post(
@@ -202,6 +275,7 @@ public class MainActivity extends BridgeActivity {
                         decorView,
                         targetView,
                         enabled,
+                        statusBarVisible,
                         transitionId,
                         attempt + 1
                     ),

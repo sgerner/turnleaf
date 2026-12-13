@@ -2,7 +2,8 @@
 @import '@skeletonlabs/skeleton';
 @import '@skeletonlabs/skeleton/themes/fennec';
 
-@custom-variant dark (&:where([data-mode='dark'], [data-mode='dark'] *:not([data-mode='light'], [data-mode='dark'] [data-mode='light'] *)));
+/* A reader in light or sepia reading mode opts its subtree out of the app's dark mode. */
+@custom-variant dark (&:where([data-mode='dark'], [data-mode='dark'] *:not([data-mode='light'], [data-mode='sepia'], [data-mode='dark'] [data-mode='light'] *, [data-mode='dark'] [data-mode='sepia'] *)));
 
 :root {
   --turnleaf-font-sans: 'Avenir Next', Avenir, 'Segoe UI', sans-serif;
@@ -22,7 +23,8 @@
 }
 
 :root,
-[data-mode='light'] {
+[data-mode='light'],
+[data-mode='sepia'] {
   color-scheme: light;
 
   --color-primary-50-950: var(--color-primary-50);
@@ -327,6 +329,7 @@
 :root,
 :root[data-theme],
 [data-mode='light'],
+[data-mode='sepia'],
 [data-mode='dark'] {
   --color-primary-contrast-dark: oklch(0 0 0);
   --color-primary-contrast-light: oklch(1 0 0);

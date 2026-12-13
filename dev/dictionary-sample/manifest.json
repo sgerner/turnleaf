@@ -1,0 +1,13 @@
+{
+  "turnleafDictionaryManifest": 1,
+  "name": "Turnleaf sample dictionary",
+  "language": "en",
+  "license": "CC0 1.0 (test data)",
+  "attribution": "Turnleaf contributors (sample definitions for local testing)",
+  "sourceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+  "url": "dictionary.jsonl.gz",
+  "sha256": "f396d3af3d1c1c18912a241df9248c78576de38c427d230b863f19cbc27d8369",
+  "contentSha256": "9c4646b35bfd9344338c88d2cc8f46af9ec5ab1ee2ea552fd03a92d096a908a9",
+  "bytes": 1478,
+  "entries": 30
+}

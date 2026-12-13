@@ -1938,7 +1938,13 @@ export const chapterIsolated = (number) => `(() => {
   ) {
     return false;
   }
-  return !doc.documentElement.outerHTML.includes('/hostile/');
+  const auditedMarkup = doc.documentElement.cloneNode(true);
+  // Confirmable external destinations are stored as inert metadata until the reader asks to open them.
+  for (const link of auditedMarkup.querySelectorAll('a[role="link"][data-turnleaf-external-href]')) {
+    if (link.hasAttribute('href') || link.hasAttribute('xlink:href') || link.hasAttribute('target')) return false;
+    link.removeAttribute('data-turnleaf-external-href');
+  }
+  return !auditedMarkup.outerHTML.includes('/hostile/');
 })()`;
 
 function assertNoHostileRequests(fixture, stage) {
@@ -2159,10 +2165,16 @@ export async function turnUntilMidChapter(web, number, initialPosition = null) {
     if (!previous || previous.paragraphIndex < 1) {
       throw new Error(`Could not inspect the visible passage in chapter ${number}.`);
     }
+    const previousTitle = await web.evaluate('document.title');
     if (!(await web.evaluate(click('[aria-label="Next page"]')))) {
       throw new Error('The next-page control is unavailable.');
     }
-    const next = await waitFor(`a later page in chapter ${number}`, async () => {
+    const next = await waitFor(`a reported later page in chapter ${number}`, async () => {
+      // The column transform can move a paragraph before the reader reports the page turn.
+      const reportedPageChanged = await web.evaluate(
+        `(${settledChapter(number)}) && document.title !== ${JSON.stringify(previousTitle)}`,
+      );
+      if (!reportedPageChanged) return false;
       const position = await web.evaluate(positionExpression);
       return isLaterChapterPosition(previous, position) ? position : false;
     });
@@ -3548,10 +3560,26 @@ async function run() {
         : false;
     });
     await turnUntilMidChapter(web, 2, firstChapterPosition);
-    const savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
+    let savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
     await waitFor('excursion controls cleared after page turns following jump', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });
+    // Use a later passage as the restart anchor. A long paragraph can span two pages
+    // that share the same EPUB locator even though the first turn commits the excursion.
+    for (
+      let turn = 0;
+      turn < 3 && savedPosition.paragraphIndex <= firstChapterPosition.paragraphIndex;
+      turn += 1
+    ) {
+      const previousPosition = savedPosition;
+      await turnUntilMidChapter(web, 2, previousPosition);
+      savedPosition = await waitForStableMidChapterPosition(web, 2, previousPosition);
+    }
+    if (savedPosition.paragraphIndex <= firstChapterPosition.paragraphIndex) {
+      throw new Error(
+        'No distinct mid-chapter passage was available for the offline restart check.',
+      );
+    }
     // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
     await setReaderFontSize(web, 2, 18);
     await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);

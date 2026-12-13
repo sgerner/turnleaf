@@ -106,9 +106,10 @@ function createJourneyWindow({
   });
   const contentDocument = {
     fonts,
-    documentElement: {
-      outerHTML: `<html><head></head><body><h1>Chapter ${chapter}</h1>${bodyHtml}</body></html>`,
-    },
+    documentElement: new window.DOMParser().parseFromString(
+      `<html><head></head><body><h1>Chapter ${chapter}</h1>${bodyHtml}</body></html>`,
+      'text/html',
+    ).documentElement,
     querySelector: (selector) => {
       if (selector === 'h1') return heading;
       if (selector === 'p.lead') return lead;
@@ -207,9 +208,15 @@ describe('Android reading journey fixture', () => {
       progress: 58,
     };
     const positions = [firstPage, laterPage];
+    let reportedSamples = 0;
     const web = {
       evaluate: async (expression) => {
-        if (expression === chapterPosition(2)) return positions.shift() ?? laterPage;
+        if (expression === chapterPosition(2)) {
+          if (positions.length === 1) expect(reportedSamples).toBe(2);
+          return positions.shift() ?? laterPage;
+        }
+        if (expression === 'document.title') return 'Chapter 2 · page 1 · Turnleaf';
+        if (expression.includes('document.title !==')) return ++reportedSamples === 2;
         return true;
       },
     };
@@ -1453,6 +1460,17 @@ describe('Android reading journey styledChapter and chapterIsolated probes', () 
     });
     expect(await desktopWindow.eval(styledChapter(2))).toBe(true);
     expect(desktopWindow.eval(chapterIsolated(2))).toBe(true);
+  });
+
+  it('accepts inert external-link metadata and rejects live chapter navigation', () => {
+    const destination = 'http://127.0.0.1:9999/hostile/leave';
+    const metadata = `role="link" data-turnleaf-external-href="${destination}"`;
+    const inert = createJourneyWindow({ bodyHtml: `<a ${metadata}>Leave</a>` });
+    const live = createJourneyWindow({
+      bodyHtml: `<a ${metadata} href="${destination}">Leave</a>`,
+    });
+    expect(inert.eval(chapterIsolated(1))).toBe(true);
+    expect(live.eval(chapterIsolated(1))).toBe(false);
   });
 
   it('rejects unstyled borders, mismatched colors, or surviving /hostile/ references', async () => {

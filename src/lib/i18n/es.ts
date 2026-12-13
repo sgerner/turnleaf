@@ -813,8 +813,16 @@ export const es: PartialMessages = {
   'reader.appearance.publisherStyles': 'Respetar formato editorial',
   'reader.appearance.hyphenation': 'Separación silábica',
   'reader.appearance.progressBar': 'Barra de progreso',
+  'reader.appearance.pageAnimation': 'Animar el paso de página',
   'reader.appearance.readingShortcuts': 'Mostrar accesos rápidos de lectura',
+  'reader.appearance.showClock': 'Mostrar la hora en los detalles de lectura',
+  'reader.footer.chapterAriaLabel': '{chapter}. Toca para mostrar la hora.',
+  'reader.footer.clockAriaLabel': 'Hora: {time}. Toca para mostrar el capítulo.',
   'reader.appearance.keepAwake': 'Mantener la pantalla encendida al leer',
+  'reader.appearance.orientation': 'Orientación de la pantalla al leer',
+  'reader.appearance.orientationAuto': 'Automática',
+  'reader.appearance.orientationPortrait': 'Vertical',
+  'reader.appearance.orientationLandscape': 'Horizontal',
   'reader.appearance.volumeButtons': 'Pasar páginas con botones de volumen',
   'reader.appearance.invertHardwareButtons': 'Invertir botones físicos de página',
 
@@ -893,6 +901,9 @@ export const es: PartialMessages = {
   'reader.bookmarks.deleteConfirmBody':
     '¿Eliminar el marcador «{label}» de este dispositivo? Esta acción no se puede deshacer.',
   'reader.bookmarks.deleteConfirmAction': 'Eliminar marcador',
+  'reader.externalLink.title': '¿Abrir el enlace en el navegador?',
+  'reader.externalLink.body': 'Este enlace sale del libro y abre {host} en tu navegador web.',
+  'reader.externalLink.confirm': 'Abrir enlace',
   'reader.bookmarks.deleted': 'Marcador «{label}» eliminado.',
   'reader.bookmarks.limitReached':
     'Puedes guardar hasta {max} marcadores por libro. Elimina uno para añadir otro.',

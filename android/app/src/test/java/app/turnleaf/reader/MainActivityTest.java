@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.annotation.SuppressLint;
+import android.content.pm.ActivityInfo;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -337,6 +338,74 @@ public class MainActivityTest {
         ReaderChromePlugin.State disabledSnapshot = ReaderChromePlugin.snapshot();
         assertFalse(disabledSnapshot.enabled);
         assertFalse(disabledSnapshot.pageButtonsEnabled);
+    }
+
+    @Test
+    public void readerChromeStatusBarRevealOnlyAppliesWhileReaderChromeIsEnabled() {
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.updateStatusBarVisible(true));
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.updateStatusBarVisible(true));
+        assertTrue(ReaderChromePlugin.snapshot().statusBarVisible);
+
+        // Leaving the reader always drops the reveal so the next reader starts immersive.
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+        ReaderChromePlugin.updateEnabled(true);
+        assertFalse(ReaderChromePlugin.snapshot().statusBarVisible);
+        ReaderChromePlugin.updateEnabled(false);
+    }
+
+    @Test
+    public void readerOrientationLocksOnlyWhileReaderChromeIsEnabled() {
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+            MainActivity.requestedOrientationForReader(true, "portrait")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            MainActivity.requestedOrientationForReader(true, "landscape")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(true, "auto")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(true, "sideways")
+        );
+        assertEquals(
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            MainActivity.requestedOrientationForReader(false, "portrait")
+        );
+
+        ReaderChromePlugin.updateEnabled(false);
+        assertFalse(ReaderChromePlugin.updateOrientation("landscape"));
+        assertEquals("auto", ReaderChromePlugin.orientation);
+        ReaderChromePlugin.updateEnabled(true);
+        assertTrue(ReaderChromePlugin.updateOrientation("landscape"));
+        assertEquals("landscape", ReaderChromePlugin.orientation);
+        // Leaving the reader releases the lock.
+        ReaderChromePlugin.updateEnabled(false);
+        assertEquals("auto", ReaderChromePlugin.orientation);
+    }
+
+    @Test
+    public void readerChromeInsetsSettleOnRequestedStatusBarVisibility() {
+        // Immersive reading: both bars hidden.
+        assertTrue(MainActivity.readerChromeInsetsSettled(true, false, true, false, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, false, true, true, false));
+        // Controls open: status bar shown, navigation bar still hidden.
+        assertTrue(MainActivity.readerChromeInsetsSettled(true, true, true, true, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, true, true, false, false));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, true, true, true, true));
+        assertFalse(MainActivity.readerChromeInsetsSettled(true, false, false, false, false));
+        // Outside the reader the status bar must be back.
+        assertTrue(MainActivity.readerChromeInsetsSettled(false, false, false, false, false));
+        assertTrue(MainActivity.readerChromeInsetsSettled(false, false, true, true, true));
+        assertFalse(MainActivity.readerChromeInsetsSettled(false, false, true, false, true));
     }
 
     @Test

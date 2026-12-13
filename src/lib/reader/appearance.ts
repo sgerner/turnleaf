@@ -5,6 +5,15 @@ export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'pu
 export type ReaderFlow = 'paginated' | 'scrolled';
 export type ReaderColumns = 'auto' | 'single' | 'two';
 export type ReaderTapZones = 'right-handed' | 'left-handed' | 'top-bottom' | 'disabled';
+/** What the left slot of the reading-details footer shows; tapping it switches. */
+export type ReaderFooterLeft = 'chapter' | 'clock';
+export type ReaderOrientation = 'auto' | 'portrait' | 'landscape';
+
+export const READER_ORIENTATIONS: readonly ReaderOrientation[] = ['auto', 'portrait', 'landscape'];
+
+export function isReaderOrientation(value: unknown): value is ReaderOrientation {
+  return typeof value === 'string' && (READER_ORIENTATIONS as readonly string[]).includes(value);
+}
 
 const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
   'book',
@@ -67,11 +76,18 @@ export interface Appearance {
   publisherStyles: boolean;
   hyphenation: boolean;
   progressBar: boolean;
+  /** Slide pages on turns and let paginated pages follow a horizontal drag. */
+  pageAnimation: boolean;
   readingShortcuts: boolean;
+  /** Show the time of day in the reading-details footer. */
+  showClock: boolean;
+  footerLeft: ReaderFooterLeft;
   keepAwake: boolean;
   volumeButtons: boolean;
   invertHardwareButtons: boolean;
   dimming: number;
+  /** Android: lock the screen orientation while the reader is open. */
+  orientation: ReaderOrientation;
 }
 
 export const MIN_PAGE_MARGIN = 8;
@@ -97,11 +113,15 @@ export const defaultAppearance: Appearance = {
   publisherStyles: true,
   hyphenation: false,
   progressBar: true,
+  pageAnimation: true,
   readingShortcuts: true,
+  showClock: true,
+  footerLeft: 'chapter',
   keepAwake: false,
   volumeButtons: false,
   invertHardwareButtons: false,
   dimming: 0,
+  orientation: 'auto',
 };
 
 const MIN_FONT_SIZE = 14;
@@ -178,6 +198,9 @@ export function parseAppearance(value: string): Appearance {
   const rawPublisherStyles = readOwnField(parsed, 'publisherStyles');
   const rawProgressBar = readOwnField(parsed, 'progressBar');
   const rawReadingShortcuts = readOwnField(parsed, 'readingShortcuts');
+  const rawPageAnimation = readOwnField(parsed, 'pageAnimation');
+  const rawShowClock = readOwnField(parsed, 'showClock');
+  const rawOrientation = readOwnField(parsed, 'orientation');
   return {
     mode,
     flow,
@@ -225,13 +248,20 @@ export function parseAppearance(value: string): Appearance {
     hyphenation: readOwnField(parsed, 'hyphenation') === true,
     progressBar:
       typeof rawProgressBar === 'boolean' ? rawProgressBar : defaultAppearance.progressBar,
+    pageAnimation:
+      typeof rawPageAnimation === 'boolean' ? rawPageAnimation : defaultAppearance.pageAnimation,
     readingShortcuts:
       typeof rawReadingShortcuts === 'boolean'
         ? rawReadingShortcuts
         : defaultAppearance.readingShortcuts,
+    showClock: typeof rawShowClock === 'boolean' ? rawShowClock : defaultAppearance.showClock,
+    footerLeft: readOwnField(parsed, 'footerLeft') === 'clock' ? 'clock' : 'chapter',
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
     invertHardwareButtons: readOwnField(parsed, 'invertHardwareButtons') === true,
     dimming: clampScreenDimming(readOwnField(parsed, 'dimming')),
+    orientation: isReaderOrientation(rawOrientation)
+      ? rawOrientation
+      : defaultAppearance.orientation,
   };
 }

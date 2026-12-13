@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat(reader): lock the screen orientation while reading on Android
+- feat(reader): show the status bar with reader controls and a footer clock
+- feat(reader): animate page turns and let pages follow a horizontal drag
+- feat(reader): open external book links in the browser after confirmation
 - Refresh sepia reading mode after library integration
 - feat(reader): add sepia reading mode
 - feat(library): reopen the last book on launch if the app closed mid-book
