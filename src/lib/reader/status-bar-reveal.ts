@@ -23,11 +23,31 @@ export interface StatusBarReveal {
 }
 
 const SETTLE_FRAMES = 2;
+/**
+ * Upper bound for one settle frame. Normally the animation frame wins after
+ * ~16ms; if frames stall (a hidden or starved WebView can stop producing
+ * them), the timer still releases the pin instead of wedging the layout.
+ */
+const FRAME_TIMEOUT_MS = 100;
 
 function defaultNextFrame(): Promise<void> {
   return new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
-    else setTimeout(resolve, 16);
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = setTimeout(finish, FRAME_TIMEOUT_MS);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        clearTimeout(timer);
+        finish();
+      });
+    } else {
+      clearTimeout(timer);
+      finish();
+    }
   });
 }
 

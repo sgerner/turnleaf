@@ -62,6 +62,34 @@ describe('status bar reveal', () => {
     expect(calls).toEqual(['lock', 'apply:true', 'unlock']);
   });
 
+  it('releases the pin when animation frames stall', async () => {
+    vi.useFakeTimers();
+    // Frames never fire: the release must still happen via the timer fallback
+    // instead of wedging with the viewport pinned forever.
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    try {
+      const unlock = vi.fn();
+      const reveal = createStatusBarReveal({
+        apply: async () => undefined,
+        lock: vi.fn(),
+        unlock,
+      });
+
+      reveal.set(true);
+      reveal.set(false);
+      for (let flush = 0; flush < 5; flush += 1) {
+        await Promise.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(199);
+      expect(unlock).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(unlock).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('still releases the pin when the native call fails', async () => {
     const unlock = vi.fn();
     const reveal = createStatusBarReveal({
