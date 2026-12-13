@@ -3010,6 +3010,130 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(document.activeElement).toBe(reveal);
   });
 
+  it('moves keyboard focus into the toolbar when the always-on chip opens the controls', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'appearance',
+          JSON.stringify({
+            readingShortcuts: true,
+            footerStyle: 'subtle',
+            footerVisibility: 'always',
+          }),
+        ],
+      ]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-chip-focus',
+        bookId: 'book-footer-chip-focus',
+        title: 'Footer Chip Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const chip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    chip.focus();
+    expect(document.activeElement).toBe(chip);
+    chip.click();
+    flushSync();
+    const toolbar = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>('.reader-toolbar');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    // The chip goes inert while the controls are open, so focus must land in the toolbar
+    // instead of falling back to <body>.
+    await vi.waitFor(() => expect(toolbar.contains(document.activeElement)).toBe(true));
+  });
+
+  it('keeps the always-on footer and its focus when the chrome auto-hide fires', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'appearance',
+          JSON.stringify({
+            readingShortcuts: true,
+            footerStyle: 'subtle',
+            footerVisibility: 'always',
+          }),
+        ],
+      ]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-always-focus',
+        bookId: 'book-footer-always-focus',
+        title: 'Footer Always Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('footer.reader-bottom')).not.toBeNull());
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // An upward swipe marks the footer as tapped-shown (footerVisible) on top of the
+      // always-on details, and arms the chrome auto-hide timer.
+      const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+      dispatchPointer(bottomReveal, 'pointerdown', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 180,
+        clientY: 830,
+      });
+      dispatchPointer(bottomReveal, 'pointermove', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 182,
+        clientY: 790,
+      });
+      dispatchPointer(bottomReveal, 'pointerup', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 182,
+        clientY: 790,
+      });
+      flushSync();
+      const left = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      )!;
+      left.focus();
+      expect(document.activeElement).toBe(left);
+
+      vi.advanceTimersByTime(5_000);
+      flushSync();
+    } finally {
+      vi.useRealTimers();
+    }
+    // The always-on details stay on screen, so focus inside them must not be moved away.
+    const footer = target.querySelector<HTMLElement>('footer.reader-bottom');
+    expect(footer).not.toBeNull();
+    expect(footer!.dataset.footerVisibility).toBe('always');
+    expect(document.activeElement).toBe(
+      target.querySelector('footer.reader-bottom .reader-footer-left'),
+    );
+  });
+
   it('defines a selected word in a dialog after consent to the online lookup', async () => {
     dictionaryMocks.defineTermMock
       .mockResolvedValueOnce({ kind: 'needs-consent' })

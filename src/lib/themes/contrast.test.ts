@@ -597,6 +597,76 @@ describe('theme contrast and control boundary normalization', () => {
     expect(failures).toEqual([]);
   });
 
+  it('keeps the subtle reading-details footer text at AA contrast on the page background', () => {
+    const strippedReaderCss = readerStyleCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    const subtleColor = extractPropertyFromSelector(
+      strippedReaderCss,
+      '.reader-bottom-subtle .reader-footer-item',
+      'color',
+    );
+    const match = subtleColor.match(/^color-mix\(in oklab,\s*(.+?)\s+([\d.]+)%,\s*transparent\)$/);
+    expect(match, subtleColor).not.toBeNull();
+    const baseExpression = match![1]!.trim();
+    const alpha = Number.parseFloat(match![2]!) / 100;
+    // A translucent footer color composites over the page background at its alpha.
+    const effectiveOn = (foreground: OklabColor, background: OklabColor) =>
+      oklabToColor(
+        foreground.L * alpha + background.L * (1 - alpha),
+        foreground.a * alpha + background.a * (1 - alpha),
+        foreground.b * alpha + background.b * (1 - alpha),
+      );
+
+    const failures: string[] = [];
+    const mixedPairs: Array<[ColorMode, ColorMode]> = [
+      ['light', 'dark'],
+      ['dark', 'light'],
+    ];
+    for (const theme of skeletonThemes) {
+      for (const [appMode, readerMode] of mixedPairs) {
+        const vars = loadThemeMap(theme, appMode);
+        for (const [key, value] of extractRuleDeclarations(
+          appCss,
+          (sel) => sel === `[data-mode='${readerMode}']`,
+        )) {
+          vars.set(key, value);
+        }
+        for (const [key, value] of extractRuleDeclarations(
+          strippedReaderCss,
+          (sel) =>
+            sel === '.reader-shell' ||
+            (readerMode === 'dark' && sel === ".reader-shell[data-mode='dark']"),
+        )) {
+          vars.set(key, value);
+        }
+        const background = evaluateColor('var(--reader-background)', vars, readerMode);
+        const foreground = evaluateColor(baseExpression, vars, readerMode);
+        const ratio = contrastRatio(effectiveOn(foreground, background), background);
+        if (ratio < 4.5) {
+          failures.push(`${theme} (app=${appMode}, reader=${readerMode}): ${ratio.toFixed(2)}`);
+        }
+      }
+    }
+
+    const sepiaVars = loadThemeMap(DEFAULT_THEME, 'light');
+    for (const [key, value] of extractRuleDeclarations(
+      strippedReaderCss,
+      (sel) => sel === '.reader-shell' || sel === ".reader-shell[data-mode='sepia']",
+    )) {
+      sepiaVars.set(key, value);
+    }
+    const sepiaBackground = evaluateColor('var(--reader-background)', sepiaVars, 'light');
+    const sepiaForeground = evaluateColor(baseExpression, sepiaVars, 'light');
+    const sepiaRatio = contrastRatio(
+      effectiveOn(sepiaForeground, sepiaBackground),
+      sepiaBackground,
+    );
+    if (sepiaRatio < 4.5) {
+      failures.push(`sepia: ${sepiaRatio.toFixed(2)}`);
+    }
+
+    expect(failures).toEqual([]);
+  });
+
   it('configures non-color pressed state cues, two-color focus outlines, and opaque reader toolbar styling', () => {
     expect(appCss).toContain("button[aria-pressed='true']");
     expect(appCss).toContain('inset 0 0 0 2px currentColor');

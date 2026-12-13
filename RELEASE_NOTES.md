@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): keep subtle reading details legible and focusable
 - feat(reader): optionally keep the subtle reading details always visible
 - feat(reader): add a subtle text style for the reading-details footer
 - fix(reader): unblock spine scans when an aborted section load never settles

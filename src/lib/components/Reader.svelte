@@ -2906,8 +2906,14 @@
 
   function handleProgressReveal(): void {
     // With the details always shown, the chip opens the full reading controls instead.
-    if (footerAlwaysShown) showControls();
-    else toggleFooter();
+    // The chip goes inert while the controls are open, so a keyboard activation must
+    // move focus into the toolbar rather than dropping it on <body>.
+    if (footerAlwaysShown) {
+      showControls(
+        document.activeElement === progressRevealButton ||
+          document.activeElement === topRevealButton,
+      );
+    } else toggleFooter();
   }
 
   function toggleFooter(): void {
@@ -12361,7 +12367,9 @@
 
   .reader-bottom-subtle .reader-footer-item {
     pointer-events: auto;
-    color: color-mix(in oklab, var(--reader-text) 60%, transparent);
+    /* Washed out against the bar footer, but still AA on the page background in every
+       theme and in sepia (see the subtle-footer check in themes/contrast.test.ts). */
+    color: color-mix(in oklab, var(--reader-bar-text) 85%, transparent);
     font-size: min(0.75rem, calc(var(--reader-font-size, 1rem) * 0.8));
   }
 
