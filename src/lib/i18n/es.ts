@@ -540,6 +540,12 @@ export const es: PartialMessages = {
   'bookActions.removeDownload': 'Eliminar descarga',
   'bookActions.showMoreSynopsis': 'Mostrar sinopsis completa',
   'bookActions.showLessSynopsis': 'Mostrar menos sinopsis',
+  'bookActions.readingListLabel': 'En la lista de lectura: {title}',
+  'bookActions.readingListPosition': '{position} de {total}',
+  'bookActions.readingListCurrentBook': '(este libro, {position} de {total})',
+  'bookActions.readingListOpenBook': '{title}, {position} de {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}, {position} de {total}, completado',
+  'bookActions.showReadingList': 'Mostrar esta lista en la biblioteca',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '¿Marcar «{title}» como leído?',
@@ -618,6 +624,7 @@ export const es: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf siempre guarda tu última posición en este dispositivo. La sincronización automática de la lectura más avanzada también permite que una posición local más reciente reemplace una anterior en Kavita al subir el progreso.',
   'settings.autoSyncFurthest': 'Sincronizar automáticamente la lectura más avanzada',
+  'settings.reopenLastBook': 'Reabrir el último libro al iniciar',
   'settings.connectionTitle': 'Conexión',
   'settings.connectionDescription':
     'Actualiza la dirección del servidor o reemplaza la clave usada para acceder a esta biblioteca.',

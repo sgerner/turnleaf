@@ -537,6 +537,12 @@ export const ja: PartialMessages = {
   'bookActions.removeDownload': 'ダウンロードを削除',
   'bookActions.showMoreSynopsis': 'あらすじをすべて表示',
   'bookActions.showLessSynopsis': 'あらすじを折りたたむ',
+  'bookActions.readingListLabel': 'リーディングリスト: {title}',
+  'bookActions.readingListPosition': '{position} / {total}',
+  'bookActions.readingListCurrentBook': '(この本、{position} / {total})',
+  'bookActions.readingListOpenBook': '{title}、{position} / {total}',
+  'bookActions.readingListOpenCompletedBook': '{title}、{position} / {total}、読了',
+  'bookActions.showReadingList': 'このリストをライブラリで表示',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': '「{title}」を既読にしますか？',
@@ -616,6 +622,7 @@ export const ja: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf は常に最新の読書位置をこの端末に保存します。「最も進んだ位置を自動同期」を有効にすると、進捗アップロード時に新しいローカル位置で古い Kavita 位置を上書きできます。',
   'settings.autoSyncFurthest': '最も進んだ位置を自動同期',
+  'settings.reopenLastBook': '起動時に前回の本を開く',
   'settings.connectionTitle': '接続',
   'settings.connectionDescription':
     'サーバーアドレスを更新するか、このライブラリ用のキーを置き換えます。',

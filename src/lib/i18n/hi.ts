@@ -509,6 +509,12 @@ export const hi: PartialMessages = {
   'bookActions.removeDownload': 'डाउनलोड हटाएं',
   'bookActions.showMoreSynopsis': 'पूरा सारांश दिखाएं',
   'bookActions.showLessSynopsis': 'कम सारांश दिखाएं',
+  'bookActions.readingListLabel': 'पठन सूची में: {title}',
+  'bookActions.readingListPosition': '{total} में से {position}',
+  'bookActions.readingListCurrentBook': '(यह पुस्तक, {total} में से {position})',
+  'bookActions.readingListOpenBook': '{title}, {total} में से {position}',
+  'bookActions.readingListOpenCompletedBook': '{title}, {total} में से {position}, पूर्ण',
+  'bookActions.showReadingList': 'इस सूची को लाइब्रेरी में दिखाएं',
 
   // Library destructive action confirmations
   'library.confirm.markDoneTitle': 'क्या “{title}” को पढ़ा हुआ चिह्नित करें?',
@@ -584,6 +590,7 @@ export const hi: PartialMessages = {
   'settings.syncDescription':
     'Turnleaf हमेशा आपकी नवीनतम स्थिति इस डिवाइस पर सहेजता है। सबसे आगे की पठन स्थिति का ऑटो-सिंक प्रगति अपलोड करते समय नई स्थानीय स्थिति को पुरानी Kavita स्थिति बदलने की अनुमति देता है।',
   'settings.autoSyncFurthest': 'सबसे आगे की पठन स्थिति ऑटो-सिंक करें',
+  'settings.reopenLastBook': 'शुरू होने पर पिछली पुस्तक फिर खोलें',
   'settings.connectionTitle': 'कनेक्शन',
   'settings.connectionDescription':
     'सर्वर पता अपडेट करें या इस लाइब्रेरी तक पहुंचने के लिए उपयोग की गई कुंजी बदलें।',
