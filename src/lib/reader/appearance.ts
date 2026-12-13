@@ -12,6 +12,11 @@ export type ReaderFooterLeft = 'chapter' | 'clock';
  * bottom margin over the page background.
  */
 export type ReaderFooterStyle = 'bar' | 'subtle';
+/**
+ * When the reading-details footer shows: only after a tap on the progress chip, or always
+ * while reading (subtle style only, since the subtle text sits in the bottom margin).
+ */
+export type ReaderFooterVisibility = 'tapped' | 'always';
 export type ReaderOrientation = 'auto' | 'portrait' | 'landscape';
 /** What the reading-details footer shows on the right: page, chapter time, or book time. */
 export type ReaderProgressDisplay = 'page' | 'chapterTime' | 'bookTime';
@@ -33,6 +38,11 @@ const READER_FONT_FAMILIES: ReadonlySet<ReaderFontFamily> = new Set([
 ]);
 
 const READER_FOOTER_STYLES: ReadonlySet<ReaderFooterStyle> = new Set(['bar', 'subtle']);
+
+const READER_FOOTER_VISIBILITIES: ReadonlySet<ReaderFooterVisibility> = new Set([
+  'tapped',
+  'always',
+]);
 
 const READER_COLUMNS: ReadonlySet<ReaderColumns> = new Set(['auto', 'single', 'two']);
 
@@ -69,6 +79,12 @@ export function isReaderFooterStyle(value: unknown): value is ReaderFooterStyle 
   return typeof value === 'string' && READER_FOOTER_STYLES.has(value as ReaderFooterStyle);
 }
 
+export function isReaderFooterVisibility(value: unknown): value is ReaderFooterVisibility {
+  return (
+    typeof value === 'string' && READER_FOOTER_VISIBILITIES.has(value as ReaderFooterVisibility)
+  );
+}
+
 export function isReaderTapZones(value: unknown): value is ReaderTapZones {
   return typeof value === 'string' && READER_TAP_ZONES.has(value as ReaderTapZones);
 }
@@ -98,6 +114,7 @@ export interface Appearance {
   showClock: boolean;
   footerLeft: ReaderFooterLeft;
   footerStyle: ReaderFooterStyle;
+  footerVisibility: ReaderFooterVisibility;
   keepAwake: boolean;
   volumeButtons: boolean;
   invertHardwareButtons: boolean;
@@ -135,6 +152,7 @@ export const defaultAppearance: Appearance = {
   showClock: true,
   footerLeft: 'chapter',
   footerStyle: 'bar',
+  footerVisibility: 'tapped',
   keepAwake: false,
   volumeButtons: false,
   invertHardwareButtons: false,
@@ -222,6 +240,7 @@ export function parseAppearance(value: string): Appearance {
   const rawOrientation = readOwnField(parsed, 'orientation');
   const rawProgressDisplay = readOwnField(parsed, 'progressDisplay');
   const rawFooterStyle = readOwnField(parsed, 'footerStyle');
+  const rawFooterVisibility = readOwnField(parsed, 'footerVisibility');
   return {
     mode,
     flow,
@@ -280,6 +299,9 @@ export function parseAppearance(value: string): Appearance {
     footerStyle: isReaderFooterStyle(rawFooterStyle)
       ? rawFooterStyle
       : defaultAppearance.footerStyle,
+    footerVisibility: isReaderFooterVisibility(rawFooterVisibility)
+      ? rawFooterVisibility
+      : defaultAppearance.footerVisibility,
     keepAwake: readOwnField(parsed, 'keepAwake') === true,
     volumeButtons: readOwnField(parsed, 'volumeButtons') === true,
     invertHardwareButtons: readOwnField(parsed, 'invertHardwareButtons') === true,

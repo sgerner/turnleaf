@@ -2862,6 +2862,107 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
   });
 
+  it.each([
+    ['subtle', 'always', true],
+    ['subtle', 'tapped', false],
+    ['bar', 'always', false],
+  ] as const)(
+    'with the %s style and %s visibility, shows the reading details while chrome is hidden: %s',
+    async (footerStyle, footerVisibility, shown) => {
+      getPreferencesMock.mockResolvedValue(
+        new Map([
+          ['appearance', JSON.stringify({ readingShortcuts: true, footerStyle, footerVisibility })],
+        ]),
+      );
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: `blob:footer-${footerStyle}-${footerVisibility}`,
+          bookId: `book-footer-${footerStyle}-${footerVisibility}`,
+          title: 'Footer Visibility',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(target.querySelector('.reader-progress-reveal')).not.toBeNull(),
+      );
+      flushSync();
+      expect(target.querySelector('.reader-toolbar')).toBeNull();
+      const footer = target.querySelector<HTMLElement>('footer.reader-bottom');
+      if (!shown) {
+        expect(footer).toBeNull();
+        return;
+      }
+      expect(footer).not.toBeNull();
+      expect(footer!.dataset.footerVisibility).toBe('always');
+      expect(footer!.classList.contains('reader-bottom-subtle')).toBe(true);
+      // The chip opens the full controls instead of hiding the always-on details.
+      const chip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+      expect(chip.getAttribute('aria-pressed')).toBeNull();
+      expect(chip.getAttribute('aria-label')).toBe('Show reading controls');
+      chip.click();
+      flushSync();
+      await vi.waitFor(() => expect(target.querySelector('.reader-toolbar')).not.toBeNull());
+      await vi.waitFor(() =>
+        expect(
+          target.querySelector('footer.reader-bottom:not(.reader-controls-bottom)'),
+        ).toBeNull(),
+      );
+    },
+  );
+
+  it('offers the always-on choice only for the subtle reading details style', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-visibility-ui',
+        bookId: 'book-footer-visibility-ui',
+        title: 'Footer Visibility',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const findSelect = (text: string) =>
+      [...target.querySelectorAll<HTMLLabelElement>('#reader-appearance label')]
+        .find((label) => label.textContent?.includes(text))
+        ?.querySelector<HTMLSelectElement>('select');
+    expect(findSelect('Show reading details')).toBeUndefined();
+    const styleSelect = findSelect('Reading details style')!;
+    styleSelect.value = 'subtle';
+    styleSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    const visibilitySelect = findSelect('Show reading details');
+    expect(visibilitySelect?.value).toBe('tapped');
+    expect([...visibilitySelect!.options].map((option) => option.textContent?.trim())).toEqual([
+      'When tapped',
+      'Always',
+    ]);
+    visibilitySelect!.value = 'always';
+    visibilitySelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!)).toMatchObject({
+        footerStyle: 'subtle',
+        footerVisibility: 'always',
+      });
+    });
+  });
+
   it('moves keyboard focus to the reveal button when the footer auto-hides with focus inside it', async () => {
     getPreferencesMock.mockResolvedValue(
       new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),

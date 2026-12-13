@@ -1645,6 +1645,18 @@
       : t('reader.timeLeft.book', { time: formatted });
   });
 
+  /*
+   * "Always" keeps the subtle reading details in the bottom margin while reading. The bar
+   * would sit over the page's last lines, so it stays tap-to-show. The search dock takes
+   * over the bottom of the screen, as it does for a tapped footer.
+   */
+  const footerAlwaysShown = $derived(
+    appearance.footerStyle === 'subtle' &&
+      appearance.footerVisibility === 'always' &&
+      !searchMatchBarVisible,
+  );
+  const footerShown = $derived(footerVisible || footerAlwaysShown);
+
   function cycleProgressDisplay(): void {
     updateFooterDisplay({ progressDisplay: nextProgressDisplay(appearance.progressDisplay) });
   }
@@ -1652,7 +1664,7 @@
   $effect(() => {
     // The footer clock only ticks while it is on screen.
     if (
-      !footerVisible ||
+      !footerShown ||
       controlsVisible ||
       !appearance.showClock ||
       appearance.footerLeft !== 'clock'
@@ -2890,6 +2902,12 @@
   function showFooter(): void {
     footerVisible = true;
     scheduleChromeHide();
+  }
+
+  function handleProgressReveal(): void {
+    // With the details always shown, the chip opens the full reading controls instead.
+    if (footerAlwaysShown) showControls();
+    else toggleFooter();
   }
 
   function toggleFooter(): void {
@@ -4850,7 +4868,12 @@
       );
       // The footer leaves the DOM too: move keyboard focus to the button that brings it back
       // first, so it never falls to <body>.
-      if (!restoreToolbarFocus && footerVisible && focused?.closest('.reader-bottom')) {
+      if (
+        !restoreToolbarFocus &&
+        footerVisible &&
+        !footerAlwaysShown &&
+        focused?.closest('.reader-bottom')
+      ) {
         (progressRevealButton ?? topRevealButton)?.focus({ preventScroll: true });
       }
       hideControls();
@@ -9823,6 +9846,22 @@
                 <option value="subtle">{t('reader.appearance.footerStyleSubtle')}</option>
               </select>
             </label>
+            {#if appearance.footerStyle === 'subtle'}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.footerVisibility')}</span>
+                <select
+                  class="select"
+                  value={appearance.footerVisibility}
+                  onchange={(event) =>
+                    updateAppearance({
+                      footerVisibility: event.currentTarget.value as Appearance['footerVisibility'],
+                    })}
+                >
+                  <option value="tapped">{t('reader.appearance.footerVisibilityTapped')}</option>
+                  <option value="always">{t('reader.appearance.footerVisibilityAlways')}</option>
+                </select>
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -11059,12 +11098,13 @@
           </button>
         </div>
       {/if}
-      {#if footerVisible && !controlsVisible}
+      {#if footerShown && !controlsVisible}
         <footer
           class="reader-bar reader-bottom"
           class:reader-bottom-subtle={appearance.footerStyle === 'subtle'}
           class:reader-bottom-beside-reveal={appearance.readingShortcuts}
           data-footer-style={appearance.footerStyle}
+          data-footer-visibility={footerAlwaysShown ? 'always' : 'tapped'}
           transition:motionFly={{ y: 8, duration: 140 }}
         >
           {#if appearance.showClock}
@@ -11122,12 +11162,18 @@
         class:pointer-events-none={controlsVisible}
         type="button"
         inert={controlsVisible || hasOpenReaderPanel()}
-        aria-label={footerVisible
-          ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
-          : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
-        aria-pressed={footerVisible}
-        title={footerVisible ? t('reader.hideReadingDetails') : t('reader.showReadingDetails')}
-        onclick={toggleFooter}
+        aria-label={footerAlwaysShown
+          ? t('reader.showControls')
+          : footerVisible
+            ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
+            : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
+        aria-pressed={footerAlwaysShown ? undefined : footerVisible}
+        title={footerAlwaysShown
+          ? t('reader.showControls')
+          : footerVisible
+            ? t('reader.hideReadingDetails')
+            : t('reader.showReadingDetails')}
+        onclick={handleProgressReveal}
       >
         <span dir="ltr">{currentProgressLabel()}</span>
       </button>

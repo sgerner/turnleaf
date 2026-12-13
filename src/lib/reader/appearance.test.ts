@@ -54,6 +54,20 @@ describe('appearance serialization', () => {
       parseAppearance(serializeAppearance({ ...defaultAppearance, footerStyle: 'subtle' }))
         .footerStyle,
     ).toBe('subtle');
+    expect(parseAppearance('{}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":"always"}').footerVisibility).toBe('always');
+    expect(parseAppearance('{"footerVisibility":"tapped"}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":"sometimes"}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":true}').footerVisibility).toBe('tapped');
+    expect(
+      parseAppearance(
+        serializeAppearance({
+          ...defaultAppearance,
+          footerStyle: 'subtle',
+          footerVisibility: 'always',
+        }),
+      ).footerVisibility,
+    ).toBe('always');
   });
 
   it('defaults the reader orientation to automatic and keeps a valid lock', () => {
@@ -173,6 +187,7 @@ describe('appearance serialization', () => {
           showClock: 'off',
           footerLeft: 1,
           footerStyle: 'none',
+          footerVisibility: 'on',
           orientation: 'upside-down',
           progressDisplay: 7,
           readingShortcuts: 'no',
