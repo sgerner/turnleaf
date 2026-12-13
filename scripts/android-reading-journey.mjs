@@ -2113,21 +2113,34 @@ export async function setReaderFontSize(web, number, px) {
 async function settleImmersiveChapterLayout(web, number) {
   await web.evaluate(click('[aria-label="Hide reading controls"]'));
   let stableSamples = 0;
-  await waitFor(`settled immersive layout in Chapter ${number}`, async () => {
-    const settled = await web.evaluate(`(() => {
-      const viewport = document.querySelector('.epub-container');
-      const frame = viewport?.querySelector('iframe');
-      const shell = viewport?.closest('.reader-shell');
-      return Boolean(
-        frame?.contentDocument?.querySelector('h1')?.textContent === 'Chapter ${number}' &&
-        !shell?.style.getPropertyValue('--reader-viewport-top') &&
-        Math.abs(frame.getBoundingClientRect().height - viewport.getBoundingClientRect().height) <= 2 &&
-        !viewport.querySelector('.epub-view')?.getAnimations().some(animation => animation.playState === 'running')
+  let lastState;
+  try {
+    await waitFor(`settled immersive layout in Chapter ${number}`, async () => {
+      lastState = await web.evaluate(`(() => {
+        const viewport = document.querySelector('.epub-container');
+        const frame = viewport?.querySelector('iframe');
+        const shell = viewport?.closest('.reader-shell');
+        return {
+          heading: frame?.contentDocument?.querySelector('h1')?.textContent ?? null,
+          viewportTop: shell?.style.getPropertyValue('--reader-viewport-top') ?? null,
+          frameHeight: frame?.getBoundingClientRect().height ?? null,
+          viewportHeight: viewport?.getBoundingClientRect().height ?? null,
+          runningAnimations: viewport?.querySelector('.epub-view')?.getAnimations()
+            .filter(animation => animation.playState === 'running').length ?? null,
+        };
+      })()`);
+      const settled = Boolean(
+        lastState?.heading === `Chapter ${number}` &&
+        !lastState.viewportTop &&
+        Math.abs(lastState.frameHeight - lastState.viewportHeight) <= 2 &&
+        !lastState.runningAnimations,
       );
-    })()`);
-    stableSamples = settled ? stableSamples + 1 : 0;
-    return stableSamples >= 4;
-  });
+      stableSamples = settled ? stableSamples + 1 : 0;
+      return stableSamples >= 4;
+    });
+  } catch (error) {
+    throw new Error(`${error.message} Last layout: ${JSON.stringify(lastState)}`, { cause: error });
+  }
 }
 
 export async function jumpViaContents(web, label) {
