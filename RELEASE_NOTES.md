@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- feat(reader): add a subtle text style for the reading-details footer
 - fix(reader): unblock spine scans when an aborted section load never settles
 - feat(reader): define selected words with an online or downloaded dictionary
 - feat(reader): show time left in the chapter and book from a learned reading speed

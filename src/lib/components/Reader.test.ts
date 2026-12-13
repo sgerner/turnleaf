@@ -2790,6 +2790,78 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(left.querySelector('time')).toBeNull();
   });
 
+  it.each([
+    ['bar', false],
+    ['subtle', true],
+  ] as const)('draws the reading details footer with the %s style', async (footerStyle, subtle) => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true, footerStyle })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: `blob:footer-${footerStyle}`,
+        bookId: `book-footer-${footerStyle}`,
+        title: 'Footer Style',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+    const footer = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>('footer.reader-bottom');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(footer.dataset.footerStyle).toBe(footerStyle);
+    expect(footer.classList.contains('reader-bottom-subtle')).toBe(subtle);
+    expect(footer.querySelector('.reader-footer-left')).not.toBeNull();
+    expect(footer.querySelector('.reader-footer-right')).not.toBeNull();
+  });
+
+  it('saves the reading details style chosen in Reading appearance', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-style-ui',
+        bookId: 'book-footer-style-ui',
+        title: 'Footer Style',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const styleSelect = [...target.querySelectorAll<HTMLLabelElement>('#reader-appearance label')]
+      .find((label) => label.textContent?.includes('Reading details style'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(styleSelect?.value).toBe('bar');
+    expect([...styleSelect!.options].map((option) => option.textContent?.trim())).toEqual([
+      'Bar',
+      'Subtle text',
+    ]);
+    styleSelect!.value = 'subtle';
+    styleSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!).footerStyle).toBe('subtle');
+    });
+  });
+
   it('moves keyboard focus to the reveal button when the footer auto-hides with focus inside it', async () => {
     getPreferencesMock.mockResolvedValue(
       new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),

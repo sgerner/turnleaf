@@ -45,6 +45,15 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').footerLeft).toBe('chapter');
     expect(parseAppearance('{"footerLeft":"clock"}').footerLeft).toBe('clock');
     expect(parseAppearance('{"footerLeft":"weather"}').footerLeft).toBe('chapter');
+    expect(parseAppearance('{}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":"subtle"}').footerStyle).toBe('subtle');
+    expect(parseAppearance('{"footerStyle":"bar"}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":"floating"}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":true}').footerStyle).toBe('bar');
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, footerStyle: 'subtle' }))
+        .footerStyle,
+    ).toBe('subtle');
   });
 
   it('defaults the reader orientation to automatic and keeps a valid lock', () => {
@@ -163,6 +172,7 @@ describe('appearance serialization', () => {
           pageAnimation: 'off',
           showClock: 'off',
           footerLeft: 1,
+          footerStyle: 'none',
           orientation: 'upside-down',
           progressDisplay: 7,
           readingShortcuts: 'no',

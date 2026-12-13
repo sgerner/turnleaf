@@ -9809,6 +9809,20 @@
               />
               {t('reader.appearance.showClock')}
             </label>
+            <label class="label mt-4">
+              <span class="label-text">{t('reader.appearance.footerStyle')}</span>
+              <select
+                class="select"
+                value={appearance.footerStyle}
+                onchange={(event) =>
+                  updateAppearance({
+                    footerStyle: event.currentTarget.value as Appearance['footerStyle'],
+                  })}
+              >
+                <option value="bar">{t('reader.appearance.footerStyleBar')}</option>
+                <option value="subtle">{t('reader.appearance.footerStyleSubtle')}</option>
+              </select>
+            </label>
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -11046,7 +11060,13 @@
         </div>
       {/if}
       {#if footerVisible && !controlsVisible}
-        <footer class="reader-bar reader-bottom" transition:motionFly={{ y: 8, duration: 140 }}>
+        <footer
+          class="reader-bar reader-bottom"
+          class:reader-bottom-subtle={appearance.footerStyle === 'subtle'}
+          class:reader-bottom-beside-reveal={appearance.readingShortcuts}
+          data-footer-style={appearance.footerStyle}
+          transition:motionFly={{ y: 8, duration: 140 }}
+        >
           {#if appearance.showClock}
             {@const showingClock = appearance.footerLeft === 'clock' && clockLabel !== ''}
             <button
@@ -12274,6 +12294,38 @@
 
   .reader-shell[data-direction='rtl'] .reader-bottom:not(.reader-controls-bottom) {
     flex-direction: row-reverse;
+  }
+
+  /*
+   * Subtle reading details: small muted text in the bottom margin under the page, with
+   * no band. It hangs below the overlay stack (whose bottom edge sits under the page
+   * viewport) on the same row as the progress-reveal chip, above the safe-area inset
+   * and the progress bar, so it never covers page text.
+   */
+  .reader-bottom-subtle {
+    position: absolute;
+    top: 100%;
+    padding-block: 0;
+    border-top: 0;
+    background: transparent;
+    box-shadow: none;
+    /* Let taps reach the progress-reveal chip beneath the empty part of the row. */
+    pointer-events: none;
+  }
+
+  .reader-bottom-subtle .reader-footer-item {
+    pointer-events: auto;
+    color: color-mix(in oklab, var(--reader-text) 60%, transparent);
+    font-size: min(0.75rem, calc(var(--reader-font-size, 1rem) * 0.8));
+  }
+
+  .reader-bottom-subtle.reader-bottom-beside-reveal {
+    padding-right: calc(var(--reader-safe-right) + 4.75rem);
+  }
+
+  .reader-shell[data-direction='rtl'] .reader-bottom-subtle.reader-bottom-beside-reveal {
+    padding-right: var(--reader-safe-right);
+    padding-left: calc(var(--reader-safe-left) + 4.75rem);
   }
 
   .reader-controls-bottom {
