@@ -2793,6 +2793,31 @@ describe('ReaderSession', () => {
     },
   );
 
+  it('keeps EPUB page mapping on the destination column during a page slide', () => {
+    const session = new ReaderSession('book.epub');
+    const element = document.createElement('div');
+    document.body.append(element);
+    const view = { element, position: () => new DOMRect(-400, 0, 2_000, 800) };
+    const internal = session as unknown as { instrumentView: (candidate: typeof view) => void };
+    internal.instrumentView(view);
+    expect(view.position().left).toBe(-400);
+
+    element.style.willChange = 'transform';
+    element.style.transform = 'matrix(1, 0, 0, 1, 400, 0)';
+    const matrix = vi.fn(function () {
+      return { m41: 400 };
+    });
+    vi.stubGlobal('DOMMatrixReadOnly', matrix);
+    try {
+      expect(view.position()).toMatchObject({ left: -800, right: 1_200, width: 2_000 });
+      expect(matrix).toHaveBeenCalledWith('matrix(1, 0, 0, 1, 400, 0)');
+    } finally {
+      element.remove();
+      vi.unstubAllGlobals();
+      session.destroy();
+    }
+  });
+
   it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const currentLocationMock = vi.fn<() => unknown>().mockReturnValueOnce(undefined);
