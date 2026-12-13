@@ -136,6 +136,42 @@ describe('page turn animation', () => {
     expect(element.style.transform).toBe('');
   });
 
+  it('cancels a page-turn animation whose timeline stalls', async () => {
+    vi.useFakeTimers();
+    try {
+      const element = document.createElement('div');
+      const cancel = vi.fn();
+      element.animate = vi.fn(
+        () =>
+          ({
+            finished: new Promise(() => undefined),
+            cancel,
+            commitStyles: vi.fn(),
+          }) as unknown as Animation,
+      ) as unknown as HTMLElement['animate'];
+      const animator = new PageTurnAnimator(element);
+
+      // `finished` never settles (stalled timeline): the animator must cancel
+      // the animation after its duration plus grace instead of leaving it
+      // running on the page forever.
+      void animator.slideFrom(280, 400);
+      const duration = pageSlideDuration(280, 400);
+      expect(element.style.transform).toBe('translate3d(280px, 0px, 0px)');
+
+      await vi.advanceTimersByTimeAsync(duration + 249);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(animator.isDisplaced).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(element.style.transform).toBe('');
+      expect(element.style.willChange).toBe('');
+      expect(animator.isDisplaced).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never animates under reduced motion, on the e-ink theme, or without Web Animations', async () => {
     const element = document.createElement('div');
     const calls = stubAnimate(element);
