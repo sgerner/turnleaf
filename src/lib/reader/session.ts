@@ -8257,6 +8257,13 @@ export class ReaderSession {
               this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
             }
           }
+          // This relocation was processed and reported above, so a completed
+          // page turn it settles on counts as seen; flush a resize deferred
+          // behind it instead of stranding it past this early return.
+          this.markHeadSawPostCompleteRelocation();
+          if (allowReflow) {
+            this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+          }
           return;
         } else {
           consumeNonUserReport();
@@ -8300,6 +8307,14 @@ export class ReaderSession {
           const liveLocation = this.readCurrentRenditionLocation();
           if (liveLocation === null || liveLocation.start.cfi === settledJump.cfi) {
             consumeNonUserReport();
+            // Duplicate-suppressed, but still a post-completion relocation
+            // for any queued completed page turn: mark it seen and flush a
+            // resize deferred behind it rather than stranding the resize
+            // past this early return (no later relocation may arrive).
+            this.markHeadSawPostCompleteRelocation();
+            if (allowReflow) {
+              this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+            }
             return;
           }
           this.settledJumpLocation = null;
@@ -8309,6 +8324,10 @@ export class ReaderSession {
           this.current.start.displayed.total === location.start.displayed.total
         ) {
           consumeNonUserReport();
+          this.markHeadSawPostCompleteRelocation();
+          if (allowReflow) {
+            this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+          }
           return;
         }
       }
@@ -8451,6 +8470,20 @@ export class ReaderSession {
             cfi: location.start.cfi,
             href: location.start.href,
           };
+        }
+        // Any other processed relocation for a still-queued completed page
+        // turn (e.g. the resize revision moved since completion, so the
+        // same-CFI branch above did not fire) also counts as seen: the
+        // flush below applies a pending resize now, and the ResizeObserver
+        // applies a later-arriving one instead of deferring indefinitely.
+        if (
+          head &&
+          head.origin === 'page' &&
+          head.completed &&
+          this.pendingNavigations.includes(head)
+        ) {
+          head.sawPostCompleteSameCfi = true;
+          settledCompletedPageTurn = true;
         }
       }
 
@@ -15656,6 +15689,20 @@ export class ReaderSession {
       }
       if (this.shouldDeferViewportResize()) {
         this.pendingLayoutSync = true;
+        // If the only pending page turns are completed and the head already
+        // saw its post-completion relocation, that relocation has been
+        // processed (session location is current) and no later relocation
+        // is guaranteed to flush this resize: apply it now instead of
+        // deferring behind a settled-but-queued turn indefinitely.
+        const head = this.pendingNavigations[0];
+        if (
+          head?.origin === 'page' &&
+          head.completed &&
+          head.sawPostCompleteSameCfi &&
+          !this.hasUncompletedPendingPageTurn()
+        ) {
+          this.flushPendingViewportResize(true);
+        }
         return;
       }
       this.pendingLayoutSync = false;
@@ -18315,6 +18362,20 @@ export class ReaderSession {
     return this.pendingNavigations.some(
       (operation) => !operation.aborted && !operation.completed && operation.origin === 'page',
     );
+  }
+
+  /**
+   * Records that a relocation has been processed for the queued head when it
+   * is a completed page turn. Such a turn stays queued until the next
+   * navigation enqueues, so a viewport resize arriving after that relocation
+   * (e.g. the status-bar pin releasing when controls hide) would otherwise
+   * defer behind it forever with no later relocation left to flush it.
+   */
+  private markHeadSawPostCompleteRelocation(): void {
+    const head = this.pendingNavigations[0];
+    if (head && head.origin === 'page' && head.completed && !head.aborted) {
+      head.sawPostCompleteSameCfi = true;
+    }
   }
 
   private isCurrentLocationOperation(generation: number): boolean {
