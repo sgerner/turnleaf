@@ -12219,20 +12219,6 @@ export class ReaderSession {
             return;
           }
         }
-        const stride = manager.layout?.delta ?? 0;
-        if (
-          manager.isPaginated &&
-          manager.settings?.axis === 'horizontal' &&
-          manager.settings.direction !== 'rtl' &&
-          stride > 0
-        ) {
-          const boundary = Math.round(offset.left / stride) * stride;
-          // Native WebView can round an exact column start down to a physical pixel.
-          if (boundary > offset.left && boundary - offset.left <= 1) {
-            originalMoveTo({ ...offset, left: boundary }, width);
-            return;
-          }
-        }
         originalMoveTo(offset, width);
       };
     }
@@ -18913,7 +18899,7 @@ export class ReaderSession {
         if (entry.domIndex < minDomEntry.domIndex) minDomEntry = entry;
         if (entry.domIndex > maxDomEntry.domIndex) maxDomEntry = entry;
       }
-      const startRange =
+      let startRange =
         mode === 'end'
           ? doc.createRange()
           : findTextStartRangeBinary(minDomEntry.node, start, end, horizontal, direction);
@@ -18921,7 +18907,24 @@ export class ReaderSession {
         mode === 'start'
           ? startRange
           : findTextEndRangeBinary(maxDomEntry.node, start, end, horizontal, direction);
-      return { start: startRange, end: endRange };
+      if (mode !== 'end' && horizontal && direction === 'ltr' && hasSpan) {
+        // A multi-column text node's bounding box can overlap the viewport even
+        // when its first candidate word belongs to an earlier column.
+        const onPage = (range: Range) => {
+          const { left, right } = range.getBoundingClientRect();
+          return right > queryStart && left < queryEnd;
+        };
+        if (!onPage(startRange)) {
+          for (const entry of [...overlapping].sort((a, b) => a.domIndex - b.domIndex)) {
+            const visibleWord = splitUntrimmedTextNodeIntoRanges(entry.node).find(onPage);
+            if (visibleWord) {
+              startRange = visibleWord;
+              break;
+            }
+          }
+        }
+      }
+      return { start: startRange, end: mode === 'start' ? startRange : endRange };
     }
 
     if (overlapping.length > 0) {
