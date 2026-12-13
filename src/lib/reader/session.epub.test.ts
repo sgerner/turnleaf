@@ -4867,6 +4867,23 @@ describe('ReaderSession', () => {
       expect(resolveReaderTapZone(0.1, 0.71, dir, 'top-bottom')).toBe('next');
     }
 
+    // left-right: full-height 35/30/35 columns, ignoring the vertical position
+    for (const yRatio of [0.05, 0.5, 0.95]) {
+      expect(resolveReaderTapZone(0, yRatio, 'ltr', 'left-right')).toBe('previous');
+      expect(resolveReaderTapZone(0.34, yRatio, 'ltr', 'left-right')).toBe('previous');
+      expect(resolveReaderTapZone(0.35, yRatio, 'ltr', 'left-right')).toBe('center');
+      expect(resolveReaderTapZone(0.65, yRatio, 'ltr', 'left-right')).toBe('center');
+      expect(resolveReaderTapZone(0.66, yRatio, 'ltr', 'left-right')).toBe('next');
+      expect(resolveReaderTapZone(1, yRatio, 'ltr', 'left-right')).toBe('next');
+      // RTL page progression swaps the outer columns, like the right-handed layout
+      expect(resolveReaderTapZone(0, yRatio, 'rtl', 'left-right')).toBe('next');
+      expect(resolveReaderTapZone(0.34, yRatio, 'rtl', 'left-right')).toBe('next');
+      expect(resolveReaderTapZone(0.35, yRatio, 'rtl', 'left-right')).toBe('center');
+      expect(resolveReaderTapZone(0.65, yRatio, 'rtl', 'left-right')).toBe('center');
+      expect(resolveReaderTapZone(0.66, yRatio, 'rtl', 'left-right')).toBe('previous');
+      expect(resolveReaderTapZone(1, yRatio, 'rtl', 'left-right')).toBe('previous');
+    }
+
     // disabled LTR & RTL (every tap toggles controls)
     for (const dir of ['ltr', 'rtl'] as const) {
       expect(resolveReaderTapZone(0.05, 0.1, dir, 'disabled')).toBe('center');
@@ -4914,6 +4931,14 @@ describe('ReaderSession', () => {
     click(new MouseEvent('click', { clientX: 200, clientY: 100 }), contents);
     click(new MouseEvent('click', { clientX: 200, clientY: 300 }), contents);
     click(new MouseEvent('click', { clientX: 200, clientY: 500 }), contents);
+    expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
+
+    // Switching to left-right uses full-height columns (bottom center toggles the menu)
+    onTap.mockClear();
+    session.applyAppearance({ ...defaultAppearance, tapZones: 'left-right' });
+    click(new MouseEvent('click', { clientX: 60, clientY: 550 }), contents);
+    click(new MouseEvent('click', { clientX: 200, clientY: 550 }), contents);
+    click(new MouseEvent('click', { clientX: 340, clientY: 550 }), contents);
     expect(onTap.mock.calls).toEqual([['previous'], ['center'], ['next']]);
 
     // Switching to disabled routes all taps to center while swipes still turn pages

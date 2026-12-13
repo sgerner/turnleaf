@@ -1645,6 +1645,18 @@
       : t('reader.timeLeft.book', { time: formatted });
   });
 
+  /*
+   * "Always" keeps the subtle reading details in the bottom margin while reading. The bar
+   * would sit over the page's last lines, so it stays tap-to-show. The search dock takes
+   * over the bottom of the screen, as it does for a tapped footer.
+   */
+  const footerAlwaysShown = $derived(
+    appearance.footerStyle === 'subtle' &&
+      appearance.footerVisibility === 'always' &&
+      !searchMatchBarVisible,
+  );
+  const footerShown = $derived(footerVisible || footerAlwaysShown);
+
   function cycleProgressDisplay(): void {
     updateFooterDisplay({ progressDisplay: nextProgressDisplay(appearance.progressDisplay) });
   }
@@ -1652,7 +1664,7 @@
   $effect(() => {
     // The footer clock only ticks while it is on screen.
     if (
-      !footerVisible ||
+      !footerShown ||
       controlsVisible ||
       !appearance.showClock ||
       appearance.footerLeft !== 'clock'
@@ -2892,6 +2904,18 @@
     scheduleChromeHide();
   }
 
+  function handleProgressReveal(): void {
+    // With the details always shown, the chip opens the full reading controls instead.
+    // The chip goes inert while the controls are open, so a keyboard activation must
+    // move focus into the toolbar rather than dropping it on <body>.
+    if (footerAlwaysShown) {
+      showControls(
+        document.activeElement === progressRevealButton ||
+          document.activeElement === topRevealButton,
+      );
+    } else toggleFooter();
+  }
+
   function toggleFooter(): void {
     if (footerVisible) footerVisible = false;
     else showFooter();
@@ -2974,9 +2998,13 @@
       ? t('reader.tapZones.disabled')
       : appearance.tapZones === 'top-bottom'
         ? t('reader.tapZones.topBottom')
-        : tapZonesMirrored
-          ? t('reader.tapZones.nextLeft')
-          : t('reader.tapZones.nextRight'),
+        : appearance.tapZones === 'left-right'
+          ? tapZonesMirrored
+            ? t('reader.tapZones.leftRightMirrored')
+            : t('reader.tapZones.leftRight')
+          : tapZonesMirrored
+            ? t('reader.tapZones.nextLeft')
+            : t('reader.tapZones.nextRight'),
   );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
@@ -4850,7 +4878,12 @@
       );
       // The footer leaves the DOM too: move keyboard focus to the button that brings it back
       // first, so it never falls to <body>.
-      if (!restoreToolbarFocus && footerVisible && focused?.closest('.reader-bottom')) {
+      if (
+        !restoreToolbarFocus &&
+        footerVisible &&
+        !footerAlwaysShown &&
+        focused?.closest('.reader-bottom')
+      ) {
         (progressRevealButton ?? topRevealButton)?.focus({ preventScroll: true });
       }
       hideControls();
@@ -8729,7 +8762,11 @@
   data-direction={activeDirection}
   data-axis={activeAxis}
   data-search-docked={searchMatchBarVisible ? 'true' : undefined}
+  data-dimmed={appearance.dimming > 0 ? 'true' : undefined}
   style:color-scheme={readingColorScheme(resolvedReadingMode)}
+  style:--reader-dimming-brightness={appearance.dimming > 0
+    ? String(Number((1 - appearance.dimming).toFixed(3)))
+    : undefined}
   style:--reader-font-size={`${readerFontSize}px`}
   style:--reader-margin={`${appearance.margin}px`}
   aria-describedby={hasOpenReaderPanel() ? undefined : 'reader-keyboard-help'}
@@ -9690,6 +9727,9 @@
                   <option value="top-bottom">
                     {t('reader.appearance.tapZonesTopBottom')}
                   </option>
+                  <option value="left-right">
+                    {t('reader.appearance.tapZonesLeftRight')}
+                  </option>
                   <option value="disabled">
                     {t('reader.appearance.tapZonesDisabled')}
                   </option>
@@ -9726,6 +9766,36 @@
                     <div class="tap-zones-preview-band is-next">
                       <span class="tap-zones-preview-label">
                         {t('reader.search.nextMatch')}
+                      </span>
+                    </div>
+                  </div>
+                {:else if appearance.tapZones === 'left-right'}
+                  <div class="tap-zones-preview-columns">
+                    <div
+                      class="tap-zones-preview-band"
+                      class:is-previous={firstTapZoneAction === 'previous'}
+                      class:is-next={firstTapZoneAction === 'next'}
+                    >
+                      <span class="tap-zones-preview-label">
+                        {firstTapZoneAction === 'next'
+                          ? t('reader.search.nextMatch')
+                          : t('reader.search.previousMatch')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-menu">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.tapZones.menu')}
+                      </span>
+                    </div>
+                    <div
+                      class="tap-zones-preview-band"
+                      class:is-previous={lastTapZoneAction === 'previous'}
+                      class:is-next={lastTapZoneAction === 'next'}
+                    >
+                      <span class="tap-zones-preview-label">
+                        {lastTapZoneAction === 'next'
+                          ? t('reader.search.nextMatch')
+                          : t('reader.search.previousMatch')}
                       </span>
                     </div>
                   </div>
@@ -9809,6 +9879,36 @@
               />
               {t('reader.appearance.showClock')}
             </label>
+            <label class="label mt-4">
+              <span class="label-text">{t('reader.appearance.footerStyle')}</span>
+              <select
+                class="select"
+                value={appearance.footerStyle}
+                onchange={(event) =>
+                  updateAppearance({
+                    footerStyle: event.currentTarget.value as Appearance['footerStyle'],
+                  })}
+              >
+                <option value="bar">{t('reader.appearance.footerStyleBar')}</option>
+                <option value="subtle">{t('reader.appearance.footerStyleSubtle')}</option>
+              </select>
+            </label>
+            {#if appearance.footerStyle === 'subtle'}
+              <label class="label mt-4">
+                <span class="label-text">{t('reader.appearance.footerVisibility')}</span>
+                <select
+                  class="select"
+                  value={appearance.footerVisibility}
+                  onchange={(event) =>
+                    updateAppearance({
+                      footerVisibility: event.currentTarget.value as Appearance['footerVisibility'],
+                    })}
+                >
+                  <option value="tapped">{t('reader.appearance.footerVisibilityTapped')}</option>
+                  <option value="always">{t('reader.appearance.footerVisibilityAlways')}</option>
+                </select>
+              </label>
+            {/if}
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -11045,8 +11145,15 @@
           </button>
         </div>
       {/if}
-      {#if footerVisible && !controlsVisible}
-        <footer class="reader-bar reader-bottom" transition:motionFly={{ y: 8, duration: 140 }}>
+      {#if footerShown && !controlsVisible}
+        <footer
+          class="reader-bar reader-bottom"
+          class:reader-bottom-subtle={appearance.footerStyle === 'subtle'}
+          class:reader-bottom-beside-reveal={appearance.readingShortcuts}
+          data-footer-style={appearance.footerStyle}
+          data-footer-visibility={footerAlwaysShown ? 'always' : 'tapped'}
+          transition:motionFly={{ y: 8, duration: 140 }}
+        >
           {#if appearance.showClock}
             {@const showingClock = appearance.footerLeft === 'clock' && clockLabel !== ''}
             <button
@@ -11102,12 +11209,18 @@
         class:pointer-events-none={controlsVisible}
         type="button"
         inert={controlsVisible || hasOpenReaderPanel()}
-        aria-label={footerVisible
-          ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
-          : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
-        aria-pressed={footerVisible}
-        title={footerVisible ? t('reader.hideReadingDetails') : t('reader.showReadingDetails')}
-        onclick={toggleFooter}
+        aria-label={footerAlwaysShown
+          ? t('reader.showControls')
+          : footerVisible
+            ? t('reader.hideReadingDetailsAriaLabel', { progress: currentProgressLabel() })
+            : t('reader.showReadingDetailsAriaLabel', { progress: currentProgressLabel() })}
+        aria-pressed={footerAlwaysShown ? undefined : footerVisible}
+        title={footerAlwaysShown
+          ? t('reader.showControls')
+          : footerVisible
+            ? t('reader.hideReadingDetails')
+            : t('reader.showReadingDetails')}
+        onclick={handleProgressReveal}
       >
         <span dir="ltr">{currentProgressLabel()}</span>
       </button>
@@ -11569,6 +11682,25 @@
     pointer-events: none;
   }
 
+  /*
+   * Reading chrome stacked above the dimming overlay (the reading-details footer,
+   * progress bar, corner chips and the link-excursion return pill, which stays up for
+   * the whole excursion) dims by the same amount: brightness(1 - a) matches
+   * compositing a rgba(0, 0, 0, a) layer over it, including whatever the dimmed page
+   * shows through translucent backgrounds. Filters do not change hit testing, so taps
+   * still land. Reader controls, panels and banners stay undimmed.
+   */
+  .reader-shell[data-dimmed='true']
+    :is(
+      footer.reader-bottom:not(.reader-controls-bottom),
+      .reader-progress,
+      .reader-bookmark-corner,
+      .reader-progress-reveal,
+      .reader-link-return
+    ) {
+    filter: brightness(var(--reader-dimming-brightness, 1));
+  }
+
   .reader-shell[data-search-docked='true'] .reader-stage {
     --reader-safe-bottom: 4px;
     --reader-bottom-gutter: 48px;
@@ -11701,6 +11833,10 @@
     grid-template-rows: 30fr 40fr 30fr;
   }
 
+  .tap-zones[data-tap-zones='left-right'] {
+    grid-template-columns: 35fr 30fr 35fr;
+  }
+
   .tap-zones[data-tap-zones='disabled'] {
     grid-template-columns: 1fr;
   }
@@ -11710,7 +11846,8 @@
     align-self: start;
   }
 
-  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2) {
+  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2),
+  .tap-zones[data-tap-zones='left-right'] button:nth-child(2) {
     height: auto;
     align-self: stretch;
   }
@@ -11780,6 +11917,21 @@
   .tap-zones-preview-band.is-next {
     background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
     color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-columns {
+    display: grid;
+    grid-template-columns: 35fr 30fr 35fr;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-columns > .tap-zones-preview-band {
+    border-bottom: 0;
+  }
+
+  .tap-zones-preview-columns > .tap-zones-preview-band:not(:last-child) {
+    border-right: 1px solid var(--control-border);
   }
 
   .tap-zones-preview-horizontal {
@@ -12274,6 +12426,40 @@
 
   .reader-shell[data-direction='rtl'] .reader-bottom:not(.reader-controls-bottom) {
     flex-direction: row-reverse;
+  }
+
+  /*
+   * Subtle reading details: small muted text in the bottom margin under the page, with
+   * no band. It hangs below the overlay stack (whose bottom edge sits under the page
+   * viewport) on the same row as the progress-reveal chip, above the safe-area inset
+   * and the progress bar, so it never covers page text.
+   */
+  .reader-bottom-subtle {
+    position: absolute;
+    top: 100%;
+    padding-block: 0;
+    border-top: 0;
+    background: transparent;
+    box-shadow: none;
+    /* Let taps reach the progress-reveal chip beneath the empty part of the row. */
+    pointer-events: none;
+  }
+
+  .reader-bottom-subtle .reader-footer-item {
+    pointer-events: auto;
+    /* Washed out against the bar footer, but still AA on the page background in every
+       theme and in sepia (see the subtle-footer check in themes/contrast.test.ts). */
+    color: color-mix(in oklab, var(--reader-bar-text) 85%, transparent);
+    font-size: min(0.75rem, calc(var(--reader-font-size, 1rem) * 0.8));
+  }
+
+  .reader-bottom-subtle.reader-bottom-beside-reveal {
+    padding-right: calc(var(--reader-safe-right) + 4.75rem);
+  }
+
+  .reader-shell[data-direction='rtl'] .reader-bottom-subtle.reader-bottom-beside-reveal {
+    padding-right: var(--reader-safe-right);
+    padding-left: calc(var(--reader-safe-left) + 4.75rem);
   }
 
   .reader-controls-bottom {

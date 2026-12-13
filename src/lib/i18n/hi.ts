@@ -775,6 +775,7 @@ export const hi: PartialMessages = {
   'reader.appearance.tapZonesRightHanded': 'दायाँ हाथ',
   'reader.appearance.tapZonesLeftHanded': 'बायाँ हाथ',
   'reader.appearance.tapZonesTopBottom': 'ऊपर और नीचे',
+  'reader.appearance.tapZonesLeftRight': 'बाएँ और दाएँ',
   'reader.appearance.tapZonesDisabled': 'केवल स्वाइप',
   'reader.tapZones.menu': 'मेनू',
   'reader.tapZones.swipeHint': 'पृष्ठ पलटने के लिए स्वाइप करें',
@@ -784,6 +785,10 @@ export const hi: PartialMessages = {
     'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर और नीचे बीच में, मेनू के लिए ऊपर बीच में, पिछले पृष्ठ के लिए दाईं ओर',
   'reader.tapZones.topBottom':
     'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए ऊपर, मेनू के लिए बीच में, अगले पृष्ठ के लिए नीचे',
+  'reader.tapZones.leftRight':
+    'टैप क्षेत्र पूर्वावलोकन: पिछले पृष्ठ के लिए बाईं ओर, मेनू के लिए बीच में, अगले पृष्ठ के लिए दाईं ओर',
+  'reader.tapZones.leftRightMirrored':
+    'टैप क्षेत्र पूर्वावलोकन: अगले पृष्ठ के लिए बाईं ओर, मेनू के लिए बीच में, पिछले पृष्ठ के लिए दाईं ओर',
   'reader.tapZones.disabled': 'टैप क्षेत्र पूर्वावलोकन: मेनू के लिए कहीं भी टैप करें, पृष्ठ पलटने के लिए स्वाइप करें',
   'reader.appearance.publisherStyles': 'प्रकाशक स्वरूपण का सम्मान करें',
   'reader.appearance.hyphenation': 'हाइफ़नेशन',
@@ -791,6 +796,12 @@ export const hi: PartialMessages = {
   'reader.appearance.pageAnimation': 'पृष्ठ पलटने को एनिमेट करें',
   'reader.appearance.readingShortcuts': 'पठन शॉर्टकट दिखाएं',
   'reader.appearance.showClock': 'पठन विवरण में घड़ी दिखाएं',
+  'reader.appearance.footerStyle': 'पठन विवरण की शैली',
+  'reader.appearance.footerStyleBar': 'बार',
+  'reader.appearance.footerStyleSubtle': 'हल्का टेक्स्ट',
+  'reader.appearance.footerVisibility': 'पठन विवरण दिखाएं',
+  'reader.appearance.footerVisibilityTapped': 'टैप करने पर',
+  'reader.appearance.footerVisibilityAlways': 'हमेशा',
   'reader.footer.chapterAriaLabel': '{chapter}। समय दिखाने के लिए टैप करें।',
   'reader.footer.clockAriaLabel': 'समय {time}। अध्याय दिखाने के लिए टैप करें।',
   'reader.appearance.keepAwake': 'पढ़ते समय स्क्रीन चालू रखें',

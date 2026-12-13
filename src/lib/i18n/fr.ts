@@ -825,6 +825,7 @@ export const fr: PartialMessages = {
   'reader.appearance.tapZonesRightHanded': 'Droitier',
   'reader.appearance.tapZonesLeftHanded': 'Gaucher',
   'reader.appearance.tapZonesTopBottom': 'Haut et bas',
+  'reader.appearance.tapZonesLeftRight': 'Gauche et droite',
   'reader.appearance.tapZonesDisabled': 'Balayage uniquement',
   'reader.tapZones.menu': 'Menu',
   'reader.tapZones.swipeHint': 'Balayez pour tourner les pages',
@@ -834,6 +835,10 @@ export const fr: PartialMessages = {
     'Aperçu des zones tactiles : à gauche et en bas au centre pour Suivant, en haut au centre pour Menu, à droite pour Précédent',
   'reader.tapZones.topBottom':
     'Aperçu des zones tactiles : en haut pour Précédent, au milieu pour Menu, en bas pour Suivant',
+  'reader.tapZones.leftRight':
+    'Aperçu des zones tactiles : à gauche pour Précédent, au milieu pour Menu, à droite pour Suivant',
+  'reader.tapZones.leftRightMirrored':
+    'Aperçu des zones tactiles : à gauche pour Suivant, au milieu pour Menu, à droite pour Précédent',
   'reader.tapZones.disabled':
     'Aperçu des zones tactiles : touchez n’importe où pour Menu, balayez pour tourner les pages',
   'reader.appearance.publisherStyles': 'Respecter la mise en page de l’éditeur',
@@ -842,6 +847,12 @@ export const fr: PartialMessages = {
   'reader.appearance.pageAnimation': 'Animer les changements de page',
   'reader.appearance.readingShortcuts': 'Afficher les raccourcis de lecture',
   'reader.appearance.showClock': 'Afficher l’heure dans les détails de lecture',
+  'reader.appearance.footerStyle': 'Style des détails de lecture',
+  'reader.appearance.footerStyleBar': 'Barre',
+  'reader.appearance.footerStyleSubtle': 'Texte discret',
+  'reader.appearance.footerVisibility': 'Afficher les détails de lecture',
+  'reader.appearance.footerVisibilityTapped': 'En touchant',
+  'reader.appearance.footerVisibilityAlways': 'Toujours',
   'reader.footer.chapterAriaLabel': '{chapter}. Touchez pour afficher l’heure.',
   'reader.footer.clockAriaLabel': 'Heure : {time}. Touchez pour afficher le chapitre.',
   'reader.appearance.keepAwake': 'Garder l’écran allumé pendant la lecture',

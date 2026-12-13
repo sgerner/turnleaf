@@ -813,6 +813,7 @@ export const es: PartialMessages = {
   'reader.appearance.tapZonesRightHanded': 'Diestro',
   'reader.appearance.tapZonesLeftHanded': 'Zurdo',
   'reader.appearance.tapZonesTopBottom': 'Arriba y abajo',
+  'reader.appearance.tapZonesLeftRight': 'Izquierda y derecha',
   'reader.appearance.tapZonesDisabled': 'Solo deslizar',
   'reader.tapZones.menu': 'Menú',
   'reader.tapZones.swipeHint': 'Desliza para pasar página',
@@ -822,6 +823,10 @@ export const es: PartialMessages = {
     'Vista previa de zonas táctiles: izquierda y centro inferior para Siguiente, centro superior para Menú, derecha para Anterior',
   'reader.tapZones.topBottom':
     'Vista previa de zonas táctiles: arriba para Anterior, centro para Menú, abajo para Siguiente',
+  'reader.tapZones.leftRight':
+    'Vista previa de zonas táctiles: izquierda para Anterior, centro para Menú, derecha para Siguiente',
+  'reader.tapZones.leftRightMirrored':
+    'Vista previa de zonas táctiles: izquierda para Siguiente, centro para Menú, derecha para Anterior',
   'reader.tapZones.disabled':
     'Vista previa de zonas táctiles: toca en cualquier lugar para Menú, desliza para pasar página',
   'reader.appearance.publisherStyles': 'Respetar formato editorial',
@@ -830,6 +835,12 @@ export const es: PartialMessages = {
   'reader.appearance.pageAnimation': 'Animar el paso de página',
   'reader.appearance.readingShortcuts': 'Mostrar accesos rápidos de lectura',
   'reader.appearance.showClock': 'Mostrar la hora en los detalles de lectura',
+  'reader.appearance.footerStyle': 'Estilo de los detalles de lectura',
+  'reader.appearance.footerStyleBar': 'Barra',
+  'reader.appearance.footerStyleSubtle': 'Texto discreto',
+  'reader.appearance.footerVisibility': 'Mostrar detalles de lectura',
+  'reader.appearance.footerVisibilityTapped': 'Al tocar',
+  'reader.appearance.footerVisibilityAlways': 'Siempre',
   'reader.footer.chapterAriaLabel': '{chapter}. Toca para mostrar la hora.',
   'reader.footer.clockAriaLabel': 'Hora: {time}. Toca para mostrar el capítulo.',
   'reader.appearance.keepAwake': 'Mantener la pantalla encendida al leer',

@@ -2790,6 +2790,179 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     expect(left.querySelector('time')).toBeNull();
   });
 
+  it.each([
+    ['bar', false],
+    ['subtle', true],
+  ] as const)('draws the reading details footer with the %s style', async (footerStyle, subtle) => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true, footerStyle })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: `blob:footer-${footerStyle}`,
+        bookId: `book-footer-${footerStyle}`,
+        title: 'Footer Style',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+    const footer = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>('footer.reader-bottom');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(footer.dataset.footerStyle).toBe(footerStyle);
+    expect(footer.classList.contains('reader-bottom-subtle')).toBe(subtle);
+    expect(footer.querySelector('.reader-footer-left')).not.toBeNull();
+    expect(footer.querySelector('.reader-footer-right')).not.toBeNull();
+  });
+
+  it('saves the reading details style chosen in Reading appearance', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-style-ui',
+        bookId: 'book-footer-style-ui',
+        title: 'Footer Style',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const styleSelect = [...target.querySelectorAll<HTMLLabelElement>('#reader-appearance label')]
+      .find((label) => label.textContent?.includes('Reading details style'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(styleSelect?.value).toBe('bar');
+    expect([...styleSelect!.options].map((option) => option.textContent?.trim())).toEqual([
+      'Bar',
+      'Subtle text',
+    ]);
+    styleSelect!.value = 'subtle';
+    styleSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!).footerStyle).toBe('subtle');
+    });
+  });
+
+  it.each([
+    ['subtle', 'always', true],
+    ['subtle', 'tapped', false],
+    ['bar', 'always', false],
+  ] as const)(
+    'with the %s style and %s visibility, shows the reading details while chrome is hidden: %s',
+    async (footerStyle, footerVisibility, shown) => {
+      getPreferencesMock.mockResolvedValue(
+        new Map([
+          ['appearance', JSON.stringify({ readingShortcuts: true, footerStyle, footerVisibility })],
+        ]),
+      );
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: `blob:footer-${footerStyle}-${footerVisibility}`,
+          bookId: `book-footer-${footerStyle}-${footerVisibility}`,
+          title: 'Footer Visibility',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(target.querySelector('.reader-progress-reveal')).not.toBeNull(),
+      );
+      flushSync();
+      expect(target.querySelector('.reader-toolbar')).toBeNull();
+      const footer = target.querySelector<HTMLElement>('footer.reader-bottom');
+      if (!shown) {
+        expect(footer).toBeNull();
+        return;
+      }
+      expect(footer).not.toBeNull();
+      expect(footer!.dataset.footerVisibility).toBe('always');
+      expect(footer!.classList.contains('reader-bottom-subtle')).toBe(true);
+      // The chip opens the full controls instead of hiding the always-on details.
+      const chip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+      expect(chip.getAttribute('aria-pressed')).toBeNull();
+      expect(chip.getAttribute('aria-label')).toBe('Show reading controls');
+      chip.click();
+      flushSync();
+      await vi.waitFor(() => expect(target.querySelector('.reader-toolbar')).not.toBeNull());
+      await vi.waitFor(() =>
+        expect(
+          target.querySelector('footer.reader-bottom:not(.reader-controls-bottom)'),
+        ).toBeNull(),
+      );
+    },
+  );
+
+  it('offers the always-on choice only for the subtle reading details style', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-visibility-ui',
+        bookId: 'book-footer-visibility-ui',
+        title: 'Footer Visibility',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+    const findSelect = (text: string) =>
+      [...target.querySelectorAll<HTMLLabelElement>('#reader-appearance label')]
+        .find((label) => label.textContent?.includes(text))
+        ?.querySelector<HTMLSelectElement>('select');
+    expect(findSelect('Show reading details')).toBeUndefined();
+    const styleSelect = findSelect('Reading details style')!;
+    styleSelect.value = 'subtle';
+    styleSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    const visibilitySelect = findSelect('Show reading details');
+    expect(visibilitySelect?.value).toBe('tapped');
+    expect([...visibilitySelect!.options].map((option) => option.textContent?.trim())).toEqual([
+      'When tapped',
+      'Always',
+    ]);
+    visibilitySelect!.value = 'always';
+    visibilitySelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    await vi.waitFor(() => {
+      const saved = setPreferencesMock.mock.calls
+        .map(([entries]) => (entries as ReadonlyMap<string, string>).get('appearance'))
+        .filter(Boolean)
+        .at(-1);
+      expect(JSON.parse(saved!)).toMatchObject({
+        footerStyle: 'subtle',
+        footerVisibility: 'always',
+      });
+    });
+  });
+
   it('moves keyboard focus to the reveal button when the footer auto-hides with focus inside it', async () => {
     getPreferencesMock.mockResolvedValue(
       new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
@@ -2835,6 +3008,130 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     // natural place (like the toolbar hide path, which refocuses the top reveal button).
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(reveal);
+  });
+
+  it('moves keyboard focus into the toolbar when the always-on chip opens the controls', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'appearance',
+          JSON.stringify({
+            readingShortcuts: true,
+            footerStyle: 'subtle',
+            footerVisibility: 'always',
+          }),
+        ],
+      ]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-chip-focus',
+        bookId: 'book-footer-chip-focus',
+        title: 'Footer Chip Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const chip = target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!;
+    chip.focus();
+    expect(document.activeElement).toBe(chip);
+    chip.click();
+    flushSync();
+    const toolbar = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>('.reader-toolbar');
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    // The chip goes inert while the controls are open, so focus must land in the toolbar
+    // instead of falling back to <body>.
+    await vi.waitFor(() => expect(toolbar.contains(document.activeElement)).toBe(true));
+  });
+
+  it('keeps the always-on footer and its focus when the chrome auto-hide fires', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([
+        [
+          'appearance',
+          JSON.stringify({
+            readingShortcuts: true,
+            footerStyle: 'subtle',
+            footerVisibility: 'always',
+          }),
+        ],
+      ]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:footer-always-focus',
+        bookId: 'book-footer-always-focus',
+        title: 'Footer Always Focus',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('footer.reader-bottom')).not.toBeNull());
+    const dispatchPointer = (
+      element: Element,
+      type: string,
+      props: { pointerId: number; pointerType: string; clientX: number; clientY: number },
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        clientX: props.clientX,
+        clientY: props.clientY,
+      });
+      Object.assign(event, { pointerId: props.pointerId, pointerType: props.pointerType });
+      element.dispatchEvent(event);
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // An upward swipe marks the footer as tapped-shown (footerVisible) on top of the
+      // always-on details, and arms the chrome auto-hide timer.
+      const bottomReveal = target.querySelector<HTMLElement>('.reader-bottom-reveal')!;
+      dispatchPointer(bottomReveal, 'pointerdown', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 180,
+        clientY: 830,
+      });
+      dispatchPointer(bottomReveal, 'pointermove', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 182,
+        clientY: 790,
+      });
+      dispatchPointer(bottomReveal, 'pointerup', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 182,
+        clientY: 790,
+      });
+      flushSync();
+      const left = target.querySelector<HTMLButtonElement>(
+        'footer.reader-bottom .reader-footer-left',
+      )!;
+      left.focus();
+      expect(document.activeElement).toBe(left);
+
+      vi.advanceTimersByTime(5_000);
+      flushSync();
+    } finally {
+      vi.useRealTimers();
+    }
+    // The always-on details stay on screen, so focus inside them must not be moved away.
+    const footer = target.querySelector<HTMLElement>('footer.reader-bottom');
+    expect(footer).not.toBeNull();
+    expect(footer!.dataset.footerVisibility).toBe('always');
+    expect(document.activeElement).toBe(
+      target.querySelector('footer.reader-bottom .reader-footer-left'),
+    );
   });
 
   it('defines a selected word in a dialog after consent to the online lookup', async () => {
@@ -9835,6 +10132,74 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     }
   });
 
+  it('dims the reading-details footer and corner chips that sit above the dimming overlay', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true, dimming: 0.4 })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:dimmed-footer',
+        bookId: 'book-dimmed-footer',
+        title: 'Dimmed Footer',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+    flushSync();
+
+    const footer = await vi.waitFor(() => {
+      const element = target.querySelector<HTMLElement>(
+        'footer.reader-bottom:not(.reader-controls-bottom)',
+      );
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    const overlay = target.querySelector<HTMLElement>('[data-reader-dimming-overlay]')!;
+    expect(overlay.classList.contains('pointer-events-none')).toBe(true);
+    // The footer stacks above the overlay (z-index 30 vs 15), so the shell carries the
+    // dimming level for the footer's own brightness filter.
+    const shell = footer.closest<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.dimmed).toBe('true');
+    expect(shell.style.getPropertyValue('--reader-dimming-brightness')).toBe('0.6');
+    // Every branch of the dimmed selector is real chrome in this state (the excursion
+    // return pill only renders mid-excursion, so its branch is covered by source here);
+    // the controls bottom bar must stay out of the selector (see :not below).
+    expect(shell.querySelector('.reader-progress')).not.toBeNull();
+    expect(shell.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(shell.querySelector('.reader-progress-reveal')).not.toBeNull();
+    expect(readerSource).toMatch(
+      /\.reader-shell\[data-dimmed='true'\]\s*:is\(\s*footer\.reader-bottom:not\(\.reader-controls-bottom\),\s*\.reader-progress,\s*\.reader-bookmark-corner,\s*\.reader-progress-reveal,\s*\.reader-link-return\s*\)\s*\{\s*filter:\s*brightness\(var\(--reader-dimming-brightness, 1\)\);/,
+    );
+  });
+
+  it('leaves reading chrome unfiltered when dimming is off', async () => {
+    getPreferencesMock.mockResolvedValue(
+      new Map([['appearance', JSON.stringify({ readingShortcuts: true })]]),
+    );
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:undimmed-footer',
+        bookId: 'book-undimmed-footer',
+        title: 'Undimmed Footer',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(target.querySelector('.reader-progress-reveal')).not.toBeNull());
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    expect(shell.dataset.dimmed).toBeUndefined();
+    expect(shell.style.getPropertyValue('--reader-dimming-brightness')).toBe('');
+    expect(target.querySelector('[data-reader-dimming-overlay]')).toBeNull();
+  });
+
   it('configures tap-zone presets, updates assistive nav and margin taps, and hides the control in scroll mode', async () => {
     mounted = mount(Reader, {
       target,
@@ -9975,5 +10340,128 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     expect(findSelectByLabel('Tap zones')).toBeNull();
     expect(getAppearancePanel().querySelector('[data-tap-zones-preview]')).toBeNull();
+  });
+
+  it('offers a left-right tap-zone layout with full-height columns that follow RTL page progression', async () => {
+    type EmitLocation = (
+      location: SessionModule.ReaderLocation,
+      origin: SessionModule.ReaderLocationOrigin,
+    ) => void;
+    const listeners: { onLoc?: EmitLocation } = {};
+    openSessionMock.mockImplementationOnce(async (_viewport, _cfi, _xpath, _pct, _app, onLoc) => {
+      listeners.onLoc = onLoc as EmitLocation;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:tap-zones-left-right',
+        bookId: 'book-tap-zones-left-right',
+        title: 'Left Right Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 800));
+    vi.spyOn(viewportEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(60, 0, 280, 800));
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+
+    const getAppearancePanel = () => target.querySelector<HTMLElement>('#reader-appearance')!;
+    const tapZonesSelect = [...getAppearancePanel().querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Tap zones'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(tapZonesSelect).toBeTruthy();
+    const leftRightOption = tapZonesSelect!.querySelector<HTMLOptionElement>(
+      'option[value="left-right"]',
+    );
+    expect(leftRightOption?.textContent?.trim()).toBe('Left and right');
+    expect([...tapZonesSelect!.options].map((option) => option.value)).toEqual([
+      'right-handed',
+      'left-handed',
+      'top-bottom',
+      'left-right',
+      'disabled',
+    ]);
+
+    tapZonesSelect!.value = 'left-right';
+    tapZonesSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    const preview = getAppearancePanel().querySelector<HTMLElement>(
+      '[data-tap-zones-preview="left-right"]',
+    );
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Previous, middle for Menu, right for Next',
+    );
+    expect(
+      [...preview!.querySelectorAll('.tap-zones-preview-label')].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Previous', 'Menu', 'Next']);
+
+    const tapNav = target.querySelector<HTMLElement>('nav.tap-zones')!;
+    expect(tapNav.dataset.tapZones).toBe('left-right');
+    let tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[1]?.getAttribute('aria-label')).toBe('Hide reading controls');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Next page');
+
+    // Margin taps resolve against the full shell width: left column -> previous, right -> next
+    getAppearancePanel()
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    flushSync();
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 700, bubbles: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(1));
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 380, clientY: 700, bubbles: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(1));
+
+    // RTL book: outer columns swap so the left column advances
+    listeners.onLoc?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.4,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+        direction: 'rtl',
+        axis: 'horizontal',
+      },
+      'restore',
+    );
+    flushSync();
+    expect(shell.dataset.direction).toBe('rtl');
+    tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Next page');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Previous page');
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')?.click();
+    flushSync();
+    const rtlPreview = getAppearancePanel()?.querySelector<HTMLElement>(
+      '[data-tap-zones-preview="left-right"]',
+    );
+    expect(rtlPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Next, middle for Menu, right for Previous',
+    );
+    expect(
+      [...rtlPreview!.querySelectorAll('.tap-zones-preview-label')].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Next', 'Menu', 'Previous']);
   });
 });

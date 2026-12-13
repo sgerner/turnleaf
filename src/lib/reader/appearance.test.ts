@@ -45,6 +45,29 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{}').footerLeft).toBe('chapter');
     expect(parseAppearance('{"footerLeft":"clock"}').footerLeft).toBe('clock');
     expect(parseAppearance('{"footerLeft":"weather"}').footerLeft).toBe('chapter');
+    expect(parseAppearance('{}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":"subtle"}').footerStyle).toBe('subtle');
+    expect(parseAppearance('{"footerStyle":"bar"}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":"floating"}').footerStyle).toBe('bar');
+    expect(parseAppearance('{"footerStyle":true}').footerStyle).toBe('bar');
+    expect(
+      parseAppearance(serializeAppearance({ ...defaultAppearance, footerStyle: 'subtle' }))
+        .footerStyle,
+    ).toBe('subtle');
+    expect(parseAppearance('{}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":"always"}').footerVisibility).toBe('always');
+    expect(parseAppearance('{"footerVisibility":"tapped"}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":"sometimes"}').footerVisibility).toBe('tapped');
+    expect(parseAppearance('{"footerVisibility":true}').footerVisibility).toBe('tapped');
+    expect(
+      parseAppearance(
+        serializeAppearance({
+          ...defaultAppearance,
+          footerStyle: 'subtle',
+          footerVisibility: 'always',
+        }),
+      ).footerVisibility,
+    ).toBe('always');
   });
 
   it('defaults the reader orientation to automatic and keeps a valid lock', () => {
@@ -163,6 +186,8 @@ describe('appearance serialization', () => {
           pageAnimation: 'off',
           showClock: 'off',
           footerLeft: 1,
+          footerStyle: 'none',
+          footerVisibility: 'on',
           orientation: 'upside-down',
           progressDisplay: 7,
           readingShortcuts: 'no',
@@ -282,11 +307,19 @@ describe('appearance serialization', () => {
   it('defaults tap zones to right-handed, round trips all presets, and falls back on unknown values', () => {
     expect(defaultAppearance.tapZones).toBe('right-handed');
     expect(parseAppearance('{}').tapZones).toBe('right-handed');
-    for (const tapZones of ['right-handed', 'left-handed', 'top-bottom', 'disabled'] as const) {
+    for (const tapZones of [
+      'right-handed',
+      'left-handed',
+      'top-bottom',
+      'left-right',
+      'disabled',
+    ] as const) {
       const next = { ...defaultAppearance, tapZones };
       expect(parseAppearance(serializeAppearance(next)).tapZones).toBe(tapZones);
     }
     expect(parseAppearance('{"tapZones":"diagonal"}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":"Left-Right"}').tapZones).toBe('right-handed');
+    expect(parseAppearance('{"tapZones":"left_right"}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":""}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":null}').tapZones).toBe('right-handed');
     expect(parseAppearance('{"tapZones":true}').tapZones).toBe('right-handed');
