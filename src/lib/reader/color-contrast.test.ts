@@ -11,6 +11,7 @@ import {
   contrastRatio,
   parseCssColor,
   parseCssColorWithAlpha,
+  SEPIA_READER_TOKENS,
   resolveReaderPalette,
   unmixTranslucentSurfaceTint,
 } from './color-contrast';
@@ -116,6 +117,20 @@ describe('color-contrast utilities', () => {
       expect(contrastRatio(fg, compositedPage)).toBeGreaterThanOrEqual(4.5);
       expect(contrastRatio(compositedText, compositedPage)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it('resolves a theme-independent sepia palette that meets WCAG AA text and link contrast', () => {
+    const fromTheme = resolveReaderPalette('sepia', () => 'oklch(0.5 0.2 140)');
+    const fromEmpty = resolveReaderPalette('sepia', () => '');
+    expect(fromTheme).toEqual(fromEmpty);
+    expect(fromTheme.background).toBe(SEPIA_READER_TOKENS['--color-surface-50']);
+    const bg = parseCssColor(fromTheme.background)!;
+    const text = parseCssColor(fromTheme.text)!;
+    const link = parseCssColor(fromTheme.link)!;
+    expect(contrastRatio(text, bg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(link, bg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(parseCssColor(fromTheme.focusOuter)!, bg)).toBeGreaterThanOrEqual(3);
+    expect(fromTheme.calloutTint).toBeNull();
   });
 
   it('meets WCAG 2.2 AA link, focus, text, and highlight contrast across all 23 themes in light and dark modes', () => {

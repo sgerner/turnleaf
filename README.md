@@ -79,7 +79,7 @@ Turnleaf is the small, direct answer to those problems.
 - Synchronizes reading progress back to Kavita and restores the semantic EPUB location after reopening.
 - Reopens the book you were reading if the app was closed mid-book (optional, on by default).
 - Supports bookmarks, highlights, notes, in-book search, Markdown note export, and library backup/restore.
-- Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, light/dark modes, and themes.
+- Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, light, sepia, and dark modes, and themes.
 - Localizes the interface across English, Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
 - Keeps credentials in native secure storage instead of localStorage and stores durable app data in SQLite.
 

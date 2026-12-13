@@ -19,6 +19,7 @@ import {
   type ReaderTapZones,
   type ReadingMode,
   type ResolvedReadingMode,
+  readingColorScheme,
 } from './appearance';
 import {
   LIGHT_PUBLISHER_MAX_TINT_ALPHA,
@@ -10469,7 +10470,7 @@ export class ReaderSession {
       this.appliedThemeKey = nextThemeKey;
       if (this.viewportTarget) {
         this.viewportTarget.style.background = palette.background;
-        this.viewportTarget.style.colorScheme = value.mode;
+        this.viewportTarget.style.colorScheme = this.colorSchemeFor(value.mode);
       }
       this.themeCss = this.buildThemeCss(value, palette, this.appliedStageAxis);
       this.flowSwapGeneration += 1;
@@ -10528,7 +10529,7 @@ export class ReaderSession {
 
     if (this.viewportTarget) {
       this.viewportTarget.style.background = palette.background;
-      this.viewportTarget.style.colorScheme = value.mode;
+      this.viewportTarget.style.colorScheme = this.colorSchemeFor(value.mode);
     }
 
     this.themeCss = nextCss;
@@ -11293,8 +11294,8 @@ export class ReaderSession {
     if (doc) {
       const mode = this.appearance?.mode ?? 'light';
       const publisherStyles = this.appearance?.publisherStyles !== false;
-      if (mode === 'light' && publisherStyles) {
-        const lightPalette = this.resolvePalette('light');
+      if (this.colorSchemeFor(mode) === 'light' && publisherStyles) {
+        const lightPalette = this.resolvePalette(mode);
         if (!this.isLightPublisherSurfaceStateFresh(doc, lightPalette)) {
           this.restoreLightPublisherSurfaces(doc);
           this.syncLightPublisherSurfaces(doc, lightPalette);
@@ -11664,7 +11665,9 @@ export class ReaderSession {
     const publisherStyles = this.appearance?.publisherStyles !== false;
     const activeMode = this.appearance?.mode ?? 'light';
     const lightPalette =
-      activeMode === 'light' && publisherStyles ? this.resolvePalette('light') : null;
+      this.colorSchemeFor(activeMode) === 'light' && publisherStyles
+        ? this.resolvePalette(activeMode)
+        : null;
     const needsSurfaceSync =
       !lightPalette || !this.isLightPublisherSurfaceStateFresh(doc, lightPalette);
     if (needsSurfaceSync) {
@@ -13007,14 +13010,15 @@ export class ReaderSession {
           return;
         }
         const publisherStyles = this.appearance?.publisherStyles !== false;
-        if ((this.appearance?.mode ?? 'light') !== 'light' || !publisherStyles) {
+        const surfaceMode = this.appearance?.mode ?? 'light';
+        if (this.colorSchemeFor(surfaceMode) !== 'light' || !publisherStyles) {
           this.restoreLightPublisherSurfaces(document);
           if (publisherStyles) {
             this.syncExcludedPublisherFontStyles(document);
           }
           return;
         }
-        const nextPalette = this.resolvePalette('light');
+        const nextPalette = this.resolvePalette(surfaceMode);
         this.restoreLightPublisherSurfaces(document);
         this.syncExcludedPublisherFontStyles(document);
         this.syncLightPublisherSurfaces(document, nextPalette);
@@ -14172,7 +14176,7 @@ export class ReaderSession {
       const palette = this.resolvePalette(mode);
       let rootSvgColor = palette.text;
       if (
-        mode === 'light' &&
+        this.colorSchemeFor(mode) === 'light' &&
         publisherStyles &&
         win &&
         typeof win.getComputedStyle === 'function'
@@ -19580,7 +19584,7 @@ export class ReaderSession {
       ? PUBLISHER_PROSE_FONT_OVERRIDE_SELECTOR
       : UNSTYLED_PROSE_FONT_OVERRIDE_SELECTOR;
     const rules = [
-      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${value.mode}; box-sizing: border-box; touch-action: ${touchAction}; }`,
+      `html { background: transparent !important; background-color: transparent !important; color-scheme: ${this.colorSchemeFor(value.mode)}; box-sizing: border-box; touch-action: ${touchAction}; }`,
       ...(family ? [`${proseFontOverrideSelector} { font-family: ${family} !important; }`] : []),
       `body { color: ${palette.text} !important; background: transparent !important; background-color: transparent !important;${bodyFontRule} font-size: ${value.fontSize}px !important; line-height: ${value.lineHeight} !important; letter-spacing: ${value.letterSpacing}em; word-spacing: ${value.wordSpacing}em; text-align: ${bodyTextAlign}; ${bodyPaddingRules} box-sizing: border-box; touch-action: ${touchAction}; }`,
       paragraphRule,
@@ -19634,9 +19638,13 @@ export class ReaderSession {
     const documents = new Set<Document>();
     const expanded = new Set<object>();
     const activeMode = this.appearance?.mode ?? 'light';
-    const shouldNormalizeLightSurfaces = activeMode === 'light' && publisherStyles;
-    const lightPalette =
-      shouldNormalizeLightSurfaces || activeMode === 'dark' ? this.resolvePalette('light') : null;
+    const shouldNormalizeLightSurfaces =
+      this.colorSchemeFor(activeMode) === 'light' && publisherStyles;
+    const lightPalette = shouldNormalizeLightSurfaces
+      ? this.resolvePalette(activeMode)
+      : activeMode === 'dark'
+        ? this.resolvePalette('light')
+        : null;
     const darkPalette = activeMode === 'dark' ? this.resolvePalette('dark') : null;
     const apply = (item: Contents | undefined, doc: Document | null | undefined) => {
       if (item && (this.hardeningContents.has(item) || this.unloadedContents.has(item))) return;
@@ -20272,9 +20280,19 @@ export class ReaderSession {
     return displayedIndex;
   }
 
+  /** Sepia renders through the light-surface pipeline; `system` follows the OS. */
+  private colorSchemeFor(mode: ReadingMode): 'light' | 'dark' {
+    if (mode !== 'system') return readingColorScheme(mode);
+    return typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: light)').matches
+      ? 'light'
+      : 'dark';
+  }
+
   private resolvePalette(mode: ReadingMode): ResolvedReaderPalette {
     const resolvedMode: ResolvedReadingMode =
-      mode === 'light' || mode === 'dark'
+      mode !== 'system'
         ? mode
         : typeof window !== 'undefined' &&
             typeof window.matchMedia === 'function' &&
