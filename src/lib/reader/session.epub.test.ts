@@ -477,6 +477,57 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('releases the spine chain when an aborted count load never settles', async () => {
+    const rawChapter = new DOMParser().parseFromString(
+      '<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>One two three four five.</p></body></html>',
+      'application/xhtml+xml',
+    );
+    let loads = 0;
+    const section = {
+      href: 'first.xhtml',
+      index: 0,
+      document: undefined as Document | undefined,
+      contents: undefined as Element | undefined,
+      hooks: mockBook.spine.hooks,
+      load() {
+        loads += 1;
+        if (loads === 1) {
+          // epub.js archive loads can pend forever when the decompress/parse
+          // step fails (its deferred has no rejection path). The counting
+          // scan must not wedge the shared spine chain on such a load.
+          return new Promise<Element>(() => undefined);
+        }
+        section.document = rawChapter;
+        section.contents = rawChapter.documentElement;
+        return mockBook.spine.hooks
+          .content.trigger(rawChapter, section)
+          .then(() => section.contents!);
+      },
+      cfiFromRange: () => 'epubcfi(/6/2!/4/2/1:0)',
+      unload() {
+        section.document = undefined;
+        section.contents = undefined;
+      },
+    };
+    mockBook.spine.sections = [section as unknown as MockSpineSection];
+    const session = new ReaderSession('book.epub');
+
+    try {
+      const aborted = new AbortController();
+      const pending = session.countSectionWords(0, aborted.signal);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(loads).toBe(1);
+      aborted.abort();
+      await expect(pending).resolves.toBeNull();
+
+      // The chain was released: a later scan still runs to completion.
+      expect(await session.countSectionWords(0)).toBe(5);
+      expect(loads).toBe(2);
+    } finally {
+      session.destroy();
+    }
+  });
+
   it('resolves a safe nested same-origin blob stylesheet import', async () => {
     const blobStyles = new Map([
       [

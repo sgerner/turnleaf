@@ -1868,6 +1868,11 @@
   }
 
   onDestroy(() => {
+    // Stop word counting first: disposing aborts any in-flight section scan
+    // and flushes pending saves, and must not be skipped if later teardown
+    // (session destroy, preference flushes) throws.
+    readingTimeController?.dispose();
+    readingTimeController = null;
     pageAnimator?.reset();
     pageAnimator = null;
     columnAnimator?.animator.reset();
@@ -1952,8 +1957,6 @@
     resumeHandle = null;
     void handle?.remove();
     statusBarReveal?.dispose();
-    readingTimeController?.dispose();
-    readingTimeController = null;
     void nativeFeatures?.disable(readingColorScheme(resolvedDefaultMode));
   });
 

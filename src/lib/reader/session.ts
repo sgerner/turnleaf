@@ -9832,13 +9832,34 @@ export class ReaderSession {
       releaseChain = resolve;
     });
 
+    // Race every wait against the caller's signal: an epub.js section load
+    // can pend forever (its archive deferred has no rejection path when the
+    // decompress/parse step fails), and the shared spine chain must still
+    // be released on abort instead of wedging every later scan.
+    const awaitWithAbort = async <T>(pending: Promise<T>): Promise<T> => {
+      if (!externalSignal) return pending;
+      let onAbort: (() => void) | null = null;
+      try {
+        return await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            if (externalSignal.aborted) onAbort();
+            else externalSignal.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) externalSignal.removeEventListener('abort', onAbort);
+      }
+    };
+
     return (async () => {
       try {
-        await previous;
+        await awaitWithAbort(previous);
         if (externalSignal?.aborted || this.destroyed) {
           throw new DOMException('Aborted', 'AbortError');
         }
-        return await task(externalSignal ?? new AbortController().signal);
+        return await awaitWithAbort(task(externalSignal ?? new AbortController().signal));
       } finally {
         releaseChain();
       }
