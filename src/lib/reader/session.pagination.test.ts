@@ -1308,6 +1308,66 @@ describe('ReaderSession pagination hooks, binary-search CFI mapping, margins, an
     }
   });
 
+  it('re-lays out views when epub.js already cached the new stage size from the live container', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    const PreviousResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class CaptureResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallbacks.push(callback);
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const { book } = createRealRenditionBook([{ href: 'chapter-1.xhtml', paragraphs: 5 }]);
+      activeBookRef.current = book;
+      let currentHeight = 819;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, 0, VIEWPORT_WIDTH, currentHeight),
+      );
+
+      const session = new ReaderSession('book.epub');
+      await runWithFrames(
+        session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn()),
+      );
+      await settleQueueAndFrames();
+
+      const manager = (
+        session as unknown as {
+          rendition: {
+            manager: {
+              _stageSize?: { width: number; height: number };
+              views: { first: () => { element: HTMLElement } | undefined };
+              clear: () => void;
+            };
+          };
+        }
+      ).rendition.manager;
+      const viewHeight = () => manager.views.first()?.element.style.height;
+      expect(viewHeight()).toBe('819px');
+
+      // manager.updateLayout() measures the live container, so the cache can
+      // already hold the grown size while the views are still 819px tall.
+      currentHeight = 843;
+      manager._stageSize = { width: VIEWPORT_WIDTH, height: 843 };
+      const clear = vi.spyOn(manager, 'clear');
+      resizeCallbacks[0]?.(
+        [{ contentRect: { width: VIEWPORT_WIDTH, height: 843 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      await settleQueueAndFrames();
+
+      // The views must be cleared and re-rendered, not kept at the stale size.
+      expect(clear).toHaveBeenCalled();
+      expect(viewHeight()).toBe('843px');
+      session.destroy();
+    } finally {
+      globalThis.ResizeObserver = PreviousResizeObserver;
+    }
+  });
+
   it('maps positioned and visually reordered EPUB text nodes to exact visual-order reference CFIs across pages', async () => {
     const cfiBase = '/6/2[sec-reordered]';
     const reorderedMarkup = [

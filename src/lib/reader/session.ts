@@ -15884,6 +15884,12 @@ export class ReaderSession {
       }
     }
     const hadDisplayedLocation = Boolean(rendition.location?.start?.cfi);
+    // epub.js skips resize() when its cached stage size already matches, but
+    // manager.updateLayout() (run by currentLocation()) refreshes that cache
+    // from the live container without re-rendering the views. Drop the cache
+    // so displayed views are re-laid out at the new size.
+    const manager = (rendition as { manager?: { _stageSize?: unknown } }).manager;
+    if (manager && hadDisplayedLocation) manager._stageSize = undefined;
     this.appliedStageSize = { width: stageWidth, height: stageHeight };
     this.layoutGeneration += 1;
     this.handlingResizedEvent = false;

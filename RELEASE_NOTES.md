@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): re-lay out pages when epub.js cached the resized stage early
 - fix(reader): flush viewport resizes deferred behind settled page turns
 - feat(reader): keep a "Back to N%" chip after jumps until you read on
 - feat(reader): lock the screen orientation while reading on Android
