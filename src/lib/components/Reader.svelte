@@ -2974,9 +2974,13 @@
       ? t('reader.tapZones.disabled')
       : appearance.tapZones === 'top-bottom'
         ? t('reader.tapZones.topBottom')
-        : tapZonesMirrored
-          ? t('reader.tapZones.nextLeft')
-          : t('reader.tapZones.nextRight'),
+        : appearance.tapZones === 'left-right'
+          ? tapZonesMirrored
+            ? t('reader.tapZones.leftRightMirrored')
+            : t('reader.tapZones.leftRight')
+          : tapZonesMirrored
+            ? t('reader.tapZones.nextLeft')
+            : t('reader.tapZones.nextRight'),
   );
   const decimalFormatter = $derived(
     new Intl.NumberFormat(getResolvedLocale(), {
@@ -9690,6 +9694,9 @@
                   <option value="top-bottom">
                     {t('reader.appearance.tapZonesTopBottom')}
                   </option>
+                  <option value="left-right">
+                    {t('reader.appearance.tapZonesLeftRight')}
+                  </option>
                   <option value="disabled">
                     {t('reader.appearance.tapZonesDisabled')}
                   </option>
@@ -9726,6 +9733,36 @@
                     <div class="tap-zones-preview-band is-next">
                       <span class="tap-zones-preview-label">
                         {t('reader.search.nextMatch')}
+                      </span>
+                    </div>
+                  </div>
+                {:else if appearance.tapZones === 'left-right'}
+                  <div class="tap-zones-preview-columns">
+                    <div
+                      class="tap-zones-preview-band"
+                      class:is-previous={firstTapZoneAction === 'previous'}
+                      class:is-next={firstTapZoneAction === 'next'}
+                    >
+                      <span class="tap-zones-preview-label">
+                        {firstTapZoneAction === 'next'
+                          ? t('reader.search.nextMatch')
+                          : t('reader.search.previousMatch')}
+                      </span>
+                    </div>
+                    <div class="tap-zones-preview-band is-menu">
+                      <span class="tap-zones-preview-label">
+                        {t('reader.tapZones.menu')}
+                      </span>
+                    </div>
+                    <div
+                      class="tap-zones-preview-band"
+                      class:is-previous={lastTapZoneAction === 'previous'}
+                      class:is-next={lastTapZoneAction === 'next'}
+                    >
+                      <span class="tap-zones-preview-label">
+                        {lastTapZoneAction === 'next'
+                          ? t('reader.search.nextMatch')
+                          : t('reader.search.previousMatch')}
                       </span>
                     </div>
                   </div>
@@ -11701,6 +11738,10 @@
     grid-template-rows: 30fr 40fr 30fr;
   }
 
+  .tap-zones[data-tap-zones='left-right'] {
+    grid-template-columns: 35fr 30fr 35fr;
+  }
+
   .tap-zones[data-tap-zones='disabled'] {
     grid-template-columns: 1fr;
   }
@@ -11710,7 +11751,8 @@
     align-self: start;
   }
 
-  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2) {
+  .tap-zones[data-tap-zones='top-bottom'] button:nth-child(2),
+  .tap-zones[data-tap-zones='left-right'] button:nth-child(2) {
     height: auto;
     align-self: stretch;
   }
@@ -11780,6 +11822,21 @@
   .tap-zones-preview-band.is-next {
     background: color-mix(in oklab, var(--color-primary-500) 14%, var(--color-surface-50-950));
     color: var(--color-primary-800-200);
+  }
+
+  .tap-zones-preview-columns {
+    display: grid;
+    grid-template-columns: 35fr 30fr 35fr;
+    height: 100%;
+    width: 100%;
+  }
+
+  .tap-zones-preview-columns > .tap-zones-preview-band {
+    border-bottom: 0;
+  }
+
+  .tap-zones-preview-columns > .tap-zones-preview-band:not(:last-child) {
+    border-right: 1px solid var(--control-border);
   }
 
   .tap-zones-preview-horizontal {

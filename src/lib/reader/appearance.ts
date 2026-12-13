@@ -4,7 +4,8 @@ export type ReadingColorScheme = 'light' | 'dark';
 export type ReaderFontFamily = 'book' | 'sans' | 'accessible' | 'dyslexic' | 'publisher';
 export type ReaderFlow = 'paginated' | 'scrolled';
 export type ReaderColumns = 'auto' | 'single' | 'two';
-export type ReaderTapZones = 'right-handed' | 'left-handed' | 'top-bottom' | 'disabled';
+export type ReaderTapZones =
+  'right-handed' | 'left-handed' | 'top-bottom' | 'left-right' | 'disabled';
 /** What the left slot of the reading-details footer shows; tapping it switches. */
 export type ReaderFooterLeft = 'chapter' | 'clock';
 export type ReaderOrientation = 'auto' | 'portrait' | 'landscape';
@@ -33,6 +34,7 @@ const READER_TAP_ZONES: ReadonlySet<ReaderTapZones> = new Set([
   'right-handed',
   'left-handed',
   'top-bottom',
+  'left-right',
   'disabled',
 ]);
 

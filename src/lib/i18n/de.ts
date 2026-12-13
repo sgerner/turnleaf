@@ -832,6 +832,7 @@ export const de: PartialMessages = {
   'reader.appearance.tapZonesRightHanded': 'Rechtshändig',
   'reader.appearance.tapZonesLeftHanded': 'Linkshändig',
   'reader.appearance.tapZonesTopBottom': 'Oben und unten',
+  'reader.appearance.tapZonesLeftRight': 'Links und rechts',
   'reader.appearance.tapZonesDisabled': 'Nur Wischen',
   'reader.tapZones.menu': 'Menü',
   'reader.tapZones.swipeHint': 'Zum Umblättern wischen',
@@ -841,6 +842,10 @@ export const de: PartialMessages = {
     'Vorschau der Tippzonen: links und unten mittig für Weiter, oben mittig für Menü, rechts für Zurück',
   'reader.tapZones.topBottom':
     'Vorschau der Tippzonen: oben für Zurück, Mitte für Menü, unten für Weiter',
+  'reader.tapZones.leftRight':
+    'Vorschau der Tippzonen: links für Zurück, Mitte für Menü, rechts für Weiter',
+  'reader.tapZones.leftRightMirrored':
+    'Vorschau der Tippzonen: links für Weiter, Mitte für Menü, rechts für Zurück',
   'reader.tapZones.disabled':
     'Vorschau der Tippzonen: überall tippen für Menü, zum Umblättern wischen',
   'reader.appearance.publisherStyles': 'Verlagsformatierung beachten',

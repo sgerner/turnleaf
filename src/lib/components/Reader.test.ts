@@ -9976,4 +9976,127 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(findSelectByLabel('Tap zones')).toBeNull();
     expect(getAppearancePanel().querySelector('[data-tap-zones-preview]')).toBeNull();
   });
+
+  it('offers a left-right tap-zone layout with full-height columns that follow RTL page progression', async () => {
+    type EmitLocation = (
+      location: SessionModule.ReaderLocation,
+      origin: SessionModule.ReaderLocationOrigin,
+    ) => void;
+    const listeners: { onLoc?: EmitLocation } = {};
+    openSessionMock.mockImplementationOnce(async (_viewport, _cfi, _xpath, _pct, _app, onLoc) => {
+      listeners.onLoc = onLoc as EmitLocation;
+    });
+
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:tap-zones-left-right',
+        bookId: 'book-tap-zones-left-right',
+        title: 'Left Right Book',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledTimes(1));
+    flushSync();
+
+    const shell = target.querySelector<HTMLElement>('.reader-shell')!;
+    const viewportEl = target.querySelector<HTMLElement>('.reader-viewport')!;
+    vi.spyOn(shell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 800));
+    vi.spyOn(viewportEl, 'getBoundingClientRect').mockReturnValue(new DOMRect(60, 0, 280, 800));
+
+    target
+      .querySelector<HTMLButtonElement>('.tap-zones [aria-label="Show reading controls"]')!
+      .click();
+    flushSync();
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')!.click();
+    flushSync();
+
+    const getAppearancePanel = () => target.querySelector<HTMLElement>('#reader-appearance')!;
+    const tapZonesSelect = [...getAppearancePanel().querySelectorAll<HTMLLabelElement>('label')]
+      .find((label) => label.textContent?.includes('Tap zones'))
+      ?.querySelector<HTMLSelectElement>('select');
+    expect(tapZonesSelect).toBeTruthy();
+    const leftRightOption = tapZonesSelect!.querySelector<HTMLOptionElement>(
+      'option[value="left-right"]',
+    );
+    expect(leftRightOption?.textContent?.trim()).toBe('Left and right');
+    expect([...tapZonesSelect!.options].map((option) => option.value)).toEqual([
+      'right-handed',
+      'left-handed',
+      'top-bottom',
+      'left-right',
+      'disabled',
+    ]);
+
+    tapZonesSelect!.value = 'left-right';
+    tapZonesSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+
+    const preview = getAppearancePanel().querySelector<HTMLElement>(
+      '[data-tap-zones-preview="left-right"]',
+    );
+    expect(preview).not.toBeNull();
+    expect(preview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Previous, middle for Menu, right for Next',
+    );
+    expect(
+      [...preview!.querySelectorAll('.tap-zones-preview-label')].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Previous', 'Menu', 'Next']);
+
+    const tapNav = target.querySelector<HTMLElement>('nav.tap-zones')!;
+    expect(tapNav.dataset.tapZones).toBe('left-right');
+    let tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons).toHaveLength(3);
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Previous page');
+    expect(tapButtons[1]?.getAttribute('aria-label')).toBe('Hide reading controls');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Next page');
+
+    // Margin taps resolve against the full shell width: left column -> previous, right -> next
+    getAppearancePanel()
+      .querySelector<HTMLButtonElement>('[aria-label="Close reading appearance"]')!
+      .click();
+    flushSync();
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 20, clientY: 700, bubbles: true }));
+    await vi.waitFor(() => expect(previousSessionMock).toHaveBeenCalledTimes(1));
+    shell.dispatchEvent(new MouseEvent('click', { clientX: 380, clientY: 700, bubbles: true }));
+    await vi.waitFor(() => expect(nextSessionMock).toHaveBeenCalledTimes(1));
+
+    // RTL book: outer columns swap so the left column advances
+    listeners.onLoc?.(
+      {
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        xpath: '//body/DocFragment[1]/body/p[1]',
+        href: 'chapter-1.xhtml',
+        percentage: 0.4,
+        spineIndex: 0,
+        pageIndex: 1,
+        pageCount: 5,
+        direction: 'rtl',
+        axis: 'horizontal',
+      },
+      'restore',
+    );
+    flushSync();
+    expect(shell.dataset.direction).toBe('rtl');
+    tapButtons = tapNav.querySelectorAll<HTMLButtonElement>('button');
+    expect(tapButtons[0]?.getAttribute('aria-label')).toBe('Next page');
+    expect(tapButtons[2]?.getAttribute('aria-label')).toBe('Previous page');
+
+    target.querySelector<HTMLButtonElement>('[aria-controls="reader-appearance"]')?.click();
+    flushSync();
+    const rtlPreview = getAppearancePanel()?.querySelector<HTMLElement>(
+      '[data-tap-zones-preview="left-right"]',
+    );
+    expect(rtlPreview?.getAttribute('aria-label')).toBe(
+      'Tap zones preview: left for Next, middle for Menu, right for Previous',
+    );
+    expect(
+      [...rtlPreview!.querySelectorAll('.tap-zones-preview-label')].map((label) =>
+        label.textContent?.trim(),
+      ),
+    ).toEqual(['Next', 'Menu', 'Previous']);
+  });
 });

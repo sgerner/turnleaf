@@ -1619,6 +1619,24 @@ describe('reading notes backup', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('round-trips the left-right tap-zone layout through a backup', () => {
+    const leftRightAppearance: Appearance = { ...defaultAppearance, tapZones: 'left-right' };
+    const collected = collectBackupPreferences(
+      new Map([[APPEARANCE_PREFERENCE_KEY, serializeAppearance(leftRightAppearance)]]),
+    );
+    expect(collected.reader?.tapZones).toBe('left-right');
+
+    const parsed = parseReadingNotesBackup(
+      serializeReadingNotesBackup([], 'c'.repeat(64), '2026-12-10T00:00:00.000Z', collected),
+    );
+    expect(parsed.preferences?.reader?.tapZones).toBe('left-right');
+
+    const updates = buildPortablePreferencesUpdates(parsed.preferences);
+    expect(JSON.parse(updates.get(APPEARANCE_PREFERENCE_KEY) ?? 'null')).toEqual(
+      leftRightAppearance,
+    );
+  });
+
   it('falls back to safe defaults for invalid or out-of-range v5 preference values without aborting book restore', () => {
     const raw = JSON.stringify({
       format: 'turnleaf-reading-notes',
