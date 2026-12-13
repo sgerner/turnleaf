@@ -2869,6 +2869,63 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('persists the live column when epub.js reports a stale page locator', () => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'Earlier word';
+    const earlier = document.createRange();
+    earlier.setStart(paragraph.firstChild!, 0);
+    earlier.collapse(true);
+    earlier.getBoundingClientRect = () => new DOMRect(848, 20, 32, 30);
+    vi.spyOn(earlier, 'cloneRange').mockReturnValue(earlier);
+    const current = document.createRange();
+    current.selectNodeContents(paragraph);
+    Object.defineProperty(current, 'getBoundingClientRect', {
+      value: () => new DOMRect(1260, 20, 32, 30),
+    });
+    const session = new ReaderSession('book.epub');
+    const internal = session as unknown as {
+      epubContainer: HTMLElement;
+      getManager: () => unknown;
+      getContentsForSection: () => unknown[];
+      resolveSingleCfiRange: () => Range;
+      resolvePageRanges: () => { start: Range };
+      resolveTurnedPageCfi: (start: Location['start'], pageIndex: number) => string;
+    };
+    const cfiFromRange = vi.fn(() => 'current-cfi');
+    try {
+      internal.epubContainer = document.createElement('div');
+      internal.epubContainer.scrollLeft = 1235.4286;
+      vi.spyOn(internal, 'getManager').mockReturnValue({
+        layout: { delta: 412 },
+        views: { length: 1 },
+      });
+      vi.spyOn(internal, 'getContentsForSection').mockReturnValue([{ document, cfiFromRange }]);
+      vi.spyOn(internal, 'resolveSingleCfiRange').mockReturnValue(earlier);
+      const liveMapping = vi
+        .spyOn(internal, 'resolvePageRanges')
+        .mockReturnValue({ start: current });
+      const start = location('earlier-cfi', 'chapter.xhtml', 0, 3).start;
+
+      expect(internal.resolveTurnedPageCfi(start, 3)).toBe('current-cfi');
+      expect(liveMapping).toHaveBeenCalledWith(
+        document,
+        document.body,
+        1236,
+        1648,
+        true,
+        'ltr',
+        412,
+        'start',
+      );
+      expect(current.collapsed).toBe(true);
+
+      internal.epubContainer.scrollLeft = 824;
+      expect(internal.resolveTurnedPageCfi(start, 3)).toBe('earlier-cfi');
+    } finally {
+      session.destroy();
+    }
+  });
+
   it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const currentLocationMock = vi.fn<() => unknown>().mockReturnValueOnce(undefined);
