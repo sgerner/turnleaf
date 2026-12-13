@@ -5,9 +5,12 @@
 - feat(reader): keep a "Back to N%" chip after jumps until you read on
 - feat(reader): lock the screen orientation while reading on Android
 - feat(reader): show the status bar with reader controls and a footer clock
-- feat(reader): add sepia reading mode
 - feat(reader): animate page turns and let pages follow a horizontal drag
 - feat(reader): open external book links in the browser after confirmation
+- Refresh sepia reading mode after library integration
+- feat(reader): add sepia reading mode
+- feat(library): reopen the last book on launch if the app closed mid-book
+- feat(library): show reading list neighbors in Book actions
 - fix(library): validate restored shelf and catalog filters against the library
 
 ## 0.13.0

@@ -142,6 +142,8 @@
     'libraryDownloadedOnly',
     'libraryReadingStatus',
     'libraryHideCompleted',
+    'lastOpenBook',
+    'reopenLastBook',
   ] as const;
 
   let {

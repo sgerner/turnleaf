@@ -743,6 +743,7 @@ interface EpubViewInternal {
   setWritingMode?: (mode: string) => void;
   emit?: (event: string, value: unknown) => void;
   offset?: () => { left: number; top: number };
+  position?: () => DOMRect;
 }
 
 interface EpubManagerInternal {
@@ -11998,6 +11999,21 @@ export class ReaderSession {
       (getClearEpoch ? getClearEpoch() === createdClearEpoch : true) &&
       (!manager?.container || !view.element || manager.container.contains(view.element));
     this.viewLiveness.set(view, isViewAlive);
+    if (typeof view.position === 'function') {
+      const originalPosition = view.position.bind(view);
+      view.position = () => {
+        const rect = originalPosition();
+        const element = view.element;
+        const win = element?.ownerDocument.defaultView;
+        if (!element || !win || element.style.willChange !== 'transform') return rect;
+        const transform = win.getComputedStyle(element).transform;
+        if (!transform || transform === 'none') return rect;
+        // epub.js maps the viewport to a CFI using this rectangle. A page slide moves
+        // the painted view without moving its columns in the EPUB layout.
+        const offset = new DOMMatrixReadOnly(transform).m41;
+        return new DOMRect(rect.x - offset, rect.y, rect.width, rect.height);
+      };
+    }
     if (typeof view.destroy === 'function') {
       const originalDestroy = view.destroy.bind(view);
       view.destroy = (...args: unknown[]) => {
