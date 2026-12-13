@@ -9869,8 +9869,14 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const shell = footer.closest<HTMLElement>('.reader-shell')!;
     expect(shell.dataset.dimmed).toBe('true');
     expect(shell.style.getPropertyValue('--reader-dimming-brightness')).toBe('0.6');
+    // Every branch of the dimmed selector is real chrome in this state (the excursion
+    // return pill only renders mid-excursion, so its branch is covered by source here);
+    // the controls bottom bar must stay out of the selector (see :not below).
+    expect(shell.querySelector('.reader-progress')).not.toBeNull();
+    expect(shell.querySelector('.reader-bookmark-corner')).not.toBeNull();
+    expect(shell.querySelector('.reader-progress-reveal')).not.toBeNull();
     expect(readerSource).toMatch(
-      /\.reader-shell\[data-dimmed='true'\]\s*:is\(\s*footer\.reader-bottom:not\(\.reader-controls-bottom\),\s*\.reader-progress,\s*\.reader-bookmark-corner,\s*\.reader-progress-reveal\s*\)\s*\{\s*filter:\s*brightness\(var\(--reader-dimming-brightness, 1\)\);/,
+      /\.reader-shell\[data-dimmed='true'\]\s*:is\(\s*footer\.reader-bottom:not\(\.reader-controls-bottom\),\s*\.reader-progress,\s*\.reader-bookmark-corner,\s*\.reader-progress-reveal,\s*\.reader-link-return\s*\)\s*\{\s*filter:\s*brightness\(var\(--reader-dimming-brightness, 1\)\);/,
     );
   });
 

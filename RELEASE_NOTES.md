@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- fix(reader): dim the link-excursion return pill with the page
 - fix(reader): dim the reading-details footer and corner chips with the page
 - fix(reader): unblock spine scans when an aborted section load never settles
 - feat(reader): define selected words with an online or downloaded dictionary

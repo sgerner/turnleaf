@@ -11575,17 +11575,19 @@
 
   /*
    * Reading chrome stacked above the dimming overlay (the reading-details footer,
-   * progress bar and corner chips) dims by the same amount: brightness(1 - a)
-   * matches compositing a rgba(0, 0, 0, a) layer over it, including whatever
-   * the dimmed page shows through translucent backgrounds. Filters do not change
-   * hit testing, so taps still land. Reader controls and panels stay undimmed.
+   * progress bar, corner chips and the link-excursion return pill, which stays up for
+   * the whole excursion) dims by the same amount: brightness(1 - a) matches
+   * compositing a rgba(0, 0, 0, a) layer over it, including whatever the dimmed page
+   * shows through translucent backgrounds. Filters do not change hit testing, so taps
+   * still land. Reader controls, panels and banners stay undimmed.
    */
   .reader-shell[data-dimmed='true']
     :is(
       footer.reader-bottom:not(.reader-controls-bottom),
       .reader-progress,
       .reader-bookmark-corner,
-      .reader-progress-reveal
+      .reader-progress-reveal,
+      .reader-link-return
     ) {
     filter: brightness(var(--reader-dimming-brightness, 1));
   }
