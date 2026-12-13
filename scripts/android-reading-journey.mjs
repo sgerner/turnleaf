@@ -3610,6 +3610,33 @@ async function run() {
         { cause },
       );
     }
+    const readRestartLayout = () =>
+      web.evaluate(`(() => {
+      const viewport = document.querySelector('.epub-container');
+      const frame = viewport?.querySelector('iframe');
+      const doc = frame?.contentDocument;
+      if (!doc?.body) return null;
+      const paragraphs = [...doc.querySelectorAll('body > p')];
+      const target = paragraphs[Number(${JSON.stringify(savedAnchor?.kavita_xpath?.match(/\/p\[(\d+)\]$/)?.[1] ?? 0)}) - 1];
+      const offset = Number(${JSON.stringify(savedAnchor?.cfi?.match(/:(\d+)\)$/)?.[1] ?? 0)});
+      const text = target?.firstChild;
+      const range = doc.createRange();
+      if (text?.nodeType === Node.TEXT_NODE && offset < text.length) {
+        range.setStart(text, offset);
+        range.setEnd(text, offset + 1);
+      }
+      const style = frame.contentWindow.getComputedStyle(target ?? doc.body);
+      return {
+        viewport: viewport.getBoundingClientRect(),
+        frame: frame.getBoundingClientRect(),
+        scrollLeft: viewport.scrollLeft,
+        columnWidth: doc.body.style.columnWidth,
+        font: style.font,
+        fonts: doc.fonts.status,
+        target: range.getBoundingClientRect(),
+      };
+    })()`);
+    const savedLayout = await readRestartLayout();
     // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
     await setReaderFontSize(web, 2, 18);
     await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
@@ -3661,8 +3688,9 @@ async function run() {
     const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition).catch(
       async (cause) => {
         const anchorAfterRestart = await readRestartAnchor().catch(() => null);
+        const layoutAfterRestart = await readRestartLayout().catch(() => null);
         throw new Error(
-          `${cause.message} Saved anchor: ${JSON.stringify(savedAnchor)}; before restart: ${JSON.stringify(anchorBeforeRestart)}; after restart: ${JSON.stringify(anchorAfterRestart)}.`,
+          `${cause.message} Saved anchor: ${JSON.stringify(savedAnchor)}; before restart: ${JSON.stringify(anchorBeforeRestart)}; after restart: ${JSON.stringify(anchorAfterRestart)}. Saved layout: ${JSON.stringify(savedLayout)}; restored layout: ${JSON.stringify(layoutAfterRestart)}.`,
           { cause },
         );
       },
