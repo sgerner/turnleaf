@@ -3626,14 +3626,15 @@ async function run() {
         range.setEnd(text, offset + 1);
       }
       const style = frame.contentWindow.getComputedStyle(target ?? doc.body);
+      const rectValues = ({ x, y, width, height }) => ({ x, y, width, height });
       return {
-        viewport: viewport.getBoundingClientRect(),
-        frame: frame.getBoundingClientRect(),
+        viewport: rectValues(viewport.getBoundingClientRect()),
+        frame: rectValues(frame.getBoundingClientRect()),
         scrollLeft: viewport.scrollLeft,
         columnWidth: doc.body.style.columnWidth,
         font: style.font,
         fonts: doc.fonts.status,
-        target: range.getBoundingClientRect(),
+        target: rectValues(range.getBoundingClientRect()),
       };
     })()`);
     const savedLayout = await readRestartLayout();

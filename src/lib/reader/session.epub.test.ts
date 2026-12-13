@@ -2817,6 +2817,34 @@ describe('ReaderSession', () => {
     }
   });
 
+  it('restores a horizontal CFI at a subpixel column boundary', () => {
+    const scrollTo = vi.fn();
+    const manager = {
+      isPaginated: true,
+      settings: { axis: 'horizontal', direction: 'ltr' },
+      layout: { delta: 412 },
+      scrollTo,
+      moveTo: ({ left }: { left: number; top: number }) =>
+        scrollTo(Math.floor(left / 412) * 412, 0),
+    };
+    const session = new ReaderSession('book.epub');
+    const internal = session as unknown as {
+      rendition: { manager: typeof manager } | null;
+      instrumentRenditionManager: () => void;
+    };
+    internal.rendition = { manager };
+    try {
+      internal.instrumentRenditionManager();
+      manager.moveTo({ left: 1235.4286, top: 0 });
+      expect(scrollTo).toHaveBeenLastCalledWith(1236, 0);
+      manager.moveTo({ left: 1234, top: 0 });
+      expect(scrollTo).toHaveBeenLastCalledWith(824, 0);
+    } finally {
+      internal.rendition = null;
+      session.destroy();
+    }
+  });
+
   it('ignores undefined and promise currentLocation() results until rendition is ready', async () => {
     mockBook.spine.sections = [{ href: 'chapter.xhtml', index: 0 }];
     const currentLocationMock = vi.fn<() => unknown>().mockReturnValueOnce(undefined);

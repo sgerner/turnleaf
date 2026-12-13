@@ -12219,6 +12219,20 @@ export class ReaderSession {
             return;
           }
         }
+        const stride = manager.layout?.delta ?? 0;
+        if (
+          manager.isPaginated &&
+          manager.settings?.axis === 'horizontal' &&
+          manager.settings.direction !== 'rtl' &&
+          stride > 0
+        ) {
+          const boundary = Math.round(offset.left / stride) * stride;
+          // Native WebView can round an exact column start down to a physical pixel.
+          if (boundary > offset.left && boundary - offset.left <= 1) {
+            originalMoveTo({ ...offset, left: boundary }, width);
+            return;
+          }
+        }
         originalMoveTo(offset, width);
       };
     }
