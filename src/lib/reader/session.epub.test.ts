@@ -2812,6 +2812,104 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('applies a viewport resize that arrives after the same-CFI relocation settles a completed page turn', async () => {
+    const resizeObserver = stubResizeObserver();
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+    const turnPromise = session.next();
+    finishNextTurn();
+    await turnPromise;
+
+    // The same-CFI relocation is processed first: it settles the completed
+    // turn without shifting it, so it stays queued (sawPostCompleteSameCfi).
+    // No resize is pending yet, so nothing applies now.
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+    mockRendition.resize.mockClear();
+
+    // The viewport growth (e.g. the status-bar pin releasing on hide) lands
+    // afterwards. It must apply immediately instead of deferring behind the
+    // settled-but-queued completed turn, which no later relocation may ever
+    // flush while the reader sits idle.
+    resizeObserver.trigger(412, 915);
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
+
+    session.destroy();
+  });
+
+  it('applies a deferred viewport resize when a jump relocation settles after the growth', async () => {
+    const resizeObserver = stubResizeObserver();
+    const firstChapterCfi = 'epubcfi(/6/2!/4/2/1:0)';
+    const secondChapterCfi = 'epubcfi(/6/4!/4/2/1:0)';
+    const onLocation = vi.fn();
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 412, 843));
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      viewport,
+      firstChapterCfi,
+      null,
+      null,
+      defaultAppearance,
+      onLocation,
+      vi.fn(),
+    );
+    const relocated = getRenditionListener('relocated');
+    mockRendition.location = { start: { cfi: firstChapterCfi } };
+    relocated(location(firstChapterCfi, 'first.xhtml', 0));
+
+    let finishNextTurn!: () => void;
+    mockRendition.next.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishNextTurn = resolve;
+        }),
+    );
+    const turnPromise = session.next();
+    finishNextTurn();
+    await turnPromise;
+
+    await session.displayCfi(secondChapterCfi, 'jump');
+    mockRendition.resize.mockClear();
+
+    // Growth lands while the completed page turn is still queued ahead of
+    // the jump: deferred behind it.
+    resizeObserver.trigger(412, 915);
+    expect(mockRendition.resize).not.toHaveBeenCalled();
+
+    // The jump relocation settles the queued operations; the deferred
+    // resize must be applied by the time it has been processed.
+    relocated(location(secondChapterCfi, 'second.xhtml', 1));
+
+    expect(mockRendition.resize).toHaveBeenCalledExactlyOnceWith(412, 915);
+
+    session.destroy();
+  });
+
   it('computes fractional-DPR scrolled page progress from .epub-container without mutating epub.js manager', async () => {
     const viewport = document.createElement('div');
     const container = document.createElement('div');
