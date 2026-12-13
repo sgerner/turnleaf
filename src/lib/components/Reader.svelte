@@ -48,6 +48,18 @@
   import { formatReaderClock, startMinuteTicker } from '../reader/reader-clock';
   import { createStatusBarReveal } from '../reader/status-bar-reveal';
   import {
+    nextProgressDisplay,
+    timeLeft,
+    wordsLeftInBook,
+    wordsLeftInChapter,
+    type TimeLeft,
+  } from '../reader/reading-time';
+  import {
+    createReadingTimeController,
+    type ReadingTimeController,
+    type ReadingTimeSnapshot,
+  } from '../reader/reading-time-controller';
+  import {
     ReaderSession,
     parseExternalLinkUrl,
     resolveReaderHardwareAction,
@@ -190,6 +202,15 @@
   import DialogShell from './DialogShell.svelte';
   import { readTypographyMetrics } from './library-virtualization';
   import ReaderImageViewer from './ReaderImageViewer.svelte';
+  import ReaderDictionaryDialog from './ReaderDictionaryDialog.svelte';
+  import ReaderDictionarySettings from './ReaderDictionarySettings.svelte';
+  import { normalizeLookupTerm } from '../dictionary/dictionary-format';
+  import {
+    defineTerm,
+    getDictionaryStore,
+    loadDictionarySettings,
+    saveDictionarySettings,
+  } from '../dictionary/dictionary-service';
 
   import {
     getResolvedLocale,
@@ -258,6 +279,11 @@
         kind: 'open-external-link';
         url: string;
         host: string;
+        opener: HTMLElement | null;
+      }
+    | {
+        kind: 'define-word';
+        term: string;
         opener: HTMLElement | null;
       };
 
@@ -673,6 +699,8 @@
   let hideTimer: number | null = null;
   let footerVisible = $state(false);
   let clockLabel = $state('');
+  let readingTime = $state.raw<ReadingTimeSnapshot | null>(null);
+  let readingTimeController: ReadingTimeController | null = null;
   let readingDirection = $state<ReaderReadingDirection>('ltr');
   type RevealSwipeState = {
     id: number | null;
@@ -775,7 +803,13 @@
           if (!readerShell || !viewport) return;
           readerShell.style.setProperty('--reader-viewport-top', `${viewport.offsetTop}px`);
         },
-        unlock: () => readerShell?.style.removeProperty('--reader-viewport-top'),
+        unlock: () => {
+          readerShell?.style.removeProperty('--reader-viewport-top');
+          // Releasing the pin grows the viewport by the status-bar height;
+          // sync now so a resize deferred behind a page turn is applied
+          // instead of stranding the EPUB iframe at the pinned size.
+          session?.syncViewportLayout?.();
+        },
       })
     : null;
 
@@ -1157,10 +1191,11 @@
             returnStack.length === 0 &&
             previous !== null &&
             previous.percentage <= 0;
-          const originTarget = returnTarget
-            ? { cfi: returnTarget.cfi, href: returnTarget.href }
+          const originPercentage = previous ? { percentage: previous.percentage } : {};
+          const originTarget: StoredReturnLocation | null = returnTarget
+            ? { cfi: returnTarget.cfi, href: returnTarget.href, ...originPercentage }
             : previous
-              ? { cfi: previous.cfi, href: previous.href }
+              ? { cfi: previous.cfi, href: previous.href, ...originPercentage }
               : null;
           if (isUnreadAtStart || !originTarget?.cfi) {
             commitLocationProgress(resolvedNext, nextSession);
@@ -1201,9 +1236,6 @@
               scheduleScrolledLocationCommit(resolvedNext, nextSession, true, true);
               return;
             }
-            commitLocationProgress(resolvedNext, nextSession);
-          } else if (activeExcursion?.origin === 'jump' && !isScrolled) {
-            clearExcursionReturnStack(nextSession);
             commitLocationProgress(resolvedNext, nextSession);
           } else {
             const excursionOrigin = activeExcursion?.origin ?? 'link';
@@ -1400,6 +1432,7 @@
       const nextSpineHrefs = nextSession.spineHrefs?.() ?? [];
       toc = nextToc;
       spineHrefs = nextSpineHrefs;
+      startReadingTime(nextSession, nextSpineHrefs);
       const backfilled = backfillLegacyAnnotations(
         annotations,
         nextSession,
@@ -1534,6 +1567,87 @@
     const revealStatusBar = controlsVisible && sessionReady;
     untrack(() => statusBarReveal?.set(revealStatusBar));
   });
+
+  function startReadingTime(target: ReaderSession, hrefs: string[]): void {
+    readingTimeController?.dispose();
+    readingTimeController = null;
+    readingTime = null;
+    if (hrefs.length === 0 || typeof target.countSectionWords !== 'function') return;
+    const controller = createReadingTimeController({
+      bookId,
+      fileId,
+      spineHrefs: hrefs,
+      countSection: (spineIndex, signal) => target.countSectionWords(spineIndex, signal),
+      loadPreferences: (keys) => getPreferences(keys),
+      savePreference: (key, value) => {
+        void setPreferences(new Map([[key, value]])).catch(() => undefined);
+      },
+      onChange: (snapshot) => {
+        if (readingTimeController === controller) readingTime = snapshot;
+      },
+    });
+    readingTimeController = controller;
+    void controller.start();
+  }
+
+  $effect(() => {
+    const current = location;
+    if (!current) return;
+    const paginated = appearance.flow === 'paginated';
+    untrack(() =>
+      readingTimeController?.observe(
+        {
+          spineIndex: current.spineIndex,
+          pageIndex: current.pageIndex,
+          pageCount: current.pageCount,
+        },
+        paginated,
+      ),
+    );
+  });
+
+  $effect(() => {
+    // Page timing only counts uninterrupted reading.
+    const paused = controlsVisible || hasOpenReaderPanel();
+    untrack(() => (paused ? readingTimeController?.interrupt() : readingTimeController?.resume()));
+  });
+
+  $effect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') readingTimeController?.interrupt();
+      else if (!controlsVisible && !hasOpenReaderPanel()) readingTimeController?.resume();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  });
+
+  function formatTimeLeft(value: TimeLeft | null): string | null {
+    if (!value) return null;
+    if (value.hours === 0 && value.minutes === 0) return t('reader.timeLeft.lessThanMinute');
+    if (value.hours === 0) return t('reader.timeLeft.minutes', { minutes: value.minutes });
+    return t('reader.timeLeft.hoursMinutes', { hours: value.hours, minutes: value.minutes });
+  }
+
+  const progressDetailLabel = $derived.by(() => {
+    const display = appearance.progressDisplay;
+    if (display === 'page' || !location) return null;
+    const position = location;
+    const snapshot = readingTime;
+    if (!snapshot) return t('reader.timeLeft.calculating');
+    const words =
+      display === 'chapterTime'
+        ? wordsLeftInChapter(position, snapshot.counts)
+        : wordsLeftInBook(position, snapshot.counts);
+    const formatted = formatTimeLeft(timeLeft(words, snapshot.wordsPerMinute));
+    if (!formatted) return t('reader.timeLeft.calculating');
+    return display === 'chapterTime'
+      ? t('reader.timeLeft.chapter', { time: formatted })
+      : t('reader.timeLeft.book', { time: formatted });
+  });
+
+  function cycleProgressDisplay(): void {
+    updateFooterDisplay({ progressDisplay: nextProgressDisplay(appearance.progressDisplay) });
+  }
 
   $effect(() => {
     // The footer clock only ticks while it is on screen.
@@ -1754,6 +1868,11 @@
   }
 
   onDestroy(() => {
+    // Stop word counting first: disposing aborts any in-flight section scan
+    // and flushes pending saves, and must not be skipped if later teardown
+    // (session destroy, preference flushes) throws.
+    readingTimeController?.dispose();
+    readingTimeController = null;
     pageAnimator?.reset();
     pageAnimator = null;
     columnAnimator?.animator.reset();
@@ -1762,7 +1881,6 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
-    commitPendingJumpExcursion();
     flushPendingAppearance();
     session?.destroy();
     session = null;
@@ -2724,6 +2842,26 @@
     anchor.target = '_blank';
     anchor.rel = 'noopener noreferrer';
     anchor.click();
+  }
+
+  const selectedLookupTerm = $derived(selectedText ? normalizeLookupTerm(selectedText.text) : null);
+
+  function defineSelection(event: MouseEvent & { currentTarget: HTMLButtonElement }): void {
+    const term = selectedLookupTerm;
+    if (!term || error || pendingSyncLocation || readerConfirm) return;
+    dismissFootnotePopover(false);
+    pauseChromeHide();
+    readerConfirm = { kind: 'define-word', term, opener: event.currentTarget };
+  }
+
+  async function lookUpDefinition(term: string, signal: AbortSignal) {
+    const [settings, store] = await Promise.all([loadDictionarySettings(), getDictionaryStore()]);
+    return defineTerm(term, { settings, store, signal });
+  }
+
+  async function allowOnlineDictionary(): Promise<void> {
+    const settings = await loadDictionarySettings();
+    await saveDictionarySettings({ ...settings, onlineLookup: true });
   }
 
   function cancelReaderConfirm(): void {
@@ -4664,6 +4802,35 @@
     document.title = appliedDocumentTitle;
   }
 
+  function returnProgressLabel(): string | null {
+    const percentage = returnStack[0]?.percentage;
+    return typeof percentage === 'number' ? `${Math.round(percentage * 100)}%` : null;
+  }
+
+  function excursionReturnLabel(): string {
+    const progress = returnProgressLabel();
+    const count = returnStack.length;
+    if (progress) {
+      return count > 1
+        ? t('reader.excursionReturnToCount', { progress, count })
+        : t('reader.excursionReturnTo', { progress });
+    }
+    return count > 1 ? t('reader.excursionReturnCount', { count }) : t('reader.excursionReturn');
+  }
+
+  function excursionReturnAriaLabel(): string {
+    const progress = returnProgressLabel();
+    const count = returnStack.length;
+    if (progress) {
+      return count > 1
+        ? t('reader.excursionReturnToCountAriaLabel', { progress, count })
+        : t('reader.excursionReturnToAriaLabel', { progress });
+    }
+    return count > 1
+      ? t('reader.excursionReturnCountAriaLabel', { count })
+      : t('reader.excursionReturnAriaLabel');
+  }
+
   function currentProgressLabel(): string {
     return `${Math.round((location?.percentage ?? 0) * 100)}%`;
   }
@@ -5217,7 +5384,6 @@
     session?.flushPendingNavigation?.();
     flushPendingScrolledCommit();
     commitPendingSearchLocation();
-    commitPendingJumpExcursion();
     flushPendingAppearance();
     flushPendingPreferences();
   }
@@ -9691,6 +9857,7 @@
                 {t('reader.appearance.invertHardwareButtons')}
               </label>
             {/if}
+            <ReaderDictionarySettings />
           </DialogShell>
         {/if}
 
@@ -10839,6 +11006,17 @@
           >
             {t('reader.copyText')}
           </button>
+          {#if selectedLookupTerm}
+            <button
+              class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11"
+              type="button"
+              data-reader-define
+              onpointerdown={(event) => event.preventDefault()}
+              onclick={defineSelection}
+            >
+              {t('reader.define')}
+            </button>
+          {/if}
         </div>
       {/if}
       {#if returnStack.length > 0 && !hasOpenReaderPanel() && !selectedText}
@@ -10852,16 +11030,10 @@
             bind:this={returnExcursionButton}
             class="btn min-h-11 min-w-11 whitespace-nowrap preset-tonal-surface active-mode"
             type="button"
-            aria-label={returnStack.length > 1
-              ? t('reader.excursionReturnCountAriaLabel', { count: returnStack.length })
-              : t('reader.excursionReturnAriaLabel')}
+            aria-label={excursionReturnAriaLabel()}
             onclick={() => void returnFromExcursion()}
           >
-            <span dir="ltr">
-              {returnStack.length > 1
-                ? t('reader.excursionReturnCount', { count: returnStack.length })
-                : t('reader.excursionReturn')}
-            </span>
+            <span dir="ltr">{excursionReturnLabel()}</span>
           </button>
           <button
             class="btn min-h-11 min-w-11 whitespace-nowrap preset-tonal-surface preset-outlined-surface-300-700"
@@ -10896,17 +11068,28 @@
               <span class="reader-footer-text" dir="auto">{activeSectionLabel}</span>
             </span>
           {/if}
-          <span class="reader-footer-item reader-footer-right" dir="ltr">
-            {#if location}
-              {t('reader.pageOfProgress', {
-                page: location.pageIndex + 1,
-                total: location.pageCount,
-                progress: currentProgressLabel(),
-              })}
+          <button
+            class="reader-footer-item reader-footer-right reader-progress-detail"
+            type="button"
+            aria-label={t('reader.timeLeft.cycleAriaLabel', {
+              current: progressDetailLabel ?? currentProgressLabel(),
+            })}
+            onclick={cycleProgressDisplay}
+          >
+            {#if progressDetailLabel}
+              {progressDetailLabel}
+            {:else if location}
+              <span dir="ltr">
+                {t('reader.pageOfProgress', {
+                  page: location.pageIndex + 1,
+                  total: location.pageCount,
+                  progress: currentProgressLabel(),
+                })}
+              </span>
             {:else}
-              {currentProgressLabel()}
+              <span dir="ltr">{currentProgressLabel()}</span>
             {/if}
-          </span>
+          </button>
         </footer>
       {/if}
     </div>
@@ -11199,6 +11382,17 @@
           </p>
         {/if}
       </ConfirmDialog>
+    {:else if readerConfirm.kind === 'define-word'}
+      <ReaderDictionaryDialog
+        bind:dialogElement={readerConfirmPanel}
+        term={readerConfirm.term}
+        define={lookUpDefinition}
+        allowOnline={allowOnlineDictionary}
+        inert={Boolean(error)}
+        opener={readerConfirm.opener}
+        fallbackFocus={() => readerToolbar ?? topRevealButton}
+        onClose={cancelReaderConfirm}
+      />
     {:else if readerConfirm.kind === 'open-external-link'}
       {@const targetLink = readerConfirm}
       <ConfirmDialog

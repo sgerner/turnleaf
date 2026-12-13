@@ -2061,7 +2061,7 @@ export async function followChapterLinkExcursion(web, fromChapter, selector, toC
 
 export async function returnFromExcursion(web, targetChapter) {
   await waitFor('activate Return from reading excursion', () =>
-    web.evaluate(click('[aria-label="Return to previous reading location"]')),
+    web.evaluate(click('[aria-label="Reading excursion controls"] button[aria-label^="Return"]')),
   );
   await waitFor(`return from excursion to Chapter ${targetChapter}`, async () => {
     return (
@@ -2108,6 +2108,39 @@ export async function setReaderFontSize(web, number, px) {
   await waitFor('close reading appearance panel', () =>
     web.evaluate(click('[aria-label="Close reading appearance"]')),
   );
+}
+
+async function settleImmersiveChapterLayout(web, number) {
+  await web.evaluate(click('[aria-label="Hide reading controls"]'));
+  let stableSamples = 0;
+  let lastState;
+  try {
+    await waitFor(`settled immersive layout in Chapter ${number}`, async () => {
+      lastState = await web.evaluate(`(() => {
+        const viewport = document.querySelector('.epub-container');
+        const frame = viewport?.querySelector('iframe');
+        const shell = viewport?.closest('.reader-shell');
+        return {
+          heading: frame?.contentDocument?.querySelector('h1')?.textContent ?? null,
+          viewportTop: shell?.style.getPropertyValue('--reader-viewport-top') ?? null,
+          frameHeight: frame?.getBoundingClientRect().height ?? null,
+          viewportHeight: viewport?.getBoundingClientRect().height ?? null,
+          runningAnimations: viewport?.querySelector('.epub-view')?.getAnimations()
+            .filter(animation => animation.playState === 'running').length ?? null,
+        };
+      })()`);
+      const settled = Boolean(
+        lastState?.heading === `Chapter ${number}` &&
+        !lastState.viewportTop &&
+        Math.abs(lastState.frameHeight - lastState.viewportHeight) <= 2 &&
+        !lastState.runningAnimations,
+      );
+      stableSamples = settled ? stableSamples + 1 : 0;
+      return stableSamples >= 4;
+    });
+  } catch (error) {
+    throw new Error(`${error.message} Last layout: ${JSON.stringify(lastState)}`, { cause: error });
+  }
 }
 
 export async function jumpViaContents(web, label) {
@@ -3550,6 +3583,8 @@ async function run() {
       );
     });
     await setReaderFontSize(web, 2, 34);
+    // Compare the saved and restored passages with the same immersive viewport.
+    await settleImmersiveChapterLayout(web, 2);
     await waitFor('excursion controls preserved after font-size change on jump landing', () =>
       web.evaluate(excursionControlsVisible),
     );
@@ -3559,7 +3594,15 @@ async function run() {
         ? position
         : false;
     });
-    await turnUntilMidChapter(web, 2, firstChapterPosition);
+    let positionAfterTurn = firstChapterPosition;
+    for (let turn = 1; turn <= 3; turn += 1) {
+      const previousPosition = positionAfterTurn;
+      await turnUntilMidChapter(web, 2, previousPosition);
+      positionAfterTurn = await waitForStableMidChapterPosition(web, 2, previousPosition);
+      if (turn < 3 && !(await web.evaluate(excursionControlsVisible))) {
+        throw new Error(`Expected the excursion controls to remain after page turn ${turn}.`);
+      }
+    }
     let savedPosition = await waitForStableMidChapterPosition(web, 2, firstChapterPosition);
     await waitFor('excursion controls cleared after page turns following jump', async () => {
       return !(await web.evaluate(excursionControlsVisible));
@@ -3580,15 +3623,67 @@ async function run() {
         'No distinct mid-chapter passage was available for the offline restart check.',
       );
     }
+    const readRestartAnchor = async () => {
+      const response = await web.evaluate(`Capacitor.Plugins.CapacitorSQLite.query({
+        database: 'turnleaf',
+        statement: 'SELECT cfi, kavita_xpath, percentage, sync_revision FROM reading_state WHERE book_id = ?',
+        values: [${JSON.stringify(primaryBackupBook.bookId)}],
+      })`);
+      return response?.values?.[0] ?? null;
+    };
+    let savedAnchor = null;
+    try {
+      await waitFor('SQLite to save the committed offline position', async () => {
+        savedAnchor = await readRestartAnchor();
+        return Boolean(
+          savedAnchor?.cfi && Math.round(savedAnchor.percentage * 100) === savedPosition.progress,
+        );
+      });
+    } catch (cause) {
+      throw new Error(
+        `SQLite did not save the expected offline progress ${savedPosition.progress}; last row: ${JSON.stringify(savedAnchor)}.`,
+        { cause },
+      );
+    }
+    const readRestartLayout = () =>
+      web.evaluate(`(() => {
+      const viewport = document.querySelector('.epub-container');
+      const frame = viewport?.querySelector('iframe');
+      const doc = frame?.contentDocument;
+      if (!doc?.body) return null;
+      const paragraphs = [...doc.querySelectorAll('body > p')];
+      const target = paragraphs[Number(${JSON.stringify(savedAnchor?.kavita_xpath?.match(/\/p\[(\d+)\]$/)?.[1] ?? 0)}) - 1];
+      const offset = Number(${JSON.stringify(savedAnchor?.cfi?.match(/:(\d+)\)$/)?.[1] ?? 0)});
+      const text = target?.firstChild;
+      const range = doc.createRange();
+      if (text?.nodeType === Node.TEXT_NODE && offset < text.length) {
+        range.setStart(text, offset);
+        range.setEnd(text, offset + 1);
+      }
+      const style = frame.contentWindow.getComputedStyle(target ?? doc.body);
+      const rectValues = ({ x, y, width, height }) => ({ x, y, width, height });
+      return {
+        viewport: rectValues(viewport.getBoundingClientRect()),
+        frame: rectValues(frame.getBoundingClientRect()),
+        scrollLeft: viewport.scrollLeft,
+        columnWidth: doc.body.style.columnWidth,
+        font: style.font,
+        fonts: doc.fonts.status,
+        target: rectValues(range.getBoundingClientRect()),
+      };
+    })()`);
+    const savedLayout = await readRestartLayout();
     // 3. Shift columns at 18px, follow an un-turned link excursion to Chapter 1, reflow to 34px, and force-stop.
     await setReaderFontSize(web, 2, 18);
     await followChapterLinkExcursion(web, 2, '#chapter1-link', 1);
     await setReaderFontSize(web, 1, 34);
+    await settleImmersiveChapterLayout(web, 1);
     await delay(600);
     await waitFor('active excursion controls on un-turned landing before force-stop', () =>
       web.evaluate(excursionControlsVisible),
     );
 
+    const anchorBeforeRestart = await readRestartAnchor();
     const offlineRequestsBeforeRestart = fixture.offlineRequests.length;
     await web.close();
     web = undefined;
@@ -3627,7 +3722,16 @@ async function run() {
     await waitFor('offline passage restored after restart', () => web.evaluate(settledChapter(2)));
     await waitFor('isolated offline chapter after restart', () => web.evaluate(chapterIsolated(2)));
     await waitFor('offline styles restored after restart', () => web.evaluate(styledChapter(2)));
-    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition);
+    const restoredPosition = await waitForStableChapterPosition(web, 2, savedPosition).catch(
+      async (cause) => {
+        const anchorAfterRestart = await readRestartAnchor().catch(() => null);
+        const layoutAfterRestart = await readRestartLayout().catch(() => null);
+        throw new Error(
+          `${cause.message} Saved anchor: ${JSON.stringify(savedAnchor)}; before restart: ${JSON.stringify(anchorBeforeRestart)}; after restart: ${JSON.stringify(anchorAfterRestart)}. Saved layout: ${JSON.stringify(savedLayout)}; restored layout: ${JSON.stringify(layoutAfterRestart)}.`,
+          { cause },
+        );
+      },
+    );
     await waitFor('stale returnStack cleared after 34px reflow restart', async () => {
       return !(await web.evaluate(excursionControlsVisible));
     });

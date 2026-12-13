@@ -3,6 +3,7 @@
 import EpubCFI from 'epubjs/src/epubcfi';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as DictionaryServiceModule from '../dictionary/dictionary-service';
 import type * as CapacitorCoreModule from '@capacitor/core';
 import type * as FilesystemModule from '@capacitor/filesystem';
 import {
@@ -324,6 +325,22 @@ vi.mock('../native/reader-chrome', () => ({
     setOrientation: readerChromeSetOrientationMock,
   },
 }));
+
+const dictionaryMocks = vi.hoisted(() => ({
+  defineTermMock: vi.fn(),
+  saveDictionarySettingsMock: vi.fn(async () => undefined),
+}));
+
+vi.mock('../dictionary/dictionary-service', async (importOriginal) => {
+  const actual = await importOriginal<typeof DictionaryServiceModule>();
+  return {
+    ...actual,
+    defineTerm: dictionaryMocks.defineTermMock,
+    getDictionaryStore: async () => null,
+    loadDictionarySettings: async () => ({ ...actual.defaultDictionarySettings }),
+    saveDictionarySettings: dictionaryMocks.saveDictionarySettingsMock,
+  };
+});
 
 vi.mock('../native/keep-awake', () => ({
   KeepAwake: {
@@ -2621,6 +2638,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     });
     expect(shell.style.getPropertyValue('--reader-viewport-top')).toMatch(/^\d+px$/);
 
+    syncViewportLayoutMock.mockClear();
     const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
     window.dispatchEvent(escape);
     flushSync();
@@ -2628,6 +2646,9 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
       expect(readerChromeSetStatusBarMock).toHaveBeenLastCalledWith({ visible: false });
       expect(shell.style.getPropertyValue('--reader-viewport-top')).toBe('');
     });
+    // Releasing the pin grows the viewport: the session must be synced so a
+    // resize deferred behind a pending page turn is applied, not stranded.
+    expect(syncViewportLayoutMock).toHaveBeenCalledOnce();
   });
 
   it('locks the saved Android orientation only while the reader is open', async () => {
@@ -2659,6 +2680,66 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     await vi.waitFor(() =>
       expect(readerChromeSetEnabledMock).toHaveBeenCalledWith({ enabled: false }),
     );
+  });
+
+  it('cycles the reading details between page, chapter time, and book time', async () => {
+    sessionConfig.spineHrefs = ['c1.xhtml', 'c2.xhtml'];
+    const countSectionWords = vi.fn(async () => 2_000);
+    (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords =
+      countSectionWords;
+    try {
+      mounted = mount(Reader, {
+        target,
+        props: {
+          bookUrl: 'blob:time-left',
+          bookId: 'book-time-left',
+          title: 'Time Left',
+          onBack: vi.fn(),
+          onRelocated: vi.fn(),
+        },
+      });
+      flushSync();
+      await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+      sessionHooks.onLocation?.(
+        {
+          cfi: 'epubcfi(/6/2!/4/2)',
+          xpath: null,
+          percentage: 0,
+          href: 'c1.xhtml',
+          spineIndex: 0,
+          pageIndex: 0,
+          pageCount: 10,
+        },
+        'page',
+      );
+      await settle();
+      await vi.waitFor(() => expect(countSectionWords).toHaveBeenCalledTimes(2), {
+        timeout: 3_000,
+      });
+      await settle();
+
+      target.querySelector<HTMLButtonElement>('.reader-progress-reveal')!.click();
+      flushSync();
+      const detail = await vi.waitFor(() => {
+        const button = target.querySelector<HTMLButtonElement>('.reader-progress-detail');
+        expect(button?.textContent).toContain('Page 1 of 10');
+        return button!;
+      });
+      detail.click();
+      flushSync();
+      // 2,000 words at the default 238 wpm.
+      expect(detail.textContent?.trim()).toBe('9 min left in chapter');
+      detail.click();
+      flushSync();
+      expect(detail.textContent?.trim()).toBe('17 min left in book');
+      // Cycling keeps the controls closed.
+      expect(target.querySelector('.reader-controls-bottom')).toBeNull();
+      detail.click();
+      flushSync();
+      expect(detail.textContent).toContain('Page 1 of 10');
+    } finally {
+      delete (MockReaderSession.prototype as { countSectionWords?: unknown }).countSectionWords;
+    }
   });
 
   it('shows a locale clock in the reading details footer unless turned off', async () => {
@@ -2754,6 +2835,90 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     // natural place (like the toolbar hide path, which refocuses the top reveal button).
     expect(document.activeElement).not.toBe(document.body);
     expect(document.activeElement).toBe(reveal);
+  });
+
+  it('defines a selected word in a dialog after consent to the online lookup', async () => {
+    dictionaryMocks.defineTermMock
+      .mockResolvedValueOnce({ kind: 'needs-consent' })
+      .mockResolvedValueOnce({
+        kind: 'result',
+        result: {
+          term: 'fox',
+          meanings: [{ partOfSpeech: 'noun', senses: [{ definition: 'A small wild canine.' }] }],
+          source: 'online',
+          attribution: 'Wiktionary contributors, via the Free Dictionary API',
+          license: 'CC BY-SA 3.0',
+        },
+      });
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:define',
+        bookId: 'book-define',
+        title: 'Define',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+
+    sessionHooks.onSelection?.({ cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)', text: 'Foxes!' });
+    flushSync();
+    const defineButton = await vi.waitFor(() => {
+      const button = target.querySelector<HTMLButtonElement>('[data-reader-define]');
+      expect(button?.textContent?.trim()).toBe('Define');
+      return button!;
+    });
+    defineButton.click();
+    flushSync();
+
+    const dialog = await vi.waitFor(() => {
+      const element = document.querySelector<HTMLElement>('#reader-dictionary');
+      expect(element?.textContent).toContain('dictionaryapi.dev');
+      return element!;
+    });
+    expect(dictionaryMocks.defineTermMock).toHaveBeenCalledWith(
+      'foxes',
+      expect.objectContaining({ store: null, signal: expect.any(AbortSignal) }),
+    );
+    dialog.querySelector<HTMLButtonElement>('[data-dictionary-allow-online]')!.click();
+    await vi.waitFor(() => {
+      expect(dictionaryMocks.saveDictionarySettingsMock).toHaveBeenCalledWith(
+        expect.objectContaining({ onlineLookup: true }),
+      );
+      expect(dialog.textContent).toContain('A small wild canine.');
+      expect(dialog.textContent).toContain('CC BY-SA 3.0');
+    });
+
+    const closeButton = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Close',
+    )!;
+    closeButton.click();
+    flushSync();
+    await vi.waitFor(() => expect(document.querySelector('#reader-dictionary')).toBeNull());
+  });
+
+  it('offers Define only for word-sized selections', async () => {
+    mounted = mount(Reader, {
+      target,
+      props: {
+        bookUrl: 'blob:define-long',
+        bookId: 'book-define-long',
+        title: 'Define',
+        onBack: vi.fn(),
+        onRelocated: vi.fn(),
+      },
+    });
+    flushSync();
+    await vi.waitFor(() => expect(openSessionMock).toHaveBeenCalledOnce());
+    sessionHooks.onSelection?.({
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:40)',
+      text: 'A whole sentence is far too long to define here.',
+    });
+    flushSync();
+    await vi.waitFor(() => expect(target.querySelector('.reader-selection-banner')).not.toBeNull());
+    expect(target.querySelector('[data-reader-define]')).toBeNull();
   });
 
   it('drags the real neighbouring column live and slides taps and drags from the scrolled position', async () => {
@@ -6398,7 +6563,7 @@ describe('Reader mount lifecycle and TOC accessibility', () => {
     displayMock.mockClear();
 
     target
-      .querySelector<HTMLButtonElement>('[aria-label="Return to previous reading location"]')!
+      .querySelector<HTMLButtonElement>('[aria-label^="Return to previous reading location"]')!
       .click();
     await settle();
 
@@ -7545,7 +7710,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     compareSpy.mockRestore();
   });
 
-  it('auto-commits excursions on turns, search acceptance, jump flushes, and manual sync Stay here', async () => {
+  it('auto-commits excursions after reading on, search acceptance, and manual sync Stay here', async () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
     const relocatedCalls: ReaderLocation[] = [];
@@ -7621,7 +7786,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     sessionHooks.onLocation?.(ch1Loc, 'restore');
     await settle();
 
-    // 1. Explicit jump stays gated on landing, then auto-commits and clears returnStack on 1st page turn
+    // 1. Explicit jump stays gated (with Back to) while browsing 2 pages, then commits on the 3rd
     sessionHooks.onLocation?.(ch2Landing, 'jump');
     await settle();
     expect(relocatedCalls).toEqual([]);
@@ -7629,8 +7794,14 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
     sessionHooks.onLocation?.(ch2Turn1, 'page');
     await settle();
+    sessionHooks.onLocation?.({ ...ch2Turn1, cfi: 'epubcfi(/6/4!/4/6)', pageIndex: 2 }, 'page');
+    await settle();
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(relocatedCalls).toEqual([]);
+    sessionHooks.onLocation?.({ ...ch2Turn1, cfi: 'epubcfi(/6/4!/4/8)', pageIndex: 3 }, 'page');
+    await settle();
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Turn1.cfi })]);
+    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/4!/4/8)' })]);
 
     // 2. Link excursion stays gated for 2 turns in the same spine, then commits on the 3rd turn
     relocatedCalls.length = 0;
@@ -7675,15 +7846,15 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/10)' })]);
 
-    // 5. flushPendingReaderState flushes active jump landing pages, while leaving link excursions gated
+    // 5. flushPendingReaderState (backgrounding) leaves jump excursions gated, like links
     relocatedCalls.length = 0;
     sessionHooks.onLocation?.(ch1Loc, 'jump');
     await settle();
     expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
     beforeFlush?.();
     await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
+    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(relocatedCalls).toEqual([]);
 
     // 6. Manual Sync -> Stay here during a link excursion clears returnStack and commits local location
     relocatedCalls.length = 0;
@@ -7708,7 +7879,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch2Landing.cfi })]);
 
     // 7. Same-CFI jump does not create an excursion, and jumping from an already-queued return origin
-    //    keeps returnStack deduplicated while switching activeExcursion to jump for 1st-turn commit
+    //    keeps returnStack deduplicated while switching activeExcursion to jump
     relocatedCalls.length = 0;
     sessionHooks.onLocation?.(ch2Landing, 'jump');
     await settle();
@@ -7719,29 +7890,25 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     sessionHooks.onLocation?.(ch2Landing, 'link');
     await settle();
     expect(
-      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
     ).not.toBeNull();
 
     sessionHooks.onLocation?.(notesLanding, 'jump');
     await settle();
     expect(
-      target.querySelector('[aria-label="Return (2) to previous reading location"]'),
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
     ).not.toBeNull();
 
     sessionHooks.onLocation?.({ ...notesLanding, cfi: 'epubcfi(/6/6!/4/4)', pageIndex: 1 }, 'page');
     await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: 'epubcfi(/6/6!/4/4)' })]);
-
-    // 8. Unmounting during an active jump excursion commits the jump landing location
-    relocatedCalls.length = 0;
-    sessionHooks.onLocation?.(ch1Loc, 'jump');
-    await settle();
-    expect(target.querySelector('[aria-label="Reading excursion controls"]')).not.toBeNull();
+    expect(
+      target.querySelector('[aria-label^="Return (2) to previous reading location"]'),
+    ).not.toBeNull();
     expect(relocatedCalls).toEqual([]);
 
+    // 8. Unmounting during an active jump excursion keeps the synced position (browsing only)
     await unmount(reader);
-    expect(relocatedCalls).toEqual([expect.objectContaining({ cfi: ch1Loc.cfi })]);
+    expect(relocatedCalls).toEqual([]);
     target.remove();
   });
 
@@ -8327,7 +8494,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     const linkReturnSpans = [
       ...target.querySelectorAll<HTMLElement>('.reader-link-return button > span[dir="ltr"]'),
     ].map((el) => el.textContent?.trim());
-    expect(linkReturnSpans).toEqual(['Return', 'Stay']);
+    expect(linkReturnSpans).toEqual(['Back to 0%', 'Stay']);
 
     // Search dock preserves accessible DOM order while isolating status and button text with dir="ltr"
     target
@@ -9260,7 +9427,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
     }
   });
 
-  it('gates scrolled jump excursions by two viewport heights, spine change, or fallback turns while preserving jump flush commit', async () => {
+  it('gates scrolled jump excursions by two viewport heights, spine change, or fallback turns without committing on unmount', async () => {
     vi.useFakeTimers();
     const relocatedCalls: ReaderLocation[] = [];
     getPreferencesMock.mockResolvedValueOnce(
@@ -9420,7 +9587,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
       expect(relocatedCalls[3]?.cfi).toBe('epubcfi(/6/8!/4/8/1:0)');
       expect(target.querySelector('[aria-label="Reading excursion controls"]')).toBeNull();
 
-      // 4. Short scroll after a jump preserves origin 'jump' so unmount flush still commits via commitPendingJumpExcursion
+      // 4. Short scroll after a jump stays a browsing excursion, so unmounting keeps the synced position
       scrollMetricsEnabled = true;
       currentScrollTop = 200;
       sessionHooks.onLocation?.(
@@ -9448,8 +9615,7 @@ describe('Reader virtualized Marks and Notes dialogs', () => {
 
       unmount(mounted);
       mounted = null;
-      expect(relocatedCalls).toHaveLength(5);
-      expect(relocatedCalls[4]?.cfi).toBe('epubcfi(/6/10!/4/6/1:0)');
+      expect(relocatedCalls).toHaveLength(4);
     } finally {
       vi.useRealTimers();
     }

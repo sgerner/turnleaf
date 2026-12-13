@@ -709,10 +709,10 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     expect(onRelocated).not.toHaveBeenCalled();
 
     const returnButton = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     );
     expect(returnButton).not.toBeNull();
-    expect(returnButton!.textContent?.trim()).toBe('Return');
+    expect(returnButton!.textContent?.trim()).toBe('Back to 25%');
 
     // Blurring the destination #fn-1 inside the real iframe cleans up temporary tabindex="-1".
     const nestedLink = notesDoc.getElementById('nested-back-note') as HTMLAnchorElement;
@@ -742,7 +742,9 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     await flushReader();
     const secondNotesFrame = harness.getCurrentFrame()!;
     expect(secondNotesFrame.contentDocument?.activeElement?.id).toBe('fn-1');
-    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
+    expect(
+      host.querySelector('[aria-label^="Return to previous reading location"]'),
+    ).not.toBeNull();
   });
 
   it('preserves existing Return to link state during delayed relocations before a nested link destination settles', async () => {
@@ -782,7 +784,9 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     const notesFrame = harness.getCurrentFrame()!;
     const notesDoc = notesFrame.contentDocument!;
     expect(notesDoc.activeElement?.id).toBe('fn-1');
-    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
+    expect(
+      host.querySelector('[aria-label^="Return to previous reading location"]'),
+    ).not.toBeNull();
 
     // Jump 2: Focus nested link in Footnotes and press Enter while gating display.
     const nestedLink = notesDoc.getElementById('nested-back-note') as HTMLAnchorElement;
@@ -828,7 +832,9 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     await flushReader();
 
     expect(notesDoc.activeElement).toBe(nestedLink);
-    expect(host.querySelector('[aria-label="Return to previous reading location"]')).not.toBeNull();
+    expect(
+      host.querySelector('[aria-label^="Return to previous reading location"]'),
+    ).not.toBeNull();
 
     // Once chapter-1#local-note settles, focus moves to #local-note and Return (2) unwinds to #nested-back-note then #fn-ref-1!
     releaseNestedDisplay();
@@ -838,7 +844,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     const localNote = targetChapterFrame.contentDocument!.getElementById('local-note')!;
     expect(targetChapterFrame.contentDocument!.activeElement).toBe(localNote);
     const updatedReturnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return (2) to previous reading location"]',
+      '[aria-label^="Return (2) to previous reading location"]',
     );
     expect(updatedReturnBtn).not.toBeNull();
 
@@ -852,7 +858,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     expect(returnedNotesFrame.contentDocument!.activeElement).toBe(returnedNestedLink);
 
     const remainingReturnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     );
     expect(remainingReturnBtn).not.toBeNull();
     remainingReturnBtn!.click();
@@ -939,7 +945,7 @@ describe('Reader real-iframe EPUB link keyboard activation, reordered relocation
     expect(localNote.getAttribute('tabindex')).toBe('-1');
 
     const returnBtn = host.querySelector<HTMLButtonElement>(
-      '[aria-label="Return to previous reading location"]',
+      '[aria-label^="Return to previous reading location"]',
     );
     expect(returnBtn).not.toBeNull();
     returnBtn!.focus();

@@ -638,7 +638,7 @@ describe('Android reading journey fixture', () => {
         const bar = dom.window.document.createElement('div');
         bar.setAttribute('aria-label', 'Reading excursion controls');
         const returnButton = dom.window.document.createElement('button');
-        returnButton.setAttribute('aria-label', 'Return to previous reading location');
+        returnButton.setAttribute('aria-label', 'Return to previous reading location at 15%');
         returnButton.addEventListener('click', () => {
           returnClicks += 1;
           frame.contentDocument.body.innerHTML = '<h1>Chapter 1</h1>';

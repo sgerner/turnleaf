@@ -724,6 +724,7 @@ export const fr: PartialMessages = {
   'reader.highlight': 'Surligner',
   'reader.addNote': 'Ajouter une note',
   'reader.copyText': 'Copier le texte',
+  'reader.define': 'Définir',
   'reader.liveLocation': '{section}, page {page} sur {total}, {progress} terminé.',
   'reader.keyboardHelp':
     'Utilisez Gauche, Haut, Page préc. ou Maj+Espace pour la page précédente. Utilisez Droite, Bas, Page suiv. ou Espace pour la page suivante. Appuyez sur Échap pour fermer un panneau ou effacer la sélection.',
@@ -739,6 +740,11 @@ export const fr: PartialMessages = {
   'reader.excursionReturnCount': 'Revenir ({count})',
   'reader.excursionReturnAriaLabel': 'Revenir à l’emplacement de lecture précédent',
   'reader.excursionReturnCountAriaLabel': 'Revenir ({count}) à l’emplacement de lecture précédent',
+  'reader.excursionReturnTo': 'Revenir à {progress}',
+  'reader.excursionReturnToCount': 'Revenir à {progress} ({count})',
+  'reader.excursionReturnToAriaLabel': 'Revenir à l’emplacement de lecture précédent à {progress}',
+  'reader.excursionReturnToCountAriaLabel':
+    'Revenir ({count}) à l’emplacement de lecture précédent à {progress}',
   'reader.excursionStay': 'Rester',
   'reader.excursionStayAriaLabel': 'Rester sur cette page et enregistrer la position de lecture',
   'reader.footnote.ariaLabel': 'Note de bas de page {label}',
@@ -746,6 +752,14 @@ export const fr: PartialMessages = {
   'reader.footnote.jumpToNote': 'Aller à la note',
   'reader.footnote.close': 'Fermer',
   'reader.pageOfProgress': 'Page {page} sur {total} · {progress}',
+  'reader.timeLeft.chapter': '{time} restantes dans le chapitre',
+  'reader.timeLeft.book': '{time} restantes dans le livre',
+  'reader.timeLeft.minutes': '{minutes} min',
+  'reader.timeLeft.hoursMinutes': '{hours} h {minutes} min',
+  'reader.timeLeft.lessThanMinute': 'Moins d’une minute',
+  'reader.timeLeft.calculating': 'Calcul du temps restant…',
+  'reader.timeLeft.cycleAriaLabel':
+    '{current}. Touchez pour alterner entre la page, le temps restant du chapitre et celui du livre.',
   'reader.scrubBookProgressAriaLabel': 'Parcourir la progression de lecture du livre',
   'reader.bookProgressAriaLabel': 'Progression de lecture du livre',
   'reader.toolbar.backAriaLabel': 'Retour à la bibliothèque',
@@ -837,6 +851,48 @@ export const fr: PartialMessages = {
   'reader.appearance.orientationLandscape': 'Paysage',
   'reader.appearance.volumeButtons': 'Tourner les pages avec les boutons de volume',
   'reader.appearance.invertHardwareButtons': 'Inverser les boutons physiques de page',
+  'dictionary.title': 'Dictionnaire',
+  'dictionary.loading': 'Recherche…',
+  'dictionary.consentBody':
+    'La recherche en ligne envoie le mot sélectionné à {host}. Autorisez les recherches en ligne ou téléchargez un dictionnaire dans les réglages du texte pour chercher hors ligne.',
+  'dictionary.allowOnline': 'Autoriser la recherche en ligne',
+  'dictionary.notFound': 'Aucune définition trouvée.',
+  'dictionary.notFoundOffline':
+    'Aucune définition dans le dictionnaire téléchargé. Activez la recherche en ligne dans les réglages du texte pour chercher aussi en ligne.',
+  'dictionary.errorOffline':
+    'Connectez-vous à Internet pour le chercher ou téléchargez un dictionnaire dans les réglages du texte.',
+  'dictionary.errorFailed': 'Le dictionnaire est inaccessible. Réessayez plus tard.',
+  'dictionary.sourceOnline': 'En ligne : {attribution} ({license})',
+  'dictionary.sourceOffline': 'Hors ligne : {attribution} ({license})',
+  'dictionary.settings.title': 'Dictionnaire',
+  'dictionary.settings.onlineLookup': 'Chercher les mots en ligne',
+  'dictionary.settings.onlineNote':
+    'Désactivé tant que vous ne l’autorisez pas. Seul le mot recherché est envoyé à {host}, un service tiers.',
+  'dictionary.settings.attribution': 'Données : {attribution}. Licence : {license}.',
+  'dictionary.settings.offlineHeading': 'Dictionnaire hors ligne',
+  'dictionary.settings.notInstalled':
+    'Aucun dictionnaire téléchargé. Les recherches utilisent le dictionnaire en ligne.',
+  'dictionary.settings.installed':
+    '{name}, {count} entrées. Utilisé à la place de la recherche en ligne.',
+  'dictionary.settings.manifestUrl': 'Adresse de téléchargement du dictionnaire (URL du manifeste)',
+  'dictionary.settings.download': 'Télécharger le dictionnaire',
+  'dictionary.settings.importFile': 'Importer un fichier de dictionnaire',
+  'dictionary.settings.remove': 'Supprimer le dictionnaire',
+  'dictionary.settings.downloading': 'Téléchargement… {size}',
+  'dictionary.settings.importing': 'Importation… {count} entrées',
+  'dictionary.settings.installedMessage': 'Dictionnaire prêt : {count} entrées.',
+  'dictionary.settings.removedMessage': 'Dictionnaire supprimé.',
+  'dictionary.settings.unavailable':
+    'Les dictionnaires hors ligne ne sont pas disponibles sur cet appareil.',
+  'dictionary.settings.errorManifest':
+    'Cette adresse ne mène pas à un manifeste de dictionnaire Turnleaf.',
+  'dictionary.settings.errorFile': 'Ce fichier n’est pas un dictionnaire Turnleaf.',
+  'dictionary.settings.errorChecksum': 'Le téléchargement est endommagé. Réessayez.',
+  'dictionary.settings.errorTooLarge': 'Ce dictionnaire est trop volumineux.',
+  'dictionary.settings.errorNetwork':
+    'Impossible de télécharger le dictionnaire. Vérifiez l’adresse et la connexion.',
+  'dictionary.settings.errorUnsupported':
+    'Cet appareil ne peut pas décompresser les dictionnaires. Importez plutôt un fichier .jsonl non compressé.',
 
   // Reader contents (TOC) panel
   'reader.toc.title': 'Sommaire',

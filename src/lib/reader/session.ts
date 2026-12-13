@@ -1,3 +1,4 @@
+import { countWords } from './reading-time';
 import ePub, { type Contents, type Location, type Rendition } from 'epubjs';
 import { activeElement, type FocusableTarget } from '../a11y/modal-focus';
 import { getResolvedLocale, t, translate, type MessageDescriptor } from '../i18n/index.svelte';
@@ -1442,6 +1443,7 @@ interface EpubViewLike {
 }
 
 interface EpubViewsCollectionLike {
+  length?: number;
   forEach?: (callback: (view: EpubViewLike | undefined) => void) => void;
 }
 
@@ -7606,7 +7608,7 @@ export class ReaderSession {
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
   private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
-  private searchTaskChain: Promise<void> = Promise.resolve();
+  private spineTaskChain: Promise<void> = Promise.resolve();
   private appliedThemeKey: string | null = null;
 
   private readonly activeViews = new Map<EpubHighlightView, ActiveHighlightViewState>();
@@ -8256,6 +8258,13 @@ export class ReaderSession {
               this.preserveCfi(this.reflowAnchorCfi, this.locationGeneration);
             }
           }
+          // This relocation was processed and reported above, so a completed
+          // page turn it settles on counts as seen; flush a resize deferred
+          // behind it instead of stranding it past this early return.
+          this.markHeadSawPostCompleteRelocation();
+          if (allowReflow) {
+            this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+          }
           return;
         } else {
           consumeNonUserReport();
@@ -8299,6 +8308,14 @@ export class ReaderSession {
           const liveLocation = this.readCurrentRenditionLocation();
           if (liveLocation === null || liveLocation.start.cfi === settledJump.cfi) {
             consumeNonUserReport();
+            // Duplicate-suppressed, but still a post-completion relocation
+            // for any queued completed page turn: mark it seen and flush a
+            // resize deferred behind it rather than stranding the resize
+            // past this early return (no later relocation may arrive).
+            this.markHeadSawPostCompleteRelocation();
+            if (allowReflow) {
+              this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+            }
             return;
           }
           this.settledJumpLocation = null;
@@ -8308,6 +8325,10 @@ export class ReaderSession {
           this.current.start.displayed.total === location.start.displayed.total
         ) {
           consumeNonUserReport();
+          this.markHeadSawPostCompleteRelocation();
+          if (allowReflow) {
+            this.flushPendingViewportResize(!this.hasUncompletedPendingPageTurn());
+          }
           return;
         }
       }
@@ -8324,6 +8345,7 @@ export class ReaderSession {
       let origin: ReaderLocationOrigin;
       let returnTarget: ReaderLinkReturnTarget | null;
       let isUserNavigation = false;
+      let settledCompletedPageTurn = false;
 
       if (matchedLink) {
         this.pendingLinkOperation = null;
@@ -8439,6 +8461,7 @@ export class ReaderSession {
           }
         } else if (head && sameResizeSinceCompletion && !cfiChanged) {
           head.sawPostCompleteSameCfi = true;
+          settledCompletedPageTurn = head.origin === 'page' && head.completed;
         } else if (
           !isUserNavigation &&
           this.pendingNavigations[0] &&
@@ -8448,6 +8471,20 @@ export class ReaderSession {
             cfi: location.start.cfi,
             href: location.start.href,
           };
+        }
+        // Any other processed relocation for a still-queued completed page
+        // turn (e.g. the resize revision moved since completion, so the
+        // same-CFI branch above did not fire) also counts as seen: the
+        // flush below applies a pending resize now, and the ResizeObserver
+        // applies a later-arriving one instead of deferring indefinitely.
+        if (
+          head &&
+          head.origin === 'page' &&
+          head.completed &&
+          this.pendingNavigations.includes(head)
+        ) {
+          head.sawPostCompleteSameCfi = true;
+          settledCompletedPageTurn = true;
         }
       }
 
@@ -8479,8 +8516,16 @@ export class ReaderSession {
           this.reflowAnchorCfi = location.start.cfi;
         }
       }
+      // A same-CFI relocation settles a completed page turn without shifting
+      // it from the pending queue, so it would otherwise defer a viewport
+      // resize forever; flush once no uncompleted page turn remains.
+      const canFlushDeferredResize =
+        !this.hasPendingPageTurn() ||
+        (settledCompletedPageTurn && !this.hasUncompletedPendingPageTurn());
       const resized =
-        allowReflow && !this.hasPendingPageTurn() && this.flushPendingViewportResize();
+        allowReflow &&
+        canFlushDeferredResize &&
+        this.flushPendingViewportResize(settledCompletedPageTurn);
       if (shouldAnchorReflow && (!resized || !this.rendition?.location?.start?.cfi)) {
         this.preserveCfi(location.start.cfi, this.locationGeneration);
       }
@@ -9095,17 +9140,24 @@ export class ReaderSession {
     const semanticPercentage = atLinearEnd
       ? 1
       : (effectiveLinearIndex + sectionProgress) / linearSectionCount;
+    const direction = this.getDirection();
+    const axis = this.getAxis();
+    const cfi =
+      origin === 'page' && direction === 'ltr' && axis === 'horizontal' && !this.isScrolledFlow()
+        ? this.resolveTurnedPageCfi(start, pageIndex)
+        : start.cfi;
     const passedAnchors = this.resolvePassedAnchors(location, matchedHref);
     const reported: ReaderLocation = {
       ...start,
+      cfi,
       percentage: semanticPercentage,
       spineIndex: start.index,
       pageIndex,
       pageCount,
       atLinearEnd,
-      xpath: this.cfiToXPath(start.cfi, start.index),
-      direction: this.getDirection(),
-      axis: this.getAxis(),
+      xpath: this.cfiToXPath(cfi, start.index),
+      direction,
+      axis,
       ...(location.end?.cfi ? { endCfi: location.end.cfi } : {}),
       ...(passedAnchors !== undefined ? { passedAnchors } : {}),
     };
@@ -9114,6 +9166,44 @@ export class ReaderSession {
     } else {
       this.onLocation(reported, origin);
     }
+  }
+
+  private resolveTurnedPageCfi(start: Location['start'], pageIndex: number): string {
+    const manager = this.getManager();
+    const stride = manager?.layout?.delta ?? 0;
+    const columnStart = pageIndex * stride;
+    if (
+      pageIndex === 0 ||
+      stride <= 0 ||
+      manager?.views?.length !== 1 ||
+      !this.epubContainer ||
+      Math.abs(this.epubContainer.scrollLeft - columnStart) > 1
+    ) {
+      return start.cfi;
+    }
+    const contents = this.getContentsForSection(start.href, start.index)[0];
+    const doc = contents?.document;
+    if (!contents || !doc?.body) return start.cfi;
+    const range = this.resolveSingleCfiRange(start.cfi, contents)?.cloneRange();
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE) return start.cfi;
+    const text = range.startContainer as Text;
+    if (range.startOffset >= text.length) return start.cfi;
+    range.setEnd(text, range.startOffset + 1);
+    const { left, right } = range.getBoundingClientRect();
+    if (right > columnStart && left < columnStart + stride) return start.cfi;
+    const visible = this.resolvePageRanges(
+      doc,
+      doc.body,
+      columnStart,
+      columnStart + stride,
+      true,
+      'ltr',
+      stride,
+      'start',
+    )?.start;
+    if (!visible) return start.cfi;
+    visible.collapse(true);
+    return contents.cfiFromRange(visible) || start.cfi;
   }
 
   private getExplicitPackageDirection(): ReaderDirection | null {
@@ -9761,6 +9851,54 @@ export class ReaderSession {
     };
   }
 
+  private runSpineTask<T>(
+    externalSignal: AbortSignal | undefined,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (externalSignal?.aborted || this.destroyed) {
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
+    const previous = this.spineTaskChain;
+    let releaseChain!: () => void;
+    this.spineTaskChain = new Promise<void>((resolve) => {
+      releaseChain = resolve;
+    });
+
+    // Race every wait against the caller's signal: an epub.js section load
+    // can pend forever (its archive deferred has no rejection path when the
+    // decompress/parse step fails), and the shared spine chain must still
+    // be released on abort instead of wedging every later scan.
+    const awaitWithAbort = async <T>(pending: Promise<T>): Promise<T> => {
+      if (!externalSignal) return pending;
+      let onAbort: (() => void) | null = null;
+      try {
+        return await Promise.race([
+          pending,
+          new Promise<never>((_resolve, reject) => {
+            onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+            if (externalSignal.aborted) onAbort();
+            else externalSignal.addEventListener('abort', onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) externalSignal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    return (async () => {
+      try {
+        await awaitWithAbort(previous);
+        if (externalSignal?.aborted || this.destroyed) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        return await awaitWithAbort(task(externalSignal ?? new AbortController().signal));
+      } finally {
+        releaseChain();
+      }
+    })();
+  }
+
   private runSpineSearchTask<T>(
     externalSignal: AbortSignal | undefined,
     task: (signal: AbortSignal) => Promise<T>,
@@ -9772,31 +9910,14 @@ export class ReaderSession {
     this.activeSearchAbort?.abort();
     const taskController = new AbortController();
     this.activeSearchAbort = taskController;
-
     const forwardAbort = () => taskController.abort();
     externalSignal?.addEventListener('abort', forwardAbort, { once: true });
+    if (externalSignal?.aborted) forwardAbort();
 
-    const previous = this.searchTaskChain;
-    let releaseChain!: () => void;
-    this.searchTaskChain = new Promise<void>((resolve) => {
-      releaseChain = resolve;
+    return this.runSpineTask(taskController.signal, task).finally(() => {
+      externalSignal?.removeEventListener('abort', forwardAbort);
+      if (this.activeSearchAbort === taskController) this.activeSearchAbort = null;
     });
-
-    return (async () => {
-      try {
-        await previous;
-        if (taskController.signal.aborted || this.destroyed) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        return await task(taskController.signal);
-      } finally {
-        externalSignal?.removeEventListener('abort', forwardAbort);
-        if (this.activeSearchAbort === taskController) {
-          this.activeSearchAbort = null;
-        }
-        releaseChain();
-      }
-    })();
   }
 
   private async scanSpineSectionMatches(
@@ -9841,6 +9962,34 @@ export class ReaderSession {
     } finally {
       this.unloadTemporarySection(section, wasLoaded);
     }
+  }
+
+  /**
+   * Counts the words in one spine section, loading it temporarily like search
+   * does. Resolves null when the section cannot be read.
+   */
+  async countSectionWords(spineIndex: number, signal?: AbortSignal): Promise<number | null> {
+    return this.runSpineTask(signal, async (taskSignal) => {
+      if (this.destroyed || taskSignal.aborted) return null;
+      try {
+        this.assertSpineSanitizerReady();
+        const { sections } = this.getSpine();
+        const section =
+          sections.find((candidate) => candidate.index === spineIndex) ?? sections[spineIndex];
+        if (!section) return null;
+        const request = this.book.load.bind(this.book) as (url: string) => Promise<Document>;
+        const wasLoaded = Boolean(section.contents);
+        try {
+          await section.load(request);
+          if (this.destroyed || taskSignal.aborted) return null;
+          return countWords(section.document?.body?.textContent ?? '');
+        } finally {
+          this.unloadTemporarySection(section, wasLoaded);
+        }
+      } catch {
+        return null;
+      }
+    }).catch(() => null);
   }
 
   async streamSearch(
@@ -15600,6 +15749,20 @@ export class ReaderSession {
       }
       if (this.shouldDeferViewportResize()) {
         this.pendingLayoutSync = true;
+        // If the only pending page turns are completed and the head already
+        // saw its post-completion relocation, that relocation has been
+        // processed (session location is current) and no later relocation
+        // is guaranteed to flush this resize: apply it now instead of
+        // deferring behind a settled-but-queued turn indefinitely.
+        const head = this.pendingNavigations[0];
+        if (
+          head?.origin === 'page' &&
+          head.completed &&
+          head.sawPostCompleteSameCfi &&
+          !this.hasUncompletedPendingPageTurn()
+        ) {
+          this.flushPendingViewportResize(true);
+        }
         return;
       }
       this.pendingLayoutSync = false;
@@ -15617,7 +15780,15 @@ export class ReaderSession {
     const width = measure(rect.width, target.clientWidth);
     const height = measure(rect.height, target.clientHeight);
     if (!width || !height) return;
-    if (this.viewportSize?.width === width && this.viewportSize.height === height) return;
+    if (this.viewportSize?.width === width && this.viewportSize.height === height) {
+      // A ResizeObserver callback may already have recorded this size while
+      // deferring behind a page turn; flush that pending resize instead of
+      // treating the explicit sync as a no-op.
+      if (this.pendingLayoutSync || this.pendingManagerResize) {
+        this.flushPendingViewportResize(true);
+      }
+      return;
+    }
     this.viewportSize = { width, height };
     if (!this.isRenditionManagerReady()) {
       this.pendingLayoutSync = true;
@@ -15773,6 +15944,12 @@ export class ReaderSession {
       }
     }
     const hadDisplayedLocation = Boolean(rendition.location?.start?.cfi);
+    // epub.js skips resize() when its cached stage size already matches, but
+    // manager.updateLayout() (run by currentLocation()) refreshes that cache
+    // from the live container without re-rendering the views. Drop the cache
+    // so displayed views are re-laid out at the new size.
+    const manager = (rendition as { manager?: { _stageSize?: unknown } }).manager;
+    if (manager && hadDisplayedLocation) manager._stageSize = undefined;
     this.appliedStageSize = { width: stageWidth, height: stageHeight };
     this.layoutGeneration += 1;
     this.handlingResizedEvent = false;
@@ -18247,6 +18424,26 @@ export class ReaderSession {
     );
   }
 
+  private hasUncompletedPendingPageTurn(): boolean {
+    return this.pendingNavigations.some(
+      (operation) => !operation.aborted && !operation.completed && operation.origin === 'page',
+    );
+  }
+
+  /**
+   * Records that a relocation has been processed for the queued head when it
+   * is a completed page turn. Such a turn stays queued until the next
+   * navigation enqueues, so a viewport resize arriving after that relocation
+   * (e.g. the status-bar pin releasing when controls hide) would otherwise
+   * defer behind it forever with no later relocation left to flush it.
+   */
+  private markHeadSawPostCompleteRelocation(): void {
+    const head = this.pendingNavigations[0];
+    if (head && head.origin === 'page' && head.completed && !head.aborted) {
+      head.sawPostCompleteSameCfi = true;
+    }
+  }
+
   private isCurrentLocationOperation(generation: number): boolean {
     return generation === this.locationGeneration && this.rendition !== null;
   }
@@ -18899,7 +19096,7 @@ export class ReaderSession {
         if (entry.domIndex < minDomEntry.domIndex) minDomEntry = entry;
         if (entry.domIndex > maxDomEntry.domIndex) maxDomEntry = entry;
       }
-      const startRange =
+      let startRange =
         mode === 'end'
           ? doc.createRange()
           : findTextStartRangeBinary(minDomEntry.node, start, end, horizontal, direction);
@@ -18907,7 +19104,24 @@ export class ReaderSession {
         mode === 'start'
           ? startRange
           : findTextEndRangeBinary(maxDomEntry.node, start, end, horizontal, direction);
-      return { start: startRange, end: endRange };
+      if (mode !== 'end' && horizontal && direction === 'ltr' && hasSpan) {
+        // A multi-column text node's bounding box can overlap the viewport even
+        // when its first candidate word belongs to an earlier column.
+        const onPage = (range: Range) => {
+          const { left, right } = range.getBoundingClientRect();
+          return right > queryStart && left < queryEnd;
+        };
+        if (!onPage(startRange)) {
+          for (const entry of [...overlapping].sort((a, b) => a.domIndex - b.domIndex)) {
+            const visibleWord = splitUntrimmedTextNodeIntoRanges(entry.node).find(onPage);
+            if (visibleWord) {
+              startRange = visibleWord;
+              break;
+            }
+          }
+        }
+      }
+      return { start: startRange, end: mode === 'start' ? startRange : endRange };
     }
 
     if (overlapping.length > 0) {

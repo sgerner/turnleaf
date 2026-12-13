@@ -1,5 +1,10 @@
 import { LOCALE_PREFERENCE_KEY, normalizeLocalePreference, t } from '../i18n/index.svelte';
 import { DEFAULT_MODE, DEFAULT_THEME, isSkeletonTheme } from '../themes/themes';
+import { parseReadingSpeed, serializeReadingSpeed } from './reading-time';
+import {
+  parseDictionarySettings,
+  serializeDictionarySettings,
+} from '../dictionary/dictionary-settings';
 import {
   defaultAppearance,
   parseAppearance,
@@ -74,6 +79,8 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'libraryDownloadedOnly',
   'libraryReadingStatus',
   'libraryHideCompleted',
+  'readingSpeed',
+  'dictionarySettings',
   'reopenLastBook',
 ] as const;
 
@@ -581,6 +588,18 @@ function normalizePortableAppPreference(
       return isReadingStatusFilter(value) ? value : DEFAULT_READING_STATUS_FILTER;
     case 'libraryHideCompleted':
       return normalizePortableBooleanString(value, true);
+    case 'readingSpeed':
+      // The learned words-per-minute samples; invalid samples are dropped.
+      return serializeReadingSpeed(
+        parseReadingSpeed(typeof value === 'string' ? value : JSON.stringify(value ?? null)),
+      );
+    case 'dictionarySettings': {
+      // Online-lookup consent is device-local; only the manifest URL travels in a backup.
+      const settings = parseDictionarySettings(
+        typeof value === 'string' ? value : JSON.stringify(value ?? null),
+      );
+      return serializeDictionarySettings({ ...settings, onlineLookup: false });
+    }
     case 'reopenLastBook':
       return normalizePortableBooleanString(value, true);
   }
@@ -659,6 +678,16 @@ export function collectBackupPreferences(
     libraryHideCompleted: normalizePortableAppPreference(
       'libraryHideCompleted',
       readAppValue('libraryHideCompleted'),
+      resolvedShelf,
+    ),
+    readingSpeed: normalizePortableAppPreference(
+      'readingSpeed',
+      readAppValue('readingSpeed'),
+      resolvedShelf,
+    ),
+    dictionarySettings: normalizePortableAppPreference(
+      'dictionarySettings',
+      readAppValue('dictionarySettings'),
       resolvedShelf,
     ),
     reopenLastBook: normalizePortableAppPreference(
