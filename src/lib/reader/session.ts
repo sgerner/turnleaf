@@ -7613,6 +7613,12 @@ export class ReaderSession {
   private highlightsBySection = new Map<number, string[]>();
   private unscopedHighlightCfis: string[] = [];
   private searchHighlight: { cfi: string; sectionIndex: number } | null = null;
+  /**
+   * The search hit the reader last landed on, kept until the reader moves away from it.
+   * Reflows (late font decode, viewport changes when the search dock or chrome toggles)
+   * re-anchor to this hit instead of the page-start CFI, so the hit stays on screen.
+   */
+  private searchAnchorCfi: string | null = null;
   private activeChapterSearch: ActiveChapterSearchState | null = null;
   private activeSearchAbort: AbortController | null = null;
   private spineTaskChain: Promise<void> = Promise.resolve();
@@ -9060,6 +9066,10 @@ export class ReaderSession {
     origin: ReaderLocationOrigin,
     returnTarget: ReaderLinkReturnTarget | null = null,
   ): void {
+    if (origin !== 'search' && origin !== 'restore') {
+      // The reader moved on from the search hit (page turn, jump, link, return).
+      this.searchAnchorCfi = null;
+    }
     if (!this.onLocation) return;
     const start = location.start;
     const {
@@ -9630,6 +9640,9 @@ export class ReaderSession {
         ? { cfi: trimmed, sectionIndex: nextSectionIndex }
         : null;
     const previous = this.searchHighlight;
+    if (!next || (this.searchAnchorCfi !== null && this.searchAnchorCfi !== next.cfi)) {
+      this.searchAnchorCfi = null;
+    }
     if (previous?.cfi === next?.cfi && previous?.sectionIndex === next?.sectionIndex) {
       return;
     }
@@ -10528,7 +10541,38 @@ export class ReaderSession {
         return false;
       }
     }
-    return this.navigateToTarget(cfi, false, origin, cfi, displayRequestId);
+    if (origin !== 'search') {
+      return this.navigateToTarget(cfi, false, origin, cfi, displayRequestId);
+    }
+    this.searchAnchorCfi = null;
+    const displayed = await this.navigateToTarget(cfi, false, origin, cfi, displayRequestId);
+    if (!displayed || displayRequestId !== this.lastDisplayRequestId) return displayed;
+    this.searchAnchorCfi = cfi;
+    if (!this.isDisplayedTargetVisible(cfi)) {
+      // epub.js measured the hit before the chapter finished laying out (fonts, images),
+      // so the column maths picked a neighbouring page. Display it once more on the
+      // settled layout.
+      const retried = await this.navigateToTarget(cfi, false, origin, cfi, displayRequestId);
+      if (retried && displayRequestId === this.lastDisplayRequestId) {
+        this.searchAnchorCfi = cfi;
+      }
+    }
+    return displayed;
+  }
+
+  /**
+   * Whether a target CFI lies within the rendered page range. Unknown ranges count as
+   * visible so callers never loop on a location epub.js cannot describe.
+   */
+  private isDisplayedTargetVisible(cfi: string): boolean {
+    const live = this.readCurrentRenditionLocation() ?? this.current;
+    const startCfi = live?.start?.cfi;
+    const endCfi = live?.end?.cfi;
+    if (!startCfi || !endCfi) return true;
+    const fromStart = compareSearchCfis(startCfi, cfi);
+    const toEnd = compareSearchCfis(cfi, endCfi);
+    if (fromStart === null || toEnd === null) return true;
+    return fromStart <= 0 && toEnd <= 0;
   }
 
   async focusLinkReturnTarget(
@@ -11459,6 +11503,7 @@ export class ReaderSession {
     this.highlightsBySection.clear();
     this.unscopedHighlightCfis = [];
     this.searchHighlight = null;
+    this.searchAnchorCfi = null;
     const book = this.book as unknown as EpubBookLike;
     for (const section of [
       ...(this.spine?.sections ?? []),
@@ -15984,6 +16029,29 @@ export class ReaderSession {
     }
   }
 
+  /**
+   * Target CFI of the latest navigation when its display has finished but its relocation
+   * report has not been finalized yet (finalizing removes it from pendingNavigations).
+   */
+  private landedUnreportedNavigationTargetCfi(): string | null {
+    if (this.activeTargetOperations !== 0) return null;
+    const latest = this.pendingNavigations.at(-1);
+    if (
+      !latest ||
+      latest.aborted ||
+      !latest.completed ||
+      !latest.targetCfi ||
+      latest.generation !== this.locationGeneration
+    ) {
+      return null;
+    }
+    // Once the relocation has been processed the session (and epub.js) already sit on the
+    // new page, and a plain resize is fine.
+    const stillOnStartPage =
+      !latest.initialStart || this.current?.start.cfi === latest.initialStart.cfi;
+    return stillOnStartPage ? latest.targetCfi : null;
+  }
+
   private resizeStage(stageWidth: number, stageHeight: number): void {
     const rendition = this.rendition;
     if (!rendition || stageWidth <= 0 || stageHeight <= 0) return;
@@ -16017,18 +16085,25 @@ export class ReaderSession {
     this.appliedLayoutState = null;
     this.invalidateTextNodeCache();
     this.displayOperationCount += 1;
+    // A navigation whose display already resolved but whose relocation epub.js has not
+    // reported yet (it reports a frame later) leaves rendition.location on the page the
+    // reader just left. epub.js re-displays rendition.location after a plain resize, so a
+    // resize in that gap (search dock closing on "Return") would snap back to the old page.
+    const landedTargetCfi = this.landedUnreportedNavigationTargetCfi();
     this.inResizeExecution = true;
     try {
+      // epub.js forwards the optional anchor to the manager, but its type declaration omits it.
+      const anchoredRendition = rendition as Rendition & {
+        resize(width: number, height: number, epubcfi: string): void;
+      };
       if (
         this.reflowAnchorCfi &&
         this.activeTargetOperations === 0 &&
         !this.hasPendingNavigation()
       ) {
-        // epub.js forwards the optional anchor to the manager, but its type declaration omits it.
-        const anchoredRendition = rendition as Rendition & {
-          resize(width: number, height: number, epubcfi: string): void;
-        };
         anchoredRendition.resize(stageWidth, stageHeight, this.reflowAnchorCfi);
+      } else if (landedTargetCfi) {
+        anchoredRendition.resize(stageWidth, stageHeight, landedTargetCfi);
       } else {
         rendition.resize(stageWidth, stageHeight);
       }
@@ -17852,6 +17927,8 @@ export class ReaderSession {
       this.readCurrentRenditionLocation()?.start;
     this.locationGeneration += 1;
     this.reflowAnchorCfi = null;
+    // Any new navigation leaves the shown search hit; displayCfi(…, 'search') re-arms it.
+    this.searchAnchorCfi = null;
     this.activeJump = null;
     this.pendingJumpOperation = null;
     this.settledJumpLocation = null;
@@ -18535,7 +18612,7 @@ export class ReaderSession {
     promise.then(scheduleRelease, release);
   }
 
-  private preserveCfi(cfi: string, generation: number): void {
+  private preserveCfi(pageStartCfi: string, generation: number): void {
     const rendition = this.rendition;
     if (
       !rendition ||
@@ -18544,6 +18621,9 @@ export class ReaderSession {
     ) {
       return;
     }
+    // Keep a search hit on screen across reflows: re-anchoring to the old page-start
+    // CFI lets the hit slide onto the next page once the new layout settles.
+    const cfi = this.searchAnchorCfi ?? pageStartCfi;
     this.settledJumpLocation = null;
     const manager = this.getManager();
     if (!manager || !this.isLayoutUpToDate(manager)) {

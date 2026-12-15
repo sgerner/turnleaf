@@ -6665,6 +6665,168 @@ describe('ReaderSession', () => {
     session.destroy();
   });
 
+  it('re-anchors a late font reflow to the shown search hit instead of the page start, until the reader turns the page', async () => {
+    await warmReaderFontAssets('book');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0x77, 0x4f, 0x46, 0x32]), { status: 200 })),
+    );
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:http://localhost/search-font');
+
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    const prepareContents = mockRendition.hooks.content.register.mock.calls[0]?.[0];
+    const relocated = getRenditionListener('relocated');
+    const doc = document.implementation.createHTMLDocument('chapter');
+    Object.defineProperty(doc, 'fonts', {
+      value: { load: vi.fn(() => Promise.resolve([])) },
+      configurable: true,
+    });
+    const contents = {
+      window: { frameElement: document.createElement('iframe') },
+      document: doc,
+      sectionIndex: 0,
+      cfiFromRange: () => 'cfi',
+    } as unknown as Contents;
+    mockRendition.setContents([contents]);
+    await prepareContents(contents);
+
+    const readingPage = 'epubcfi(/6/2!/4/2/1:0)';
+    const pageStart = 'epubcfi(/6/2!/4/12/1:0)';
+    const hit = 'epubcfi(/6/2!/4/14,/1:3,/1:10)';
+    relocated({
+      start: { href: 'first.xhtml', index: 0, cfi: readingPage, displayed: { page: 1, total: 6 } },
+    });
+
+    await expect(session.displayCfi(hit, 'search')).resolves.toBe(true);
+    relocated({
+      start: { href: 'first.xhtml', index: 0, cfi: pageStart, displayed: { page: 3, total: 6 } },
+    });
+    session.setSearchHighlight(hit);
+    mockRendition.display.mockClear();
+
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'dyslexic', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalledExactlyOnceWith(hit);
+    });
+
+    // Turning the page moves the reader on, so later reflows keep the page start again.
+    await session.next();
+    relocated({
+      start: { href: 'first.xhtml', index: 0, cfi: pageStart, displayed: { page: 4, total: 6 } },
+    });
+    mockRendition.display.mockClear();
+    session.applyAppearance({ ...defaultAppearance, fontFamily: 'sans', fontSize: 20 });
+    await vi.waitFor(() => {
+      expect(mockRendition.display).toHaveBeenCalled();
+    });
+    expect(mockRendition.display).not.toHaveBeenCalledWith(hit);
+
+    session.destroy();
+  });
+
+  it.each(['return', 'search'] as const)(
+    'keeps a return (%s display) on the pre-search page when the dock closing resizes the reader before epub.js reports it',
+    async (returnOrigin) => {
+      const resizeObserver = stubResizeObserver();
+      const viewport = document.createElement('div');
+      let viewportHeight = 600;
+      vi.spyOn(viewport, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, 0, 400, viewportHeight),
+      );
+
+      const session = new ReaderSession('book.epub');
+      await session.open(viewport, null, null, null, defaultAppearance, vi.fn(), vi.fn());
+      const relocated = getRenditionListener('relocated');
+
+      const origin = 'epubcfi(/6/2!/4/2/1:0)';
+      const hitPage = 'epubcfi(/6/2!/4/12/1:0)';
+      const hit = 'epubcfi(/6/2!/4/14,/1:3,/1:10)';
+      relocated({
+        start: { href: 'first.xhtml', index: 0, cfi: origin, displayed: { page: 1, total: 6 } },
+      });
+      await expect(session.displayCfi(hit, 'search')).resolves.toBe(true);
+      relocated({
+        start: { href: 'first.xhtml', index: 0, cfi: hitPage, displayed: { page: 3, total: 6 } },
+      });
+      session.setSearchHighlight(hit);
+
+      // Return: the display resolves, but epub.js reports the new page a frame later, so
+      // rendition.location still points at the hit's page. Closing the search dock resizes
+      // the reader inside that gap; an unanchored resize makes epub.js re-display
+      // rendition.location, i.e. snap back to the hit.
+      await expect(session.displayCfi(origin, returnOrigin)).resolves.toBe(true);
+      mockRendition.display.mockClear();
+      viewportHeight = 680;
+      resizeObserver.trigger(400, 680);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      relocated({
+        start: { href: 'first.xhtml', index: 0, cfi: origin, displayed: { page: 1, total: 6 } },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(mockRendition.resize).toHaveBeenCalledWith(400, 680, origin);
+      expect(mockRendition.display).not.toHaveBeenCalledWith(hit);
+      expect(mockRendition.display).not.toHaveBeenCalledWith(hitPage);
+
+      session.destroy();
+    },
+  );
+
+  it('displays a search hit again when epub.js lands on a page that does not contain it', async () => {
+    const session = new ReaderSession('book.epub');
+    await session.open(
+      document.createElement('div'),
+      null,
+      null,
+      null,
+      defaultAppearance,
+      vi.fn(),
+      vi.fn(),
+    );
+    const hit = 'epubcfi(/6/4!/4/10/1:3)';
+    const page = (startCfi: string, endCfi: string) =>
+      ({
+        start: {
+          cfi: startCfi,
+          href: 'second.xhtml',
+          index: 1,
+          displayed: { page: 1, total: 4 },
+        },
+        end: { cfi: endCfi, href: 'second.xhtml', index: 1, displayed: { page: 1, total: 4 } },
+      }) as unknown as Location;
+
+    // First landing is one page early; the retry lands on the hit's page.
+    const landings = [
+      page('epubcfi(/6/4!/4/2/1:0)', 'epubcfi(/6/4!/4/6/1:0)'),
+      page('epubcfi(/6/4!/4/8/1:0)', 'epubcfi(/6/4!/4/12/1:0)'),
+    ];
+    let landed: Location | undefined;
+    mockRendition.currentLocation = vi.fn(() => landed);
+    mockRendition.display.mockImplementation(async () => {
+      landed = landings.shift() ?? landed;
+    });
+    mockRendition.display.mockClear();
+
+    await expect(session.displayCfi(hit, 'search')).resolves.toBe(true);
+    expect(mockRendition.display.mock.calls.filter(([target]) => target === hit)).toHaveLength(2);
+
+    // A hit already on the landed page is displayed once.
+    landings.push(page('epubcfi(/6/4!/4/8/1:0)', 'epubcfi(/6/4!/4/12/1:0)'));
+    mockRendition.display.mockClear();
+    await expect(session.displayCfi('epubcfi(/6/4!/4/10/1:9)', 'search')).resolves.toBe(true);
+    expect(mockRendition.display).toHaveBeenCalledOnce();
+
+    session.destroy();
+  });
+
   it('preserves navigation origin when next() runs before initial requestAnimationFrame relocation settles', async () => {
     const chapter1Location = {
       start: {
@@ -10107,7 +10269,7 @@ describe('Reader return stack and excursion gating integration', () => {
     const searchInput = host.querySelector<HTMLInputElement>('#reader-search-query')!;
     searchInput.value = 'match';
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    host.querySelector<HTMLButtonElement>('[data-search-find-all]')?.click();
+    searchInput.form?.requestSubmit();
     await settle();
     host.querySelector<HTMLButtonElement>('[aria-label="Search results"] button')?.click();
     await settle();
@@ -10116,10 +10278,15 @@ describe('Reader return stack and excursion gating integration', () => {
     expect(host.querySelector('#reader-search-match-bar')).not.toBeNull();
     host
       .querySelector<HTMLButtonElement>(
-        '#reader-search-match-bar [aria-label="Return to page before search"]',
+        '#reader-search-match-bar [aria-label="Close search match bar"]',
       )
       ?.click();
     await settle();
+    expect(host.querySelector('#reader-search-match-bar')).toBeNull();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(restoredCfi);
+    clickExcursion('Return');
+    await settle();
+    expect((await getReadingState(testBook.id))?.cfi).toBe(restoredCfi);
     expect(host.querySelector('#reader-search-match-bar')).toBeNull();
     expect(state.cfi).toBe(restoredCfi);
 

@@ -860,6 +860,10 @@ export const de: PartialMessages = {
   'reader.appearance.footerVisibility': 'Lesedetails anzeigen',
   'reader.appearance.footerVisibilityTapped': 'Beim Tippen',
   'reader.appearance.footerVisibilityAlways': 'Immer',
+  'reader.appearance.searchClose': 'Beim Schließen der Suche',
+  'reader.appearance.searchCloseAsk': '„Zurück“ / „Bleiben“ anzeigen',
+  'reader.appearance.searchCloseReturn': 'Zur vorherigen Stelle zurück',
+  'reader.appearance.searchCloseStay': 'Beim Treffer bleiben',
   'reader.footer.chapterAriaLabel': '{chapter}. Tippen, um die Uhrzeit anzuzeigen.',
   'reader.footer.clockAriaLabel': 'Uhrzeit {time}. Tippen, um das Kapitel anzuzeigen.',
   'reader.appearance.keepAwake': 'Bildschirm beim Lesen aktiv lassen',
@@ -947,9 +951,7 @@ export const de: PartialMessages = {
   'reader.search.failed': 'Die Suche konnte nicht abgeschlossen werden.',
   'reader.search.resultUnavailable':
     'Dieses Suchergebnis ist im aktuellen EPUB nicht mehr verfügbar.',
-  'reader.search.findAll': 'Alle Treffer',
   'reader.search.continueResults': 'Weitere Ergebnisse',
-  'reader.search.allResultsAriaLabel': 'Alle Suchergebnisse anzeigen',
   'reader.search.scanningProgress': 'Kapitel {current} von {total} wird durchsucht…',
   'reader.search.scanningProgressWithMatches':
     'Kapitel {current} von {total} wird durchsucht ({count} gefunden)…',
@@ -960,13 +962,12 @@ export const de: PartialMessages = {
   'reader.search.previousMatchAriaLabel': 'Vorheriger Suchtreffer',
   'reader.search.nextMatch': 'Weiter',
   'reader.search.nextMatchAriaLabel': 'Nächster Suchtreffer',
-  'reader.search.returnBeforeSearch': 'Rückkehr',
-  'reader.search.returnBeforeSearchAriaLabel': 'Zur Seite vor der Suche zurückkehren',
   'reader.search.closeMatchBar': 'Schließen',
+  'reader.search.backToResults': 'Ergebnisse',
+  'reader.search.backToResultsAriaLabel': 'Zurück zu den Suchergebnissen',
+  'reader.search.noMoreResults': 'Keine weiteren Ergebnisse in dieser Richtung.',
   'reader.search.closeMatchBarAriaLabel': 'Suchtrefferleiste schließen',
   'reader.search.matchPositionInSection': '{section} · {index} von {total}',
-  'reader.search.matchWrappedStart': 'Am Buchanfang fortgesetzt.',
-  'reader.search.matchWrappedEnd': 'Am Buchende fortgesetzt.',
   'reader.search.returnLocationUnavailable':
     'Die Seite vor dieser Suche ist im aktuellen EPUB nicht mehr verfügbar.',
 

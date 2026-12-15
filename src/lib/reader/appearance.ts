@@ -19,6 +19,11 @@ export type ReaderFooterStyle = 'bar' | 'subtle';
  */
 export type ReaderFooterVisibility = 'tapped' | 'always';
 export type ReaderOrientation = 'auto' | 'portrait' | 'landscape';
+/**
+ * What closing in-book search does after the reader opened a result: ask, go back to
+ * the page the reader was on before searching, or keep reading from the result.
+ */
+export type ReaderSearchCloseBehavior = 'ask' | 'return' | 'stay';
 /** What the reading-details footer shows on the right: page, chapter time, or book time. */
 export type ReaderProgressDisplay = 'page' | 'chapterTime' | 'bookTime';
 
@@ -43,6 +48,12 @@ const READER_FOOTER_STYLES: ReadonlySet<ReaderFooterStyle> = new Set(['bar', 'su
 const READER_FOOTER_VISIBILITIES: ReadonlySet<ReaderFooterVisibility> = new Set([
   'tapped',
   'always',
+]);
+
+const READER_SEARCH_CLOSE_BEHAVIORS: ReadonlySet<ReaderSearchCloseBehavior> = new Set([
+  'ask',
+  'return',
+  'stay',
 ]);
 
 const READER_COLUMNS: ReadonlySet<ReaderColumns> = new Set(['auto', 'single', 'two']);
@@ -87,6 +98,13 @@ export function isReaderFooterVisibility(value: unknown): value is ReaderFooterV
   );
 }
 
+export function isReaderSearchCloseBehavior(value: unknown): value is ReaderSearchCloseBehavior {
+  return (
+    typeof value === 'string' &&
+    READER_SEARCH_CLOSE_BEHAVIORS.has(value as ReaderSearchCloseBehavior)
+  );
+}
+
 export function isReaderTapZones(value: unknown): value is ReaderTapZones {
   return typeof value === 'string' && READER_TAP_ZONES.has(value as ReaderTapZones);
 }
@@ -124,6 +142,7 @@ export interface Appearance {
   /** Android: lock the screen orientation while the reader is open. */
   orientation: ReaderOrientation;
   progressDisplay: ReaderProgressDisplay;
+  searchCloseBehavior: ReaderSearchCloseBehavior;
 }
 
 export const MIN_PAGE_MARGIN = 8;
@@ -161,6 +180,7 @@ export const defaultAppearance: Appearance = {
   dimming: 0,
   orientation: 'auto',
   progressDisplay: 'page',
+  searchCloseBehavior: 'ask',
 };
 
 const MIN_FONT_SIZE = 14;
@@ -243,6 +263,7 @@ export function parseAppearance(value: string): Appearance {
   const rawProgressDisplay = readOwnField(parsed, 'progressDisplay');
   const rawFooterStyle = readOwnField(parsed, 'footerStyle');
   const rawFooterVisibility = readOwnField(parsed, 'footerVisibility');
+  const rawSearchCloseBehavior = readOwnField(parsed, 'searchCloseBehavior');
   return {
     mode,
     flow,
@@ -315,5 +336,8 @@ export function parseAppearance(value: string): Appearance {
       typeof rawProgressDisplay === 'string' && PROGRESS_DISPLAYS.has(rawProgressDisplay)
         ? (rawProgressDisplay as ReaderProgressDisplay)
         : defaultAppearance.progressDisplay,
+    searchCloseBehavior: isReaderSearchCloseBehavior(rawSearchCloseBehavior)
+      ? rawSearchCloseBehavior
+      : defaultAppearance.searchCloseBehavior,
   };
 }
