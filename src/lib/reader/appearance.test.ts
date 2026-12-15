@@ -188,6 +188,7 @@ describe('appearance serialization', () => {
           footerLeft: 1,
           footerStyle: 'none',
           footerVisibility: 'on',
+          searchCloseBehavior: 'later',
           orientation: 'upside-down',
           progressDisplay: 7,
           readingShortcuts: 'no',
@@ -302,6 +303,20 @@ describe('appearance serialization', () => {
     expect(parseAppearance('{"dimming":"nan"}').dimming).toBe(0);
     expect(parseAppearance('{"dimming":1e400}').dimming).toBe(0);
     expect(parseAppearance('{"dimming":true}').dimming).toBe(0);
+  });
+
+  it('defaults search close behavior to ask, round trips each value, and rejects unknown values', () => {
+    expect(defaultAppearance.searchCloseBehavior).toBe('ask');
+    expect(parseAppearance('{}').searchCloseBehavior).toBe('ask');
+    for (const searchCloseBehavior of ['ask', 'return', 'stay'] as const) {
+      const next = { ...defaultAppearance, searchCloseBehavior };
+      expect(parseAppearance(serializeAppearance(next)).searchCloseBehavior).toBe(
+        searchCloseBehavior,
+      );
+    }
+    for (const raw of ['"Return"', '"back"', '""', 'null', 'true', '1']) {
+      expect(parseAppearance(`{"searchCloseBehavior":${raw}}`).searchCloseBehavior).toBe('ask');
+    }
   });
 
   it('defaults tap zones to right-handed, round trips all presets, and falls back on unknown values', () => {

@@ -11,6 +11,7 @@ import type * as NativeDownloadModule from '../downloads/native-download';
 import type * as SessionModule from '../reader/session';
 import type * as ThemesModule from '../themes/themes';
 import type { ReaderLocation } from '../reader/session';
+import type { ReaderSearchResult } from '../reader/search';
 import {
   createLibraryFingerprint,
   parseServerIdentityBinding,
@@ -345,10 +346,14 @@ let realReaderSessionHandlers: {
   onRelocated: Parameters<SessionModule.ReaderSession['open']>[5] | null;
   stepSearchOutcome: SessionModule.ReaderSearchStepOutcome | null;
   displayCfiLocation: ReaderLocation | null;
+  searchResults: ReaderSearchResult[];
+  locationsByCfi: Map<string, ReaderLocation>;
 } = {
   onRelocated: null,
   stepSearchOutcome: null,
   displayCfiLocation: null,
+  searchResults: [],
+  locationsByCfi: new Map(),
 };
 
 vi.mock('../reader/session', async (importOriginal) => {
@@ -360,14 +365,25 @@ vi.mock('../reader/session', async (importOriginal) => {
         realReaderSessionHandlers.onRelocated = args[5];
         return false;
       });
-      displayCfi = vi.fn(async (_cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
-        if (realReaderSessionHandlers.displayCfiLocation) {
-          realReaderSessionHandlers.onRelocated?.(
-            realReaderSessionHandlers.displayCfiLocation,
-            origin,
-          );
+      displayCfi = vi.fn(async (cfi: string, origin: 'jump' | 'return' | 'search' = 'jump') => {
+        const landed =
+          realReaderSessionHandlers.locationsByCfi.get(cfi) ??
+          realReaderSessionHandlers.displayCfiLocation;
+        if (landed) {
+          realReaderSessionHandlers.onRelocated?.(landed, origin);
         }
         return true;
+      });
+      streamSearch = vi.fn(async () => {
+        const results = [...realReaderSessionHandlers.searchResults];
+        return {
+          results,
+          scannedChapters: 2,
+          totalChapters: 2,
+          truncated: false,
+          limit: 1000,
+          nextCursor: null,
+        };
       });
       stepSearch = vi.fn(
         async () =>
@@ -620,6 +636,8 @@ beforeEach(async () => {
     onRelocated: null,
     stepSearchOutcome: null,
     displayCfiLocation: null,
+    searchResults: [],
+    locationsByCfi: new Map(),
   };
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   resetNativeNetworkTracker();
@@ -5364,10 +5382,9 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(await getPendingSync(server.id)).toHaveLength(1);
   });
 
-  it('commits uncommitted search chapters before manual Reader Sync and before background or Back-to-library flushes', async () => {
+  it('keeps the pre-search position through backgrounding while browsing search results and saves a result only after Stay on the Return / Stay chip', async () => {
     useRealReader = true;
     const progressEvents: string[] = [];
-    const uploadedPayloads: Array<{ pageNum?: number; bookScrollId?: string | null }> = [];
     let remoteProgress = {
       libraryId: 1,
       seriesId: 1,
@@ -5381,7 +5398,6 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       const url = new URL(String(input));
       if (url.pathname === '/api/Reader/progress') {
         const body = init?.body ? JSON.parse(String(init.body)) : {};
-        uploadedPayloads.push(body);
         progressEvents.push(`upload:${body.bookScrollId}`);
         remoteProgress = {
           ...remoteProgress,
@@ -5409,6 +5425,36 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       return jsonResponse({});
     });
 
+    const firstHit: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/4/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[2]',
+      href: 'ch2.xhtml',
+      percentage: 0.65,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    const secondHit: ReaderLocation = {
+      cfi: 'epubcfi(/6/4!/4/8/1:0)',
+      xpath: '//body/DocFragment[2]/body/p[4]',
+      href: 'ch2.xhtml',
+      percentage: 0.85,
+      spineIndex: 1,
+      pageIndex: 1,
+      pageCount: 2,
+    };
+    realReaderSessionHandlers.locationsByCfi = new Map([
+      [firstHit.cfi, firstHit],
+      [secondHit.cfi, secondHit],
+    ]);
+    realReaderSessionHandlers.searchResults = [firstHit, secondHit].map((hit, index) => ({
+      cfi: hit.cfi,
+      excerpt: `Searched passage ${index + 1}`,
+      href: hit.href,
+      spineIndex: hit.spineIndex,
+      segments: [{ text: 'searched', match: true }],
+    }));
+
     const { target } = await mountLibrary();
     await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
 
@@ -5418,9 +5464,10 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     );
     flushSync();
 
+    const startCfi = 'epubcfi(/6/2!/4/2/1:0)';
     realReaderSessionHandlers.onRelocated?.(
       {
-        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        cfi: startCfi,
         xpath: '//body/DocFragment[1]/body/p[1]',
         href: 'ch1.xhtml',
         percentage: 0.05,
@@ -5431,32 +5478,7 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
       'restore',
     );
     flushSync();
-
-    // 1. Jump via Search to Chapter 2 and tap toolbar Sync while #reader-search-match-bar is still open
-    const searchChapterLocation: ReaderLocation = {
-      cfi: 'epubcfi(/6/4!/4/4/1:0)',
-      xpath: '//body/DocFragment[2]/body/p[2]',
-      href: 'ch2.xhtml',
-      percentage: 0.65,
-      spineIndex: 1,
-      pageIndex: 1,
-      pageCount: 2,
-    };
-    realReaderSessionHandlers.stepSearchOutcome = {
-      match: {
-        cfi: searchChapterLocation.cfi,
-        excerpt: 'Chapter 2 searched passage',
-        href: 'ch2.xhtml',
-        spineIndex: 1,
-        segments: [{ text: 'searched', match: true }],
-      },
-      wrapped: false,
-      chapterMatchIndex: 0,
-      chapterMatchCount: 1,
-      scannedChapters: 2,
-      totalChapters: 2,
-    };
-    realReaderSessionHandlers.displayCfiLocation = searchChapterLocation;
+    const stateBeforeSearch = await getReadingState(seededBook.id);
 
     target.querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!.click();
     flushSync();
@@ -5469,58 +5491,13 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     queryInput
       .closest('form')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await waitForCondition(() =>
+      Boolean(target.querySelector('[aria-label="Search results"] button')),
+    );
+    target.querySelector<HTMLButtonElement>('[aria-label="Search results"] button')!.click();
     await waitForCondition(() => Boolean(target.querySelector('#reader-search-match-bar')));
 
-    progressEvents.length = 0;
-    uploadedPayloads.length = 0;
-
-    if (!target.querySelector('button[aria-label="Sync latest reading position"]')) {
-      target
-        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
-        .click();
-      flushSync();
-    }
-    target
-      .querySelector<HTMLButtonElement>('button[aria-label="Sync latest reading position"]')!
-      .click();
-
-    await waitForCondition(() => Boolean(target.textContent?.includes('Reading progress synced.')));
-    expect(progressEvents).toEqual(['upload://body/p[2]', 'get://body/p[2]']);
-    expect(target.querySelector('#reader-sync-confirm-title')).toBeNull();
-    const stateAfterSync = await getReadingState(seededBook.id);
-    expect(stateAfterSync).toMatchObject({
-      cfi: searchChapterLocation.cfi,
-      xpath: searchChapterLocation.xpath,
-      pendingSync: false,
-    });
-
-    // 2. Step to another search passage and background app with #reader-search-match-bar open -> pre-flush commits before runProgressSync
-    const laterSearchLocation: ReaderLocation = {
-      cfi: 'epubcfi(/6/4!/4/8/1:0)',
-      xpath: '//body/DocFragment[2]/body/p[4]',
-      href: 'ch2.xhtml',
-      percentage: 0.85,
-      spineIndex: 1,
-      pageIndex: 1,
-      pageCount: 2,
-    };
-    realReaderSessionHandlers.stepSearchOutcome = {
-      match: {
-        cfi: laterSearchLocation.cfi,
-        excerpt: 'Later searched passage',
-        href: 'ch2.xhtml',
-        spineIndex: 1,
-        segments: [{ text: 'searched', match: true }],
-      },
-      wrapped: false,
-      chapterMatchIndex: 1,
-      chapterMatchCount: 2,
-      scannedChapters: 1,
-      totalChapters: 2,
-    };
-    realReaderSessionHandlers.displayCfiLocation = laterSearchLocation;
-    progressEvents.length = 0;
-
+    // Step to the second hit, then background the app while still browsing results.
     target
       .querySelector<HTMLButtonElement>(
         '#reader-search-match-bar [aria-label="Next search match"]',
@@ -5529,76 +5506,50 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     await waitForCondition(() =>
       Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('2 of 2')),
     );
-
+    progressEvents.length = 0;
     for (const listener of [...appStateListeners]) {
       listener({ isActive: false });
     }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(progressEvents.filter((event) => event.startsWith('upload:'))).not.toContain(
+      'upload://body/p[4]',
+    );
+    expect(progressEvents.filter((event) => event.startsWith('upload:'))).not.toContain(
+      'upload://body/p[2]',
+    );
+    const stateWhileBrowsing = await getReadingState(seededBook.id);
+    expect(stateWhileBrowsing?.cfi).toBe(stateBeforeSearch?.cfi);
+    expect(stateWhileBrowsing?.cfi).not.toBe(secondHit.cfi);
 
-    await waitForCondition(() => progressEvents.includes('upload://body/p[4]'));
-    const stateAfterBackground = await getReadingState(seededBook.id);
-    expect(stateAfterBackground).toMatchObject({
-      cfi: laterSearchLocation.cfi,
-      xpath: laterSearchLocation.xpath,
-      pendingSync: false,
-    });
-
-    // 3. Offline search jump + Back to library with #reader-search-match-bar open persists locally before closeReader completes
-    networkConnected = false;
-    for (const listener of [...networkListeners]) {
-      listener({ connected: false, connectionType: 'none' });
+    for (const listener of [...appStateListeners]) {
+      listener({ isActive: true });
     }
-    flushSync();
 
-    const offlineSearchLocation: ReaderLocation = {
-      cfi: 'epubcfi(/6/4!/4/10/1:0)',
-      xpath: '//body/DocFragment[2]/body/p[5]',
-      href: 'ch2.xhtml',
-      percentage: 0.92,
-      spineIndex: 1,
-      pageIndex: 1,
-      pageCount: 2,
-    };
-    realReaderSessionHandlers.stepSearchOutcome = {
-      match: {
-        cfi: offlineSearchLocation.cfi,
-        excerpt: 'Offline searched passage',
-        href: 'ch2.xhtml',
-        spineIndex: 1,
-        segments: [{ text: 'searched', match: true }],
-      },
-      wrapped: false,
-      chapterMatchIndex: 0,
-      chapterMatchCount: 1,
-      scannedChapters: 1,
-      totalChapters: 2,
-    };
-    realReaderSessionHandlers.displayCfiLocation = offlineSearchLocation;
-
+    // Closing search shows the Return / Stay chip; Stay makes the shown result the position.
     target
       .querySelector<HTMLButtonElement>(
-        '#reader-search-match-bar [aria-label="Next search match"]',
+        '#reader-search-match-bar [aria-label="Close search match bar"]',
       )!
       .click();
     await waitForCondition(() =>
-      Boolean(target.querySelector('#reader-search-match-bar')?.textContent?.includes('1 of 1')),
+      Boolean(target.querySelector('[aria-label="Reading excursion controls"]')),
     );
-
-    if (!target.querySelector('button[aria-label="Back to library"]')) {
-      target
-        .querySelector<HTMLButtonElement>('button[aria-label="Show reading controls"]')!
-        .click();
-      flushSync();
-    }
-    target.querySelector<HTMLButtonElement>('button[aria-label="Back to library"]')!.click();
-    await waitForCondition(() => Boolean(target.querySelector('[data-book-open]')));
-
-    const offlineSavedState = await getReadingState(seededBook.id);
-    expect(offlineSavedState).toMatchObject({
-      cfi: offlineSearchLocation.cfi,
-      xpath: offlineSearchLocation.xpath,
-      pendingSync: true,
+    expect((await getReadingState(seededBook.id))?.cfi).not.toBe(secondHit.cfi);
+    [
+      ...target.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Reading excursion controls"] button',
+      ),
+    ]
+      .find((button) => button.textContent?.trim() === 'Stay')!
+      .click();
+    await waitForCondition(() => !target.querySelector('#reader-search-match-bar'));
+    await waitForCondition(
+      async () => (await getReadingState(seededBook.id))?.cfi === secondHit.cfi,
+    );
+    expect(await getReadingState(seededBook.id)).toMatchObject({
+      cfi: secondHit.cfi,
+      xpath: secondHit.xpath,
     });
-    expect(await getPendingSync(server.id)).toHaveLength(1);
   });
 
   it('preserves 80% progress on unread rescanned chapters with Auto-sync furthest on or off and queues a replacement chapter upload without a 0% conflict dialog', async () => {

@@ -741,6 +741,10 @@ export const en = {
   'reader.appearance.footerVisibility': 'Show reading details',
   'reader.appearance.footerVisibilityTapped': 'When tapped',
   'reader.appearance.footerVisibilityAlways': 'Always',
+  'reader.appearance.searchClose': 'When closing search',
+  'reader.appearance.searchCloseAsk': 'Show Return / Stay',
+  'reader.appearance.searchCloseReturn': 'Return to previous location',
+  'reader.appearance.searchCloseStay': 'Stay on result',
   'reader.footer.chapterAriaLabel': '{chapter}. Tap to show the time.',
   'reader.footer.clockAriaLabel': 'Time {time}. Tap to show the chapter.',
   'reader.appearance.keepAwake': 'Keep screen on while reading',
@@ -827,9 +831,7 @@ export const en = {
   'reader.search.failed': 'Search could not be completed.',
   'reader.search.resultUnavailable':
     'This search result is no longer available in the current EPUB.',
-  'reader.search.findAll': 'All results',
   'reader.search.continueResults': 'Continue results',
-  'reader.search.allResultsAriaLabel': 'Show all search results',
   'reader.search.scanningProgress': 'Searching chapter {current} of {total}…',
   'reader.search.scanningProgressWithMatches':
     'Searching chapter {current} of {total} ({count} found)…',
@@ -840,13 +842,12 @@ export const en = {
   'reader.search.previousMatchAriaLabel': 'Previous search match',
   'reader.search.nextMatch': 'Next',
   'reader.search.nextMatchAriaLabel': 'Next search match',
-  'reader.search.returnBeforeSearch': 'Return',
-  'reader.search.returnBeforeSearchAriaLabel': 'Return to page before search',
   'reader.search.closeMatchBar': 'Close',
+  'reader.search.backToResults': 'Results',
+  'reader.search.backToResultsAriaLabel': 'Back to search results',
+  'reader.search.noMoreResults': 'No more results in this direction.',
   'reader.search.closeMatchBarAriaLabel': 'Close search match bar',
   'reader.search.matchPositionInSection': '{section} · {index} of {total}',
-  'reader.search.matchWrappedStart': 'Wrapped to the start of the book.',
-  'reader.search.matchWrappedEnd': 'Wrapped to the end of the book.',
   'reader.search.returnLocationUnavailable':
     'The page before this search is no longer available in the current EPUB.',
 

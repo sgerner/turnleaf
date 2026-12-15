@@ -325,7 +325,7 @@ describe('Reader localized error handling in zh-Hant', () => {
     await settle();
 
     // 3. Search error
-    mocks.stepSearchImpl.mockRejectedValueOnce(new Error('Raw search failure'));
+    mocks.streamSearchImpl.mockRejectedValueOnce(new Error('Raw search failure'));
     const searchButton = Array.from(host.querySelectorAll('button')).find((btn) =>
       btn.textContent?.includes(zhHant['reader.toolbar.search']!),
     );

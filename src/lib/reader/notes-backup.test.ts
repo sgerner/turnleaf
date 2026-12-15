@@ -1511,6 +1511,7 @@ describe('reading notes backup', () => {
       footerVisibility: 'always',
       orientation: 'landscape',
       progressDisplay: 'bookTime',
+      searchCloseBehavior: 'stay',
     };
 
     const rawPrefs = new Map<string, string>([
@@ -1637,6 +1638,22 @@ describe('reading notes backup', () => {
     expect(JSON.parse(updates.get(APPEARANCE_PREFERENCE_KEY) ?? 'null')).toEqual(
       leftRightAppearance,
     );
+  });
+
+  it('round-trips every search close behavior through a backup', () => {
+    for (const searchCloseBehavior of ['ask', 'return', 'stay'] as const) {
+      const appearance: Appearance = { ...defaultAppearance, searchCloseBehavior };
+      const collected = collectBackupPreferences(
+        new Map([[APPEARANCE_PREFERENCE_KEY, serializeAppearance(appearance)]]),
+      );
+      expect(collected.reader?.searchCloseBehavior).toBe(searchCloseBehavior);
+      const parsed = parseReadingNotesBackup(
+        serializeReadingNotesBackup([], 'c'.repeat(64), '2026-12-16T00:00:00.000Z', collected),
+      );
+      expect(parsed.preferences?.reader?.searchCloseBehavior).toBe(searchCloseBehavior);
+      const updates = buildPortablePreferencesUpdates(parsed.preferences);
+      expect(JSON.parse(updates.get(APPEARANCE_PREFERENCE_KEY) ?? 'null')).toEqual(appearance);
+    }
   });
 
   it('falls back to safe defaults for invalid or out-of-range v5 preference values without aborting book restore', () => {

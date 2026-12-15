@@ -75,7 +75,6 @@
     type ReaderReadingDirection,
     type ReaderSearchDirection,
     type ReaderSearchProgress,
-    type ReaderSearchStepOutcome,
     type ReaderSelection,
     type ReaderSwipeDrag,
     type ReaderTapZone,
@@ -84,7 +83,6 @@
   import {
     MAX_READER_SEARCH_RESULTS,
     normalizeReaderSearchQuery,
-    sortChapterSearchMatches,
     type ReaderSearchCursor,
     type ReaderSearchExcerptSegment,
     type ReaderSearchResult,
@@ -618,25 +616,29 @@
   let searchMatchBarVisible = $state(false);
   let activeSearchQuery = $state('');
   let activeSearchMatch = $state<ReaderSearchResult | null>(null);
-  let activeSearchStep = $state<ReaderSearchStepOutcome | null>(null);
-  let activeSearchLocationCfi: string | null = null;
+  /** Position of the shown hit in the full result list; -1 when it is not listed. */
+  const activeSearchIndex = $derived.by(() => {
+    const cfi = activeSearchMatch?.cfi;
+    return cfi ? searchResults.findIndex((result) => result.cfi === cfi) : -1;
+  });
   let stagedSearchDockFallback: {
     token: symbol;
     visible: boolean;
     query: string;
     match: ReaderSearchResult | null;
-    step: ReaderSearchStepOutcome | null;
-    locationCfi: string | null;
   } | null = null;
   let searchStatusAnnouncement = $state('');
+  /**
+   * The page the reader was on when search opened. Captured once per search session and
+   * never replaced by result jumps; reading progress is not saved while results are being
+   * browsed, so this stays the saved position until the reader chooses to stay elsewhere.
+   */
   let searchReturnTarget = $state<ReaderLinkReturnTarget | null>(null);
+  /** Book progress at the pre-search location, for the "Back to N%" chip. */
+  let searchReturnPercentage: number | null = null;
   let searchReturnHadLocalNavigation = false;
   let navigationCommittedDuringSearch = false;
   let pendingSearchLocation: ReaderLocation | null = null;
-  let pendingSearchOrigin: {
-    target: ReaderLinkReturnTarget;
-    hadLocalNavigation: boolean;
-  } | null = null;
   let suppressSearchPendingDepth = 0;
   let readerSyncMessage = $state('');
   let searchError = $state('');
@@ -1156,17 +1158,26 @@
             staySupersededReturn = false;
           }
           if (suppressSearchPendingDepth === 0) {
-            if (!searchReturnTarget && pendingSearchOrigin) {
-              searchReturnTarget = pendingSearchOrigin.target;
-              searchReturnHadLocalNavigation = pendingSearchOrigin.hadLocalNavigation;
-              navigationCommittedDuringSearch = false;
-              pendingSearchOrigin = null;
-            }
             pendingSearchLocation = resolvedNext;
             localNavigationDuringSession = true;
             localNavigationRevision += 1;
           }
           return;
+        }
+        if (origin === 'page' && isBrowsingSearch()) {
+          // Reading on from a search hit is still browsing: keep it pending so the saved
+          // position stays where the reader was before searching.
+          flushPendingScrolledCommit();
+          seedPendingOnRestore = false;
+          recordSyncedLocationOnRestore = false;
+          linkReturnRevision += 1;
+          pendingSearchLocation = resolvedNext;
+          localNavigationDuringSession = true;
+          localNavigationRevision += 1;
+          return;
+        }
+        if ((origin === 'jump' || origin === 'link') && isBrowsingSearch()) {
+          endSearchSession();
         }
         if (origin === 'link') {
           linkReturnRevision += 1;
@@ -2643,6 +2654,7 @@
 
   function openSearch(): void {
     flushPendingAppearance();
+    captureSearchOrigin();
     controlsVisible = true;
     pauseChromeHide();
     searchOpener = activeElement();
@@ -2675,16 +2687,28 @@
     focusedSearchIndex = -1;
     searchScrollTop = 0;
     focusModal(() => searchPanel);
+    const shownIndex = activeSearchIndex;
+    if (shownIndex >= 0) {
+      const generation = searchPanelGeneration;
+      void tick().then(() => {
+        if (searchVisible && searchPanelGeneration === generation) {
+          void scrollSearchIndexIntoView(shownIndex, 'start');
+        }
+      });
+    }
   }
 
   function closeSearch(): void {
     searchPanelGeneration += 1;
     searchVisible = false;
     focusedSearchIndex = -1;
-    searchController?.abort();
-    searchController = null;
-    searching = false;
-    searchStepping = false;
+    if (!searchMatchBarVisible && !searchStepping) {
+      // No result was opened: the search session ends with the reader where it was.
+      searchController?.abort();
+      searchController = null;
+      searching = false;
+      endSearchSession();
+    }
     const opener = searchOpener;
     searchOpener = null;
     blurIfFocusedInside(searchPanel);
@@ -5368,7 +5392,7 @@
   ): void {
     hasCommittedPosition = true;
     localNavigationDuringSession = true;
-    if (searchReturnTarget || pendingSearchOrigin) {
+    if (searchReturnTarget) {
       navigationCommittedDuringSearch = true;
     }
     const resolved =
@@ -5379,13 +5403,20 @@
     onRelocated(resolved);
   }
 
+  /** True while a search result is shown and the reader has not chosen Return or Stay. */
+  function isBrowsingSearch(): boolean {
+    return searchMatchBarVisible && searchReturnTarget !== null;
+  }
+
   function commitPendingSearchLocation(): void {
-    if (!pendingSearchLocation) return;
+    // Leaving the reader, backgrounding, or saving a mark while browsing results keeps the
+    // pre-search position as the saved one.
+    if (!pendingSearchLocation || isBrowsingSearch()) return;
     const committed = pendingSearchLocation;
     pendingSearchLocation = null;
     localNavigationDuringSession = true;
     localNavigationRevision += 1;
-    if (searchReturnTarget || pendingSearchOrigin) {
+    if (searchReturnTarget) {
       navigationCommittedDuringSearch = true;
     }
     if (returnStack.length > 0) {
@@ -6177,34 +6208,30 @@
     return result.excerpt ? [{ text: result.excerpt, match: false }] : [];
   }
 
-  function captureSearchReturnTarget(): {
-    target: ReaderLinkReturnTarget;
-    hadLocalNavigation: boolean;
-  } | null {
-    if (searchReturnTarget) {
-      return {
-        target: searchReturnTarget,
-        hadLocalNavigation: searchReturnHadLocalNavigation,
-      };
-    }
-    if (!location) return null;
-    return {
-      target: { cfi: location.cfi, href: location.href },
-      hadLocalNavigation: localNavigationDuringSession,
-    };
+  /**
+   * Records where the reader is when a search session starts. Once a result is shown the
+   * origin is fixed: later result jumps, page turns and Results trips never replace it.
+   */
+  function captureSearchOrigin(): void {
+    if ((searchReturnTarget && searchMatchBarVisible) || !location) return;
+    flushPendingScrolledCommit();
+    const origin = location;
+    if (!origin) return;
+    searchReturnTarget = { cfi: origin.cfi, href: origin.href };
+    searchReturnPercentage = Number.isFinite(origin.percentage) ? origin.percentage : null;
+    searchReturnHadLocalNavigation = localNavigationDuringSession;
+    navigationCommittedDuringSearch = false;
   }
 
-  function formatActiveSearchSummary(
-    match: ReaderSearchResult | null,
-    step: ReaderSearchStepOutcome | null,
-  ): string {
+  function formatActiveSearchSummary(match: ReaderSearchResult | null): string {
     if (!match) return '';
     const section = searchResultSectionLabel(match);
-    if (step && step.chapterMatchCount > 0 && step.chapterMatchIndex >= 0) {
+    const index = activeSearchIndex;
+    if (index >= 0 && searchResults.length > 0) {
       return t('reader.search.matchPositionInSection', {
         section,
-        index: step.chapterMatchIndex + 1,
-        total: step.chapterMatchCount,
+        index: index + 1,
+        total: searchResults.length,
       });
     }
     return section;
@@ -6224,11 +6251,7 @@
     };
   }
 
-  function stageSearchDock(next: {
-    query: string;
-    match: ReaderSearchResult;
-    step: ReaderSearchStepOutcome | null;
-  }): symbol {
+  function stageSearchDock(next: { query: string; match: ReaderSearchResult }): symbol {
     const token = Symbol('search-dock');
     stagedSearchDockFallback = stagedSearchDockFallback
       ? { ...stagedSearchDockFallback, token }
@@ -6237,12 +6260,9 @@
           visible: searchMatchBarVisible,
           query: activeSearchQuery,
           match: activeSearchMatch,
-          step: activeSearchStep,
-          locationCfi: activeSearchLocationCfi,
         };
     activeSearchQuery = next.query;
     activeSearchMatch = next.match;
-    activeSearchStep = next.step;
     searchMatchBarVisible = true;
     return token;
   }
@@ -6254,79 +6274,12 @@
     searchMatchBarVisible = prior.visible;
     activeSearchQuery = prior.query;
     activeSearchMatch = prior.match;
-    activeSearchStep = prior.step;
-    activeSearchLocationCfi = prior.locationCfi;
   }
 
   function commitSearchDock(token: symbol | null): void {
     if (token && stagedSearchDockFallback?.token === token) {
       stagedSearchDockFallback = null;
     }
-  }
-
-  async function performSessionStepSearch(
-    query: string,
-    options: {
-      pivotCfi: string | null;
-      direction: ReaderSearchDirection;
-      inclusive: boolean;
-      signal: AbortSignal;
-    },
-  ): Promise<ReaderSearchStepOutcome> {
-    const activeSession = session as
-      | (ReaderSession & {
-          stepSearch?: ReaderSession['stepSearch'];
-        })
-      | null;
-    if (!activeSession) {
-      return {
-        match: null,
-        wrapped: false,
-        chapterMatchIndex: -1,
-        chapterMatchCount: 0,
-        scannedChapters: 0,
-        totalChapters: 0,
-      };
-    }
-    if (typeof activeSession.stepSearch === 'function') {
-      return activeSession.stepSearch(query, options);
-    }
-    const fallbackResults = await activeSession.search(query, options.signal);
-    if (fallbackResults.length === 0) {
-      return {
-        match: null,
-        wrapped: false,
-        chapterMatchIndex: -1,
-        chapterMatchCount: 0,
-        scannedChapters: 0,
-        totalChapters: 0,
-      };
-    }
-    const exactIdx = options.pivotCfi
-      ? fallbackResults.findIndex((item) => item.cfi === options.pivotCfi)
-      : -1;
-    let chosenIdx = options.direction === 'next' ? 0 : fallbackResults.length - 1;
-    let wrapped = false;
-    if (exactIdx >= 0) {
-      if (options.inclusive) {
-        chosenIdx = exactIdx;
-      } else if (options.direction === 'next') {
-        chosenIdx = (exactIdx + 1) % fallbackResults.length;
-        wrapped = exactIdx + 1 >= fallbackResults.length;
-      } else {
-        chosenIdx = (exactIdx - 1 + fallbackResults.length) % fallbackResults.length;
-        wrapped = exactIdx - 1 < 0;
-      }
-    }
-    const chosen = fallbackResults[chosenIdx] ?? null;
-    return {
-      match: chosen,
-      wrapped,
-      chapterMatchIndex: chosen ? 0 : -1,
-      chapterMatchCount: chosen ? 1 : 0,
-      scannedChapters: 1,
-      totalChapters: 1,
-    };
   }
 
   async function performSessionStreamSearch(
@@ -6381,147 +6334,6 @@
           })
         | null
     )?.setSearchHighlight?.(cfi);
-  }
-
-  async function runIncrementalSearch(): Promise<void> {
-    const trimmed = searchQuery.trim();
-    if (!session || !trimmed) {
-      searched = false;
-      searchedQuery = '';
-      searchResults = [];
-      searchTruncated = false;
-      searchError = trimmed ? t('reader.search.stillOpening') : '';
-      return;
-    }
-    searchController?.abort();
-    const controller = new AbortController();
-    searchController = controller;
-    searching = true;
-    searchStepping = true;
-    searchError = '';
-
-    const reader = session;
-    linkReturnRevision += 1;
-    const attempt = ++navigationGeneration;
-    const normalized = normalizeReaderSearchQuery(trimmed);
-    const stayedOnMatchPage =
-      activeSearchMatch !== null &&
-      (location === null ||
-        activeSearchLocationCfi === null ||
-        location.cfi === activeSearchLocationCfi);
-    const sameActiveQuery =
-      stayedOnMatchPage && normalizeReaderSearchQuery(activeSearchQuery) === normalized;
-    const pivotCfi = sameActiveQuery ? activeSearchMatch!.cfi : (location?.cfi ?? null);
-    const inclusive = !sameActiveQuery;
-    const candidateReturn = captureSearchReturnTarget();
-
-    try {
-      const outcome = await performSessionStepSearch(trimmed, {
-        pivotCfi,
-        direction: 'next',
-        inclusive,
-        signal: controller.signal,
-      });
-      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
-
-      if (!outcome.match) {
-        searched = true;
-        searchedQuery = '';
-        searchResults = [];
-        searchTruncated = false;
-        searchScannedChapters = outcome.scannedChapters;
-        searchTotalChapters = outcome.totalChapters;
-        if (!sameActiveQuery) {
-          stagedSearchDockFallback = null;
-          searchMatchBarVisible = false;
-          activeSearchMatch = null;
-          activeSearchStep = null;
-          activeSearchLocationCfi = null;
-          applySearchHighlight(null);
-        }
-        return;
-      }
-
-      flushPendingAppearance();
-      const wasDockVisible = searchMatchBarVisible;
-      const dockToken = stageSearchDock({
-        query: trimmed,
-        match: outcome.match,
-        step: outcome,
-      });
-      await tick();
-      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) {
-        rollbackSearchDock(dockToken);
-        return;
-      }
-      if (!wasDockVisible) {
-        reader.syncViewportLayout?.();
-      }
-      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
-      let displayed = false;
-      try {
-        displayed = await reader.displayCfi(outcome.match.cfi, 'search');
-      } catch (cause) {
-        rollbackSearchDock(dockToken);
-        throw cause;
-      } finally {
-        if (pendingSearchOrigin === candidateReturn) {
-          pendingSearchOrigin = null;
-        }
-      }
-      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) {
-        rollbackSearchDock(dockToken);
-        return;
-      }
-      if (!displayed) {
-        rollbackSearchDock(dockToken);
-        searchError = t('reader.search.resultUnavailable');
-        return;
-      }
-      if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn.target;
-        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
-        navigationCommittedDuringSearch = false;
-      }
-
-      commitSearchDock(dockToken);
-      applySearchHighlight(outcome.match.cfi);
-      activeSearchQuery = trimmed;
-      activeSearchMatch = outcome.match;
-      activeSearchStep = outcome;
-      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
-      searchMatchBarVisible = true;
-      const summary = formatActiveSearchSummary(outcome.match, outcome);
-      searchStatusAnnouncement = outcome.wrapped
-        ? `${t('reader.search.matchWrappedStart')} ${summary}`.trim()
-        : summary;
-
-      searchVisible = false;
-      searchOpener = null;
-      hideControls();
-      footerVisible = false;
-      pauseChromeHide();
-      void tick().then(() => nextMatchButton?.focus());
-    } catch (cause) {
-      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        searchError = formatReaderError(cause, 'reader.search.failed');
-      }
-    } finally {
-      if (searchController === controller) {
-        searching = false;
-        searchStepping = false;
-        searchController = null;
-        if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
-          void tick().then(() => {
-            if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
-              (
-                searchPanel.querySelector<HTMLElement>('button[type="submit"]') ?? searchPanel
-              ).focus();
-            }
-          });
-        }
-      }
-    }
   }
 
   function isCurrentNavigationAttempt(reader: ReaderSession, attempt: number): boolean {
@@ -6606,9 +6418,7 @@
           void tick().then(() => {
             if (searchVisible && searchPanel && !searchPanel.contains(document.activeElement)) {
               (
-                searchPanel.querySelector<HTMLElement>('[data-search-find-all]') ??
-                searchPanel.querySelector<HTMLElement>('button[type="submit"]') ??
-                searchPanel
+                searchPanel.querySelector<HTMLElement>('button[type="submit"]') ?? searchPanel
               ).focus();
             }
           });
@@ -6622,228 +6432,38 @@
     if (cursor) void runFullBookSearch(cursor);
   }
 
-  async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
-    const query = (activeSearchQuery || searchQuery).trim();
+  /**
+   * Shows one result from the list on its own page with the hit highlighted. Results are
+   * stepped by their position in the full list, so Previous and Next always follow book
+   * order across chapters, whatever page the reader turned to in between.
+   */
+  async function showSearchResult(index: number): Promise<void> {
     const reader = session;
-    if (!reader || !query) return;
-    linkReturnRevision += 1;
-    const attempt = ++navigationGeneration;
-    awaitingPostDisplayRelocation = false;
-    searchController?.abort();
-    const controller = new AbortController();
-    searchController = controller;
-    searchStepping = true;
-
-    const stayedOnMatchPage =
-      activeSearchMatch !== null &&
-      (location === null ||
-        activeSearchLocationCfi === null ||
-        location.cfi === activeSearchLocationCfi);
-    const pivotCfi = stayedOnMatchPage ? activeSearchMatch!.cfi : (location?.cfi ?? null);
-    const inclusive = !stayedOnMatchPage && direction === 'next';
-    const candidateReturn = captureSearchReturnTarget();
-    const opener = activeElement();
-    const restoreMatchFocus = Boolean(opener && searchMatchBar?.contains(opener));
-
-    try {
-      const outcome = await performSessionStepSearch(query, {
-        pivotCfi,
-        direction,
-        inclusive,
-        signal: controller.signal,
-      });
-      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) return;
-      if (!outcome.match) {
-        searchStatusAnnouncement = t('reader.search.noMatches');
-        return;
-      }
-
-      flushPendingAppearance();
-      let dockToken: symbol | null = null;
-      if (!searchMatchBarVisible) {
-        dockToken = stageSearchDock({
-          query,
-          match: outcome.match,
-          step: outcome,
-        });
-        await tick();
-        if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) {
-          rollbackSearchDock(dockToken);
-          return;
-        }
-        reader.syncViewportLayout?.();
-      }
-      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
-      let displayed = false;
-      try {
-        displayed = await reader.displayCfi(outcome.match.cfi, 'search');
-      } catch (cause) {
-        rollbackSearchDock(dockToken);
-        throw cause;
-      } finally {
-        if (pendingSearchOrigin === candidateReturn) {
-          pendingSearchOrigin = null;
-        }
-      }
-      if (searchController !== controller || !isCurrentNavigationAttempt(reader, attempt)) {
-        rollbackSearchDock(dockToken);
-        return;
-      }
-      if (!displayed) {
-        rollbackSearchDock(dockToken);
-        searchError = t('reader.search.resultUnavailable');
-        searchStatusAnnouncement = searchError;
-        return;
-      }
-      if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn.target;
-        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
-        navigationCommittedDuringSearch = false;
-      }
-
-      commitSearchDock(dockToken);
-      applySearchHighlight(outcome.match.cfi);
-      activeSearchQuery = query;
-      activeSearchMatch = outcome.match;
-      activeSearchStep = outcome;
-      activeSearchLocationCfi = location?.cfi ?? outcome.match.cfi;
-      searchMatchBarVisible = true;
-      const summary = formatActiveSearchSummary(outcome.match, outcome);
-      const wrapNotice = outcome.wrapped
-        ? direction === 'next'
-          ? t('reader.search.matchWrappedStart')
-          : t('reader.search.matchWrappedEnd')
-        : '';
-      searchStatusAnnouncement = wrapNotice ? `${wrapNotice} ${summary}`.trim() : summary;
-    } catch (cause) {
-      if (!controller.signal.aborted && isCurrentNavigationAttempt(reader, attempt)) {
-        openReaderError(formatReaderError(cause, 'reader.search.failed'), opener);
-      }
-    } finally {
-      if (searchController === controller) {
-        searchStepping = false;
-        searchController = null;
-        if (restoreMatchFocus) {
-          void tick().then(() => {
-            const currentFocus = activeElement();
-            if (
-              !destroyed &&
-              searchMatchBarVisible &&
-              !hasOpenReaderPanel() &&
-              (!currentFocus ||
-                currentFocus === document.body ||
-                searchMatchBar?.contains(currentFocus))
-            ) {
-              restoreFocus(opener, searchMatchBar);
-            }
-          });
-        }
-      }
-    }
-  }
-
-  function openAllSearchResults(): void {
-    if (activeSearchQuery && !searchQuery.trim()) {
-      searchQuery = activeSearchQuery;
-    } else if (
-      activeSearchQuery &&
-      normalizeReaderSearchQuery(searchQuery) !== normalizeReaderSearchQuery(activeSearchQuery)
-    ) {
-      searchQuery = activeSearchQuery;
-    }
-    openSearch();
-    void runFullBookSearch();
-  }
-
-  function isSameSearchSection(left: ReaderSearchResult, right: ReaderSearchResult): boolean {
-    if (left.spineIndex !== right.spineIndex) return false;
-    if (!left.href || !right.href) return true;
-    return canonicalSectionHref(left.href) === canonicalSectionHref(right.href);
-  }
-
-  function resolveChapterStepFromResults(
-    targetResult: ReaderSearchResult,
-    results: readonly ReaderSearchResult[],
-  ): ReaderSearchStepOutcome | null {
-    const sameChapter = results.filter((candidate) => isSameSearchSection(candidate, targetResult));
-    const ordered = sortChapterSearchMatches(
-      sameChapter.some((candidate) => candidate.cfi === targetResult.cfi)
-        ? sameChapter
-        : [...sameChapter, targetResult],
-    );
-    const chapterMatchIndex = ordered.findIndex((candidate) => candidate.cfi === targetResult.cfi);
-    if (chapterMatchIndex < 0 || ordered.length === 0) return null;
-    return {
-      match: targetResult,
-      wrapped: false,
-      chapterMatchIndex,
-      chapterMatchCount: ordered.length,
-      scannedChapters: Math.max(1, searchScannedChapters),
-      totalChapters: Math.max(1, searchTotalChapters || spineHrefs.length),
-    };
-  }
-
-  async function openSearchResult(result: ReaderSearchResult): Promise<void> {
-    const reader = session;
-    if (!reader) return;
-    const resolvedQuery = (searchedQuery || searchQuery.trim() || activeSearchQuery).trim();
-    const resultsSnapshot = searchResults;
-    const lastLoadedResult = resultsSnapshot[resultsSnapshot.length - 1];
-    const chapterMayBeIncomplete =
-      Boolean(resolvedQuery) &&
-      (!searched ||
-        normalizeReaderSearchQuery(searchedQuery) !== normalizeReaderSearchQuery(resolvedQuery) ||
-        (searchTruncated &&
-          (searchNextCursor === null ||
-            (searchNextCursor.sectionCursor !== null &&
-              lastLoadedResult !== undefined &&
-              isSameSearchSection(lastLoadedResult, result)))));
-    searchController?.abort();
-    const controller = new AbortController();
-    searchController = controller;
-    searching = false;
-    searchStepping = false;
+    const result = searchResults[index];
+    if (!reader || !result) return;
+    const fromList = searchVisible;
+    const query = (searchedQuery || searchQuery.trim() || activeSearchQuery).trim();
+    captureSearchOrigin();
     flushPendingAppearance();
-    const candidateReturn = captureSearchReturnTarget();
     linkReturnRevision += 1;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     searchError = '';
-    let resolvedStep = resolveChapterStepFromResults(result, resultsSnapshot);
+    searchStepping = true;
     const wasDockVisible = searchMatchBarVisible;
     let dockToken: symbol | null = null;
     try {
-      dockToken = stageSearchDock({
-        query: searchQuery.trim() || resolvedQuery,
-        match: result,
-        step: resolvedStep,
-      });
+      dockToken = stageSearchDock({ query, match: result });
       await tick();
-      if (
-        searchController !== controller ||
-        !isCurrentNavigationAttempt(reader, attempt) ||
-        !searchVisible
-      ) {
+      if (!isCurrentNavigationAttempt(reader, attempt)) {
         rollbackSearchDock(dockToken);
         return;
       }
       if (!wasDockVisible) {
         reader.syncViewportLayout?.();
       }
-      pendingSearchOrigin = searchReturnTarget ? null : candidateReturn;
-      let displayed = false;
-      try {
-        displayed = await reader.displayCfi(result.cfi, 'search');
-      } finally {
-        if (pendingSearchOrigin === candidateReturn) {
-          pendingSearchOrigin = null;
-        }
-      }
-      if (
-        searchController !== controller ||
-        !isCurrentNavigationAttempt(reader, attempt) ||
-        !searchVisible
-      ) {
+      const displayed = await reader.displayCfi(result.cfi, 'search');
+      if (!isCurrentNavigationAttempt(reader, attempt)) {
         rollbackSearchDock(dockToken);
         return;
       }
@@ -6851,98 +6471,99 @@
         rollbackSearchDock(dockToken);
         if (!reader.wasLastDisplayAborted?.()) {
           searchError = t('reader.search.resultUnavailable');
+          searchStatusAnnouncement = searchError;
         }
         return;
       }
-      if (!searchReturnTarget && candidateReturn) {
-        searchReturnTarget = candidateReturn.target;
-        searchReturnHadLocalNavigation = candidateReturn.hadLocalNavigation;
-        navigationCommittedDuringSearch = false;
-      }
-
-      if (chapterMayBeIncomplete) {
-        try {
-          const stepOutcome = await performSessionStepSearch(resolvedQuery, {
-            pivotCfi: result.cfi,
-            direction: 'next',
-            inclusive: true,
-            signal: controller.signal,
-          });
-          if (
-            searchController !== controller ||
-            !isCurrentNavigationAttempt(reader, attempt) ||
-            !searchVisible
-          ) {
-            rollbackSearchDock(dockToken);
-            return;
-          }
-          if (
-            stepOutcome.match &&
-            stepOutcome.chapterMatchCount > 0 &&
-            stepOutcome.chapterMatchIndex >= 0 &&
-            isSameSearchSection(stepOutcome.match, result)
-          ) {
-            resolvedStep = {
-              ...stepOutcome,
-              match: result,
-              wrapped: false,
-            };
-          }
-        } catch {
-          if (
-            controller.signal.aborted ||
-            searchController !== controller ||
-            !isCurrentNavigationAttempt(reader, attempt) ||
-            !searchVisible
-          ) {
-            rollbackSearchDock(dockToken);
-            return;
-          }
-        }
-      }
-
       commitSearchDock(dockToken);
       applySearchHighlight(result.cfi);
-      activeSearchQuery = searchQuery.trim() || resolvedQuery;
+      activeSearchQuery = query;
       activeSearchMatch = result;
-      activeSearchStep = resolvedStep;
-      activeSearchLocationCfi = location?.cfi ?? result.cfi;
       searchMatchBarVisible = true;
-      searchStatusAnnouncement = formatActiveSearchSummary(result, resolvedStep);
-      searchVisible = false;
-      searchOpener = null;
-      hideControls();
-      footerVisible = false;
-      pauseChromeHide();
-      void tick().then(() => nextMatchButton?.focus());
+      searchStatusAnnouncement = formatActiveSearchSummary(result);
+      if (fromList) {
+        if (searchVisible) searchPanelGeneration += 1;
+        searchVisible = false;
+        focusedSearchIndex = -1;
+        searchOpener = null;
+        blurIfFocusedInside(searchPanel);
+        hideControls();
+        footerVisible = false;
+        pauseChromeHide();
+        void tick().then(() => {
+          if (!destroyed && searchMatchBarVisible && !hasOpenReaderPanel()) {
+            nextMatchButton?.focus();
+          }
+        });
+      }
     } catch {
       rollbackSearchDock(dockToken);
       if (!isCurrentNavigationAttempt(reader, attempt) || reader.wasLastDisplayAborted?.()) return;
       searchError = t('reader.search.resultUnavailable');
+      searchStatusAnnouncement = searchError;
     } finally {
-      if (searchController === controller) {
-        searchController = null;
+      if (attempt === navigationGeneration) {
+        searchStepping = false;
       }
     }
   }
 
-  function closeSearchMatchBar(): void {
+  async function stepActiveSearch(direction: ReaderSearchDirection): Promise<void> {
+    if (searchStepping) return;
+    const current = activeSearchIndex;
+    const target =
+      current < 0 ? (direction === 'next' ? 0 : -1) : current + (direction === 'next' ? 1 : -1);
+    if (target < 0 || target >= searchResults.length) {
+      searchStatusAnnouncement = t('reader.search.noMoreResults');
+      return;
+    }
+    const opener = activeElement();
+    const restoreMatchFocus = Boolean(opener && searchMatchBar?.contains(opener));
+    await showSearchResult(target);
+    if (!restoreMatchFocus) return;
+    await tick();
+    const currentFocus = activeElement();
+    if (
+      !destroyed &&
+      searchMatchBarVisible &&
+      !hasOpenReaderPanel() &&
+      (!currentFocus || currentFocus === document.body || searchMatchBar?.contains(currentFocus))
+    ) {
+      restoreFocus(opener, searchMatchBar);
+    }
+  }
+
+  /** Back to the full result list, scrolled to the result being shown. */
+  function openAllSearchResults(): void {
+    if (activeSearchQuery) {
+      const sameQuery =
+        normalizeReaderSearchQuery(searchQuery) === normalizeReaderSearchQuery(activeSearchQuery);
+      if (!sameQuery) searchQuery = activeSearchQuery;
+    }
+    openSearch();
+    const listed =
+      (searched || searching) &&
+      normalizeReaderSearchQuery(searchedQuery) === normalizeReaderSearchQuery(searchQuery);
+    if (!listed) void runFullBookSearch();
+  }
+
+  /** Ends the search session without moving: clears the dock, highlight and saved origin. */
+  function endSearchSession(): void {
     const shouldRestoreFocus = Boolean(
       searchMatchBar && document.activeElement && searchMatchBar.contains(document.activeElement),
     );
     blurIfFocusedInside(searchMatchBar);
-    searchController?.abort();
-    searchController = null;
-    searching = false;
+    if (!searchVisible) {
+      searchController?.abort();
+      searchController = null;
+      searching = false;
+    }
     searchStepping = false;
-    commitPendingSearchLocation();
-    pendingSearchOrigin = null;
     stagedSearchDockFallback = null;
     searchMatchBarVisible = false;
     activeSearchMatch = null;
-    activeSearchStep = null;
-    activeSearchLocationCfi = null;
     searchReturnTarget = null;
+    searchReturnPercentage = null;
     searchReturnHadLocalNavigation = false;
     navigationCommittedDuringSearch = false;
     searchStatusAnnouncement = '';
@@ -6962,11 +6583,73 @@
     }
   }
 
+  /** Keep reading from the shown result: it becomes the saved reading position. */
+  function stayOnSearchResult(): void {
+    navigationGeneration += 1;
+    endSearchSession();
+    commitPendingSearchLocation();
+  }
+
+  /** Close the search dock following the "When closing search" setting. */
+  function requestCloseSearch(): void {
+    const origin = searchReturnTarget;
+    const movedAway =
+      origin !== null &&
+      (pendingSearchLocation !== null || (location !== null && location.cfi !== origin.cfi));
+    if (!movedAway) {
+      endSearchSession();
+      pendingSearchLocation = null;
+      return;
+    }
+    if (appearance.searchCloseBehavior === 'return') {
+      void returnBeforeSearch();
+      return;
+    }
+    if (appearance.searchCloseBehavior === 'stay') {
+      stayOnSearchResult();
+      return;
+    }
+    handOffSearchToExcursion();
+  }
+
+  /**
+   * "Show Return / Stay": closes search and hands the pre-search location to the same
+   * Return / Stay chip a progress-scrubber jump uses. Nothing is saved until the reader
+   * taps Stay or reads on far enough for the excursion to count as staying.
+   */
+  function handOffSearchToExcursion(): void {
+    const origin = searchReturnTarget;
+    const percentage = searchReturnPercentage;
+    const current = location;
+    endSearchSession();
+    pendingSearchLocation = null;
+    if (!origin || !current) return;
+    const originTarget: StoredReturnLocation = {
+      cfi: origin.cfi,
+      href: origin.href,
+      ...(percentage !== null ? { percentage } : {}),
+    };
+    const existing = returnStack.find((entry) => entry.cfi === originTarget.cfi);
+    excursionEntryOrigins.set(returnLocationKey(existing ?? originTarget), 'jump');
+    activeExcursion = createExcursion('jump', current.spineIndex);
+    if (!existing) {
+      setReturnStack(pushReturnLocation(returnStack, originTarget));
+    }
+    linkReturnRevision += 1;
+    showControls();
+    // Apply the dock-close resize now, while the hit is the current page, so it cannot
+    // race a Return tap.
+    const reader = session;
+    void tick().then(() => {
+      if (!destroyed && session === reader) reader?.syncViewportLayout?.();
+    });
+  }
+
   async function returnBeforeSearch(): Promise<void> {
     const reader = session;
     if (!reader) return;
     if (!searchReturnTarget) {
-      closeSearchMatchBar();
+      endSearchSession();
       return;
     }
     linkReturnRevision += 1;
@@ -6975,14 +6658,19 @@
     const target = searchReturnTarget;
     const hadLocalNavigation = searchReturnHadLocalNavigation;
     const hadCommittedNavigation = navigationCommittedDuringSearch;
-    searchController?.abort();
-    searchController = null;
-    searching = false;
-    searchStepping = false;
     const attempt = ++navigationGeneration;
     awaitingPostDisplayRelocation = false;
     suppressSearchPendingDepth += 1;
     try {
+      // Close the dock and drop the hit highlight first, and apply the resulting resize
+      // while the hit is still the current page. Closing it after the return display let
+      // that resize land before epub.js reported the new page, and epub.js re-displayed
+      // its stale location: the hit.
+      pendingSearchLocation = null;
+      endSearchSession();
+      await tick();
+      if (!isCurrentNavigationAttempt(reader, attempt)) return;
+      reader.syncViewportLayout?.();
       const restored = await reader.displayCfi(target.cfi, 'search');
       if (!isCurrentNavigationAttempt(reader, attempt)) return;
       if (!restored) {
@@ -7001,8 +6689,6 @@
         localNavigationDuringSession = hadLocalNavigation;
       }
       pendingSearchLocation = null;
-      pendingSearchOrigin = null;
-      closeSearchMatchBar();
       showControls();
     } catch {
       if (!isCurrentNavigationAttempt(reader, attempt) || reader.wasLastDisplayAborted?.()) return;
@@ -8279,7 +7965,7 @@
       return true;
     }
     if (searchMatchBarVisible) {
-      closeSearchMatchBar();
+      requestCloseSearch();
       return true;
     }
     if (returnStack.length > 0) {
@@ -9909,6 +9595,22 @@
                 </select>
               </label>
             {/if}
+            <label class="label mt-4">
+              <span class="label-text">{t('reader.appearance.searchClose')}</span>
+              <select
+                class="select"
+                value={appearance.searchCloseBehavior}
+                onchange={(event) =>
+                  updateAppearance({
+                    searchCloseBehavior: event.currentTarget
+                      .value as Appearance['searchCloseBehavior'],
+                  })}
+              >
+                <option value="ask">{t('reader.appearance.searchCloseAsk')}</option>
+                <option value="return">{t('reader.appearance.searchCloseReturn')}</option>
+                <option value="stay">{t('reader.appearance.searchCloseStay')}</option>
+              </select>
+            </label>
             <label class="mt-4 flex min-h-12 items-center gap-3">
               <input
                 class="checkbox shrink-0"
@@ -10144,7 +9846,7 @@
               class="responsive-input-row mt-1"
               onsubmit={(event) => {
                 event.preventDefault();
-                void runIncrementalSearch();
+                void runFullBookSearch();
               }}
             >
               <label class="sr-only" for="reader-search-query">{t('reader.search.title')}</label>
@@ -10161,21 +9863,7 @@
                 type="submit"
                 disabled={searching}
               >
-                {searching && searchStepping
-                  ? t('reader.search.searching')
-                  : t('reader.search.submit')}
-              </button>
-              <button
-                class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700"
-                type="button"
-                data-search-find-all
-                disabled={searching}
-                aria-label={t('reader.search.allResultsAriaLabel')}
-                onclick={() => void runFullBookSearch()}
-              >
-                {searching && !searchStepping
-                  ? t('reader.search.searching')
-                  : t('reader.search.findAll')}
+                {searching ? t('reader.search.searching') : t('reader.search.submit')}
               </button>
             </form>
             {#if searchError}
@@ -10187,7 +9875,7 @@
               </p>
             {/if}
             <p class="mt-3 text-sm" role="status" aria-live="polite">
-              {#if searching && !searchStepping && !searchError}
+              {#if searching && !searchError}
                 {#if searchTotalChapters > 0}
                   {searchResults.length > 0
                     ? t('reader.search.scanningProgressWithMatches', {
@@ -10259,8 +9947,11 @@
                     >
                       <button
                         class="btn btn-multiline preset-tonal-surface preset-outlined-surface-300-700 min-w-0 w-full items-start justify-start whitespace-normal text-left"
+                        class:active-mode={index === activeSearchIndex}
                         type="button"
-                        onclick={() => void openSearchResult(result)}
+                        aria-current={index === activeSearchIndex ? 'location' : undefined}
+                        disabled={searchStepping}
+                        onclick={() => void showSearchResult(index)}
                       >
                         <span class="mr-2 shrink-0 text-xs">{index + 1}</span>
                         <span class="min-w-0 flex-1">
@@ -11274,7 +10965,7 @@
         <div class="reader-search-bar-status">
           <span class="reader-search-bar-query" dir="auto">{activeSearchQuery}</span>
           {#if activeSearchMatch}
-            {@const summary = formatActiveSearchSummary(activeSearchMatch, activeSearchStep)}
+            {@const summary = formatActiveSearchSummary(activeSearchMatch)}
             {@const parts = splitBdiToken(summary, searchResultSectionLabel(activeSearchMatch))}
             <span class="reader-search-bar-meta" dir="ltr">
               {#if parts}
@@ -11292,7 +10983,7 @@
           <button
             class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
             type="button"
-            disabled={searchStepping}
+            disabled={searchStepping || activeSearchIndex <= 0}
             aria-label={t('reader.search.previousMatchAriaLabel')}
             title={t('reader.search.previousMatchAriaLabel')}
             onclick={() => void stepActiveSearch('prev')}
@@ -11302,18 +10993,19 @@
           <button
             class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
             type="button"
-            aria-label={t('reader.search.allResultsAriaLabel')}
-            title={t('reader.search.allResultsAriaLabel')}
+            aria-label={t('reader.search.backToResultsAriaLabel')}
+            title={t('reader.search.backToResultsAriaLabel')}
             aria-controls="reader-search"
             onclick={openAllSearchResults}
           >
-            <span dir="ltr">{t('reader.search.findAll')}</span>
+            <span dir="ltr">{t('reader.search.backToResults')}</span>
           </button>
           <button
             bind:this={nextMatchButton}
             class="btn btn-sm preset-tonal-surface active-mode min-h-11 min-w-11"
             type="button"
-            disabled={searchStepping}
+            disabled={searchStepping ||
+              (activeSearchIndex >= 0 && activeSearchIndex >= searchResults.length - 1)}
             aria-label={t('reader.search.nextMatchAriaLabel')}
             title={t('reader.search.nextMatchAriaLabel')}
             onclick={() => void stepActiveSearch('next')}
@@ -11323,19 +11015,9 @@
           <button
             class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
             type="button"
-            disabled={!searchReturnTarget}
-            aria-label={t('reader.search.returnBeforeSearchAriaLabel')}
-            title={t('reader.search.returnBeforeSearchAriaLabel')}
-            onclick={() => void returnBeforeSearch()}
-          >
-            <span dir="ltr">{t('reader.search.returnBeforeSearch')}</span>
-          </button>
-          <button
-            class="btn btn-sm preset-tonal-surface preset-outlined-surface-300-700 min-h-11 min-w-11"
-            type="button"
             aria-label={t('reader.search.closeMatchBarAriaLabel')}
             title={t('reader.search.closeMatchBarAriaLabel')}
-            onclick={closeSearchMatchBar}
+            onclick={requestCloseSearch}
           >
             <span dir="ltr">{t('reader.search.closeMatchBar')}</span>
           </button>
