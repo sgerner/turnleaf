@@ -349,7 +349,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await flushAsync();
-    expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(15);
+    expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(15, { retryOnResize: true });
     expect(host.querySelector('#reader-jump')).toBeNull();
 
     flushSync(() => pageIndicator.click());
@@ -362,7 +362,9 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await flushAsync();
-    expect(mockState.sessionInstance.jumpToPercentage).toHaveBeenCalledWith(0.4);
+    expect(mockState.sessionInstance.jumpToPercentage).toHaveBeenCalledWith(0.4, {
+      retryOnResize: true,
+    });
 
     unmount(component!);
     component = null;
@@ -383,7 +385,7 @@ describe('Reader.svelte scrubbing, page jumps, empty TOC controls, and one-tap r
         .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     await flushAsync();
-    expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(9);
+    expect(mockState.sessionInstance.jumpToPage).toHaveBeenCalledWith(9, { retryOnResize: true });
     expect(
       host.querySelector('[aria-label^="Return to previous reading location"]'),
     ).not.toBeNull();

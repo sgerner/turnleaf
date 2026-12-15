@@ -10624,7 +10624,15 @@ export class ReaderSession {
     });
   }
 
-  async jumpToPercentage(percentage: number): Promise<boolean> {
+  /**
+   * @param options.retryOnResize Retry when the reader is resized mid-jump instead of giving
+   *   up. Used for typed Go to entries, where submitting closes the on-screen keyboard and
+   *   resizes the reader while the jump lands. Scrubber jumps keep the resized position.
+   */
+  async jumpToPercentage(
+    percentage: number,
+    options: { retryOnResize?: boolean } = {},
+  ): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(percentage)) return false;
     const unsettledJumpStart =
       this.pendingNavigations[0] &&
@@ -10643,16 +10651,47 @@ export class ReaderSession {
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginJumpOperation();
-    try {
-      return await this.displayPercentage(percentage, generation, jumpTarget);
-    } finally {
-      this.clearActiveJump(generation);
-      this.flushPendingViewportResize();
-    }
+    return this.runJumpWithResizeRetry(options.retryOnResize === true, async () => {
+      const generation = this.beginJumpOperation();
+      try {
+        return {
+          generation,
+          landed: await this.displayPercentage(percentage, generation, jumpTarget),
+        };
+      } finally {
+        this.clearActiveJump(generation);
+        this.flushPendingViewportResize();
+      }
+    });
   }
 
-  async jumpToPage(pageNumber: number): Promise<boolean> {
+  /**
+   * Runs a Go to jump once, or, with retryOnResize, again on the settled layout when the
+   * reader was resized mid-jump (typed entries: submitting closes the on-screen keyboard).
+   * Stops as soon as another navigation takes over.
+   */
+  private async runJumpWithResizeRetry(
+    retryOnResize: boolean,
+    attemptJump: () => Promise<{ landed: boolean; generation: number }>,
+  ): Promise<boolean> {
+    const attempts = retryOnResize ? MAX_RESIZE_DISPLAY_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      const viewportBefore = this.viewportSize;
+      const resizeRevisionBefore = this.resizeRevision;
+      const { landed, generation } = await attemptJump();
+      if (landed) return true;
+      const resizedMidJump =
+        this.viewportSize !== viewportBefore || this.resizeRevision !== resizeRevisionBefore;
+      if (!resizedMidJump || !this.isCurrentLocationOperation(generation)) return false;
+    }
+    return false;
+  }
+
+  /** @param options.retryOnResize See {@link jumpToPercentage}. */
+  async jumpToPage(
+    pageNumber: number,
+    options: { retryOnResize?: boolean } = {},
+  ): Promise<boolean> {
     if (!this.rendition || !Number.isFinite(pageNumber) || pageNumber < 1) return false;
     const unsettledJumpStart =
       this.pendingNavigations[0] &&
@@ -10671,7 +10710,21 @@ export class ReaderSession {
       null;
     const jumpTarget =
       inheritedReturnTarget ?? (start ? { cfi: start.cfi, href: start.href } : null);
-    const generation = this.beginJumpOperation();
+    return this.runJumpWithResizeRetry(options.retryOnResize === true, async () => {
+      const generation = this.beginJumpOperation();
+      return {
+        generation,
+        landed: await this.jumpToPageAttempt(pageNumber, generation, start, jumpTarget),
+      };
+    });
+  }
+
+  private async jumpToPageAttempt(
+    pageNumber: number,
+    generation: number,
+    start: { cfi: string; href: string } | null,
+    jumpTarget: ReaderLinkReturnTarget | null,
+  ): Promise<boolean> {
     const initialViewport = this.viewportSize;
     const initialResizeRevision = this.resizeRevision;
     this.activeJump = {

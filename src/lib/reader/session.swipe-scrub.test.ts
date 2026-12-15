@@ -1031,6 +1031,90 @@ describe('ReaderSession swipe navigation and intra-chapter percentage targeting'
     interleavedSession.destroy();
   });
 
+  it('finishes a typed percentage jump when the keyboard closing resizes the reader mid-jump', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 360));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    // Submitting the Go to field closes the on-screen keyboard: the reader grows while the
+    // jump is reading its landing page, which used to abort the jump ("could not be opened").
+    let resized = false;
+    state.reportLocation.mockImplementationOnce(async () => {
+      if (!resized) {
+        resized = true;
+        resizeCallbacks[0]?.(
+          [{ contentRect: { width: 400, height: 640 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+      state.emit('relocated', state.rendition.location);
+    });
+
+    onLocation.mockClear();
+    expect(await session.jumpToPercentage(0.25, { retryOnResize: true })).toBe(true);
+    expect(resized).toBe(true);
+    expect(state.rendition.location?.start.href).toBe('chapter-1.xhtml');
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({
+      href: 'chapter-1.xhtml',
+      pageIndex: 20,
+    });
+    session.destroy();
+  });
+
+  it('finishes a typed page jump when the keyboard closing resizes the reader mid-jump', async () => {
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallbacks.push(callback);
+        }
+        observe(): void {}
+        disconnect(): void {}
+      },
+    );
+
+    const viewport = document.createElement('div');
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 360));
+    const onLocation = vi.fn();
+    const session = new ReaderSession('book.epub');
+    await session.open(viewport, null, null, null, defaultAppearance, onLocation, vi.fn());
+
+    // Submitting the page field closes the on-screen keyboard: the reader grows while the
+    // jump is landing, which used to fail the jump ("page could not be opened").
+    let resized = false;
+    state.reportLocation.mockImplementationOnce(async () => {
+      if (!resized) {
+        resized = true;
+        resizeCallbacks[0]?.(
+          [{ contentRect: { width: 400, height: 640 } } as ResizeObserverEntry],
+          {} as ResizeObserver,
+        );
+      }
+      state.emit('relocated', state.rendition.location);
+    });
+
+    onLocation.mockClear();
+    expect(await session.jumpToPage(5, { retryOnResize: true })).toBe(true);
+    expect(resized).toBe(true);
+    expect(onLocation.mock.calls.at(-1)?.[0]).toMatchObject({ pageIndex: 4 });
+    session.destroy();
+  });
+
   it('binds relocation and return targets to the active jump when earlier page turns, resizes, or overlapping jumps emit delayed relocations', async () => {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     vi.stubGlobal(
