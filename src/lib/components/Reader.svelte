@@ -7295,7 +7295,11 @@
     );
   }
 
-  async function jumpToBookPercentage(percentValue: number, closePanels = false): Promise<void> {
+  async function jumpToBookPercentage(
+    percentValue: number,
+    closePanels = false,
+    retryOnResize = false,
+  ): Promise<void> {
     const reader = session;
     if (!reader || !Number.isFinite(percentValue)) return;
     awaitingPostDisplayRelocation = false;
@@ -7313,7 +7317,9 @@
       previous.percentage <= 0;
     let moved: boolean;
     try {
-      moved = await reader.jumpToPercentage(clamped / 100);
+      moved = await (retryOnResize
+        ? reader.jumpToPercentage(clamped / 100, { retryOnResize: true })
+        : reader.jumpToPercentage(clamped / 100));
     } catch {
       moved = false;
     }
@@ -7364,7 +7370,9 @@
       previous.percentage <= 0;
     let moved: boolean;
     try {
-      moved = await reader.jumpToPage(parsed);
+      // Typed entry: pressing Go closes the on-screen keyboard and resizes the reader
+      // mid-jump, so let the jump retry on the settled layout.
+      moved = await reader.jumpToPage(parsed, { retryOnResize: true });
     } catch {
       moved = false;
     }
@@ -7392,7 +7400,9 @@
       jumpError = t('reader.jump.error.percentRange');
       return;
     }
-    await jumpToBookPercentage(parsed, true);
+    // Typed entries: pressing Go closes the on-screen keyboard and resizes the reader
+    // mid-jump, so let the jump retry on the settled layout.
+    await jumpToBookPercentage(parsed, true, true);
   }
 
   function readFootnoteViewportBounds(): FootnoteViewportBounds {
