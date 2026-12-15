@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0
+
 - fix(reader): list search results first, land on the exact hit and keep the reading place
 - fix(reader): finish typed page and percentage jumps when the keyboard closes
 - fix(reader): dim the link-excursion return pill with the page
