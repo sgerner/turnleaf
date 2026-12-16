@@ -20,6 +20,8 @@ Kavita supports user-created auth keys through the `x-api-key` header. Turnleaf 
 - `POST /api/want-to-read/v2`: paginated Want to Read series retrieval.
 - `POST /api/want-to-read/add-series`: add series to Want to Read (`{ seriesIds: number[] }`).
 - `POST /api/want-to-read/remove-series`: remove series from Want to Read (`{ seriesIds: number[] }`).
+- `GET /api/Account/refresh-account`: signed-in account (`id` is the user id for `Review/all`).
+- `GET /api/Review/all?userId=`: the user's own reviews; series reviews (no `chapterId`) supply the review text shown with the user's rating. The rating itself comes from `userRating` / `hasUserRated` on each `Series/v2` row.
 
 ## Progress caveat
 

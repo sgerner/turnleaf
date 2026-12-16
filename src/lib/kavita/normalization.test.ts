@@ -13,6 +13,8 @@ import {
   normalizeSeriesDetail,
   normalizeSeriesMetadata,
   normalizeSeriesPage,
+  normalizeUserRating,
+  normalizeUserReviews,
   sanitizeEpubFileName,
 } from './normalization';
 
@@ -91,6 +93,42 @@ function expectPayloadError(
   if (secretValue) expect(error.message).not.toContain(secretValue);
   return error;
 }
+
+describe('user ratings and reviews', () => {
+  it("keeps the user's own series rating only when it is set", () => {
+    const [rated, unrated, flagged, missing] = normalizeSeriesPage([
+      series({ id: 1, userRating: 4.5, hasUserRated: true }),
+      series({ id: 2, userRating: 0, hasUserRated: false }),
+      series({ id: 3, userRating: 3, hasUserRated: false }),
+      series({ id: 4 }),
+    ]);
+    expect(rated?.userRating).toBe(4.5);
+    expect(unrated).not.toHaveProperty('userRating');
+    expect(flagged).not.toHaveProperty('userRating');
+    expect(missing).not.toHaveProperty('userRating');
+    expect(normalizeUserRating(7)).toBe(5);
+    expect(normalizeUserRating(3.25)).toBe(3.3);
+    expect(normalizeUserRating('4')).toBeUndefined();
+    expect(normalizeUserRating(Number.NaN)).toBeUndefined();
+  });
+
+  it('reads series reviews and skips chapter reviews and malformed rows', () => {
+    expect(
+      normalizeUserReviews([
+        { seriesId: 5, chapterId: null, body: '  Loved it  ', rating: 4 },
+        { seriesId: 6, chapterId: 12, body: 'chapter review' },
+        { seriesId: 7, body: '   ' },
+        { seriesId: 'x', body: 'bad id' },
+        { seriesId: 8, body: 42 },
+        null,
+      ]),
+    ).toEqual([{ seriesId: 5, body: 'Loved it' }]);
+    expect(normalizeUserReviews([{ seriesId: 9, body: 'x'.repeat(5000) }])[0]?.body).toHaveLength(
+      4000,
+    );
+    expectPayloadError(() => normalizeUserReviews({}), '$', 'object');
+  });
+});
 
 describe('normalizeSeriesPage', () => {
   it('normalizes an EPUB series page and accepts harmless unknown fields', () => {

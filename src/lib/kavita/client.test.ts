@@ -3852,3 +3852,24 @@ it('sends authenticated POST requests for addSeriesToWantToRead and removeSeries
   });
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
+
+it("reads the user's own series reviews and skips the request without a user id", async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => [
+      { seriesId: 11, chapterId: null, body: 'Great slow burn', rating: 4.5 },
+      { seriesId: 11, chapterId: 110, body: 'Chapter thoughts' },
+    ],
+  });
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+
+  const client = new KavitaClient('https://books.example.com', 'abc123');
+  await expect(client.getUserSeriesReviews(0)).resolves.toEqual([]);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await expect(client.getUserSeriesReviews(7)).resolves.toEqual([
+    { seriesId: 11, body: 'Great slow burn' },
+  ]);
+  expect(fetchMock.mock.calls[0]?.[0]).toBe('https://books.example.com/api/Review/all?userId=7');
+});

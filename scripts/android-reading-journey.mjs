@@ -817,6 +817,7 @@ export async function startFixture({
         body = [{ id: 1, name: 'Books', type: 2 }];
         break;
       case '/api/Collection':
+      case '/api/Review/all':
       case '/api/want-to-read/v2':
       case '/api/ReadingList/lists':
         body = [];

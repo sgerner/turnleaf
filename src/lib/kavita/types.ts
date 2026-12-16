@@ -40,6 +40,8 @@ export interface KavitaSeries {
   hasCoverImage?: boolean | null;
   coverImageLocked?: boolean | null;
   lastFolderScanned?: string | null;
+  /** The signed-in user's own series rating (0.5..5); omitted when unrated. */
+  userRating?: number;
 }
 
 export interface KavitaPerson {
@@ -134,4 +136,9 @@ export interface KavitaCollection {
   title: string;
   promoted: boolean;
   itemCount: number;
+}
+
+export interface KavitaUserReview {
+  seriesId: number;
+  body: string;
 }

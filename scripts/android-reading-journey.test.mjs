@@ -787,6 +787,12 @@ describe('Android reading journey fixture', () => {
     expect(dom.window.eval(continueReadingNextVolume(volumeTwoTitle, title))).toBe(false);
     dom.window.close();
 
+    const reviews = await fetch(`http://127.0.0.1:${fixture.port}/api/Review/all?userId=1`, {
+      headers,
+    });
+    expect(reviews.status).toBe(200);
+    expect(await reviews.json()).toEqual([]);
+
     const seriesJson = await (
       await fetch(`http://127.0.0.1:${fixture.port}/api/Series/v2`, { headers })
     ).json();
