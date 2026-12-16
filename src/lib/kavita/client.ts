@@ -16,6 +16,7 @@ import type {
   KavitaSeries,
   KavitaSeriesDetail,
   KavitaSeriesMetadata,
+  KavitaUserReview,
 } from './types';
 import {
   isInteger,
@@ -34,6 +35,7 @@ import {
   normalizeSeriesPage,
   normalizeSeriesDetail,
   normalizeSeriesMetadata,
+  normalizeUserReviews,
 } from './normalization';
 import { recordDiagnostic } from '../diagnostics/log';
 import { abortError, settleOnAbort } from './abort';
@@ -338,6 +340,16 @@ export class KavitaClient {
       () => normalizeReadingListItems(payload),
       `readingList[${readingListId}]`,
     );
+  }
+
+  /** The signed-in user's own series reviews (the text behind their series ratings). */
+  async getUserSeriesReviews(userId: number, signal?: AbortSignal): Promise<KavitaUserReview[]> {
+    if (!isInteger(userId, 1)) return [];
+    const payload = await this.request<unknown>(
+      `/api/Review/all?userId=${userId}`,
+      signal ? { signal } : {},
+    );
+    return normalizePayload('/api/Review/all', () => normalizeUserReviews(payload));
   }
 
   async getCollections(signal?: AbortSignal): Promise<KavitaCollection[]> {

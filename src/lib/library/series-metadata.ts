@@ -2,7 +2,8 @@ import type { BookRecord } from '../database/database';
 import { usableSequenceNumber } from '../kavita/normalization';
 import { resolveBookSizeBytes } from './book-size';
 
-export type LibrarySortOrder = 'title' | 'author' | 'recent' | 'added' | 'size' | 'sequence';
+export type LibrarySortOrder =
+  'title' | 'author' | 'recent' | 'added' | 'size' | 'rating' | 'sequence';
 
 const collatorsByLocale = new Map<string, Intl.Collator>();
 
@@ -92,6 +93,7 @@ interface DecoratedSortBook {
   readonly fileId: number | null;
   readonly readingListOrder: number;
   readonly sizeBytes: number;
+  readonly rating: number;
 }
 
 function sameDecoratedBookSeries(a: DecoratedSortBook, b: DecoratedSortBook): boolean {
@@ -152,12 +154,14 @@ export function sortLibraryBooks(
   sortOrder: LibrarySortOrder,
   locale?: string,
   readingListMembership?: ReadonlyMap<string, number> | null,
+  seriesRatings?: ReadonlyMap<number, number> | null,
 ): BookRecord[] {
   if (books.length <= 1) return [...books];
 
   const collator = naturalCollator(locale);
   const useReadingListOrder = sortOrder === 'sequence' && Boolean(readingListMembership);
   const useSize = sortOrder === 'size';
+  const useRating = sortOrder === 'rating';
 
   const decorated: DecoratedSortBook[] = books.map((book) => {
     const trimmedSeries = book.series?.trim() ?? '';
@@ -185,6 +189,7 @@ export function sortLibraryBooks(
         ? (readingListMembership!.get(book.id) ?? Number.MAX_SAFE_INTEGER)
         : 0,
       sizeBytes: useSize ? (resolveBookSizeBytes(book) ?? -1) : 0,
+      rating: useRating ? (seriesRatings?.get(book.seriesId) ?? -1) : 0,
     };
   });
 
@@ -198,6 +203,12 @@ export function sortLibraryBooks(
 
     if (useSize) {
       if (a.sizeBytes !== b.sizeBytes) return b.sizeBytes - a.sizeBytes;
+      return compareDecoratedSeriesTieBreak(a, b, collator);
+    }
+
+    if (useRating) {
+      // Highest rated first; unrated books last, each group in title/series order.
+      if (a.rating !== b.rating) return b.rating - a.rating;
       return compareDecoratedSeriesTieBreak(a, b, collator);
     }
 

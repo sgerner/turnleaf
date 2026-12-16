@@ -144,6 +144,8 @@
     'libraryHideCompleted',
     'lastOpenBook',
     'reopenLastBook',
+    'libraryRatingBadges',
+    'seriesRatings',
   ] as const;
 
   let {

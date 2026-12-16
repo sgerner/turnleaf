@@ -197,4 +197,27 @@ describe('sequence metadata library ordering', () => {
       sortLibraryBooks([second, first, earlier], 'sequence', 'en', membership).map(({ id }) => id),
     ).toEqual([earlier.id, first.id, second.id]);
   });
+
+  it('sorts by the user rating, highest first, with unrated books last', () => {
+    const low = book('server:1:1', { seriesId: 1, series: null, title: 'Low' });
+    const highB = book('server:2:1', { seriesId: 2, series: null, title: 'High B' });
+    const highA = book('server:3:1', { seriesId: 3, series: null, title: 'High A' });
+    const unratedB = book('server:4:1', { seriesId: 4, series: null, title: 'Unrated B' });
+    const unratedA = book('server:5:1', { seriesId: 5, series: null, title: 'Unrated A' });
+    const ratings = new Map<number, number>([
+      [1, 2.5],
+      [2, 4.5],
+      [3, 4.5],
+    ]);
+
+    expect(
+      sortLibraryBooks([unratedB, low, highB, unratedA, highA], 'rating', 'en', null, ratings).map(
+        ({ id }) => id,
+      ),
+    ).toEqual([highA.id, highB.id, low.id, unratedA.id, unratedB.id]);
+    expect(
+      sortLibraryBooks([low, highB], 'rating', 'en').map(({ id }) => id),
+      'no ratings means title order',
+    ).toEqual([highB.id, low.id]);
+  });
 });

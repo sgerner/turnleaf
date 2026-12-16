@@ -1534,6 +1534,7 @@ describe('reading notes backup', () => {
         '{"onlineLookup":true,"manifestUrl":" https://dict.example/manifest.json "}',
       ],
       ['reopenLastBook', 'false'],
+      ['libraryRatingBadges', 'false'],
       // The transient open-book record is never portable.
       ['lastOpenBook', '{"v":1,"serverId":"primary","bookId":"primary:1:2"}'],
       // Sensitive / non-portable keys that must never appear in backup output
@@ -1566,6 +1567,7 @@ describe('reading notes backup', () => {
       dictionarySettings:
         '{"onlineLookup":false,"manifestUrl":"https://dict.example/manifest.json"}',
       reopenLastBook: 'false',
+      libraryRatingBadges: 'false',
     });
 
     const json = serializeReadingNotesBackup(
@@ -1598,6 +1600,7 @@ describe('reading notes backup', () => {
       '{"onlineLookup":false,"manifestUrl":"https://dict.example/manifest.json"}',
     );
     expect(updates.get('reopenLastBook')).toBe('false');
+    expect(updates.get('libraryRatingBadges')).toBe('false');
     expect(updates.size).toBe(1 + PORTABLE_APP_PREFERENCE_KEYS.length);
   });
 

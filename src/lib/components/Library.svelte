@@ -299,6 +299,19 @@
   } from '../kavita/mapper';
   import { normalizeKavitaUtcTimestamp } from '../kavita/normalization';
   import { sortLibraryBooks, type LibrarySortOrder } from '../library/series-metadata';
+  import {
+    RATING_BADGES_PREFERENCE_KEY,
+    SERIES_RATINGS_PREFERENCE_KEY,
+    emptySeriesRatings,
+    formatRating,
+    parseRatingBadgesSetting,
+    parseSeriesRatings,
+    ratingsFromSeries,
+    reviewsFromList,
+    sameSeriesRatings,
+    serializeSeriesRatings,
+    type SeriesRatings,
+  } from '../library/series-ratings';
   import type {
     KavitaAccountIdentity,
     KavitaChapter,
@@ -1194,11 +1207,12 @@
     const shelves = effectiveShelves;
     const membership = readingListMembership;
     const order = sortOrder;
+    const ratings = order === 'rating' ? (activeSeriesRatings?.ratings ?? null) : null;
     const locale = getResolvedLocale();
     if (blocked) return [];
     const currentDisplayable = untrack(() => displayableBooks);
     const scopedBooks = filterBooksForShelf(currentDisplayable, shelfKey, shelves, membership);
-    return sortLibraryBooks(scopedBooks, order, locale, membership);
+    return sortLibraryBooks(scopedBooks, order, locale, membership, ratings);
   });
   const sortedCatalog = $derived.by(() => {
     const base = sortedBaseCatalog;
@@ -1693,6 +1707,11 @@
   let pendingMode = $derived<UiModePreference>(mode);
   let pendingAutoSync = $state(false);
   let reopenLastBookEnabled = $state(true);
+  let ratingBadgesEnabled = $state(true);
+  let seriesRatings = $state.raw<SeriesRatings>(emptySeriesRatings(''));
+  const activeSeriesRatings = $derived(
+    seriesRatings.serverId === activeServer.id ? seriesRatings : null,
+  );
   let recordedOpenBookId: string | null = null;
   let replacementApiKey = $state('');
   let showReplacementKey = $state(false);
@@ -2012,6 +2031,8 @@
         return t('library.sortAdded');
       case 'size':
         return t('library.sortSize');
+      case 'rating':
+        return t('library.sortRating');
       case 'sequence':
         return t('library.sortSequence');
       case 'title':
@@ -2035,6 +2056,7 @@
       value === 'recent' ||
       value === 'added' ||
       value === 'size' ||
+      value === 'rating' ||
       value === 'title'
     ) {
       return value;
@@ -4032,6 +4054,8 @@
               PENDING_SERVER_IDENTITY_GATE_PREFERENCE_KEY,
               LAST_OPEN_BOOK_PREFERENCE_KEY,
               REOPEN_LAST_BOOK_PREFERENCE_KEY,
+              RATING_BADGES_PREFERENCE_KEY,
+              SERIES_RATINGS_PREFERENCE_KEY,
             ]),
             getBooks(mountServerId, { includeDescription: false }),
             getServerShelves(mountServerId).then(
@@ -4195,6 +4219,11 @@
     genreFilter = preferences.get('libraryGenre')?.trim() ?? '';
     tagFilter = preferences.get('libraryTag')?.trim() ?? '';
     viewMode = parseViewMode(preferences.get('libraryView') ?? null);
+    ratingBadgesEnabled = parseRatingBadgesSetting(preferences.get(RATING_BADGES_PREFERENCE_KEY));
+    seriesRatings = parseSeriesRatings(
+      preferences.get(SERIES_RATINGS_PREFERENCE_KEY),
+      mountServerId,
+    );
     let mountConnectivityReady = false;
     let preloadedHandoffUnsettled = false;
     if (preloadedStartup) {
@@ -4418,6 +4447,51 @@
   async function updateReopenLastBook(next: boolean): Promise<void> {
     reopenLastBookEnabled = next;
     await setPreference(REOPEN_LAST_BOOK_PREFERENCE_KEY, String(next));
+  }
+
+  async function updateRatingBadges(next: boolean): Promise<void> {
+    ratingBadgesEnabled = next;
+    await setPreference(RATING_BADGES_PREFERENCE_KEY, String(next));
+  }
+
+  function storeSeriesRatings(next: SeriesRatings): void {
+    if (sameSeriesRatings(seriesRatings, next)) return;
+    seriesRatings = next;
+    void setPreference(SERIES_RATINGS_PREFERENCE_KEY, serializeSeriesRatings(next)).catch(
+      () => undefined,
+    );
+  }
+
+  /**
+   * Keeps the user's own Kavita ratings from a full series list, then fetches the review text
+   * in the background. A failed review request keeps the reviews already saved.
+   */
+  function applyRemoteSeriesRatings(
+    refreshClient: KavitaClient,
+    remoteSeries: readonly KavitaSeries[],
+    serverId: string,
+    isCurrent: () => boolean,
+    signal: AbortSignal,
+  ): void {
+    const ratings = ratingsFromSeries(remoteSeries);
+    const previous = seriesRatings.serverId === serverId ? seriesRatings.reviews : new Map();
+    storeSeriesRatings({ serverId, ratings, reviews: previous });
+    if (
+      typeof refreshClient.getUserSeriesReviews !== 'function' ||
+      typeof refreshClient.getAccountIdentity !== 'function'
+    ) {
+      return;
+    }
+    void (async () => {
+      const identity = await refreshClient.getAccountIdentity(signal);
+      if (!identity?.userId || signal.aborted || !isCurrent()) return;
+      const reviews = await refreshClient.getUserSeriesReviews(identity.userId, signal);
+      if (signal.aborted || !isCurrent() || seriesRatings.serverId !== serverId) return;
+      const plain = reviews
+        .map((review) => ({ ...review, body: sanitizeSynopsisToPlainText(review.body) }))
+        .filter((review) => remoteSeries.some((series) => series.id === review.seriesId));
+      storeSeriesRatings({ ...seriesRatings, reviews: reviewsFromList(plain) });
+    })().catch(() => undefined);
   }
 
   async function registerListener(handle: {
@@ -5795,6 +5869,15 @@
         !isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef)
       ) {
         return false;
+      }
+      if (!gateActiveAtStart && !pendingServerIdentityVerification) {
+        applyRemoteSeriesRatings(
+          refreshClient,
+          remoteSeries,
+          targetServerId,
+          () => isCurrentConnection(refreshGeneration, targetServerId, refreshCredentialRef),
+          controller.signal,
+        );
       }
 
       const remoteSeriesIds = new Set(remoteSeries.map((item) => item.id));
@@ -13169,6 +13252,7 @@
       syncFurthest: String(pendingAutoSync),
       libraryShelf: activeShelf,
       librarySort: sortOrder,
+      libraryRatingBadges: String(ratingBadgesEnabled),
       libraryAuthor: authorFilter,
       librarySeries: seriesFilter,
       libraryView: viewMode,
@@ -13210,6 +13294,9 @@
     }
     if (typeof app.reopenLastBook === 'string') {
       reopenLastBookEnabled = parseReopenLastBookSetting(app.reopenLastBook);
+    }
+    if (typeof app.libraryRatingBadges === 'string') {
+      ratingBadgesEnabled = parseRatingBadgesSetting(app.libraryRatingBadges);
     }
     if (typeof app.syncFurthest === 'string') {
       pendingAutoSync = app.syncFurthest === 'true';
@@ -15102,6 +15189,28 @@
       {/if}
     {/snippet}
 
+    {#snippet ratingBadge(book: BookRecord, badgeClass: string)}
+      {@const rating = ratingBadgesEnabled
+        ? activeSeriesRatings?.ratings.get(book.seriesId)
+        : undefined}
+      {#if rating !== undefined}
+        {@const ratingText = formatRating(rating, getResolvedLocale())}
+        <span
+          class="badge preset-filled-surface-50-950 pointer-events-none gap-0.5 text-xs tabular-nums shadow-md {badgeClass}"
+          data-rating-badge
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" class="h-3 w-3 text-warning-700-300">
+            <path
+              fill="currentColor"
+              d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"
+            />
+          </svg>
+          <span aria-hidden="true">{ratingText}</span>
+          <span class="sr-only">{t('library.ratingBadge', { rating: ratingText })}</span>
+        </span>
+      {/if}
+    {/snippet}
+
     {#snippet readingProgressBar(book: BookRecord, trackClass: string)}
       {@const progress = progressOf(book)}
       {#if progress > 0}
@@ -15788,6 +15897,7 @@
                 <option value="recent">{t('library.sortRecent')}</option>
                 <option value="added">{t('library.sortAdded')}</option>
                 <option value="size">{t('library.sortSize')}</option>
+                <option value="rating">{t('library.sortRating')}</option>
               </select>
             </label>
             <FilterCombobox
@@ -16622,6 +16732,7 @@
                           'absolute left-1 top-1 h-6 w-6 p-0',
                           'absolute left-1 top-8 h-6 w-6 p-0',
                         )}
+                        {@render ratingBadge(book, 'absolute bottom-1 left-1 h-5 px-1')}
                       </div>
                       <div class="library-list-card-body min-w-0 flex-1">
                         <h2
@@ -16741,6 +16852,7 @@
                         'absolute left-2 top-2 h-7 w-7 p-0 shadow-md',
                         'absolute left-2 top-10 h-7 w-7 p-0 shadow-md',
                       )}
+                      {@render ratingBadge(book, 'absolute bottom-3 left-2 z-10 h-6 px-1.5')}
                       {#if downloadingBookId === book.id}
                         <span
                           class="badge-icon preset-filled-primary-600-400 absolute left-2 top-2 h-7 w-7 p-0 shadow-md"
@@ -17312,6 +17424,37 @@
       </div>
     {/if}
 
+    {#if activeSeriesRatings?.ratings.has(actionMenuBook.seriesId) || activeSeriesRatings?.reviews.has(actionMenuBook.seriesId)}
+      {@const menuRating = activeSeriesRatings?.ratings.get(actionMenuBook.seriesId)}
+      {@const menuReview = activeSeriesRatings?.reviews.get(actionMenuBook.seriesId)}
+      <div class="mt-4 border-t border-surface-300-700/60 pt-3" data-book-actions-rating>
+        <p class="text-xs font-medium text-surface-700-300">{t('bookActions.yourRating')}</p>
+        {#if menuRating !== undefined}
+          <p class="mt-1 flex items-center gap-1 text-sm text-surface-950-50">
+            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4 text-warning-700-300">
+              <path
+                fill="currentColor"
+                d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"
+              />
+            </svg>
+            <span class="tabular-nums">
+              {t('bookActions.ratingOutOfFive', {
+                rating: formatRating(menuRating, getResolvedLocale()),
+              })}
+            </span>
+          </p>
+        {/if}
+        {#if menuReview}
+          <p
+            class="mt-2 break-words whitespace-pre-line text-sm text-surface-800-200"
+            data-book-actions-review
+          >
+            {menuReview}
+          </p>
+        {/if}
+      </div>
+    {/if}
+
     <BookReadingListNeighbors
       groups={actionMenuReadingLists}
       disabled={actionMenuBusy}
@@ -17614,6 +17757,32 @@
           id="library-settings-language"
           onchange={(event) => void updateLocale(event)}
         />
+      </div>
+
+      <div
+        class="mt-3 flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+      >
+        <span
+          class="min-w-0 flex-1 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]"
+        >
+          {t('settings.showRatingBadges')}
+        </span>
+        <button
+          class="switch-button"
+          type="button"
+          role="switch"
+          aria-checked={ratingBadgesEnabled}
+          aria-label={t('settings.showRatingBadges')}
+          data-setting="rating-badges"
+          onclick={() => void updateRatingBadges(!ratingBadgesEnabled)}
+        >
+          <span
+            class={`switch-track ${ratingBadgesEnabled ? 'switch-checked' : ''}`}
+            aria-hidden="true"
+          >
+            <span class="switch-thumb"></span>
+          </span>
+        </button>
       </div>
 
       <p

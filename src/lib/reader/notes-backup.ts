@@ -82,6 +82,7 @@ export const PORTABLE_APP_PREFERENCE_KEYS = [
   'readingSpeed',
   'dictionarySettings',
   'reopenLastBook',
+  'libraryRatingBadges',
 ] as const;
 
 export type PortableAppPreferenceKey = (typeof PORTABLE_APP_PREFERENCE_KEYS)[number];
@@ -534,6 +535,7 @@ function normalizePortableSort(value: unknown, shelf: string): string {
     value === 'recent' ||
     value === 'added' ||
     value === 'size' ||
+    value === 'rating' ||
     value === 'title'
   ) {
     return value;
@@ -601,6 +603,7 @@ function normalizePortableAppPreference(
       return serializeDictionarySettings({ ...settings, onlineLookup: false });
     }
     case 'reopenLastBook':
+    case 'libraryRatingBadges':
       return normalizePortableBooleanString(value, true);
   }
 }
@@ -693,6 +696,11 @@ export function collectBackupPreferences(
     reopenLastBook: normalizePortableAppPreference(
       'reopenLastBook',
       readAppValue('reopenLastBook'),
+      resolvedShelf,
+    ),
+    libraryRatingBadges: normalizePortableAppPreference(
+      'libraryRatingBadges',
+      readAppValue('libraryRatingBadges'),
       resolvedShelf,
     ),
   };

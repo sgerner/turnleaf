@@ -1916,6 +1916,8 @@ describe('App cold-launch parallel hydration', () => {
       'libraryHideCompleted',
       'lastOpenBook',
       'reopenLastBook',
+      'libraryRatingBadges',
+      'seriesRatings',
     ]);
     expect(networkGetStatusMock).toHaveBeenCalledOnce();
     expect(fetchLatestGithubReleaseMock).not.toHaveBeenCalled();

@@ -591,7 +591,7 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       .click();
     flushSync();
 
-    // Even before opening a combobox, only the 4 sort <option> nodes exist
+    // Even before opening a combobox, only the sort <option> nodes exist
     expect(
       target.querySelectorAll('#library-filter-panel option, #library-filter-panel [role="option"]')
         .length,
@@ -613,7 +613,8 @@ describe('Library offline shelves, filter chips, comboboxes, co-authors, and scr
       '#library-filter-panel option, #library-filter-panel [role="option"]',
     ).length;
     expect(totalMountedOptions).toBeGreaterThan(5);
-    expect(totalMountedOptions).toBeLessThanOrEqual(55);
+    // 50 combobox options plus the 6 sort <option> nodes.
+    expect(totalMountedOptions).toBeLessThanOrEqual(56);
 
     // Type to search for Writer 09999 and select via keyboard ArrowDown / Enter
     authorInput.value = 'Writer 09999';

@@ -10,6 +10,7 @@ import type {
   KavitaSeries,
   KavitaSeriesDetail,
   KavitaSeriesMetadata,
+  KavitaUserReview,
   KavitaVolume,
 } from './types';
 
@@ -374,6 +375,8 @@ export function normalizeSeriesPage(
     if (hasCoverImage !== undefined) series.hasCoverImage = hasCoverImage;
     if (coverImageLocked !== undefined) series.coverImageLocked = coverImageLocked;
     if (lastFolderScanned !== undefined) series.lastFolderScanned = lastFolderScanned;
+    const userRating = normalizeUserRating(row.userRating, row.hasUserRated);
+    if (userRating !== undefined) series.userRating = userRating;
     result.push(series);
   }
   return result;
@@ -455,6 +458,30 @@ function trimmedMarker(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed || undefined;
+}
+
+/** Kavita stores a 0..5 float; 0 or hasUserRated=false means the user has not rated the series. */
+export function normalizeUserRating(value: unknown, hasUserRated?: unknown): number | undefined {
+  if (hasUserRated === false) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.min(5, Math.round(value * 10) / 10);
+}
+
+const MAX_REVIEW_LENGTH = 4000;
+
+/** The user's own series reviews (chapter reviews are skipped); malformed rows are dropped. */
+export function normalizeUserReviews(payload: unknown): KavitaUserReview[] {
+  if (!Array.isArray(payload)) throw new KavitaPayloadError('$', 'array', payload);
+  const result: KavitaUserReview[] = [];
+  for (const value of payload) {
+    if (!isRecord(value)) continue;
+    if (isInteger(value.chapterId) && value.chapterId > 0) continue;
+    if (!isInteger(value.seriesId) || value.seriesId <= 0) continue;
+    if (typeof value.body !== 'string') continue;
+    const body = value.body.trim().slice(0, MAX_REVIEW_LENGTH);
+    if (body) result.push({ seriesId: value.seriesId, body });
+  }
+  return result;
 }
 
 function finiteNumber(value: unknown): number | undefined {
