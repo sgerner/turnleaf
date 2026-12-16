@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.15.0
+
 - test(android): serve Kavita reviews in the reading journey fixture
 - feat(library): show, sort by, and review your Kavita series ratings
 
