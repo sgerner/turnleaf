@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- docs: streamline agent instructions
+
 ## 0.15.0
 
 - test(android): serve Kavita reviews in the reading journey fixture
