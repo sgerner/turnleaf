@@ -42,6 +42,13 @@ export const KNOWN_GRADLE_DISTRIBUTIONS = new Map([
       wrapperJarSha256: '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8',
     },
   ],
+  [
+    '9.9.4',
+    {
+      binSha256: 'b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b',
+      wrapperJarSha256: '621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8',
+    },
+  ],
 ]);
 
 const SIGNING_ENV_KEYS = [
