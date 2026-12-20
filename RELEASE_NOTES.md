@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- chore(ci): align Gradle and workflow pin checks
+- chore(deps): bump the github-actions group with 4 updates
 - chore(deps): bump gradle-wrapper in /android in the gradle group
 - docs: streamline agent instructions
 

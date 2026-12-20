@@ -56,9 +56,9 @@ describe('workflow SHA pin verification', () => {
       ]);
 
     const wrapperValidationPin =
-      'gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1';
+      'gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0';
     const dependencySubmissionPin =
-      'gradle/actions/dependency-submission@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1';
+      'gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0';
 
     expect(ciWorkflow).toContain(wrapperValidationPin);
     expect(codeqlWorkflow).toContain(wrapperValidationPin);
