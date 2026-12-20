@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- chore(deps): bump gradle-wrapper in /android in the gradle group
 - docs: streamline agent instructions
 
 ## 0.15.0
