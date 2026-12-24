@@ -7001,6 +7001,74 @@ describe('Library concurrent progress uploads and catalog refreshes', () => {
     expect(savedBooks).toHaveLength(10_000);
   }, 60_000);
 
+  it('keeps detail requests flowing past a slow series without exceeding the request limit', async () => {
+    const remoteCatalog = Array.from({ length: 32 }, (_, idx) => ({
+      id: idx + 1,
+      libraryId: 1,
+      name: `Series ${idx + 1}`,
+      format: 3,
+      pages: 200,
+      pagesRead: 0,
+      created: '2026-01-01T00:00:00Z',
+      latestReadDate: '0001-01-01T00:00:00',
+      lastChapterAddedUtc: '2026-01-10T00:00:00Z',
+    }));
+    const stalledSeries = deferred<void>();
+    const requested: number[] = [];
+    let active = 0;
+    let maxActive = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/Library/libraries') {
+        return jsonResponse([{ id: 1, name: 'Books', type: 2 }]);
+      }
+      if (url.pathname === '/api/Series/v2') return jsonResponse(remoteCatalog);
+      if (url.pathname === '/api/Series/series-detail') {
+        const seriesId = Number(url.searchParams.get('seriesId'));
+        requested.push(seriesId);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (seriesId === 9) await stalledSeries.promise;
+        else await Promise.resolve();
+        active -= 1;
+        return jsonResponse({
+          volumes: [
+            {
+              id: seriesId,
+              chapters: [
+                {
+                  id: seriesId * 10,
+                  volumeId: seriesId,
+                  title: `Book ${seriesId}`,
+                  titleName: `Book ${seriesId}`,
+                  pages: 200,
+                  pagesRead: 0,
+                  format: 3,
+                  files: [{ id: seriesId * 100, format: 3, extension: '.epub', bytes: 4096 }],
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return jsonResponse([]);
+    });
+
+    await mountLibrary();
+    // Series 9 is in the second batch; the third batch (17..24) must not wait for it.
+    await waitForCondition(() => requested.includes(24));
+    expect(requested).not.toContain(25);
+    expect((await getSeriesSyncState(server.id)).fingerprints.size).toBe(8);
+
+    stalledSeries.resolve();
+    await waitForCondition(
+      async () => (await getSeriesSyncState(server.id)).fingerprints.size === 32,
+    );
+    expect(maxActive).toBe(8);
+    expect(requested).toHaveLength(32);
+  });
+
   it('bypasses the delta cache but skips shelf fetches on manual refresh when shelves are unchanged', async () => {
     const remoteSeries = {
       id: 1,
