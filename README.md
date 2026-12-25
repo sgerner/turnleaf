@@ -22,18 +22,32 @@ development.
 
 ## Recent release notes
 
-### 0.8.0
+### 0.16.0
 
-- Add continuous vertical scroll reading mode (`Pages` / `Continuous scroll` in Reader Appearance) while preserving reading position when switching modes.
-- Add a **Show reading shortcuts** setting in Reader Appearance to hide the corner bookmark button and floating progress pill while reading.
-- Fix an issue where turning forward could skip the final page of a chapter on subpixel scroll boundaries.
+- Surface **Turn pages with volume buttons** and **Invert hardware page buttons** under **Reading controls** in the main Library **Settings** dialog (synced with the in-book **Reading appearance** panel).
 
-### 0.7.0
+### 0.15.1
 
-- Add portable v3 reading notes backup with native file export and automatic staging of unmatched notes during backup restore.
-- Add automatic completion for linear EPUBs on final linear pages, excursion commits on page turns, and a continuity recovery banner with reset guardrails.
-- Focus chapter illustrations inline with a compact viewer layout, toggleable paper matte for dark-mode diagrams, and improved viewer zoom.
-- Improve Kavita sync, multi-file chapter local progress, docked search match bar (including vertical/RTL alignment), progressive sync performance, and catalog revalidation on refresh and download errors.
+- Release closed books cleanly by removing leaked `epub.js` listeners.
+- Speed up catalog sweeps by writing only changed rows to SQLite and keeping series detail requests flowing during full refreshes.
+
+### 0.15.0
+
+- Show, sort by, and review your Kavita series ratings (with optional cover rating badges).
+
+### 0.14.0
+
+- Add sepia reading mode, animated page turns with horizontal drag tracking, left/right tap-zone layout, and Android reader orientation lock.
+- Add online and downloaded offline dictionary lookups, learned reading-speed time-left estimates, status bar reveal with a footer clock, subtle always-visible reading details, and a "Back to N%" return chip after jumps.
+- Add optional **Reopen the last book on launch**, reading list neighbors in Book actions, and confirmation before opening external book links.
+- Improve in-book search ordering, typed page/percentage jumps, and viewport resizing when the status bar toggles.
+
+### 0.13.0
+
+- Add system appearance mode with live OS sync, tap-zone presets (including swipe-only mode), cross-platform screen dimming, online Want to Read toggles, and v5 JSON preference backups.
+- Improve sync conflict review, storage-full diagnostics, CBZ sibling isolation, and catalog query performance.
+
+See [RELEASE_NOTES.md](RELEASE_NOTES.md) for the full release history.
 
 ## Screenshots
 
@@ -72,16 +86,16 @@ Turnleaf is the small, direct answer to those problems.
 ## What Turnleaf does
 
 - Connects directly to a Kavita server with the Kavita REST API.
-- Browses book-oriented library content with offline Kavita shelves, searchable author/series filters, and incremental catalog refreshes.
+- Browses book-oriented library content with offline Kavita shelves, searchable author/series/genre/tag and reading-status filters, Want to Read toggles, Kavita series ratings and reviews, an inline Highlights shelf tab, and incremental catalog refreshes.
 - Downloads EPUBs into app-private storage for offline reading with cancel and retry support.
-- Opens downloaded EPUBs instantly and reads them as paginated pages, with automatic spreads and RTL/vertical book support.
-- Turns pages with left/right taps or swipes (optionally animated, with the page following your finger), scrubs within chapters, and shows reader controls (with the system status bar on Android and iOS) with a center tap; the reading-details footer shows the time and, with a tap, time left in the chapter or book from a locally learned reading speed, as a bar or as subtle text in the bottom margin that can stay on while you read.
+- Opens downloaded EPUBs instantly and reads them as paginated pages (with single- or two-column layouts, automatic spreads, and RTL/vertical book support) or continuous vertical scroll.
+- Turns pages with configurable tap-zone layouts, swipes (optionally animated, with the page following your finger), or device volume/page buttons (configurable in **Settings** and **Reading appearance**, with optional inversion); scrubs within chapters, shows reader controls (with the system status bar on Android and iOS) on center tap, and displays reading details (chapter, clock, and learned time left) as a bar or subtle bottom-margin text.
 - Synchronizes reading progress back to Kavita and restores the semantic EPUB location after reopening.
 - Reopens the book you were reading if the app was closed mid-book (optional, on by default).
-- Supports bookmarks, highlights, notes, in-book search, Markdown note export, and library backup/restore.
+- Supports bookmarks, highlights, notes, inline EPUB 3 footnotes, in-book search, Markdown note export, and library/preferences backup and restore.
 - Defines selected words with an opt-in online dictionary or a downloaded offline dictionary (`scripts/build-dictionary.mjs` builds one from WordNet or Wiktionary data).
-- Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, light, sepia, and dark modes, themes, and (on Android) a reader-only portrait or landscape orientation lock.
-- Localizes the interface across English, Simplified Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
+- Tunes the reading experience with bundled and publisher fonts, size, margins, line height, paragraph/letter/word spacing, screen dimming, system/light/sepia/dark modes, themes, and (on Android) a reader-only portrait or landscape orientation lock.
+- Localizes the interface across English, Simplified Chinese, Traditional Chinese, Spanish, French, Hindi, Portuguese, German, and Japanese.
 - Keeps credentials in native secure storage instead of localStorage and stores durable app data in SQLite.
 
 ## Supported content
