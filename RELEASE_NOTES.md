@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- perf(database): write only changed rows when sweeping the catalog
 - perf(library): keep detail requests flowing during full refreshes
 - chore(ci): align Gradle and workflow pin checks
 - chore(deps): bump the github-actions group with 4 updates

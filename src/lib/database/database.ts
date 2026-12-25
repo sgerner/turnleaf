@@ -6488,25 +6488,18 @@ export async function reconcileBooksInTransaction(
     const tasks: capTask[] = [];
     if (!preserveMissing) {
       if (useDeltaRetention) {
+        // Touch only rows that left the catalog; retained rows keep their value.
         tasks.push({
-          statement:
-            'UPDATE books SET remote_available=-1 WHERE server_id=? AND remote_available=1',
-          values: [serverId],
+          statement: `UPDATE books SET remote_available=0
+            WHERE server_id=? AND remote_available=1
+              AND series_id NOT IN (SELECT value FROM json_each(?))
+              AND id NOT IN (SELECT value FROM json_each(?))`,
+          values: [
+            serverId,
+            JSON.stringify([...(retainedSeriesIds ?? [])]),
+            JSON.stringify([...(retainedBookIds ?? [])]),
+          ],
         });
-        for (const chunk of chunkValues(retainedSeriesIds ?? [])) {
-          tasks.push({
-            statement: `UPDATE books SET remote_available=1
-              WHERE server_id=? AND remote_available=-1 AND series_id IN (${placeholders(chunk.length)})`,
-            values: [serverId, ...chunk],
-          });
-        }
-        for (const chunk of chunkValues(retainedBookIds ?? [])) {
-          tasks.push({
-            statement: `UPDATE books SET remote_available=1
-              WHERE server_id=? AND remote_available=-1 AND id IN (${placeholders(chunk.length)})`,
-            values: [serverId, ...chunk],
-          });
-        }
       } else {
         tasks.push({
           statement: 'UPDATE books SET remote_available=0 WHERE server_id=? AND remote_available=1',
@@ -6515,16 +6508,10 @@ export async function reconcileBooksInTransaction(
       }
       if (keptFingerprintSeriesIds !== undefined) {
         tasks.push({
-          statement: "UPDATE series_fingerprints SET updated_at='' WHERE server_id=?",
-          values: [serverId],
+          statement: `DELETE FROM series_fingerprints
+            WHERE server_id=? AND series_id NOT IN (SELECT value FROM json_each(?))`,
+          values: [serverId, JSON.stringify([...keptFingerprintSeriesIds])],
         });
-        for (const chunk of chunkValues(keptFingerprintSeriesIds)) {
-          tasks.push({
-            statement: `UPDATE series_fingerprints SET updated_at=?
-              WHERE server_id=? AND series_id IN (${placeholders(chunk.length)})`,
-            values: [keepStamp, serverId, ...chunk],
-          });
-        }
       }
     } else if (sweptSeriesIds.size > 0) {
       for (const chunk of chunkValues(sweptSeriesIds)) {
@@ -7131,13 +7118,6 @@ export async function reconcileBooksInTransaction(
     }
 
     if (!preserveMissing) {
-      if (useDeltaRetention) {
-        tasks.push({
-          statement:
-            'UPDATE books SET remote_available=0 WHERE server_id=? AND remote_available=-1',
-          values: [serverId],
-        });
-      }
       const effectiveRetainedCondition = buildRetainedBookCondition(schema);
       tasks.push({
         statement: `DELETE FROM preferences WHERE key IN (
@@ -7219,12 +7199,6 @@ export async function reconcileBooksInTransaction(
     }
     for (const fingerprint of effectiveSeriesFingerprints) {
       tasks.push(upsertSeriesFingerprintTask(serverId, fingerprint, keepStamp));
-    }
-    if (!preserveMissing && keptFingerprintSeriesIds !== undefined) {
-      tasks.push({
-        statement: "DELETE FROM series_fingerprints WHERE server_id=? AND updated_at=''",
-        values: [serverId],
-      });
     }
 
     if (tasks.length > 0) {

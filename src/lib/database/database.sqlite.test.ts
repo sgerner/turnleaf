@@ -520,6 +520,24 @@ describe('native metadata transactions against SQLite', () => {
     expect(readBook(db, s1Active.id)).toMatchObject({ remote_available: 1 });
     expect(readBook(db, s1OldDownloaded.id)).toMatchObject({ remote_available: 0 });
 
+    // Repeating the sweep writes no rows because retained books and fingerprints are left alone
+    const totalChanges = () => db.prepare('SELECT total_changes() AS count').get()?.count;
+    const changesBefore = totalChanges();
+    await reconcileBooksInTransaction(
+      adapter,
+      'server',
+      [],
+      '2026-09-11T00:00:00.000Z',
+      false,
+      null,
+      {
+        retainedSeriesIds: largeRetainedSeries,
+        retainedBookIds: new Set<string>(),
+        keptFingerprintSeriesIds: largeRetainedSeries,
+      },
+    );
+    expect(totalChanges()).toBe(changesBefore);
+
     // Deleting the server cascades to series_fingerprints
     db.prepare('DELETE FROM server_config WHERE id = ?').run('server');
     expect(db.prepare('SELECT COUNT(*) AS count FROM series_fingerprints').get()).toEqual({
