@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat(settings): add volume-button page-turn controls to Library settings
+
 ## 0.15.1
 
 - fix(reader): release closed books by removing leaked epub.js listeners

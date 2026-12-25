@@ -627,6 +627,8 @@ export const ja: PartialMessages = {
     'Turnleaf は常に最新の読書位置をこの端末に保存します。「最も進んだ位置を自動同期」を有効にすると、進捗アップロード時に新しいローカル位置で古い Kavita 位置を上書きできます。',
   'settings.autoSyncFurthest': '最も進んだ位置を自動同期',
   'settings.reopenLastBook': '起動時に前回の本を開く',
+  'settings.readingControlsTitle': '読書操作',
+  'settings.readingControlsDescription': '読書中に端末の音量ボタンでページをめくります。',
   'settings.showRatingBadges': '表紙に評価を表示',
   'settings.connectionTitle': '接続',
   'settings.connectionDescription':
