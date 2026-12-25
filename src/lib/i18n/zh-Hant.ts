@@ -532,6 +532,8 @@ export const zhHant: PartialMessages = {
     'Turnleaf 會自動儲存您在此裝置上的最新閱讀進度。開啟「自動同步最遠閱讀進度」後，上傳進度時也會允許較新的本機位置覆寫較舊的 Kavita 位置。',
   'settings.autoSyncFurthest': '自動同步最遠閱讀進度',
   'settings.reopenLastBook': '啟動時重新開啟上次的書',
+  'settings.readingControlsTitle': '閱讀控制',
+  'settings.readingControlsDescription': '閱讀時使用裝置音量鍵翻頁。',
   'settings.showRatingBadges': '在封面上顯示評分',
   'settings.connectionTitle': '連線',
   'settings.connectionDescription': '更新伺服器網址或替換存取此書庫所使用的金鑰。',

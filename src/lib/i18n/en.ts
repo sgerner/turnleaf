@@ -528,6 +528,8 @@ export const en = {
     'Turnleaf always saves your latest position on this device. Auto-sync furthest read also lets a newer local position replace an older Kavita position when progress is uploaded.',
   'settings.autoSyncFurthest': 'Auto-sync furthest read',
   'settings.reopenLastBook': 'Reopen the last book on launch',
+  'settings.readingControlsTitle': 'Reading controls',
+  'settings.readingControlsDescription': 'Use device volume buttons to turn pages while reading.',
   'settings.showRatingBadges': 'Show ratings on covers',
   'settings.connectionTitle': 'Connection',
   'settings.connectionDescription':

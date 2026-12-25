@@ -357,6 +357,12 @@
     type ReleaseCheckResult,
   } from '../github/releases';
   import {
+    defaultAppearance,
+    parseAppearance,
+    serializeAppearance,
+    type Appearance,
+  } from '../reader/appearance';
+  import {
     deriveLocatorSpineIndex,
     parseKavitaXPath,
     scopeKavitaXPath,
@@ -1630,7 +1636,9 @@
   let conflictReviewError = $state('');
   const conflictBusy = $derived(acceptingRemoteProgress || savingConflictChoice !== null);
   const DISMISSED_RELEASE_PREFERENCE_KEY = 'dismissedReleaseVersion';
-  const isAndroid = Capacitor.getPlatform() === 'android';
+  const platform = Capacitor.getPlatform();
+  const isAndroid = platform === 'android';
+  const nativePlatform = Capacitor.isNativePlatform() || isAndroid || platform === 'ios';
   const displayAppVersion = __APP_VERSION__.split('+', 1)[0] ?? __APP_VERSION__;
   type UpdateCheckState =
     | { kind: 'offline' }
@@ -1708,6 +1716,10 @@
   let pendingAutoSync = $state(false);
   let reopenLastBookEnabled = $state(true);
   let ratingBadgesEnabled = $state(true);
+  let volumeButtonsEnabled = $state(false);
+  let invertHardwareButtonsEnabled = $state(false);
+  let hardwareButtonsSequence = 0;
+  let hardwareButtonsWriteQueue: Promise<void> = Promise.resolve();
   let seriesRatings = $state.raw<SeriesRatings>(emptySeriesRatings(''));
   const activeSeriesRatings = $derived(
     seriesRatings.serverId === activeServer.id ? seriesRatings : null,
@@ -4452,6 +4464,50 @@
   async function updateRatingBadges(next: boolean): Promise<void> {
     ratingBadgesEnabled = next;
     await setPreference(RATING_BADGES_PREFERENCE_KEY, String(next));
+  }
+
+  async function refreshHardwareButtonSettings(): Promise<void> {
+    if (!nativePlatform) return;
+    const requestId = ++hardwareButtonsSequence;
+    try {
+      const prefs = await getPreferences(['appearance']);
+      if (destroyed || requestId !== hardwareButtonsSequence) return;
+      const saved = prefs.get('appearance');
+      const parsed = saved ? parseAppearance(saved) : defaultAppearance;
+      volumeButtonsEnabled = parsed.volumeButtons;
+      invertHardwareButtonsEnabled = parsed.invertHardwareButtons;
+    } catch {
+      // Keep current hardware button toggle state if preference read fails.
+    }
+  }
+
+  function updateHardwareButtons(
+    patch: Partial<Pick<Appearance, 'volumeButtons' | 'invertHardwareButtons'>>,
+  ): Promise<void> {
+    const requestId = ++hardwareButtonsSequence;
+    if (patch.volumeButtons !== undefined) volumeButtonsEnabled = patch.volumeButtons;
+    if (patch.invertHardwareButtons !== undefined) {
+      invertHardwareButtonsEnabled = patch.invertHardwareButtons;
+    }
+    const desiredVolumeButtons = volumeButtonsEnabled;
+    const desiredInvertHardwareButtons = invertHardwareButtonsEnabled;
+    const write = hardwareButtonsWriteQueue
+      .catch(() => undefined)
+      .then(async () => {
+        if (destroyed || requestId !== hardwareButtonsSequence) return;
+        const prefs = await getPreferences(['appearance']);
+        if (destroyed || requestId !== hardwareButtonsSequence) return;
+        const saved = prefs.get('appearance');
+        const base = saved ? parseAppearance(saved) : { ...defaultAppearance, mode: pendingMode };
+        const next: Appearance = {
+          ...base,
+          volumeButtons: desiredVolumeButtons,
+          invertHardwareButtons: desiredInvertHardwareButtons,
+        };
+        await setPreference('appearance', serializeAppearance(next));
+      });
+    hardwareButtonsWriteQueue = write.catch(() => undefined);
+    return write;
   }
 
   function storeSeriesRatings(next: SeriesRatings): void {
@@ -12057,6 +12113,7 @@
     settingsOpener = active && active !== document.body ? active : settingsTriggerButton;
     settingsVisible = true;
     void refreshCoverCacheStorageBytes();
+    void refreshHardwareButtonSettings();
     if (focusTargetSelector) {
       focusModal(
         () => settingsDialog,
@@ -13295,6 +13352,11 @@
   async function applyRestoredAppPreferences(
     preferences: BackupPreferences | undefined,
   ): Promise<void> {
+    if (preferences?.reader) {
+      hardwareButtonsSequence += 1;
+      volumeButtonsEnabled = preferences.reader.volumeButtons;
+      invertHardwareButtonsEnabled = preferences.reader.invertHardwareButtons;
+    }
     const app = preferences?.app;
     if (!app) return;
     if (typeof app.uiTheme === 'string' && isSkeletonTheme(app.uiTheme)) {
@@ -17872,6 +17934,70 @@
           </span>
         </button>
       </div>
+
+      {#if nativePlatform}
+        <p
+          class="mt-6 break-words text-xs uppercase tracking-wider text-surface-700-300 [overflow-wrap:anywhere]"
+        >
+          {t('settings.readingControlsTitle')}
+        </p>
+        <p class="mt-1 break-words text-sm text-surface-700-300 [overflow-wrap:anywhere]">
+          {t('settings.readingControlsDescription')}
+        </p>
+        <div
+          class="mt-2 flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+        >
+          <span
+            class="min-w-0 flex-1 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]"
+          >
+            {t('reader.appearance.volumeButtons')}
+          </span>
+          <button
+            class="switch-button"
+            type="button"
+            role="switch"
+            aria-checked={volumeButtonsEnabled}
+            aria-label={t('reader.appearance.volumeButtons')}
+            data-setting="volume-buttons"
+            onclick={() => void updateHardwareButtons({ volumeButtons: !volumeButtonsEnabled })}
+          >
+            <span
+              class={`switch-track ${volumeButtonsEnabled ? 'switch-checked' : ''}`}
+              aria-hidden="true"
+            >
+              <span class="switch-thumb"></span>
+            </span>
+          </button>
+        </div>
+        <div
+          class="mt-2 flex min-h-12 min-w-0 flex-wrap items-center justify-between gap-4 rounded-xl preset-tonal-surface px-3 py-3"
+        >
+          <span
+            class="min-w-0 flex-1 break-words font-medium text-surface-950-50 [overflow-wrap:anywhere]"
+          >
+            {t('reader.appearance.invertHardwareButtons')}
+          </span>
+          <button
+            class="switch-button"
+            type="button"
+            role="switch"
+            aria-checked={invertHardwareButtonsEnabled}
+            aria-label={t('reader.appearance.invertHardwareButtons')}
+            data-setting="invert-hardware-buttons"
+            onclick={() =>
+              void updateHardwareButtons({
+                invertHardwareButtons: !invertHardwareButtonsEnabled,
+              })}
+          >
+            <span
+              class={`switch-track ${invertHardwareButtonsEnabled ? 'switch-checked' : ''}`}
+              aria-hidden="true"
+            >
+              <span class="switch-thumb"></span>
+            </span>
+          </button>
+        </div>
+      {/if}
     </section>
 
     <section class="mt-7 min-w-0" aria-labelledby="library-settings-connection-title">

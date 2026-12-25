@@ -649,6 +649,9 @@ export const de: PartialMessages = {
     'Turnleaf speichert immer deine letzte Position auf diesem Gerät. Bei automatischer Synchronisierung des weitesten Lesestands darf eine neuere lokale Position beim Hochladen auch eine ältere Kavita-Position ersetzen.',
   'settings.autoSyncFurthest': 'Weitesten Lesestand automatisch synchronisieren',
   'settings.reopenLastBook': 'Letztes Buch beim Start wieder öffnen',
+  'settings.readingControlsTitle': 'Lesesteuerung',
+  'settings.readingControlsDescription':
+    'Lautstärketasten des Geräts zum Umblättern beim Lesen verwenden.',
   'settings.showRatingBadges': 'Bewertungen auf Covern anzeigen',
   'settings.connectionTitle': 'Verbindung',
   'settings.connectionDescription':
