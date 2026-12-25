@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.15.1
+
 - fix(reader): release closed books by removing leaked epub.js listeners
 - perf(database): write only changed rows when sweeping the catalog
 - perf(library): keep detail requests flowing during full refreshes
