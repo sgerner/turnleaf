@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- docs: update README recent release notes through 0.16.0
+
 ## 0.16.0
 
 - feat(settings): add volume-button page-turn controls to Library settings
