@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { build, type Rollup } from 'vite';
 import { describe, expect, it } from 'vitest';
@@ -8,6 +9,7 @@ import {
   epubjsBundleStubs,
   isEpubjsImporter,
   loadEpubjsStubModule,
+  patchEpubjsListeners,
   resolveEpubjsStubId,
 } from './epubjs-bundle-stubs.ts';
 
@@ -46,6 +48,28 @@ describe('epubjs bundle stub plugin', () => {
     expect(plugin.name).toBe('turnleaf-epubjs-bundle-stubs');
     expect(plugin.apply).toBe('build');
     expect(plugin.enforce).toBe('pre');
+  });
+
+  it('patches the window listeners that installed epub.js never removes', () => {
+    const patchInstalled = (file: string) => {
+      const id = `${REPO_ROOT}node_modules/epubjs/src/managers/${file}`;
+      return patchEpubjsListeners(readFileSync(id, 'utf8'), id);
+    };
+    for (const manager of ['default/index.js', 'continuous/index.js']) {
+      const patched = patchInstalled(manager);
+      expect(patched).toContain('addEventListeners(');
+      expect(patched).not.toContain('"unload"');
+    }
+    const stage = patchInstalled('helpers/stage.js');
+    expect(stage).toContain('window.removeEventListener("orientationchange"');
+    expect(stage).not.toContain('"orientationChange"');
+  });
+
+  it('ignores other modules and fails when patched epub.js code changes', () => {
+    expect(patchEpubjsListeners('code', '/app/node_modules/epubjs/src/book.js')).toBeNull();
+    expect(() =>
+      patchEpubjsListeners('code', '/app/node_modules/epubjs/src/managers/helpers/stage.js'),
+    ).toThrow('changed; review its listener cleanup patch');
   });
 
   it('matches epubjs importers across POSIX, Windows, pnpm, and CommonJS-wrapped paths', () => {

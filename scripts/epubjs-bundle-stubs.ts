@@ -49,6 +49,29 @@ export function loadEpubjsStubModule(id: string): string | null {
   return EPUBJS_STUB_MODULES.get(id) ?? null;
 }
 
+const UNLOAD_LISTENER =
+  /window\.addEventListener\("unload", function\(e\)\{[\s\S]*?\}\.bind\(this\)\);/;
+
+// epub.js never removes these window listeners, so each closed book's document stays in memory.
+const EPUBJS_LISTENER_PATCHES: ReadonlyArray<[path: string, pattern: RegExp, fix: string]> = [
+  ['epubjs/src/managers/default/index.js', UNLOAD_LISTENER, ''],
+  ['epubjs/src/managers/continuous/index.js', UNLOAD_LISTENER, ''],
+  [
+    'epubjs/src/managers/helpers/stage.js',
+    /removeEventListener\("orientationChange"/,
+    'removeEventListener("orientationchange"',
+  ],
+];
+
+export function patchEpubjsListeners(code: string, id: string): string | null {
+  const path = id.split('?')[0]?.replace(/\\/g, '/') ?? '';
+  const patch = EPUBJS_LISTENER_PATCHES.find(([file]) => path.endsWith(`/node_modules/${file}`));
+  if (!patch) return null;
+  const [file, pattern, fix] = patch;
+  if (!pattern.test(code)) throw new Error(`${file} changed; review its listener cleanup patch.`);
+  return code.replace(pattern, fix);
+}
+
 export function epubjsBundleStubs(): Plugin {
   return {
     name: 'turnleaf-epubjs-bundle-stubs',
@@ -59,6 +82,10 @@ export function epubjsBundleStubs(): Plugin {
     },
     load(id) {
       return loadEpubjsStubModule(id);
+    },
+    transform(code, id) {
+      const patched = patchEpubjsListeners(code, id);
+      return patched === null ? null : { code: patched, map: null };
     },
   };
 }
